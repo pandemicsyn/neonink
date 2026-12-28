@@ -253,9 +253,11 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         for fraction in [0.0, 0.50, 0.85] {
             let offset = Int(Double(text.string.utf16.count) * fraction)
             text.scrollRangeToVisible(NSRange(location: offset, length: 1))
-            if offset != 0 {
-                let visible = layout.glyphRange(forBoundingRect: text.visibleRect, in: container)
-                XCTAssertGreaterThan(visible.location, 0)
+            let area = text.visibleRect.offsetBy(dx: -text.textContainerOrigin.x, dy: -text.textContainerOrigin.y)
+            let glyphs = layout.glyphRange(forBoundingRect: area, in: container)
+            guard NSLocationInRange(offset, layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)) else {
+                XCTFail("The seek to \(Int(fraction * 100))% stopped before its text.")
+                throw CancellationError()
             }
             for _ in 0..<10 {
                 let before = clip.bounds.minY

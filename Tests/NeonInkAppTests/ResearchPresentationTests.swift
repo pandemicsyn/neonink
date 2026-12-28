@@ -27,6 +27,7 @@ final class ResearchPresentationTests: XCTestCase {
         let ideal = NSHostingView(rootView: idle).fittingSize
         let sidebar = NSHostingView(rootView: idle.frame(width: 360 - 32)).fittingSize
         let overlay = NSHostingView(rootView: idle.frame(width: 240 - 32)).fittingSize
+        XCTAssertGreaterThan(ideal.height, 0)
         XCTAssertEqual(sidebar.height, ideal.height)
         XCTAssertGreaterThanOrEqual(overlay.height, 2 * sidebar.height)
         XCTAssertEqual(NSHostingView(rootView: checking).fittingSize, ideal)

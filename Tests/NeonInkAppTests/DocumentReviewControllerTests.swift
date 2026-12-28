@@ -5,7 +5,7 @@ import NeonInkCore
 import XCTest
 
 @MainActor
-final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSupport {
+final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSupport, SelectableReaderTestSupport {
     // MARK: - Helpers
 
     private struct MountedSelectableReader {
@@ -18,29 +18,31 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         for store: AppStore,
         isSourceMode: Bool = false
     ) throws -> MountedSelectableReader {
-        let view = SelectableReaderView(
+        let (_, coordinator, scrollView) = makeSelectableReaderHarness(
             renderedDocument: store.renderedDocument,
             sourceText: store.loadedDocument?.sourceText,
             sourceRevision: store.loadedDocument?.contentRevision,
             documentFormat: store.loadedDocument?.format ?? .markdown,
             isSourceMode: isSourceMode,
             themeSnapshot: store.activeThemeSnapshot,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: store.passageSelection,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: store.passageSelection
         )
-        let coordinator = view.makeCoordinator()
-        let scrollView = coordinator.makeScrollView()
-        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
-        coordinator.applyViewUpdate(view)
         let textView = try XCTUnwrap(coordinator.textView)
         return MountedSelectableReader(coordinator: coordinator, textView: textView, scrollView: scrollView)
+    }
+
+    private func openInReader(
+        _ documentID: DocumentID,
+        in store: AppStore
+    ) async throws -> (controller: DocumentReviewController, reader: MountedSelectableReader) {
+        store.openDocument(documentID, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+
+        let controller = store.documentReview
+        let reader = try mountSelectableReader(for: store)
+        await controller.refresh()
+        await controller.waitForPendingTasks()
+        return (controller, reader)
     }
 
     // MARK: - 1. Private & Shared CRUD, Real Long Quote, Store Isolation & Highlights
@@ -49,10 +51,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewCRUD")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("ProjectLib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "ProjectLib")
 
         let longRolloutParagraph = "Rollout verification checklist: confirm blue-green traffic splitting, validate canary error budgets across every regional cluster, record database replication lag before cutover, verify automated rollback triggers under synthetic latency spikes, and archive post-migration telemetry snapshots for audit review."
         XCTAssertGreaterThan(longRolloutParagraph.utf16.count, PassageSelectionSummary.maxPreviewUTF16Length)
@@ -76,15 +75,9 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         _ = try await reconcileLibrary(library, into: store)
 
         store.selectedInspectorTab = .review
-        store.openDocument(docID, recordHistory: false, userInitiated: false)
-        await flushDocumentWork(store)
-
-        let controller = store.documentReview
-        let reader = try mountSelectableReader(for: store)
+        let (controller, reader) = try await openInReader(docID, in: store)
         defer { _ = reader }
         let textView = reader.textView
-        await controller.refresh()
-        await controller.waitForPendingTasks()
 
         let docContext = try XCTUnwrap(controller.state.document)
         XCTAssertEqual(docContext.availability, .available)
@@ -126,6 +119,11 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let highlight = try XCTUnwrap(controller.undoableHighlight)
         XCTAssertEqual(highlight.kind, .privateNote)
         XCTAssertTrue(controller.state.document?.items.contains(where: { $0.id == highlight }) == true)
+        let notesBeforeUndo = try await store.privateNoteStore.notes(for: docID)
+        XCTAssertEqual(notesBeforeUndo.map(\.id), [highlight.id])
+        XCTAssertEqual(notesBeforeUndo.first?.isHighlightOnly, true)
+        XCTAssertEqual(notesBeforeUndo.first?.anchor.quote, longRolloutParagraph)
+        XCTAssertEqual(notesBeforeUndo.first?.anchor.utf16Range, longRange)
         controller.undoHighlight()
         await controller.waitForPendingTasks()
         XCTAssertNil(controller.undoableHighlight)
@@ -134,7 +132,9 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         // 1. Create a shared comment -> must capture the FULL real quote (> 240 chars) in SharedCommentStore only.
         // Simulate an accidental second selection followed by Keep Original Quote.
         textView.setSelectedRange((renderedString as NSString).range(of: "Keep private reminder"))
-        XCTAssertNotEqual(selection, controller.state.currentSelection)
+        let accidental = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
+        XCTAssertEqual(accidental.quote, "Keep private reminder")
+        XCTAssertNotEqual(accidental.selectionID, selection.selectionID)
         let shareOp = UUID()
         controller.send(
             .createAnnotation(
@@ -215,8 +215,10 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         XCTAssertEqual(controller.state.storageWarnings.count, 2)
         XCTAssertEqual(controller.state.document?.items.count, 2)
         XCTAssertEqual(store.passageSelection.persistentHighlights.count, 2)
+        let warnings = controller.state.storageWarnings
         controller.send(.dismissError(failureID: failure.id))
-        XCTAssertEqual(controller.state.storageWarnings.count, 2)
+        XCTAssertNil(controller.state.operations.failure)
+        XCTAssertEqual(controller.state.storageWarnings, warnings)
         for (url, backup) in zip(urls, backups) { try backup.write(to: url) }
         await controller.refresh()
         XCTAssertTrue(controller.state.storageWarnings.isEmpty)
@@ -334,10 +336,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewBaseline")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         let v1Text = "# Plan\n\nInitial draft without rollback steps.\n"
         let v2Text = "# Plan\n\nRevised draft with explicit rollback steps.\n"
@@ -545,10 +544,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewApproval")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         let textA = "# Report\n\nVersion A content.\n"
         let textB = "# Report\n\nVersion B content.\n"
@@ -594,6 +590,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         XCTAssertTrue(controller.state.operations.isCompleted(inboxReviewedOp))
         XCTAssertEqual(controller.state.document?.version.inboxReviewStatus, .reviewed)
         XCTAssertEqual(controller.state.document?.version.approval, .notApproved)
+        XCTAssertEqual(controller.state.document?.version.readingStatus, .unread)
 
         // Explicitly approve A (gen 0).
         let approveOp = UUID()
@@ -607,6 +604,12 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         XCTAssertTrue(controller.state.operations.isCompleted(approveOp))
         XCTAssertTrue(controller.state.document?.version.approval.isApproved ?? false)
+        XCTAssertEqual(controller.state.document?.version.inboxReviewStatus, .reviewed)
+        XCTAssertEqual(controller.state.document?.version.readingStatus, .unread)
+        let decidedState = await reviewStore.documentState(for: docID)
+        let decided = try XCTUnwrap(decidedState)
+        XCTAssertEqual(decided.status, .reviewed)
+        XCTAssertFalse(decided.isCurrentRevisionRead, "Neither decision records a read")
 
         // Capturing the baseline and approving must leave the registered library untouched.
         XCTAssertEqual(controller.state.document?.version.baseline?.revision.revision, revA)
@@ -688,10 +691,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewAnchors")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         let v1 = """
         # Spec
@@ -717,15 +717,9 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let snap1 = try await reconcileLibrary(library, into: store)
 
         store.selectedInspectorTab = .review
-        store.openDocument(docID, recordHistory: false, userInitiated: false)
-        await flushDocumentWork(store)
-
-        let controller = store.documentReview
-        let reader1 = try mountSelectableReader(for: store)
+        let (controller, reader1) = try await openInReader(docID, in: store)
         defer { _ = reader1 }
         let textView1 = reader1.textView
-        await controller.refresh()
-        await controller.waitForPendingTasks()
 
         let docV1 = try XCTUnwrap(controller.state.document)
         let renderedV1 = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
@@ -733,38 +727,18 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         // Create private note on the paragraph that will disappear.
         textView1.setSelectedRange(renderedV1.range(of: "Unique paragraph to be removed later."))
         let sel1 = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
-        let op1 = UUID()
-        controller.send(
-            .createAnnotation(
-                ReviewCreateAnnotationRequest(
-                    operationID: op1,
-                    documentID: docV1.documentID,
-                    revision: docV1.version.currentRevision,
-                    selectionID: sel1.selectionID,
-                    audience: .privateNote,
-                    body: "Will disappear"
-                )
-            )
+        await createAnnotation(
+            "Will disappear", audience: .privateNote,
+            on: docV1, selection: sel1, using: controller
         )
-        await controller.waitForPendingTasks()
 
         // Create shared comment on the phrase that will become duplicated (ambiguous).
         textView1.setSelectedRange(renderedV1.range(of: "Check latency budget carefully."))
         let sel2 = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
-        let op2 = UUID()
-        controller.send(
-            .createAnnotation(
-                ReviewCreateAnnotationRequest(
-                    operationID: op2,
-                    documentID: docV1.documentID,
-                    revision: docV1.version.currentRevision,
-                    selectionID: sel2.selectionID,
-                    audience: .sharedComment,
-                    body: "Clarify exact threshold"
-                )
-            )
+        await createAnnotation(
+            "Clarify exact threshold", audience: .sharedComment,
+            on: docV1, selection: sel2, using: controller
         )
-        await controller.waitForPendingTasks()
 
         let notes = try await store.privateNoteStore.notes(for: docID)
         let threads = try await store.sharedCommentStore.threads(for: docID)
@@ -781,6 +755,12 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         )
 
         // Navigate to attached shared comment -> PassageSelectionController records navigation.
+        // Read the brief highlight on arrival, before its timer clears it.
+        let latencyRange = renderedV1.range(of: "Check latency budget carefully.")
+        var arrival: PassageHighlight?
+        let arrivalHandler = store.passageSelection.addEventHandler { [weak store] event in
+            if case .navigationCompleted = event { arrival = store?.passageSelection.transientHighlight }
+        }
         controller.send(
             .navigateToAnnotation(
                 documentID: docV1.documentID,
@@ -788,7 +768,10 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             )
         )
         await controller.waitForPendingTasks()
-        XCTAssertNotNil(store.passageSelection.lastNavigationResult)
+        store.passageSelection.removeEventHandler(arrivalHandler)
+        XCTAssertEqual(store.passageSelection.lastNavigationResult?.resolvedRange, latencyRange)
+        XCTAssertEqual(arrival?.role, .sharedComment)
+        XCTAssertEqual(arrival?.utf16Range, latencyRange)
 
         // Update to v2: note becomes .missing, thread becomes .ambiguous(matchCount: 2).
         _ = try writeUTF8(v2, to: "spec.md", in: libraryDir)
@@ -824,7 +807,8 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
 
         // Reattach missing note to the new replacement section in v2.
         let renderedV2 = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
-        textView2.setSelectedRange(renderedV2.range(of: "Replacement introduction section."))
+        let replacementRange = renderedV2.range(of: "Replacement introduction section.")
+        textView2.setSelectedRange(replacementRange)
         let reattachSel = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
         let reattachOp = UUID()
         controller.send(
@@ -848,6 +832,11 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         }.first
         XCTAssertEqual(reattachedNote?.anchorStatus.needsReattachment, false)
         XCTAssertEqual(reattachedNote?.canNavigate, true)
+        let savedNotes = try await store.privateNoteStore.notes(for: docID)
+        let savedAnchor = try XCTUnwrap(savedNotes.first { $0.id == noteID }?.anchor)
+        XCTAssertEqual(savedAnchor.quote, "Replacement introduction section.")
+        XCTAssertEqual(savedAnchor.utf16Range, replacementRange)
+        XCTAssertEqual(savedAnchor.anchoredRevision, nextRevision)
     }
 
     // MARK: - 5. HTML Visible Text Surface, Zero Drag Scans & HTML Source Guard
@@ -856,10 +845,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewHTML")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Reports", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Reports")
 
         let html = """
         <!doctype html>
@@ -890,7 +876,10 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         await controller.refresh()
 
+        await controller.waitForPendingTasks()
+
         let snapshotCallsBeforeDrag = adapter.captureSnapshotCalls
+        let visibleTextCallsBeforeDrag = adapter.captureVisibleTextCalls
 
         // Simulate multiple selection drag ticks (with utf16Range: nil as HTML bridge emits) -> zero snapshot calls!
         let quote = "P99 latency dropped to 14ms after indexing."
@@ -908,28 +897,23 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
                 source: .live
             )
         }
+        // A scan queued by a drag would run after these updates.
+        for _ in 0..<5 { await Task.yield() }
+        await controller.waitForPendingTasks()
         XCTAssertEqual(
             adapter.captureSnapshotCalls,
             snapshotCallsBeforeDrag,
             "Selection drags must never invoke full on-demand passage snapshot capture."
         )
+        XCTAssertEqual(adapter.captureVisibleTextCalls, visibleTextCallsBeforeDrag, "Selection drags never read the whole page")
 
         let selection = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
+        XCTAssertEqual(selection.quote, quote)
         let docContext = try XCTUnwrap(controller.state.document)
-        let createOp = UUID()
-        controller.send(
-            .createAnnotation(
-                ReviewCreateAnnotationRequest(
-                    operationID: createOp,
-                    documentID: docContext.documentID,
-                    revision: docContext.version.currentRevision,
-                    selectionID: selection.selectionID,
-                    audience: .sharedComment,
-                    body: "Confirm hardware profile for this benchmark."
-                )
-            )
+        let createOp = await createAnnotation(
+            "Confirm hardware profile for this benchmark.", audience: .sharedComment,
+            on: docContext, selection: selection, using: controller
         )
-        await controller.waitForPendingTasks()
 
         XCTAssertEqual(adapter.captureSnapshotCalls, snapshotCallsBeforeDrag + 1)
         XCTAssertTrue(controller.state.operations.isCompleted(createOp))
@@ -965,10 +949,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewReset")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         _ = try writeUTF8("# Doc A\n\nAlpha paragraph.\n", to: "a.md", in: libraryDir)
 
@@ -978,15 +959,9 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         _ = try await reconcileLibrary(library, into: store)
 
         store.selectedInspectorTab = .review
-        store.openDocument(docA, recordHistory: false, userInitiated: false)
-        await flushDocumentWork(store)
-
-        let controller = store.documentReview
-        let reader = try mountSelectableReader(for: store)
+        let (controller, reader) = try await openInReader(docA, in: store)
         defer { _ = reader }
         let textView = reader.textView
-        await controller.refresh()
-        await controller.waitForPendingTasks()
 
         let docAContext = try XCTUnwrap(controller.state.document)
         let renderedA = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
@@ -1121,10 +1096,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewFeedbackCoalesce")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         let textA = "# Plan A\n\nVerify rollback triggers before cutover.\n"
         let textB = "# Plan B\n\nSeparate document.\n"
@@ -1171,51 +1143,49 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             refreshCount += 1
         }
 
-        // Fire a burst of 4 agent replies through the live MCP handler callback.
+        // Deliver the burst without suspending so elapsed time can't split it.
+        for _ in 1...4 { controller.handleAgentFeedbackChange(for: docA) }
+        await controller.waitForPendingTasks()
+        XCTAssertEqual(refreshCount, 1, "Four events in one turn need one refresh")
+
+        // Feedback for a non-active document must not trigger any refresh.
+        controller.handleAgentFeedbackChange(for: docB)
+        await controller.waitForPendingTasks()
+        XCTAssertEqual(refreshCount, 1)
+
+        // Explicit refresh preserves immediate non-coalesced execution.
+        await controller.refresh()
+        XCTAssertEqual(refreshCount, 2)
+
+        // Replies through the live MCP handler reach the open inspector without a manual refresh.
         let handler = store.makeMCPToolHandler()
-        for index in 1...4 {
+        let replies = (1...4).map { "Agent reply #\($0)" }
+        for body in replies {
             _ = try await handler.replyToComment(
                 MCPReplyToCommentRequest(
                     libraryID: library.id,
                     path: "a.md",
                     expectedRevision: docARev,
                     threadID: thread.id,
-                    body: "Agent reply #\(index)"
+                    body: body
                 )
             )
         }
-
-        // Let the MainActor callback hops enqueue and coalesce, then wait for the debounced refresh.
-        try? await Task.sleep(for: .milliseconds(20))
+        try await waitFor({
+            controller.state.document?.items.contains { item in
+                guard case .sharedThread(let value) = item, value.id == thread.id else { return false }
+                return value.messages.dropFirst().map(\.body) == replies
+            } == true
+        }, message: "All 4 agent replies must surface after the coalesced refresh.")
         await controller.waitForPendingTasks()
-
-        let threadItem = controller.state.document?.items.compactMap { item -> ReviewSharedThreadItem? in
-            if case .sharedThread(let value) = item, value.id == thread.id { return value }
-            return nil
-        }.first
-        XCTAssertEqual(threadItem?.messages.count, 5, "All 4 agent replies must surface after the coalesced refresh.")
-        XCTAssertLessThan(refreshCount, 4, "Burst of 4 agent feedback events must coalesce instead of running 4 full refreshes.")
-        XCTAssertGreaterThanOrEqual(refreshCount, 1)
-
-        // Feedback for a non-active document must not trigger any refresh.
-        let countBeforeInactive = refreshCount
-        controller.handleAgentFeedbackChange(for: docB)
-        await controller.waitForPendingTasks()
-        XCTAssertEqual(refreshCount, countBeforeInactive)
-
-        // Explicit refresh preserves immediate non-coalesced execution.
-        await controller.refresh()
-        XCTAssertEqual(refreshCount, countBeforeInactive + 1)
+        XCTAssertGreaterThan(refreshCount, 2)
     }
 
     func testCoalescedRefreshSwitchingDocumentsDoesNotCancelItself() async throws {
         let tempRoot = try makeTempDirectory(prefix: "DocReviewCoalescedSwitch")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         _ = try writeUTF8("# Doc A\n\nAlpha content.\n", to: "a.md", in: libraryDir)
         _ = try writeUTF8("# Doc B\n\nBeta content.\n", to: "b.md", in: libraryDir)
@@ -1228,13 +1198,13 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
 
         store.selectedInspectorTab = .review
         store.showOutline = true
-        store.openDocument(docA, recordHistory: false, userInitiated: false)
-        await flushDocumentWork(store)
-
-        let controller = store.documentReview
-        await controller.refresh()
-        await controller.waitForPendingTasks()
+        let (controller, reader) = try await openInReader(docA, in: store)
+        defer { _ = reader }
         XCTAssertEqual(controller.state.document?.documentID, DocumentReviewFormatting.documentKey(for: docA))
+        // Keep note A’s reader mounted so its selection could leak into note B.
+        let renderedA = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
+        reader.textView.setSelectedRange(renderedA.range(of: "Alpha content."))
+        XCTAssertEqual(controller.state.activeSelectionForCurrentDocument?.quote, "Alpha content.")
 
         // Transition AppStore's active document directly to docB without calling controller.reset(),
         // then trigger a coalesced refresh (which runs performRefresh inside activeRefreshTask).
@@ -1257,10 +1227,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let tempRoot = try makeTempDirectory(prefix: "DocReviewMidFlightReset")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Lib", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Lib")
 
         _ = try writeUTF8("# Doc A\n\nRollout paragraph in document A.\n", to: "a.md", in: libraryDir)
         _ = try writeUTF8("# Doc B\n\nIndependent content in document B.\n", to: "b.md", in: libraryDir)
@@ -1273,14 +1240,8 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
 
         store.selectedInspectorTab = .review
         store.showOutline = true
-        store.openDocument(docA, recordHistory: false, userInitiated: false)
-        await flushDocumentWork(store)
-
-        let controller = store.documentReview
-        let reader = try mountSelectableReader(for: store)
+        let (controller, reader) = try await openInReader(docA, in: store)
         defer { _ = reader }
-        await controller.refresh()
-        await controller.waitForPendingTasks()
 
         let docAContext = try XCTUnwrap(controller.state.document)
         let renderedA = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
@@ -1349,12 +1310,14 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         draftStore.updateReplyBody("Reply committed during same-doc reset", threadID: threadID, documentID: docAReloaded.documentID)
 
         let replyOp = UUID()
+        var resetOperations: [UUID] = []
         controller.afterCommitBeforeSessionCheckForTesting = { [weak controller] opID in
-            guard opID == replyOp else { return }
-            controller?.reset()
-            guard let controller else { return }
+            guard opID == replyOp, let controller else { return }
+            controller.reset()
             draftStore.reconcile(with: controller.state)
             XCTAssertEqual(draftStore.bucket(for: docAReloaded.documentID).replies[threadID]?.pendingOperationID, replyOp)
+            XCTAssertNil(controller.state.document)
+            resetOperations.append(opID)
         }
 
         let replyAction = try XCTUnwrap(
@@ -1364,6 +1327,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         controller.afterCommitBeforeSessionCheckForTesting = nil
 
+        XCTAssertEqual(resetOperations, [replyOp])
         XCTAssertTrue(controller.state.operations.isCompleted(replyOp))
         draftStore.reconcile(with: controller.state)
         XCTAssertNil(draftStore.bucket(for: docAReloaded.documentID).replies[threadID])

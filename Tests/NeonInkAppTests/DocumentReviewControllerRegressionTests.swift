@@ -11,10 +11,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let tempRoot = try makeTempDirectory(prefix: "DocReviewPassive")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Notes", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Notes")
 
         _ = try writeUTF8("# Sunday Note\n\nPersonal thoughts.\n", to: "personal.md", in: libraryDir)
         _ = try writeUTF8("# Agent Proposal\n\nInitial version A.\n", to: "proposal.md", in: libraryDir)
@@ -105,6 +102,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         )
         await controller.waitForPendingTasks()
         XCTAssertTrue(controller.state.operations.isCompleted(approveOp))
+        XCTAssertEqual(controller.state.document?.version.approval.isApproved, true)
 
         store.selectedInspectorTab = .review
         store.showOutline = false
@@ -112,16 +110,24 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let snap2 = try await reconcileLibrary(library, into: store, previousSnapshot: snap1)
         await flushDocumentWork(store)
         await controller.waitForPendingTasks()
+        let hiddenB = try XCTUnwrap(controller.state.document?.version)
+        XCTAssertEqual(hiddenB.currentRevision.revision, snap2.documents[proposalID]?.revision)
+        XCTAssertTrue(hiddenB.approval.isInvalidated)
 
         _ = try writeUTF8("# Agent Proposal\n\nInitial version A.\n", to: "proposal.md", in: libraryDir)
         _ = try await reconcileLibrary(library, into: store, previousSnapshot: snap2)
         await flushDocumentWork(store)
         await controller.waitForPendingTasks()
 
+        let hiddenA = try XCTUnwrap(controller.state.document?.version)
+        XCTAssertEqual(hiddenA.currentRevision.revision, proposalRevA)
+        XCTAssertGreaterThan(hiddenA.currentRevision.revisionGeneration, hiddenB.currentRevision.revisionGeneration)
         XCTAssertTrue(
-            controller.state.document?.version.approval.isInvalidated ?? false,
+            hiddenA.approval.isInvalidated,
             "Tracked documents must continue observing authority updates and invalidating approvals even with Review hidden."
         )
+        let storedBaseline = await revisionReviewStore.baselineSnapshot(for: proposalID)
+        let proposalSnapshotBeforeReopen = try XCTUnwrap(storedBaseline)
 
         // Reopening personal note with hidden Review tab must not add a snapshot or touch proposal's baseline.
         store.openDocument(personalID, recordHistory: false, userInitiated: false)
@@ -132,7 +138,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let proposalSnapshotAfterReopen = await revisionReviewStore.baselineSnapshot(for: proposalID)
         XCTAssertFalse(personalTrackedAfterReopen)
         XCTAssertEqual(usageAfterReopen.snapshotCount, 1)
-        XCTAssertNotNil(proposalSnapshotAfterReopen)
+        XCTAssertEqual(proposalSnapshotAfterReopen, proposalSnapshotBeforeReopen)
     }
 
     // MARK: - 2. Zero Unneeded HTML IPC & Disk Hashing Without Annotations
@@ -141,10 +147,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let tempRoot = try makeTempDirectory(prefix: "DocReviewNoIPC")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Reports", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Reports")
 
         let html = "<!doctype html><html><body><h1>Metrics</h1><p>Latency held at 11ms.</p></body></html>"
         let fileURL = try writeUTF8(html, to: "metrics.html", in: libraryDir)
@@ -204,20 +207,10 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
 
         let selection = try XCTUnwrap(controller.state.activeSelectionForCurrentDocument)
         let docContext = try XCTUnwrap(controller.state.document)
-        let createOp = UUID()
-        controller.send(
-            .createAnnotation(
-                ReviewCreateAnnotationRequest(
-                    operationID: createOp,
-                    documentID: docContext.documentID,
-                    revision: docContext.version.currentRevision,
-                    selectionID: selection.selectionID,
-                    audience: .sharedComment,
-                    body: "Check p99 too."
-                )
-            )
+        let createOp = await createAnnotation(
+            "Check p99 too.", audience: .sharedComment,
+            on: docContext, selection: selection, using: controller
         )
-        await controller.waitForPendingTasks()
 
         let verifyCountAfterCreate = await diskCounter.count
         XCTAssertTrue(controller.state.operations.isCompleted(createOp))
@@ -233,6 +226,8 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         // Deleting the last annotation clears existing highlights once, then subsequent refreshes skip HTML IPC.
         let threadsBeforeDelete = try await store.sharedCommentStore.threads(for: docID)
         let threadID = try XCTUnwrap(threadsBeforeDelete.first?.id)
+        await controller.waitForPendingTasks()
+        let paintsBeforeDelete = adapter.appliedHighlightsHistory.count
         let deleteOp = UUID()
         controller.send(
             .deleteAnnotation(
@@ -242,11 +237,12 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
             )
         )
         await controller.waitForPendingTasks()
-        XCTAssertEqual(adapter.appliedHighlightsHistory.last?.count, 0)
+        XCTAssertEqual(Array(adapter.appliedHighlightsHistory.dropFirst(paintsBeforeDelete)), [[]])
 
         let visibleCallsAfterDelete = adapter.captureVisibleTextCalls
         let highlightCallsAfterDelete = adapter.appliedHighlightsHistory.count
         await controller.refresh()
+        await controller.waitForPendingTasks()
         XCTAssertEqual(adapter.captureVisibleTextCalls, visibleCallsAfterDelete)
         XCTAssertEqual(adapter.appliedHighlightsHistory.count, highlightCallsAfterDelete)
     }
@@ -257,10 +253,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let tempRoot = try makeTempDirectory(prefix: "DocReviewStaleUnlock")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Reports", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Reports")
 
         let htmlV1 = "<!doctype html><html><body><p>Alpha passage v1.</p></body></html>"
         let htmlV2 = "<!doctype html><html><body><p>Beta passage v2.</p></body></html>"
@@ -309,12 +302,12 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
 
         // Reload the SAME document to v2 while capturePassageSnapshot is in flight so capture returns stale v1.
         adapter.onCapturePassageSnapshot = { [self] in
-            _ = try? self.writeUTF8(htmlV2, to: "report.html", in: libraryDir)
-            adapter.capturedSnapshot = try? await self.reconcileLibrary(
-                library,
-                into: store,
-                previousSnapshot: snap1
-            )
+            do {
+                _ = try self.writeUTF8(htmlV2, to: "report.html", in: libraryDir)
+                adapter.capturedSnapshot = try await self.reconcileLibrary(library, into: store, previousSnapshot: snap1)
+            } catch {
+                XCTFail("Couldn’t reload the report during capture. \(error)")
+            }
             await self.flushDocumentWork(store)
         }
 
@@ -322,8 +315,12 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let createAction = try XCTUnwrap(
             draftStore.prepareCreateAnnotationAction(state: controller.state, operationID: createOp)
         )
+        let capturesBeforeCreate = adapter.captureSnapshotCalls
         controller.send(createAction)
         await controller.waitForPendingTasks()
+
+        XCTAssertEqual(adapter.captureSnapshotCalls, capturesBeforeCreate + 1, "The reload happens during capture")
+        XCTAssertEqual(store.loadedDocument?.contentRevision, sha256(htmlV2))
 
         XCTAssertFalse(controller.state.operations.inFlightOperationIDs.contains(createOp))
         XCTAssertFalse(controller.state.operations.isCompleted(createOp))
@@ -356,7 +353,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let existingAnchor = try XCTUnwrap(
             TextQuoteAnchor.capture(
                 in: visibleV2,
-                range: (visibleV2 as NSString).range(of: visibleV2),
+                range: (visibleV2 as NSString).range(of: "Beta"),
                 surface: .htmlVisibleText,
                 revision: loadedV2.contentRevision
             )
@@ -368,13 +365,15 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         )
         await controller.refresh()
 
-        adapter.selectionRange = (visibleV2 as NSString).range(of: visibleV2)
+        // Propose a different passage so applying it by mistake changes the stored anchor.
+        let proposedQuote = "passage"
+        adapter.selectionRange = (visibleV2 as NSString).range(of: proposedQuote)
         adapter.selectionSource = .live
         store.passageSelection.adapterDidUpdateSelection(
             adapter,
             generation: gen2,
             utf16Range: nil,
-            previewText: visibleV2,
+            previewText: proposedQuote,
             source: .live
         )
 
@@ -382,8 +381,12 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         draftStore.beginReattach(target: noteTarget, documentID: docV1.documentID, operations: controller.state.operations)
 
         adapter.onCapturePassageSnapshot = { [self] in
-            _ = try? self.writeUTF8(htmlV3, to: "report.html", in: libraryDir)
-            _ = try? await self.reconcileLibrary(library, into: store, previousSnapshot: unwrappedSnap2)
+            do {
+                _ = try self.writeUTF8(htmlV3, to: "report.html", in: libraryDir)
+                _ = try await self.reconcileLibrary(library, into: store, previousSnapshot: unwrappedSnap2)
+            } catch {
+                XCTFail("Couldn’t reload the report during capture. \(error)")
+            }
             await self.flushDocumentWork(store)
         }
 
@@ -391,8 +394,12 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let reattachAction = try XCTUnwrap(
             draftStore.prepareReattachAction(target: noteTarget, state: controller.state, operationID: reattachOp)
         )
+        let capturesBeforeReattach = adapter.captureSnapshotCalls
         controller.send(reattachAction)
         await controller.waitForPendingTasks()
+
+        XCTAssertEqual(adapter.captureSnapshotCalls, capturesBeforeReattach + 1, "The reload happens during capture")
+        XCTAssertEqual(store.loadedDocument?.contentRevision, sha256(htmlV3))
 
         XCTAssertFalse(controller.state.operations.inFlightOperationIDs.contains(reattachOp))
         XCTAssertFalse(controller.state.operations.isCompleted(reattachOp))
@@ -403,7 +410,8 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         XCTAssertEqual(reattachDraft?.target, noteTarget)
         XCTAssertNil(reattachDraft?.pendingOperationID)
         let persistedNotes = try await store.privateNoteStore.notes(for: docID)
-        XCTAssertEqual(persistedNotes.first?.anchor.anchoredRevision, loadedV2.contentRevision)
+        XCTAssertEqual(persistedNotes.map(\.id), [createdNote.id])
+        XCTAssertEqual(persistedNotes.first?.anchor, existingAnchor)
     }
 
     // MARK: - 4. Stale RenderedDocument Guard & Targeted Refresh After Markdown Render (Editor Unmounted)
@@ -412,10 +420,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         let tempRoot = try makeTempDirectory(prefix: "DocReviewRenderRefresh")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let libraryDir = tempRoot.appendingPathComponent("Docs", isDirectory: true)
-        let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        let (libraryDir, appSupportDir) = try makeReviewFolders(in: tempRoot, library: "Docs")
 
         let v1 = "# Plan\n\nUnique v1 paragraph.\n"
         let v2 = "# Plan\n\nReplaced v2 paragraph.\n"
@@ -452,11 +457,13 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         await controller.refresh()
         await controller.waitForPendingTasks()
 
-        let initialItem = controller.state.document?.items.compactMap { item -> ReviewPrivateNoteItem? in
-            if case .privateNote(let value) = item, value.id == note.id { return value }
-            return nil
-        }.first
-        XCTAssertEqual(initialItem?.canNavigate, true)
+        func currentItem() -> ReviewPrivateNoteItem? {
+            controller.state.document?.items.compactMap { item -> ReviewPrivateNoteItem? in
+                if case .privateNote(let value) = item, value.id == note.id { return value }
+                return nil
+            }.first
+        }
+        XCTAssertEqual(currentItem()?.canNavigate, true)
 
         // Enter Editor mode (no SelectableReaderView mounted -> zero PassageBridge surfaceReady events).
         store.sourceEditor.beginEditing()
@@ -475,10 +482,7 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
 
         await controller.refresh()
         XCTAssertTrue(controller.state.isLoading)
-        let pendingItem = controller.state.document?.items.compactMap { item -> ReviewPrivateNoteItem? in
-            if case .privateNote(let value) = item, value.id == note.id { return value }
-            return nil
-        }.first
+        let pendingItem = currentItem()
         XCTAssertEqual(pendingItem?.canNavigate, false)
         XCTAssertEqual(pendingItem?.anchorStatus, .attached(locationLabel: "Locating…"))
 
@@ -496,20 +500,25 @@ final class DocumentReviewControllerRegressionTests: XCTestCase, DocumentReviewS
         XCTAssertFalse(controller.state.isLoading)
         XCTAssertTrue(store.renderedDocument?.attributedString !== renderedV1.attributedString)
 
-        let resolvedV2Item = controller.state.document?.items.compactMap { item -> ReviewPrivateNoteItem? in
-            if case .privateNote(let value) = item, value.id == note.id { return value }
-            return nil
-        }.first
+        let resolvedV2Item = currentItem()
         XCTAssertEqual(resolvedV2Item?.anchorStatus.isMissing, true)
         XCTAssertEqual(resolvedV2Item?.canNavigate, false)
 
         // Confirm zero-annotation renders do not trigger redundant review refreshes on render completion.
         try await store.privateNoteStore.deleteNote(documentID: docID, noteID: note.id)
         await controller.refresh()
+        await controller.waitForPendingTasks()
         let diskCounter = installDiskVerifyCounter(on: controller)
+        // A refresh can reuse the last disk check, so count refreshes separately.
+        var refreshCount = 0
+        controller.onPerformRefreshForTesting = { refreshCount += 1 }
+        let renderedBefore = try XCTUnwrap(store.renderedDocument?.attributedString)
         store.reRenderPreservingAnchor()
         await store.renderTask?.value
         await controller.waitForPendingTasks()
+        let renderedAfter = try XCTUnwrap(store.renderedDocument?.attributedString)
+        XCTAssertFalse(renderedAfter === renderedBefore, "The render must finish")
+        XCTAssertEqual(refreshCount, 0)
         let postEmptyRenderVerifyCount = await diskCounter.count
         XCTAssertEqual(postEmptyRenderVerifyCount, 0)
     }

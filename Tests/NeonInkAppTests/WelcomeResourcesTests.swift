@@ -11,7 +11,9 @@ final class WelcomeResourcesTests: XCTestCase {
         XCTAssertTrue(flow.shouldStartMusic(active: true, muted: false))
         XCTAssertFalse(flow.shouldStartMusic(active: true, muted: false))
         XCTAssertFalse(WelcomeFlow(isComplete: true).shouldStartMusic(active: true, muted: false))
-        XCTAssertFalse(WelcomeFlow(isComplete: false).shouldStartMusic(active: true, muted: true))
+        let muted = WelcomeFlow(isComplete: false)
+        XCTAssertFalse(muted.shouldStartMusic(active: true, muted: true))
+        XCTAssertFalse(muted.shouldStartMusic(active: true, muted: false), "Coming back unmuted doesn’t start the music")
     }
 
     func testPackagedLandscapeAndSoundtrackDecode() throws {

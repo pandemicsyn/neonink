@@ -7,11 +7,17 @@ import WebKit
 import XCTest
 
 @MainActor
-final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
+final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport, DocumentReviewStoreTestSupport {
     // MARK: - Helpers
 
     private func makeThemeColors() -> ThemePaletteColors {
         AppearancePreferences.default.snapshot(for: .light).colors
+    }
+
+    private func makeLibraryAndRuleStore(in workspace: URL) throws -> (libraryRoot: URL, ruleStoreDir: URL) {
+        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
+        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        return (workspace.appendingPathComponent("Library", isDirectory: true), ruleStoreDir)
     }
 
     private func makeIsolatedPreview(
@@ -38,15 +44,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let selectionController = PassageSelectionController()
         let htmlBridge = PassageHTMLWebViewBridge(themeColors: colors)
 
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
-            webView: webView,
-            selectionController: selectionController,
-            themeColors: colors
-        )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
+        connectHTMLPreview(previewController, to: htmlBridge, webView: webView, selection: selectionController, colors: colors)
         return (webView, previewController, selectionController, htmlBridge)
     }
 
@@ -66,6 +64,22 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             selectionController.isReady && selectionController.activeDocumentIdentity?.contentRevision == revision
         }
         XCTAssertTrue(ready, file: file, line: line)
+    }
+
+    /// Runs `endpoints` with a new DOM `range` in scope, then makes it the selection.
+    private func selectRange(in webView: WKWebView, bridge: PassageHTMLWebViewBridge, endpoints: String) async throws {
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const range = document.createRange();
+            \(endpoints)
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: bridge.contentWorld
+        )
     }
 
     private struct BridgeDiagnostics {
@@ -93,15 +107,31 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             contentWorld: contentWorld
         )
         let dict = try XCTUnwrap(raw as? [String: Any])
-        return BridgeDiagnostics(
-            cssCount: (dict["cssCount"] as? NSNumber)?.intValue ?? 0,
-            overlayCount: (dict["overlayCount"] as? NSNumber)?.intValue ?? 0,
-            styleCount: (dict["styleCount"] as? NSNumber)?.intValue ?? 0,
-            walkCount: (dict["walkCount"] as? NSNumber)?.intValue ?? 0,
-            styleRewriteCount: (dict["styleRewriteCount"] as? NSNumber)?.intValue ?? 0,
-            hasWalkCache: (dict["hasWalkCache"] as? Bool) ?? false,
-            listenersAttached: (dict["listenersAttached"] as? Bool) ?? false
+        return try BridgeDiagnostics(
+            cssCount: XCTUnwrap(dict["cssCount"] as? NSNumber).intValue,
+            overlayCount: XCTUnwrap(dict["overlayCount"] as? NSNumber).intValue,
+            styleCount: XCTUnwrap(dict["styleCount"] as? NSNumber).intValue,
+            walkCount: XCTUnwrap(dict["walkCount"] as? NSNumber).intValue,
+            styleRewriteCount: XCTUnwrap(dict["styleRewriteCount"] as? NSNumber).intValue,
+            hasWalkCache: XCTUnwrap(dict["hasWalkCache"] as? Bool),
+            listenersAttached: XCTUnwrap(dict["listenersAttached"] as? Bool)
         )
+    }
+
+    private func supportsCSSHighlights(in webView: WKWebView, bridge: PassageHTMLWebViewBridge) async throws -> Bool {
+        let raw = try await webView.callAsyncJavaScript(
+            "return typeof CSS !== 'undefined' && !!CSS.highlights && typeof Highlight !== 'undefined';",
+            arguments: [:],
+            in: nil,
+            contentWorld: bridge.contentWorld
+        )
+        return try XCTUnwrap(raw as? Bool)
+    }
+
+    private func bridgeTypeInPageWorld(of webView: WKWebView) async throws -> String? {
+        try await webView.evaluateJavaScript(
+            "typeof globalThis.__neonInkPassageBridge", in: nil, contentWorld: .page
+        ) as? String
     }
 
     // MARK: - 1. Switch A -> B Failure Gating & True Failure Preservation
@@ -110,9 +140,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLSwitchGate")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let warmupHTML = """
         <!doctype html>
@@ -156,14 +184,14 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             configuration: HTMLIsolation.makeIsolatedWebViewConfiguration()
         )
 
-        var capturedNavigations: [WKNavigation] = []
+        var capturedNavigations: [(url: URL, navigation: WKNavigation)] = []
         let previewController = IsolatedHTMLPreviewController(
             ruleListIdentifier: "neonink-lifecycle-switch-rules",
             ruleCompiler: HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore }),
             navigationLoadHandler: { view, documentURL, rootURL in
                 let nav = view.loadFileURL(documentURL, allowingReadAccessTo: rootURL)
                 if let nav {
-                    capturedNavigations.append(nav)
+                    capturedNavigations.append((documentURL, nav))
                 }
                 return nav
             }
@@ -172,20 +200,8 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let htmlBridge = PassageHTMLWebViewBridge(themeColors: makeThemeColors())
 
         var failureReasons: [String] = []
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
-            webView: webView,
-            selectionController: selectionController,
-            themeColors: makeThemeColors()
-        )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-        previewController.onStateChange = { state in
-            if case .failed(let failure) = state {
-                htmlBridge.handlePreviewFailure(reason: failure.message)
-            }
-        }
+        connectHTMLPreview(previewController, to: htmlBridge, webView: webView, selection: selectionController, colors: makeThemeColors())
+        forwardHTMLPreviewFailures(from: previewController, to: htmlBridge)
         previewController.onNavigationDidFail = { error in
             failureReasons.append(error.localizedDescription)
             htmlBridge.handlePreviewFailure(reason: error.localizedDescription)
@@ -200,15 +216,22 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertTrue(warmupReady)
         XCTAssertTrue(previewController.hasInstalledContentRules)
         XCTAssertTrue(failureReasons.isEmpty)
+        let warmupCount = capturedNavigations.count
 
         // Start loading A, then immediately switch to B before A finishes.
         htmlBridge.handleDocumentWillLoad(documentURL: docAURL, contentRevision: "rev-a", retryNonce: 0)
         previewController.load(documentURL: docAURL, libraryRootURL: libraryRoot, contentRevision: "rev-a")
-        let navA = try XCTUnwrap(capturedNavigations.last)
+        XCTAssertEqual(capturedNavigations.count, warmupCount + 1)
+        let loadA = try XCTUnwrap(capturedNavigations.last)
+        XCTAssertEqual(loadA.url.lastPathComponent, "a.html")
+        let navA = loadA.navigation
 
         htmlBridge.handleDocumentWillLoad(documentURL: docBURL, contentRevision: "rev-b", retryNonce: 0)
         previewController.load(documentURL: docBURL, libraryRootURL: libraryRoot, contentRevision: "rev-b")
-        let navB = try XCTUnwrap(capturedNavigations.last)
+        XCTAssertEqual(capturedNavigations.count, warmupCount + 2)
+        let loadB = try XCTUnwrap(capturedNavigations.last)
+        XCTAssertEqual(loadB.url.lastPathComponent, "b.html")
+        let navB = loadB.navigation
         XCTAssertTrue(navA !== navB)
 
         // Even if cancelled A reports both provisional and committed failure while B is pending,
@@ -273,9 +296,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLHiddenSelection")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let html = """
         <!doctype html>
@@ -322,21 +343,12 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertFalse(visibleSnap.visibleText.contains("HelloWorldY"))
 
         // Leading hidden node: <p><span style="display:none">X</span>HelloWorld</p>, selecting X through Hello must capture ONLY "Hello".
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const hiddenX = document.getElementById('hidden-x').firstChild;
-            const visibleText = document.getElementById('lead-hidden').childNodes[1];
-            const range = document.createRange();
-            range.setStart(hiddenX, 0);
-            range.setEnd(visibleText, 5);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const hiddenX = document.getElementById('hidden-x').firstChild;
+        const visibleText = document.getElementById('lead-hidden').childNodes[1];
+        range.setStart(hiddenX, 0);
+        range.setEnd(visibleText, 5);
+        """)
         let leadResult = await selectionController.capturePassageSnapshot()
         guard case .success(let leadSnap) = leadResult else {
             return XCTFail("Expected leading hidden snapshot, got \(leadResult)")
@@ -348,21 +360,12 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         )
 
         // Reverse (trailing hidden node): <p>HelloWorld<span style="display:none">Y</span></p>, selecting World through Y must capture ONLY "World".
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const visibleText = document.getElementById('trail-hidden').childNodes[0];
-            const hiddenY = document.getElementById('hidden-y').firstChild;
-            const range = document.createRange();
-            range.setStart(visibleText, 5);
-            range.setEnd(hiddenY, 1);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const visibleText = document.getElementById('trail-hidden').childNodes[0];
+        const hiddenY = document.getElementById('hidden-y').firstChild;
+        range.setStart(visibleText, 5);
+        range.setEnd(hiddenY, 1);
+        """)
         let trailResult = await selectionController.capturePassageSnapshot()
         guard case .success(let trailSnap) = trailResult else {
             return XCTFail("Expected trailing hidden snapshot, got \(trailResult)")
@@ -374,21 +377,12 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         )
 
         // Both boundaries inside hidden nodes around MiddleSpan must capture "MiddleSpan".
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const hiddenA = document.getElementById('hidden-a').firstChild;
-            const hiddenB = document.getElementById('hidden-b').firstChild;
-            const range = document.createRange();
-            range.setStart(hiddenA, 0);
-            range.setEnd(hiddenB, 1);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const hiddenA = document.getElementById('hidden-a').firstChild;
+        const hiddenB = document.getElementById('hidden-b').firstChild;
+        range.setStart(hiddenA, 0);
+        range.setEnd(hiddenB, 1);
+        """)
         let bothResult = await selectionController.capturePassageSnapshot()
         guard case .success(let bothSnap) = bothResult else {
             return XCTFail("Expected both-hidden snapshot, got \(bothResult)")
@@ -396,19 +390,10 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(bothSnap.selectedText, "MiddleSpan")
 
         // Selection inside <form> containing <input name="hidden"> resolves cleanly.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const formCopy = document.getElementById('form-copy');
-            const range = document.createRange();
-            range.selectNodeContents(formCopy);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const formCopy = document.getElementById('form-copy');
+        range.selectNodeContents(formCopy);
+        """)
         let formResult = await selectionController.capturePassageSnapshot()
         guard case .success(let formSnap) = formResult else {
             return XCTFail("Expected form snapshot, got \(formResult)")
@@ -425,9 +410,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLInvalidateHighlights")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let docAHTML = """
         <!doctype html>
@@ -485,6 +468,12 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
 
         let beforeInvalidate = try await inspectBridgeDiagnostics(in: webView, contentWorld: bridgeA.contentWorld)
         XCTAssertGreaterThan(beforeInvalidate.cssCount + beforeInvalidate.overlayCount, 0)
+        if try await supportsCSSHighlights(in: webView, bridge: bridgeA) {
+            XCTAssertEqual(appliedA.mode, .cssCustomHighlight)
+            XCTAssertGreaterThan(beforeInvalidate.styleCount, 0)
+        }
+        let pageBridgeBefore = try await bridgeTypeInPageWorld(of: webView)
+        XCTAssertEqual(pageBridgeBefore, "undefined")
 
         // Calling invalidate() on bridgeA must clear highlights in the isolated world while preserving isolation.
         bridgeA.invalidate()
@@ -495,17 +484,13 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(afterInvalidate.styleCount, 0, "invalidate() must remove injected bridge style element.")
 
         // Verify page world remains isolated and script-free.
-        let pageBridgeType = try await webView.evaluateJavaScript(
-            "typeof globalThis.__neonInkPassageBridge",
-            in: nil,
-            contentWorld: .defaultClient
-        ) as? String
+        let pageBridgeAfter = try await bridgeTypeInPageWorld(of: webView)
         let statusA = try await webView.evaluateJavaScript(
             "document.getElementById('status').textContent",
             in: nil,
             contentWorld: .defaultClient
         ) as? String
-        XCTAssertEqual(pageBridgeType, "undefined")
+        XCTAssertEqual(pageBridgeAfter, "undefined")
         XCTAssertEqual(statusA, "Script inactive")
         XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
         XCTAssertTrue(previewController.hasInstalledContentRules)
@@ -639,16 +624,11 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
 
         let library = LibraryRecord(displayName: "Reports", rootPath: libraryRoot.path)
         let docID = DocumentID(libraryID: library.id, relativePath: reportPath)
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id)))
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(persistence: persistence, changeMonitor: LibraryChangeMonitor(), reviewInboxStore: reviewStore, autoLaunchRestore: false)
+        let store = try makeStore(appSupportDir: appSupportDir, libraries: [library]).store
         defer { store.shutdownMonitoring() }
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
 
-        let scanner = LibrarySnapshotScanner()
-        let snapshotV1 = try await scanner.scanSnapshot(for: library).get()
-        await store.applySuccessfulSnapshot(snapshotV1, reconciliation: nil, isInitialBaseline: true)
+        let snapshotV1 = try await reconcileLibrary(library, into: store)
 
         store.selectedInspectorTab = .review
         store.openDocument(docID, recordHistory: false, userInitiated: false)
@@ -668,10 +648,8 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             previewController.invalidate()
         }
 
-        previewController.attach(webView: webView)
-        htmlBridge.attach(webView: webView, selectionController: store.passageSelection, themeColors: makeThemeColors())
-        previewController.onDocumentNavigationDidFinish = { url, rev in htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: rev) }
-        previewController.onStateChange = { if case .failed(let failure) = $0 { htmlBridge.handlePreviewFailure(reason: failure.message) } }
+        connectHTMLPreview(previewController, to: htmlBridge, webView: webView, selection: store.passageSelection, colors: makeThemeColors())
+        forwardHTMLPreviewFailures(from: previewController, to: htmlBridge)
         previewController.onNavigationDidFail = { htmlBridge.handlePreviewFailure(reason: $0.localizedDescription) }
 
         func loadIsolatedHTML(_ loaded: LoadedDocument) async {
@@ -810,9 +788,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         // Regenerate HTML with text inserted above and verify the same anchor resolves at shifted UTF-16 offsets.
         let insertedText = "Inserted executive banner above original findings to shift visible UTF-16 offsets."
         _ = try writeUTF8(makeReportHTML(insertedBanner: insertedText), to: reportPath, in: libraryRoot)
-        let snapshotV2 = try await scanner.scanSnapshot(for: library).get()
-        let reconciliationV2 = LibraryReconciler.reconcile(previous: snapshotV1, current: snapshotV2)
-        await store.applySuccessfulSnapshot(snapshotV2, reconciliation: reconciliationV2, isInitialBaseline: false)
+        _ = try await reconcileLibrary(library, into: store, previousSnapshot: snapshotV1)
         await store.loadTask?.value
         let loadedV2 = try XCTUnwrap(store.loadedDocument)
         XCTAssertNotEqual(loadedV2.contentRevision, loadedV1.contentRevision)
@@ -848,9 +824,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLElementBoundarySpace")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let html = """
         <!doctype html>
@@ -889,20 +863,11 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(baselineVisible.visibleText, "foo bar baz\nalpha beta\none two")
 
         // Case A: endOffset === k on element boundary between "foo " and <b>bar</b>.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const p = document.getElementById('inline-space');
-            const range = document.createRange();
-            range.setStart(p, 0);
-            range.setEnd(p, 1);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const p = document.getElementById('inline-space');
+        range.setStart(p, 0);
+        range.setEnd(p, 1);
+        """)
         guard case .success(let snapA) = await selectionController.capturePassageSnapshot() else {
             return XCTFail("Expected snapshot A success.")
         }
@@ -926,20 +891,11 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(resolvedRangeA, rangeA)
 
         // Case B: endOffset === children.length inside <span id="lead-span">alpha </span><em>beta</em>.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const span = document.getElementById('lead-span');
-            const range = document.createRange();
-            range.setStart(span, 0);
-            range.setEnd(span, span.childNodes.length);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const span = document.getElementById('lead-span');
+        range.setStart(span, 0);
+        range.setEnd(span, span.childNodes.length);
+        """)
         guard case .success(let snapB) = await selectionController.capturePassageSnapshot() else {
             return XCTFail("Expected snapshot B success.")
         }
@@ -947,20 +903,11 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(snapB.selectedText, "alpha")
 
         // Case C: endOffset === k after an empty inline element <span></span>.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const p = document.getElementById('empty-mid');
-            const range = document.createRange();
-            range.setStart(p, 0);
-            range.setEnd(p, 2);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const p = document.getElementById('empty-mid');
+        range.setStart(p, 0);
+        range.setEnd(p, 2);
+        """)
         guard case .success(let snapC) = await selectionController.capturePassageSnapshot() else {
             return XCTFail("Expected snapshot C success.")
         }
@@ -968,20 +915,11 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(snapC.selectedText, "one")
 
         // Case D: Selecting the following inline element <b>bar</b> starts cleanly after the preserved space.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const p = document.getElementById('inline-space');
-            const range = document.createRange();
-            range.setStart(p, 1);
-            range.setEnd(p, 2);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const p = document.getElementById('inline-space');
+        range.setStart(p, 1);
+        range.setEnd(p, 2);
+        """)
         guard case .success(let snapD) = await selectionController.capturePassageSnapshot() else {
             return XCTFail("Expected snapshot D success.")
         }
@@ -1030,9 +968,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLForgedAttributes")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let authorStyleContent = ".author-marker { color: rgb(11, 22, 33); }"
         let html = """
@@ -1122,6 +1058,11 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             return XCTFail("Expected highlight apply success.")
         }
         XCTAssertEqual(cssApply.appliedCount, 2)
+        if try await supportsCSSHighlights(in: webView, bridge: htmlBridge) {
+            XCTAssertEqual(cssApply.mode, .cssCustomHighlight)
+            let duringCSS = try await inspectBridgeDiagnostics(in: webView, contentWorld: htmlBridge.contentWorld)
+            XCTAssertGreaterThan(duringCSS.cssCount, 0)
+        }
         try await assertAuthorForgedNodesIntact()
 
         guard case .success = await selectionController.setHighlights([]) else {
@@ -1216,9 +1157,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLWalkCache")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let paragraphs = (0..<40).map { idx in
             "<p id=\"para-\(idx)\">Benchmark paragraph \(idx) verifying binary search mapping across segments.</p>"
@@ -1299,13 +1238,21 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             return XCTFail("Expected first highlight apply success.")
         }
         XCTAssertEqual(hl1.appliedCount, 3)
+        let usesCSSHighlights = try await supportsCSSHighlights(in: webView, bridge: htmlBridge)
 
-        for target in [firstParaRange, midParaRange, lastParaRange] {
+        for (id, target) in [("para-0", firstParaRange), ("para-20", midParaRange), ("para-39", lastParaRange)] {
             guard case .success(let nav) = await selectionController.jump(to: target) else {
                 return XCTFail("Expected jump success for range \(target).")
             }
             XCTAssertEqual(nav.resolvedRange, target)
             XCTAssertTrue(nav.didScroll)
+            let isVisible = try await webView.callAsyncJavaScript(
+                "const r = document.getElementById(id).getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight;",
+                arguments: ["id": id],
+                in: nil,
+                contentWorld: htmlBridge.contentWorld
+            ) as? Bool
+            XCTAssertEqual(isVisible, true, "The jump must reveal \(id).")
         }
 
         // Re-applying highlights with the unchanged palette must neither re-walk nor rewrite the stylesheet.
@@ -1318,7 +1265,8 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
 
         let diagAfterReuse = try await inspectBridgeDiagnostics(in: webView, contentWorld: htmlBridge.contentWorld)
         XCTAssertEqual(diagAfterReuse.walkCount, 1, "Repeated visible capture, highlights, and jumps must reuse the cached DOM walk.")
-        if hl1.mode == .cssCustomHighlight && hl2.mode == .cssCustomHighlight {
+        if usesCSSHighlights {
+            XCTAssertEqual([hl1.mode, hl2.mode], [.cssCustomHighlight, .cssCustomHighlight])
             XCTAssertEqual(diagAfterReuse.styleRewriteCount, 1, "Unchanged palette must not rewrite the highlight stylesheet.")
         }
 
@@ -1334,7 +1282,8 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         }
         let diagAfterPalette = try await inspectBridgeDiagnostics(in: webView, contentWorld: htmlBridge.contentWorld)
         XCTAssertEqual(diagAfterPalette.walkCount, 1)
-        if hl1.mode == .cssCustomHighlight && hlDark.mode == .cssCustomHighlight {
+        if usesCSSHighlights {
+            XCTAssertEqual(hlDark.mode, .cssCustomHighlight)
             XCTAssertEqual(diagAfterPalette.styleRewriteCount, 2, "Palette change must update the highlight stylesheet.")
         }
 
@@ -1380,19 +1329,10 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         XCTAssertEqual(diagAfterResize.walkCount, 3)
 
         // Selection capture after DOM/viewport mutations must compute fresh, exact offsets against the updated text.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const p = document.getElementById('para-20');
-            const range = document.createRange();
-            range.selectNodeContents(p);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
+        try await selectRange(in: webView, bridge: htmlBridge, endpoints: """
+        const p = document.getElementById('para-20');
+        range.selectNodeContents(p);
+        """)
         guard case .success(let selSnap) = await selectionController.capturePassageSnapshot() else {
             return XCTFail("Expected post-mutation selection snapshot.")
         }
@@ -1429,9 +1369,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let workspace = try makeTempDirectory(prefix: "HTMLTeardownAndLoadGate")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)
-        let ruleStoreDir = workspace.appendingPathComponent("RuleStore", isDirectory: true)
-        try FileManager.default.createDirectory(at: ruleStoreDir, withIntermediateDirectories: true)
+        let (libraryRoot, ruleStoreDir) = try makeLibraryAndRuleStore(in: workspace)
 
         let doc1URL = try writeUTF8(
             "<!doctype html><html><body><p>First report</p></body></html>",

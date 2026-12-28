@@ -27,13 +27,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             bitsPerPixel: 0
         ))
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-        let url = root.appendingPathComponent(relativePath, isDirectory: false)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url, options: .atomic)
-        return url
+        return try writeData(data, to: relativePath, in: root)
     }
 
     private func extractImageSources(from document: DocumentNode) -> [String?] {
@@ -133,9 +127,19 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(store.activeLoadToken, token, "Same-note Read navigation must not reload or reset review state")
     }
 
-    func testShowDiagramInDocumentResolvesTheOriginalFileAndContent() async throws {
-        let workspace = try makeTempDirectory(prefix: "DiagramJump")
-        defer { try? FileManager.default.removeItem(at: workspace) }
+    private struct DiagramJump {
+        let store: AppStore
+        let root: URL
+        let fence: String
+        let markdown: String
+        let photo: DocumentID
+        let other: DocumentID
+        let first: RenderedMermaidDiagram
+        let origin: DiagramWindowOrigin
+    }
+
+    /// Opens `Photo.md`, whose only diagram is `origin`, beside `Other.md` with the same diagram.
+    private func makeDiagramJump(in workspace: URL) async throws -> DiagramJump {
         let root = workspace.appendingPathComponent("Guides", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let fence = String(repeating: "\u{0060}", count: 3)
@@ -151,6 +155,14 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let first = try XCTUnwrap(store.renderedDocument?.mermaidDiagrams.first)
         let origin = DiagramWindowOrigin(document: photo, revision: store.currentDocumentRevision,
                                          diagramID: first.id, ordinal: 1, source: first.source, section: "Exposure")
+        return DiagramJump(store: store, root: root, fence: fence, markdown: markdown, photo: photo, other: other, first: first, origin: origin)
+    }
+
+    func testShowDiagramInDocumentLeavesOtherSurfacesAndKeepsDrafts() async throws {
+        let workspace = try makeTempDirectory(prefix: "DiagramJump")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let jump = try await makeDiagramJump(in: workspace)
+        let (store, photo, other, first, origin) = (jump.store, jump.photo, jump.other, jump.first, jump.origin)
         for showingReleaseNotes in [false, true] {
             store.openDocument(other)
             await flushDocumentWork(store)
@@ -200,11 +212,68 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let draft = await store.editorDraftStore.loadDraft(for: photo)
         XCTAssertEqual(draft?.editedText, edited)
         XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
-        let another = DiagramWindowOrigin(document: other, revision: nil, diagramID: first.id, ordinal: 1, source: first.source, section: nil)
-        XCTAssertEqual(another.title, "Diagram 1")
-        let a = store.diagramWindows.viewer(for: origin, show: {})
-        let b = store.diagramWindows.viewer(for: another, show: {})
-        XCTAssertFalse(a === b)
+    }
+
+    func testShowDiagramInDocumentResolvesTheOriginalFileAndContent() async throws {
+        let workspace = try makeTempDirectory(prefix: "DiagramJump")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let jump = try await makeDiagramJump(in: workspace)
+        let (store, root, fence, markdown) = (jump.store, jump.root, jump.fence, jump.markdown)
+        let (photo, other, first, origin) = (jump.photo, jump.other, jump.first, jump.origin)
+        func leavePhoto() async {
+            store.openDocument(other)
+            await flushDocumentWork(store)
+            XCTAssertEqual(store.currentDocumentID, other)
+        }
+        await leavePhoto()
+        await store.showDiagramInDocument(origin)
+        XCTAssertEqual(store.currentDocumentID, photo)
+        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
+
+        // A different diagram now comes first, so the original ordinal points at the wrong one.
+        let heading = "# Exposure\n\n"
+        let unrelated = "\(fence)mermaid\nflowchart TD\nC --> D\n\(fence)\n\n"
+        _ = try writeUTF8(markdown.replacingOccurrences(of: heading, with: heading + unrelated), to: "Photo.md", in: root)
+        await leavePhoto()
+        await store.showDiagramInDocument(origin)
+        XCTAssertEqual(store.currentDocumentID, photo)
+        let moved = try XCTUnwrap(store.renderedDocument?.mermaidDiagrams.last)
+        XCTAssertNotEqual(moved.id, first.id)
+        XCTAssertEqual(moved.source, first.source)
+        XCTAssertEqual(store.pendingScrollTarget, .diagram(moved.id))
+
+        // Two matching diagrams leave no safe place to jump.
+        let copy = markdown.replacingOccurrences(of: heading, with: "\n")
+        _ = try writeUTF8(markdown + copy, to: "Photo.md", in: root)
+        await leavePhoto()
+        await store.showDiagramInDocument(origin)
+        XCTAssertEqual(store.currentDocumentID, photo)
+        XCTAssertEqual(store.renderedDocument?.mermaidDiagrams.map(\.source), [first.source, first.source])
+        XCTAssertEqual(store.statusBanner?.message, "The original diagram has changed. Check the current document.")
+        if case .diagram = store.pendingScrollTarget { XCTFail("Opening the note must not guess a diagram") }
+
+        // Once the note is open in Read, asking again leaves it where it is.
+        await store.presentDefaultMarkdownMode()
+        await store.sourceEditor.waitForEditorOpen()
+        XCTAssertEqual(store.sourceEditor.mode, .read)
+        XCTAssertNil(store.openingMode)
+        store.banners.dismissBanner()
+        XCTAssertNil(store.statusBanner)
+        let request = store.scrollRequestRevision
+        let target = store.pendingScrollTarget
+        await store.showDiagramInDocument(origin)
+        XCTAssertEqual(store.statusBanner?.message, "The original diagram has changed. Check the current document.")
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertEqual(store.scrollRequestRevision, request)
+        XCTAssertEqual(store.pendingScrollTarget, target)
+
+        let untitled = DiagramWindowOrigin(document: other, revision: nil, diagramID: first.id, ordinal: 1, source: first.source, section: nil)
+        XCTAssertEqual(untitled.title, "Diagram 1")
+        let elsewhere = DiagramWindowOrigin(document: other, revision: origin.revision, diagramID: origin.diagramID,
+                                            ordinal: origin.ordinal, source: origin.source, section: origin.section)
+        let viewer = store.diagramWindows.viewer(for: origin, show: {})
+        XCTAssertTrue(store.diagramWindows.viewer(for: origin, show: {}) === viewer)
+        XCTAssertFalse(store.diagramWindows.viewer(for: elsewhere, show: {}) === viewer)
     }
 
     // MARK: - B2 (P0): Exact Revision Read Replay
@@ -229,8 +298,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         defer { store.shutdownMonitoring() }
 
         // 1. Establish baseline at R1 and read R1.
-        let snap1 = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        let snap1 = try await reconcileLibrary(library, into: store)
 
         store.openDocument(planID, userInitiated: true)
         await flushDocumentWork(store)
@@ -360,8 +428,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertNil(preState)
 
         // Initial baseline scan completes.
-        let baselineSnap = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(baselineSnap, reconciliation: nil, isInitialBaseline: true)
+        _ = try await reconcileLibrary(library, into: store)
 
         XCTAssertFalse(store.hasDeferredReadReceipt)
         let postState = await reviewStore.documentState(for: noteID)
@@ -394,8 +461,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let snap1 = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        let snap1 = try await reconcileLibrary(library, into: store)
 
         // Case A: Navigate away before R2 reconciles -> deferred receipt cleared, R2 stays unread.
         _ = try writeUTF8(v2, to: "plan.md", in: libRoot)
@@ -642,7 +708,11 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(storeHTML.presentationMode, .isolatedHTML)
         XCTAssertFalse(storeHTML.isLoadingDocument)
 
-        // Must NOT auto-mark-read or passively enqueue a renamed+modified HTML report!
+        // A renamed and edited report stays unread and out of Inbox, even after its page finishes loading.
+        storeHTML.handleIsolatedHTMLNavigationDidFinish(
+            url: newHTMLURL, contentRevision: storeHTML.currentDocumentRevision, for: htmlNewID2
+        )
+        await flushDocumentWork(storeHTML)
         let htmlState2 = await reviewStoreHTML.documentState(for: htmlNewID2)
         XCTAssertEqual(htmlState2?.isCurrentRevisionRead, false)
         XCTAssertEqual(htmlState2?.isPendingInInbox, false)
@@ -683,8 +753,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let snap1 = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        let snap1 = try await reconcileLibrary(library, into: store)
 
         // Open dirA/note.md and verify image resolves to dirA/chart.png.
         store.openDocument(oldMDID, userInitiated: true)
@@ -732,6 +801,8 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             for: oldHTMLID
         )
         await flushDocumentWork(store)
+        let openedState = await reviewStore.documentState(for: oldHTMLID)
+        XCTAssertEqual(openedState?.isCurrentRevisionRead, true)
 
         let newHTMLURL = libRoot.appendingPathComponent("reports/bench-final.html")
         try FileManager.default.moveItem(at: oldHTMLURL, to: newHTMLURL)
@@ -752,6 +823,10 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
             store.loadedDocument?.fileURL.resolvingSymlinksInPath().path,
             newHTMLURL.resolvingSymlinksInPath().path
         )
+        store.handleIsolatedHTMLNavigationDidFinish(
+            url: newHTMLURL, contentRevision: store.currentDocumentRevision, for: newHTMLID
+        )
+        await flushDocumentWork(store)
         let htmlState = await reviewStore.documentState(for: newHTMLID)
         XCTAssertEqual(htmlState?.isCurrentRevisionRead, false, "Live rename+edit of HTML report must not auto-mark the new revision read.")
         XCTAssertEqual(htmlState?.isPendingInInbox, false, "Passive live rename+edit must not enter Inbox.")
@@ -970,17 +1045,35 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         store.reRenderPreservingAnchor(contentWidth: 520)
         XCTAssertFalse(store.isRenderingDocument)
 
-        // Clearing active document mid-load resets loading/rendering flags and drops stale completions.
+        // Clearing before the queued open starts drops it.
         store.openDocument(docAID, userInitiated: true)
+        let queuedOpen = try XCTUnwrap(store.loadTask)
         store.clearActiveDocument()
         XCTAssertFalse(store.isLoadingDocument)
         XCTAssertFalse(store.isRenderingDocument)
         XCTAssertNil(store.currentDocumentID)
+        await queuedOpen.value
         await flushDocumentWork(store)
+        XCTAssertNil(store.currentDocumentID)
         XCTAssertNil(store.loadedDocument)
         XCTAssertNil(store.renderedDocument)
         XCTAssertFalse(store.isLoadingDocument)
         XCTAssertFalse(store.isRenderingDocument)
+
+        // Clearing during a render drops its result.
+        store.openDocument(docAID, userInitiated: true)
+        await flushDocumentWork(store)
+        XCTAssertNotNil(store.renderedDocument)
+        store.reRenderPreservingAnchor()
+        let activeRender = try XCTUnwrap(store.renderTask)
+        XCTAssertTrue(store.isRenderingDocument)
+        store.clearActiveDocument()
+        XCTAssertFalse(store.isRenderingDocument)
+        XCTAssertNil(store.renderedDocument)
+        await activeRender.value
+        XCTAssertFalse(store.isRenderingDocument)
+        XCTAssertNil(store.loadedDocument)
+        XCTAssertNil(store.renderedDocument)
     }
 
     // MARK: - Relative URLs
@@ -1246,6 +1339,10 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(choice.candidates.map(\.relativePath), ["A/Plan.md", "B/Plan.md"])
         try FileManager.default.removeItem(at: removed)
         store.followLink(choice.candidates[0], from: choice)
+        await store.wikiTask?.value
+        await flushDocumentWork(store)
+        XCTAssertNil(store.pendingLinkChoice)
+        XCTAssertEqual(store.linkFeedback.reference?.href, choice.href)
         XCTAssertEqual(store.currentDocumentID, start)
         try await follow("[[Current#Status|Today]]")
         await flushDocumentWork(store)
@@ -1282,6 +1379,10 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         await flushDocumentWork(store)
         XCTAssertEqual(store.currentDocumentID?.relativePath, "Plan.markdown")
         XCTAssertEqual(store.loadedDocument?.sourceText, "# Second\n\n## Status")
+        let status = try XCTUnwrap(store.renderedDocument?.heading(forSlug: "status"))
+        XCTAssertGreaterThan(status.range.location, 0)
+        XCTAssertEqual(store.currentLiveAnchor.characterOffset, status.range.location)
+        XCTAssertEqual(store.pendingScrollTarget, .headingSlug("status"))
         XCTAssertTrue(store.canGoBack)
     }
 
@@ -1296,17 +1397,16 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let imgURL = try writeTinyPNG(to: "docs/assets/pic.png", in: libRoot)
         _ = try writeUTF8("# Target\n\n## Details\n", to: "docs/target.md", in: libRoot)
 
-        // Construct a non-canonical /var/... documentURL when temp dir lives under /private/var/...
-        let nonCanonicalDocURL: URL
-        if docURL.path.hasPrefix("/private/var/") {
-            nonCanonicalDocURL = URL(fileURLWithPath: String(docURL.path.dropFirst("/private".count)))
-        } else {
-            nonCanonicalDocURL = docURL
-        }
+        // The same document reached through another folder.
+        let alias = workspace.appendingPathComponent("Alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: libRoot)
+        let aliasedDocURL = alias.appendingPathComponent("docs/guide.md")
+        XCTAssertNotEqual(aliasedDocURL.path, docURL.path)
+        XCTAssertEqual(aliasedDocURL.resolvingSymlinksInPath().path, docURL.resolvingSymlinksInPath().path)
 
         let resolvedImg = LibraryFileSystem.resolveLocalAssetURL(
             source: "assets/pic.png?v=1#top",
-            relativeTo: nonCanonicalDocURL,
+            relativeTo: aliasedDocURL,
             in: libRoot
         )
         XCTAssertEqual(
@@ -1354,8 +1454,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let snap1 = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        let snap1 = try await reconcileLibrary(library, into: store)
 
         store.openDocument(docID, userInitiated: true)
         await flushDocumentWork(store)
@@ -1449,8 +1548,7 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let snap1 = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
+        let snap1 = try await reconcileLibrary(library, into: store)
 
         // Update report.html to V2 passively (stays out of Inbox), then explicitly request review so it is .unread in Inbox.
         _ = try writeUTF8(htmlV2, to: "report.html", in: libRoot)

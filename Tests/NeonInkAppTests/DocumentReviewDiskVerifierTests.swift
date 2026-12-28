@@ -8,6 +8,7 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
 
     private func assertUnavailableWithoutPathLeakage(
         _ result: LiveDiskVerificationResult,
+        relativePath: String,
         forbiddenSubstrings: [String],
         file: StaticString = #filePath,
         line: UInt = #line
@@ -17,7 +18,7 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
             return
         }
         XCTAssertFalse(reason.isEmpty, file: file, line: line)
-        for forbidden in forbiddenSubstrings where !forbidden.isEmpty {
+        for forbidden in forbiddenSubstrings + [relativePath, (relativePath as NSString).lastPathComponent] where !forbidden.isEmpty {
             XCTAssertFalse(
                 reason.contains(forbidden),
                 "Unavailable reason leaked path fragment '\(forbidden)': \(reason)",
@@ -116,6 +117,7 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
         )
         assertUnavailableWithoutPathLeakage(
             DocumentReviewDiskVerifier.verifySync(documentID: missingID, in: library, expectedRevision: sha256(v1)),
+            relativePath: missingID.relativePath,
             forbiddenSubstrings: [workspace.path, libRoot.path, "/private/"]
         )
     }
@@ -183,6 +185,7 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
             )
             assertUnavailableWithoutPathLeakage(
                 DocumentReviewDiskVerifier.verifySync(documentID: id, in: library, expectedRevision: rev),
+                relativePath: excludedPath,
                 forbiddenSubstrings: forbidden
             )
         }
@@ -204,7 +207,8 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
             )
             assertUnavailableWithoutPathLeakage(
                 DocumentReviewDiskVerifier.verifySync(documentID: wrongCaseID, in: library, expectedRevision: contentRev),
-                forbiddenSubstrings: forbidden
+                relativePath: wrongCaseID.relativePath,
+                forbiddenSubstrings: forbidden + ["Plan.md"]
             )
         }
     }
@@ -252,6 +256,7 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
         )
         assertUnavailableWithoutPathLeakage(
             DocumentReviewDiskVerifier.verifySync(documentID: linkedRootDocID, in: linkedRootLibrary, expectedRevision: rev),
+            relativePath: linkedRootDocID.relativePath,
             forbiddenSubstrings: forbidden
         )
 
@@ -268,6 +273,7 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
                 in: linkedParentLibrary,
                 expectedRevision: rev
             ),
+            relativePath: linkedParentDocID.relativePath,
             forbiddenSubstrings: forbidden
         )
 
@@ -281,7 +287,8 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
             )
             assertUnavailableWithoutPathLeakage(
                 DocumentReviewDiskVerifier.verifySync(documentID: id, in: realLibrary, expectedRevision: rev),
-                forbiddenSubstrings: forbidden
+                relativePath: symlinkPath,
+                forbiddenSubstrings: forbidden + ["OutsideSecret", "Secret.md"]
             )
         }
     }

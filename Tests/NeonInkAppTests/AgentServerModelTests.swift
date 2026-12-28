@@ -245,10 +245,14 @@ final class AgentServerModelTests: XCTestCase {
     func testManualSetupOnlyConfirmsFreshSuccessAndPreservesSharingAndResearch() async throws {
         let (store, defaults, tokens) = try fixture()
         store.researchService = ExaResearchService(
-            stateURL: store.persistence.fileURL, keys: ResearchKeys(), registeredRoot: { _ in nil },
-            sharingID: { _ in nil }, root: { _, _ in nil }
+            stateURL: store.persistence.fileURL, keys: ResearchKeys(),
+            registeredRoot: { [weak store] id in store?.library(for: id)?.rootIdentity },
+            sharingID: { [access = store.mcpAccessStore] id in try? access.sharingID(for: id) },
+            root: { [weak store] id, _ in store?.library(for: id)?.rootIdentity }
         )
-        try store.researchService.setLimit(cents: 123)
+        let research = store.researchService
+        try await research.replaceKey(with: "example-key")
+        try research.setLimit(cents: 123)
         var endpoints: [Endpoint] = []
         let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             endpoints.append(Endpoint(token: token, observer: observer, fail: false))
@@ -267,6 +271,13 @@ final class AgentServerModelTests: XCTestCase {
                 XCTAssertTrue(store.setMCPAccessLevel(name == "Reference" ? .readOnly : .readWrite, for: library.id))
             }
         }
+        // Allow spending in one shared library and leave the other off, so a change either way shows.
+        await store.lastMonitoringTask?.value
+        try research.setAgents(true, for: XCTUnwrap(store.libraries.first { $0.displayName == "Reference" }).id)
+        func spending() -> [String] {
+            store.libraries.filter { research.agentsEnabled(for: $0.id) }.map(\.displayName)
+        }
+        XCTAssertEqual(spending(), ["Reference"])
         let grants = store.mcpGrantStatusesByLibrary
         await model.setPort(8591)
         await model.setEnabled(true)
@@ -303,9 +314,9 @@ final class AgentServerModelTests: XCTestCase {
         guard case .waiting(_, nil) = model.setupCheck else { return XCTFail("Expected a new check for the other app") }
         store.refreshMCPAccessState()
         XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
-        XCTAssertEqual(store.researchService.limitCents, 123)
-        XCTAssertFalse(store.researchService.hasKey)
-        XCTAssertFalse(store.libraries.contains { store.researchService.agentsEnabled(for: $0.id) })
+        XCTAssertEqual(research.limitCents, 123)
+        XCTAssertTrue(research.hasKey)
+        XCTAssertEqual(spending(), ["Reference"])
 
         let retired = try XCTUnwrap(endpoints.last)
         await model.rotateToken()
@@ -327,6 +338,24 @@ final class AgentServerModelTests: XCTestCase {
         await model.revokeToken()
         XCTAssertEqual(model.setupCheck, .idle)
         XCTAssertNotNil(model.setupRequirement)
+    }
+
+    func testSetupWithoutAResearchKeyLeavesResearchOff() async throws {
+        let (store, defaults, tokens) = try fixture()
+        store.researchService = ExaResearchService(
+            stateURL: store.persistence.fileURL, keys: ResearchKeys(), registeredRoot: { _ in nil },
+            sharingID: { _ in nil }, root: { _, _ in nil }
+        )
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        model.beginSetupCheck()
+        let date = Date()
+        model.record(.request(method: "tools/list", tool: nil, client: "reported", status: 200, setup: .succeeded(.now, date)))
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "reported"))
+        XCTAssertFalse(store.researchService.hasKey)
     }
 
     func testChoosingAnotherAppDuringAFailedPairingClearsTheEarlierResult() async throws {
@@ -371,6 +400,9 @@ final class AgentServerModelTests: XCTestCase {
         let first = try XCTUnwrap(endpoints.first)
         XCTAssertTrue(first.isRunning)
         XCTAssertEqual(first.token, try tokens.load())
+        func preferences() -> String { defaults.dictionaryRepresentation().description }
+        XCTAssertTrue(preferences().contains("hasToken"), "The search covers the server’s preferences")
+        XCTAssertFalse(preferences().contains(first.token))
         XCTAssertEqual(model.endpoint, "http://127.0.0.1:7483/mcp")
         await model.startIfEnabled()
         XCTAssertEqual(endpoints.count, 1)
@@ -386,9 +418,11 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(model.endpoint, "http://127.0.0.1:8142/mcp")
         XCTAssertEqual(endpoints.last?.token, first.token)
         await model.rotateToken()
-        XCTAssertNotEqual(endpoints.last?.token, first.token)
+        let replacement = try XCTUnwrap(endpoints.last?.token)
+        XCTAssertNotEqual(replacement, first.token)
+        XCTAssertEqual(try tokens.load(), replacement)
         XCTAssertEqual(endpoints.filter(\.isRunning).count, 1)
-        XCTAssertFalse(defaults.dictionaryRepresentation().description.contains(first.token))
+        for token in [first.token, replacement] { XCTAssertFalse(preferences().contains(token)) }
         first.observer(.subscriptions(1))
         await model.shutdown()
         XCTAssertTrue(endpoints.allSatisfy { !$0.isRunning })
@@ -462,12 +496,14 @@ final class AgentServerModelTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(live.updates.withLock { $0 }, 2)
-        for _ in 0..<110 {
-            model.record(.request(method: "tools/list", tool: nil, client: "Test", status: 200))
+        for number in 1...110 {
+            let client = number <= 10 ? "Retired" : number.isMultiple(of: 2) ? "Even" : "Odd"
+            model.record(.request(method: "tools/call", tool: "operation-\(number)", client: client, status: 200))
         }
-        XCTAssertEqual(model.activity.count, 100)
-        XCTAssertEqual(model.recentClients, ["Test"])
+        XCTAssertEqual(model.activity.map(\.tool), (11...110).reversed().map { "operation-\($0)" }, "The newest 100 stay, latest first")
+        XCTAssertEqual(model.recentClients, ["Even", "Odd"])
         model.clearActivity()
+        XCTAssertTrue(model.activity.isEmpty)
         XCTAssertTrue(model.recentClients.isEmpty)
     }
 
@@ -598,18 +634,31 @@ final class AgentServerModelTests: XCTestCase {
         let bearer = Mutex(token)
         let replies = AsyncStream<Data>.makeStream()
         var lines = replies.stream.makeAsyncIterator()
+        // Without this limit, a reply that never comes would hang the test.
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(30))
+            replies.continuation.finish()
+        }
+        defer {
+            watchdog.cancel()
+            replies.continuation.finish()
+        }
         let bridgePort = try XCTUnwrap(port)
         let bridge = DesktopBridge(client: .configured, connection: { (bridgePort, bearer.withLock { $0 }) },
                                    output: { replies.continuation.yield($0) })
-        let list = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n".utf8)
-        await bridge.receive(list)
-        let old = await lines.next(isolation: MainActor.shared)
-        XCTAssertTrue(String(decoding: old ?? Data(), as: UTF8.self).contains("didn’t accept the token"))
+        func list(_ id: Int) async -> String? {
+            await bridge.receive(Data("{\"jsonrpc\":\"2.0\",\"id\":\(id),\"method\":\"tools/list\"}\n".utf8))
+            guard let line = await lines.next(isolation: MainActor.shared) else { return nil }
+            let reply = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+            XCTAssertEqual(reply?["id"] as? Int, id)
+            return String(decoding: line, as: UTF8.self)
+        }
+        let old = await list(1)
         bearer.withLock { $0 = replacement }
-        await bridge.receive(list)
-        let renewed = await lines.next(isolation: MainActor.shared)
-        XCTAssertTrue(String(decoding: renewed ?? Data(), as: UTF8.self).contains("list_libraries"))
+        let renewed = await list(2)
         await bridge.finish()
+        XCTAssertTrue(try XCTUnwrap(old, "The bridge never answered").contains("didn’t accept the token"))
+        XCTAssertTrue(try XCTUnwrap(renewed, "The bridge never answered").contains("list_libraries"))
         model.beginSetupCheck()
         _ = try await current.discover()
         let second = try await setup(confirmed)
@@ -712,13 +761,21 @@ final class AgentServerModelTests: XCTestCase {
                 helper.token.withLock { $0 = secret }
                 if secret != nil && failHelper { throw ClaudeDesktop.SetupError.keychain }
             }, prepare: { { throw ClaudeDesktop.SetupError.open } })
-            let model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+            // Whether each listener accepts Claude Desktop’s credentials.
+            var acceptsDesktop: [Bool] = []
+            let model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop) { handler, token, bearer, observer in
+                acceptsDesktop.append(bearer != nil)
+                return MCPHTTPService(handler: handler, token: token, desktopToken: bearer, onEvent: observer)
+            }
             store.agentServer = model
             await model.setPort(try unusedPort(store))
             await model.connectDesktop(startServer: false)
             XCTAssertFalse(model.enabled)
             XCTAssertTrue(model.errorMessage?.contains("stopped") == true)
+            XCTAssertEqual(acceptsDesktop, [])
             await model.connectDesktop(startServer: true)
+            // A failed save never reaches a listener. A cancelled open replaces the one that accepted the credentials.
+            XCTAssertEqual(acceptsDesktop, failHelper ? [false] : [true, false])
             XCTAssertNotNil(model.errorMessage)
             XCTAssertTrue(model.isRunning)
             XCTAssertFalse(model.desktopPaired)
@@ -820,8 +877,7 @@ final class AgentServerModelTests: XCTestCase {
 
         /// The shipped requirement refuses an ad hoc helper before sending it anything.
         func testShippedRequirementRefusesAdHocHelper() throws {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let root = try makeTempDirectory()
             defer { try? FileManager.default.removeItem(at: root) }
             try assertRefusesAdHocHelper(in: root, team: "ABCDE12345")
         }
@@ -988,6 +1044,10 @@ final class AgentServerModelTests: XCTestCase {
         let initial = try XCTUnwrap(general.load())
         let secret = try XCTUnwrap(server.load())
         XCTAssertNotEqual(initial, secret)
+        // Memory tokens only mirror the helper. Check the file the helper process saves and removes.
+        let savedSecret = root.appendingPathComponent("desktop-qa-secret")
+        let checksFile = signedHelper != nil && !keychain
+        if checksFile { XCTAssertEqual(try Data(contentsOf: savedSecret), Data(secret.utf8)) }
         let endpointFile = DesktopEndpoint.location(state: state)
         XCTAssertFalse(try Data(contentsOf: endpointFile).contains(Data(secret.utf8)))
         let client = LoopbackMCPClient(port: model.port, token: initial)
@@ -1084,11 +1144,14 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(refused.statusCode, 401)
         XCTAssertNil(try server.load())
         XCTAssertNil(try helper.load())
+        if checksFile { XCTAssertFalse(files.fileExists(atPath: savedSecret.path)) }
         let disconnected = try await rpc("tools/list")
         XCTAssertTrue(disconnected.contains("reconnect"))
         await model.connectDesktop(startServer: false)
         XCTAssertTrue(model.desktopPaired)
+        if checksFile { XCTAssertTrue(files.fileExists(atPath: savedSecret.path)) }
         await model.revokeToken()
+        if checksFile { XCTAssertFalse(files.fileExists(atPath: savedSecret.path)) }
         XCTAssertNil(try server.load())
         XCTAssertNil(try helper.load())
         XCTAssertNil(try general.load())
@@ -1148,7 +1211,7 @@ final class AgentServerModelTests: XCTestCase {
         let desktop = ClaudeDesktop(tokens: server, updateHelper: { secret in
             helper.token.withLock { $0 = secret }
         }, prepare: { {} })
-        let model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+        var model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
         store.agentServer = model
         await model.setPort(try unusedPort(store))
         await model.connectDesktop(startServer: true)
@@ -1167,6 +1230,20 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertFalse(model.desktopCleanupNeeded)
         XCTAssertTrue(model.revocationPending)
         XCTAssertTrue(model.errorMessage?.contains("Revoke Again") == true)
+
+        // Quitting must not make the token usable again.
+        func relaunch() async {
+            await model.shutdown()
+            model = AgentServerModel(store: store, defaults: defaults, tokens: general, desktop: desktop)
+            store.agentServer = model
+        }
+        await relaunch()
+        XCTAssertTrue(model.revocationPending)
+        await model.startIfEnabled()
+        XCTAssertTrue(model.revocationPending)
+        XCTAssertFalse(model.isRunning)
+        XCTAssertTrue(model.errorMessage?.contains("Revoke Again") == true)
+        XCTAssertNotNil(general.token.withLock { $0 })
         general.locked.withLock { $0 = false }
         await model.setEnabled(true)
         XCTAssertFalse(model.isRunning)
@@ -1175,5 +1252,10 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertFalse(model.isRunning)
         XCTAssertNil(try general.load())
         XCTAssertNil(try server.load())
+        await relaunch()
+        XCTAssertFalse(model.revocationPending)
+        await model.startIfEnabled()
+        XCTAssertFalse(model.isRunning)
+        XCTAssertNil(model.errorMessage)
     }
 }

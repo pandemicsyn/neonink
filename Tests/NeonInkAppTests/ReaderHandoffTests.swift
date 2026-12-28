@@ -77,6 +77,12 @@ final class ReaderHandoffTests: XCTestCase, AppStoreFactoryTestSupport, BoolWait
                 return isShowing("# Aurora", in: host, store: store)
             }
             XCTAssertTrue(opened)
+            // Wait for the picture itself. A failed image also counts as settled.
+            let showsAurora = await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return (try? paints(.green, in: picture(host))) == true
+            }
+            XCTAssertTrue(showsAurora, "The first note never showed its image.")
             try await Task.sleep(for: .milliseconds(100))
             let before = try picture(host)
             try keep(before, "0-before")
@@ -108,9 +114,14 @@ final class ReaderHandoffTests: XCTestCase, AppStoreFactoryTestSupport, BoolWait
             XCTAssertGreaterThan(held, 0)
             XCTAssertFalse(sawUnfinishedPage)
             XCTAssertFalse(store.readerHandoff.isHolding)
+            XCTAssertEqual(store.currentDocumentID, id("Lagoon.md"))
+            XCTAssertTrue(isShowing("# Lagoon", in: host, store: store))
+            XCTAssertTrue(views(NeonInkTextView.self, in: host).isEmpty, "The handoff must end on Live.")
             host.layoutSubtreeIfNeeded()
             let after = try picture(host)
             try keep(after, "2-after")
+            XCTAssertTrue(try paints(.orange, in: after), "The new note appeared without its image.")
+            XCTAssertFalse(try paints(.green, in: after))
             XCTAssertFalse(try matches(before, after))
         }
     }
@@ -124,8 +135,12 @@ final class ReaderHandoffTests: XCTestCase, AppStoreFactoryTestSupport, BoolWait
             }
             XCTAssertTrue(opened)
             store.openDocument(id("Missing.md"))
-            let refused = await waitUntil { store.statusBanner != nil }
-            XCTAssertTrue(refused)
+            let refused = await waitUntil {
+                store.statusBanner?.kind == .warning && store.statusBanner?.message.contains("Missing.md") == true
+            }
+            XCTAssertTrue(refused, "No warning named the missing note.")
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(isShowing("# Aurora", in: host, store: store))
             XCTAssertEqual(store.currentDocumentID, id("Aurora.md"))
             XCTAssertFalse(store.readerHandoff.isHolding)
             XCTAssertNil(store.openingMode)
@@ -151,16 +166,39 @@ final class ReaderHandoffTests: XCTestCase, AppStoreFactoryTestSupport, BoolWait
         XCTAssertTrue(handoff.isHolding)
         XCTAssertTrue(stage.hitTest(point) === stage)
         // Moving quickly through a list must not extend the first hold.
-        try await Task.sleep(for: .milliseconds(100))
-        handoff.begin { false }
-        let released = await waitUntil { !handoff.isHolding }
-        XCTAssertTrue(released)
+        while handoff.isHolding, started.duration(to: .now) < .seconds(2) {
+            try await Task.sleep(for: .milliseconds(50))
+            if handoff.isHolding { handoff.begin { false } }
+        }
+        XCTAssertFalse(handoff.isHolding, "Opening more notes extended the hold.")
         XCTAssertGreaterThanOrEqual(started.duration(to: .now), ReaderHandoff.limit)
         XCTAssertNil(stage.hitTest(point))
 
         handoff.begin { false }
+        XCTAssertTrue(handoff.isHolding, "A later open must hold again.")
         stage.setFrameSize(NSSize(width: 180, height: 100))
         XCTAssertFalse(handoff.isHolding, "A picture at the old size must not stay up.")
+        XCTAssertNil(stage.hitTest(point))
+    }
+
+    private enum Swatch { case green, orange }
+
+    /// Whether one sample image covers a sizable part of the window.
+    private func paints(_ swatch: Swatch, in bitmap: NSBitmapImageRep) throws -> Bool {
+        var found = 0, total = 0
+        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 8) {
+            for x in stride(from: 0, to: bitmap.pixelsWide, by: 8) {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y))
+                let (red, green, blue) = (color.redComponent, color.greenComponent, color.blueComponent)
+                total += 1
+                let matches = switch swatch {
+                case .green: green > red + 0.25 && green > blue + 0.2
+                case .orange: red > green + 0.2 && green > blue + 0.15
+                }
+                if matches { found += 1 }
+            }
+        }
+        return found * 50 > total
     }
 
     /// Compare coarse samples. Caret blink and text smoothing can differ.

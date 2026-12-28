@@ -26,6 +26,12 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
 
     var onShowVersionHistory: (() -> Void)?
 
+    /// Shows found updates in `store` and runs `check` when someone opens one.
+    func bindUpdates(to store: AppStore, check: @escaping @MainActor () -> Void) {
+        onAvailableUpdateChange = { store.availableUpdate = $0 }
+        store.onOpenAvailableUpdate = check
+    }
+
     private func setAvailableUpdate(_ reminder: AvailableUpdateReminder?) {
         cachedAvailableUpdate = reminder
         onAvailableUpdateChange?(reminder)
@@ -315,16 +321,11 @@ struct NeonInkApp: App {
         delegate.onSystemAppearanceChange = { detected in
             store.themes.updateSystemColorScheme(detected)
         }
-        delegate.onAvailableUpdateChange = { reminder in
-            store.availableUpdate = reminder
-        }
+        delegate.bindUpdates(to: store) { [weak delegate] in delegate?.checkForUpdates() }
         delegate.onShowVersionHistory = {
             NSApp.activate(ignoringOtherApps: true)
             _ = coordinator.openMainWindow()
             store.openWhatsNew()
-        }
-        store.onOpenAvailableUpdate = { [weak delegate] in
-            delegate?.checkForUpdates()
         }
         delegate.shouldTerminateAfterLastWindowClosed = {
             store.noteDrafts.park()
@@ -586,15 +587,7 @@ struct NeonInkCommands: Commands {
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(favoriteTarget == nil)
                 Divider()
-                // Read the store directly. A scene value can stay empty after a
-                // sheet or alert closes, although the row still has focus.
-                if let id = store.focusedCollection {
-                    CollectionCommands(store: store, id: id)
-                    Divider()
-                } else if let itemTarget, store.noteDrafts.active == nil {
-                    LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
-                    Divider()
-                }
+                FocusedLibraryCommands(store: store, itemTarget: itemTarget)
                 Button("Undo Move to Trash") { store.undoTrash() }
                     .disabled(store.lastTrashedItem == nil || store.organizingItem)
                 Divider()

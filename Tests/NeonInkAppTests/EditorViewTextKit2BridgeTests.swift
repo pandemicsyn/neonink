@@ -9,13 +9,8 @@ import XCTest
 
 @MainActor
 final class EditorViewTextKit2BridgeTests: XCTestCase {
-    private var lightTheme: ResolvedThemeSnapshot {
-        AppearancePreferences.default.snapshot(for: .light)
-    }
-
-    private var darkTheme: ResolvedThemeSnapshot {
-        AppearancePreferences.default.snapshot(for: .dark)
-    }
+    private let sourceHelp =
+        "Edit Markdown source. Changes save automatically. Command-S saves now. Command-Return returns to the rendered paragraph."
 
     // MARK: - TextKit 2 Configuration & Accessibility
 
@@ -107,7 +102,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         // Accessibility
         XCTAssertEqual(textView.accessibilityRole(), .textArea)
         XCTAssertEqual(textView.accessibilityLabel(), "Markdown source editor for Migration Plan")
-        XCTAssertEqual(textView.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
+        XCTAssertEqual(textView.accessibilityHelp(), sourceHelp)
 
         let tempRoot = FileManager.default.temporaryDirectory
         let liveDoc = LivePreviewDocument(
@@ -121,7 +116,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         )
 
         textView.setPresentation(nil, theme: lightTheme)
-        XCTAssertEqual(textView.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
+        XCTAssertEqual(textView.accessibilityHelp(), sourceHelp)
         XCTAssertFalse((textView.accessibilityHelp() ?? "").contains("Option-Command-Return"))
     }
 
@@ -445,11 +440,51 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
 
         let preIMESaveCount = saveCount
         let preIMEReturnCount = returnToReaderCount
+        let composition = CompositionState(textView)
         XCTAssertFalse(textView.performKeyEquivalent(with: returnEvent))
         XCTAssertFalse(textView.performKeyEquivalent(with: saveEvent))
+        XCTAssertFalse(textView.performKeyEquivalent(with: boldEvent))
         XCTAssertEqual(saveCount, preIMESaveCount)
         XCTAssertEqual(returnToReaderCount, preIMEReturnCount)
         XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertEqual(CompositionState(textView), composition)
+    }
+
+    func testKeyboardShortcutsLeaveAnUnfocusedEditorAlone() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let (textView, _) = makeEditor(
+            text: "Verify backups",
+            selection: EditorSelection(location: 0, length: 6) // "Verify"
+        )
+        let sibling = NSTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 40))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 420))
+        textView.frame = NSRect(x: 0, y: 40, width: 640, height: 380)
+        container.addSubview(textView)
+        container.addSubview(sibling)
+        window.contentView = container
+
+        var saveCount = 0
+        textView.onSaveShortcut = { saveCount += 1 }
+        let saveEvent = try makeKeyEvent(characters: "s", keyCode: 1, modifiers: [.command], window: window)
+        let boldEvent = try makeKeyEvent(characters: "b", keyCode: 11, modifiers: [.command], window: window)
+
+        XCTAssertTrue(window.makeFirstResponder(sibling))
+        _ = textView.performKeyEquivalent(with: saveEvent)
+        _ = textView.performKeyEquivalent(with: boldEvent)
+        XCTAssertEqual(saveCount, 0)
+        XCTAssertEqual(textView.string, "Verify backups")
+
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        textView.setSelectedRange(NSRange(location: 0, length: 6))
+        XCTAssertTrue(textView.performKeyEquivalent(with: saveEvent))
+        XCTAssertTrue(textView.performKeyEquivalent(with: boldEvent))
+        XCTAssertEqual(saveCount, 1)
+        XCTAssertEqual(textView.string, "**Verify** backups")
     }
 
     // MARK: - Theme Switching Without Undo Pollution
@@ -465,6 +500,30 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertEqual(textView.selectedRange(), NSRange(location: 18, length: 8))
         XCTAssertEqual(textView.backgroundColor, darkTheme.colors.readerBackground.nsColor)
         XCTAssertEqual(textView.insertionPointColor, darkTheme.colors.accent.nsColor)
+        XCTAssertFalse(undoManager.canUndo)
+    }
+
+    func testThemeUpdateKeepsExistingUndoHistory() {
+        let source = "# Migration Plan\n\nPreserve my selection."
+        let (textView, undoManager) = makeEditor(
+            text: source,
+            selection: EditorSelection(location: 18, length: 8) // "Preserve"
+        )
+        XCTAssertTrue(textView.applyMarkdownCommand(.bold))
+        finishEventTurn()
+        let formatted = textView.string
+        let selection = textView.selectedRange()
+        XCTAssertNotEqual(formatted, source)
+        XCTAssertEqual(undoManager.undoActionName, "Bold")
+
+        textView.applyThemeSnapshot(darkTheme, restyleStorage: true)
+
+        XCTAssertEqual(textView.string, formatted)
+        XCTAssertEqual(textView.selectedRange(), selection)
+        XCTAssertEqual(undoManager.undoActionName, "Bold")
+        undoManager.undo()
+        finishEventTurn()
+        XCTAssertEqual(textView.string, source)
         XCTAssertFalse(undoManager.canUndo)
     }
 
@@ -501,6 +560,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
         XCTAssertTrue(textView.hasMarkedText())
+        let composition = CompositionState(textView)
+        let parentText = text
+        let parentSelection = selection
         coordinator.syncExternalStateIfNeeded(
             incomingText: "External text ignored during IME",
             incomingSelection: EditorSelection(location: 0, length: 0),
@@ -508,6 +570,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             undoResetRevision: 0
         )
         XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertEqual(CompositionState(textView), composition)
+        XCTAssertEqual(Array(text.utf8), Array(parentText.utf8))
+        XCTAssertEqual(selection, parentSelection)
 
         // Switching documentID clears marked text and resets UndoManager cleanly.
         coordinator.syncExternalStateIfNeeded(
@@ -694,6 +759,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             selectedRange: NSRange(location: 3, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
+        let composition = CompositionState(textView)
+        let parentText = text
+        let parentSelection = selection
         coordinator.syncExternalStateIfNeeded(
             incomingText: nfd,
             incomingSelection: EditorSelection(location: 0, length: 0),
@@ -701,6 +769,9 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             undoResetRevision: 0
         )
         XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertEqual(CompositionState(textView), composition)
+        XCTAssertEqual(Array(text.utf8), Array(parentText.utf8))
+        XCTAssertEqual(selection, parentSelection)
     }
 
     func testMountedEditorSavesVisibleTextWithCommandSAfterUndo() throws {
@@ -855,7 +926,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertEqual(coordinator.editorUndoManager.groupingLevel, 0)
     }
 
-    func testCanonicalEquivalentReadOnlySyncAndMinimalUTF16ReplacementBoundaries() {
+    func testCanonicalEquivalentReadOnlySyncAndMinimalUTF16ReplacementBoundaries() throws {
         let nfc = "caf\u{00E9}"
         let nfd = "cafe\u{0301}"
 
@@ -901,10 +972,13 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertTrue(SourceTextCodec.utf8BytesEqual(diskTextView.string, nfc))
 
         diskTextView.setSelectedRange(NSRange(location: 1, length: 2))
+        let edits = try CharacterEditCounter(XCTUnwrap(diskTextView.textStorage))
         readOnlyCoordinator.syncIfNeeded(text: nfc, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
+        XCTAssertEqual(edits.count, 0)
         XCTAssertEqual(diskTextView.selectedRange(), NSRange(location: 1, length: 2))
 
         readOnlyCoordinator.syncIfNeeded(text: nfd, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
+        XCTAssertGreaterThan(edits.count, 0)
         XCTAssertTrue(SourceTextCodec.utf8BytesEqual(diskTextView.string, nfd))
 
         readOnlyCoordinator.syncIfNeeded(text: nfc, themeSnapshot: lightTheme, accessibilityLabel: "Disk source")
@@ -932,8 +1006,11 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     // MARK: - Composable EditorPane & Conflict View Hosted Bridges
 
     func testEditorPaneAndConflictViewHostTextKit2BridgesInLightAndDarkThemes() throws {
-        var draft = "# Plan\n\nYour draft edit.\n"
-        var selection = EditorSelection(location: 8, length: 4)
+        // The panes can write to these bindings, so compare with values they can't change.
+        let mountedDraft = "# Plan\n\nYour draft edit.\n"
+        let mountedSelection = EditorSelection(location: 8, length: 4)
+        var draft = mountedDraft
+        var selection = mountedSelection
         let diskText = "# Plan\n\nAgent revision on disk.\n"
         let actions = EditorPaneActions(
             onRecoverDraft: {},
@@ -968,8 +1045,10 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertNotNil(editorView.textLayoutManager)
         XCTAssertTrue(editorView.isEditable)
         XCTAssertTrue(editorView.allowsUndo)
-        XCTAssertEqual(editorView.string, draft)
-        XCTAssertEqual(editorView.selectedRange(), selection.nsRange)
+        XCTAssertEqual(editorView.string, mountedDraft)
+        XCTAssertEqual(draft, mountedDraft)
+        XCTAssertEqual(editorView.selectedRange(), mountedSelection.nsRange)
+        XCTAssertEqual(selection, mountedSelection)
         XCTAssertEqual(editorView.backgroundColor, lightTheme.colors.readerBackground.nsColor)
         XCTAssertGreaterThan(editingHost.fittingSize.height, 0)
         XCTAssertLessThan(editingHost.fittingSize.height, 450)
@@ -1022,7 +1101,8 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertNotNil(diskView.textLayoutManager)
         XCTAssertTrue(draftView.allowsUndo)
         XCTAssertFalse(diskView.allowsUndo)
-        XCTAssertEqual(draftView.string, draft)
+        XCTAssertEqual(draftView.string, mountedDraft)
+        XCTAssertEqual(draft, mountedDraft)
         XCTAssertEqual(diskView.string, diskText)
         XCTAssertEqual(draftView.backgroundColor, darkTheme.colors.readerBackground.nsColor)
         XCTAssertEqual(diskView.backgroundColor, darkTheme.colors.readerBackground.nsColor)
@@ -1031,23 +1111,6 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
     }
 
     // MARK: - Helpers
-
-    private func findSourceTextViews(in root: NSView) -> [MarkdownSourceTextView] {
-        var found: [MarkdownSourceTextView] = []
-        if let textView = root as? MarkdownSourceTextView {
-            found.append(textView)
-        }
-        for subview in root.subviews {
-            found.append(contentsOf: findSourceTextViews(in: subview))
-        }
-        return found
-    }
-
-    /// Models a real AppKit event boundary by completing one pass of the default run-loop mode so
-    /// `UndoManager`'s `groupsByEvent` observer closes the active implicit event group cleanly.
-    private func finishEventTurn() {
-        _ = CFRunLoopRunInMode(.defaultMode, 0, false)
-    }
 
     private func makeKeyEvent(
         characters: String,
@@ -1069,5 +1132,36 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
                 keyCode: keyCode
             )
         )
+    }
+}
+
+/// What the input method would lose if a sync or shortcut touched the composition.
+private struct CompositionState: Equatable {
+    let text: [UInt8]
+    let markedRange: NSRange
+    let selectedRange: NSRange
+
+    @MainActor
+    init(_ view: NSTextView) {
+        text = Array(view.string.utf8)
+        markedRange = view.markedRange()
+        selectedRange = view.selectedRange()
+    }
+}
+
+/// Counts character edits. Restyling alone doesn't count.
+@MainActor
+private final class CharacterEditCounter: NSObject {
+    private(set) var count = 0
+
+    init(_ storage: NSTextStorage) {
+        super.init()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(edited), name: NSTextStorage.didProcessEditingNotification, object: storage
+        )
+    }
+
+    @objc private func edited(_ notification: Notification) {
+        if (notification.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) == true { count += 1 }
     }
 }

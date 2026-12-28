@@ -11,6 +11,19 @@ final class IncrementalSnapshotTests: XCTestCase, AppStoreFactoryTestSupport {
         return LibraryRecord(displayName: url.lastPathComponent, rootPath: url.path, rootIdentity: LibraryRootIdentity.capture(at: url))
     }
 
+    /// A refused approval doesn't throw, so prove there is one to invalidate.
+    private func approve(_ state: ReviewDocumentState, in approvals: RevisionReviewStore, line: UInt = #line) async throws {
+        let authority = DocumentRevisionAuthority(reviewState: state)
+        let result = try await approvals.approveByHuman(for: state, expected: authority)
+        guard case .approved(let record) = result else {
+            XCTFail("The approval was refused: \(result)", line: line)
+            throw CancellationError()
+        }
+        XCTAssertEqual(record.authority, authority, line: line)
+        let approved = await approvals.isRevisionApproved(for: state)
+        XCTAssertTrue(approved, line: line)
+    }
+
     @discardableResult
     private func replace(
         _ paths: Set<String>, in library: LibraryRecord, after previous: LibrarySnapshot, applyingTo store: AppStore? = nil
@@ -205,7 +218,7 @@ final class IncrementalSnapshotTests: XCTestCase, AppStoreFactoryTestSupport {
         let before = await inbox.documentState(for: id)
         let state = try XCTUnwrap(before)
         let approvals = try XCTUnwrap(store.revisionReviewStore)
-        _ = try await approvals.approveByHuman(for: state, expected: DocumentRevisionAuthority(reviewState: state))
+        try await approve(state, in: approvals)
         let fullRefreshes = store.inbox.completeRefreshCount
         try writeUTF8("external", to: id.relativePath, in: library.rootURL)
         let (second, _) = try await replace([id.relativePath], in: library, after: first, applyingTo: store)
@@ -244,12 +257,17 @@ extension IncrementalSnapshotTests {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let library = try makeLibrary(at: root.appending(path: "Notes"), notes: ["A.md": "first", "B.md": "second"])
+        for (name, time) in [("A.md", 2_000_000.0), ("B.md", 1_000_000)] {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)],
+                                                  ofItemAtPath: library.rootURL.appending(path: name).path)
+        }
         let (store, _, inbox) = try makeStore(appSupportDir: root.appending(path: "Support"), libraries: [library])
         defer { store.shutdownMonitoring() }
         store.recentChanges.activity = nil
         let first = try await reconcileLibrary(library, into: store)
         await store.lastSearchSyncTask?.value
         store.selectRecentlyChanged()
+        XCTAssertEqual(store.recentChanges.items.map(\.relativePath), ["A.md", "B.md"])
         let rebuilds = store.recentChanges.rebuildCount
         let tags = store.tagInventoryRevision
         let id = DocumentID(libraryID: library.id, relativePath: "A.md")
@@ -265,6 +283,7 @@ extension IncrementalSnapshotTests {
         XCTAssertEqual(store.inbox.lastRefreshIDs, [id])
         XCTAssertEqual(store.tagInventoryRevision, tags)
         XCTAssertEqual(store.recentChanges.rebuildCount, rebuilds)
+        XCTAssertEqual(store.recentChanges.items.map(\.relativePath), ["B.md", "A.md"])
         XCTAssertEqual(store.recentChanges.items, RecentlyChangedPresentation.buildSnapshot(
             libraries: [library], documentsByLibrary: [library.id: next.sortedItems], offlineLibraryIDs: []
         ).allItems)
@@ -320,7 +339,7 @@ extension IncrementalSnapshotTests {
         let before = await inbox.documentState(for: id)
         let state = try XCTUnwrap(before)
         let approvals = try XCTUnwrap(store.revisionReviewStore)
-        _ = try await approvals.approveByHuman(for: state, expected: DocumentRevisionAuthority(reviewState: state))
+        try await approve(state, in: approvals)
 
         let path = persistence.reviewStorageDirectoryURL.path
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)

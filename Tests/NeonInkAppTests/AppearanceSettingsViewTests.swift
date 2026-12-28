@@ -82,10 +82,15 @@ final class AppearanceSettingsViewTests: XCTestCase {
 
     func testUndoClearsInvalidHexThatWouldMaskTheRestoredColorAndDisableSave() throws {
         let original = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper"))
-        var stack = [original]
+        let newer = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "ember"))
+        var stack = [original, newer]
         var invalid: [ThemeColorRole: String] = [.text: "#XYZ"]
-        XCTAssertEqual(ThemeEditorSheet.undo(&stack, invalidEntries: &invalid), original)
+        XCTAssertEqual(ThemeEditorSheet.undo(&stack, invalidEntries: &invalid), newer)
         XCTAssertTrue(invalid.isEmpty)
+        XCTAssertEqual(stack, [original])
+        XCTAssertEqual(ThemeEditorSheet.undo(&stack, invalidEntries: &invalid), original)
+        XCTAssertTrue(stack.isEmpty)
+        XCTAssertNil(ThemeEditorSheet.undo(&stack, invalidEntries: &invalid))
     }
 
     func testEveryBuiltInThemeHasADistinctLoadableIcon() throws {
@@ -97,6 +102,24 @@ final class AppearanceSettingsViewTests: XCTestCase {
         }
         XCTAssertEqual(matches.count, AppIcon.allCases.count)
         XCTAssertEqual(Set(matches), Set(AppIcon.allCases))
+        let artwork = try AppIcon.allCases.map { try pixels(of: XCTUnwrap($0.image)) }
+        XCTAssertEqual(Set(artwork).count, AppIcon.allCases.count)
+    }
+
+    private func pixels(of image: NSImage) throws -> Data {
+        let side = 64
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: side * 4, bitsPerPixel: 32
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.current?.flushGraphics()
+        let data = Data(bytes: try XCTUnwrap(bitmap.bitmapData), count: side * side * 4)
+        XCTAssertTrue(data.contains { $0 != 0 }, "The icon drew nothing.")
+        return data
     }
 
     func testDirectChoicesOverrideSystemAndRestoreTheOppositeThemeWhenFollowingMacOS() {

@@ -6,6 +6,20 @@ import XCTest
 
 @MainActor
 final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    /// Keeps edits in memory while a test scans. The session still saves a draft after three seconds,
+    /// so each test checks what's stored right before it applies the rename.
+    private func holdDrafts(in store: AppStore, persistence: PersistenceStore) -> AppEditorController {
+        store.sourceEditor = AppEditorController(
+            store: store,
+            session: MarkdownEditorSession(
+                stateURL: persistence.fileURL,
+                draftStore: store.editorDraftStore,
+                draftDebounceNanoseconds: 10_000_000_000
+            )
+        )
+        return store.sourceEditor
+    }
+
     // MARK: - 1. Active Dirty Editor Rename With Pre-Existing Stale Draft
 
     func testActiveDirtyEditorRenameWithStaleDraftOnDiskRelocatesLatestOnceWithoutTouchingFile() async throws {
@@ -25,9 +39,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let docA = DocumentID(libraryID: library.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: library.id, relativePath: "b.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
-        let editor = store.sourceEditor
+        let editor = holdDrafts(in: store, persistence: persistence)
 
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
@@ -51,6 +65,12 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let rec = LibraryReconciler.reconcile(previous: snap1, current: snap2)
         XCTAssertEqual(rec.renamed, [docA: docB])
 
+        var renameAttempts = 0
+        editor.session.beforeDraftRenameForTesting = { renameAttempts += 1 }
+        defer { editor.session.beforeDraftRenameForTesting = nil }
+        let storedBeforeRename = await store.editorDraftStore.loadDraft(for: docA)
+        XCTAssertEqual(storedBeforeRename?.editedText, staleV1)
+        XCTAssertEqual(editor.text, latestV2)
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec, isInitialBaseline: false)
         await flushDocumentWork(store)
 
@@ -60,10 +80,11 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertEqual(editor.text, latestV2)
         XCTAssertNil(editor.paneState?.conflict)
 
+        XCTAssertEqual(renameAttempts, 1)
+
         // Exactly one batch relocation occurred: latest v2 is at docB and no stale draft remains at docA.
-        let draftAtA = await store.editorDraftStore.loadDraft(for: docA)
         let draftAtB = await store.editorDraftStore.loadDraft(for: docB)
-        XCTAssertNil(draftAtA)
+        await assertDraftMissing(docA, in: store.editorDraftStore)
         XCTAssertEqual(draftAtB?.editedText, latestV2)
 
         // Disk file bytes must stay untouched.
@@ -75,7 +96,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let flushedClose = await editor.flushPendingDraft()
         XCTAssertTrue(flushedClose)
 
-        await openAndLoad(docB, in: store)
+        await openFromStore(docB, in: store)
         let indicated = await waitUntil { editor.hasRecoverableDraft }
         XCTAssertTrue(indicated)
 
@@ -110,9 +131,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let docA = DocumentID(libraryID: library.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: library.id, relativePath: "b.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
-        let editor = store.sourceEditor
+        let editor = holdDrafts(in: store, persistence: persistence)
 
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
@@ -153,6 +174,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let rec = LibraryReconciler.reconcile(previous: snap1, current: snap2)
         XCTAssertEqual(rec.renamed, [docA: docB, docB: docA])
 
+        let storedBeforeRename = await store.editorDraftStore.loadDraft(for: docA)
+        XCTAssertEqual(storedBeforeRename?.editedText, "# Alpha\n\nStale alpha v1.\n")
+        XCTAssertEqual(editor.text, latestAlphaV2)
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec, isInitialBaseline: false)
         await flushDocumentWork(store)
 
@@ -177,7 +201,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)
 
-        await openAndLoad(docA, in: store)
+        await openFromStore(docA, in: store)
         let indicatedA = await waitUntil { editor.hasRecoverableDraft }
         XCTAssertTrue(indicatedA)
         editor.beginEditing()
@@ -193,7 +217,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let flushedA = await editor.flushPendingDraft()
         XCTAssertTrue(flushedA)
 
-        await openAndLoad(docB, in: store)
+        await openFromStore(docB, in: store)
         let indicatedB = await waitUntil { editor.hasRecoverableDraft }
         XCTAssertTrue(indicatedB)
         editor.beginEditing()
@@ -230,13 +254,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let slowDebounceSession = MarkdownEditorSession(
-            stateURL: persistence.fileURL,
-            draftStore: store.editorDraftStore,
-            draftDebounceNanoseconds: 10_000_000_000
-        )
-        store.sourceEditor = AppEditorController(store: store, session: slowDebounceSession)
-        let editor = store.sourceEditor
+        let editor = holdDrafts(in: store, persistence: persistence)
 
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
@@ -266,6 +284,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let rec = LibraryReconciler.reconcile(previous: snap1, current: snap2)
         XCTAssertEqual(rec.renamed, [docA: docB, docB: docA])
 
+        let storedBeforeRename = await store.editorDraftStore.loadDraft(for: docA)
+        XCTAssertNil(storedBeforeRename)
+        XCTAssertEqual(editor.text, unsavedA)
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec, isInitialBaseline: false)
         await flushDocumentWork(store)
 
@@ -300,9 +321,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let docA = DocumentID(libraryID: library.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: library.id, relativePath: "b.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
-        let editor = store.sourceEditor
+        let editor = holdDrafts(in: store, persistence: persistence)
 
         let snap1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snap1, reconciliation: nil, isInitialBaseline: true)
@@ -329,6 +350,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertEqual(rec.renamed, [docA: docB])
         XCTAssertTrue(rec.added.contains(docA))
 
+        let storedBeforeRename = await store.editorDraftStore.loadDraft(for: docA)
+        XCTAssertEqual(storedBeforeRename?.editedText, "# Alpha\n\nStale v1.\n")
+        XCTAssertEqual(editor.text, latestV2)
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec, isInitialBaseline: false)
         await flushDocumentWork(store)
 
@@ -337,9 +361,8 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertEqual(editor.paneState?.relativePath, "b.md")
         XCTAssertEqual(editor.text, latestV2)
 
-        let draftAtA = await store.editorDraftStore.loadDraft(for: docA)
         let draftAtB = await store.editorDraftStore.loadDraft(for: docB)
-        XCTAssertNil(draftAtA)
+        await assertDraftMissing(docA, in: store.editorDraftStore)
         XCTAssertEqual(draftAtB?.editedText, latestV2)
 
         XCTAssertEqual(try String(contentsOf: urlA, encoding: .utf8), freshAText)
@@ -349,6 +372,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         await openAndLoad(docA, in: store)
         let flushedSwitch = await editor.flushPendingDraft()
         XCTAssertTrue(flushedSwitch)
+        await editor.waitForDraftProbe()
         XCTAssertFalse(editor.hasRecoverableDraft)
 
         editor.beginEditing()
@@ -358,7 +382,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertNil(editor.paneState?.draftRecovery)
 
         // Switch back to b.md -> recovers latestV2 cleanly.
-        await openAndLoad(docB, in: store)
+        await openFromStore(docB, in: store)
         let indicatedB = await waitUntil { editor.hasRecoverableDraft }
         XCTAssertTrue(indicatedB)
 
@@ -419,21 +443,31 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
             (keep3ID, keep3Text, "# Keep 3\nDraft 3.\n"),
             (moveID, moveText, "# Move Me\nDraft Move.\n")
         ] {
-            _ = try await store.editorDraftStore.save(
+            let outcome = try await store.editorDraftStore.save(
                 EditorDraft(documentID: docID, baseRawData: Data(baseText.utf8), editedText: draftText, version: 1)
             )
+            guard case .saved = outcome else { return XCTFail("Expected to save a draft, got \(outcome)") }
         }
+        let unrelatedDraftURLs = [keep1ID, keep2ID, keep3ID].map { store.editorDraftStore.draftFileURL(for: $0) }
+        let unrelatedDrafts = try unrelatedDraftURLs.map { try Data(contentsOf: $0) }
 
         // Rename an undrafted file -> must NOT read or decode any of the 4 unrelated drafts.
         await store.editorDraftStore.resetStorageMetricsForTesting()
         try FileManager.default.moveItem(at: plainURL, to: plainRenamedURL)
         let snap2 = try await scanSnapshot(for: library)
         let rec2 = LibraryReconciler.reconcile(previous: snap1, current: snap2)
+        let plainID = DocumentID(libraryID: library.id, relativePath: "plain.md")
+        let plainRenamedID = DocumentID(libraryID: library.id, relativePath: "plain-renamed.md")
+        XCTAssertEqual(rec2.renamed, [plainID: plainRenamedID])
         await store.applySuccessfulSnapshot(snap2, reconciliation: rec2, isInitialBaseline: false)
 
         let metricsAfterUndraftedRename = await store.editorDraftStore.storageMetrics
         XCTAssertEqual(metricsAfterUndraftedRename.draftFileReads, 0)
         XCTAssertEqual(metricsAfterUndraftedRename.draftJSONDecodes, 0)
+        let publishedIDs = Set(store.documentsByLibrary[library.id, default: []].map(\.id))
+        XCTAssertTrue(publishedIDs.contains(plainRenamedID))
+        XCTAssertFalse(publishedIDs.contains(plainID))
+        XCTAssertEqual(try unrelatedDraftURLs.map { try Data(contentsOf: $0) }, unrelatedDrafts)
 
         // Rename one drafted file -> must read/decode ONLY the renamed source draft, not keep1..keep3.
         await store.editorDraftStore.resetStorageMetricsForTesting()
@@ -445,10 +479,10 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let metricsAfterDraftedRename = await store.editorDraftStore.storageMetrics
         XCTAssertEqual(metricsAfterDraftedRename.draftFileReads, 1)
         XCTAssertEqual(metricsAfterDraftedRename.draftJSONDecodes, 1)
+        XCTAssertEqual(try unrelatedDraftURLs.map { try Data(contentsOf: $0) }, unrelatedDrafts)
 
-        let oldMoveDraft = await store.editorDraftStore.loadDraft(for: moveID)
         let relocatedMoveDraft = await store.editorDraftStore.loadDraft(for: movedID)
-        XCTAssertNil(oldMoveDraft)
+        await assertDraftMissing(moveID, in: store.editorDraftStore)
         XCTAssertEqual(relocatedMoveDraft?.editedText, "# Move Me\nDraft Move.\n")
         XCTAssertEqual(try String(contentsOf: movedURL, encoding: .utf8), moveText)
 
@@ -456,7 +490,8 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let brokenID = DocumentID(libraryID: library.id, relativePath: "broken.md")
         let brokenURL = libRoot.appendingPathComponent("broken.md", isDirectory: false)
         let corruptDraftURL = store.editorDraftStore.draftFileURL(for: brokenID)
-        try Data("{corrupt json".utf8).write(to: corruptDraftURL, options: .atomic)
+        let corruptDraft = Data("{corrupt json".utf8)
+        try corruptDraft.write(to: corruptDraftURL, options: .atomic)
 
         try FileManager.default.moveItem(at: movedURL, to: brokenURL)
         let snap4 = try await scanSnapshot(for: library)
@@ -464,6 +499,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         await store.applySuccessfulSnapshot(snap4, reconciliation: rec4, isInitialBaseline: false)
 
         XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertEqual(try Data(contentsOf: corruptDraftURL), corruptDraft)
         let preservedSourceDraft = await store.editorDraftStore.loadDraft(for: movedID)
         XCTAssertEqual(preservedSourceDraft?.editedText, "# Move Me\nDraft Move.\n")
     }
@@ -508,9 +544,8 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertTrue(flushedNav)
 
         let draftAAfterNav = await store.editorDraftStore.loadDraft(for: docA)
-        let draftBAfterNav = await store.editorDraftStore.loadDraft(for: docB)
         XCTAssertEqual(draftAAfterNav?.editedText, unsavedA)
-        XCTAssertNil(draftBAfterNav)
+        await assertDraftMissing(docB, in: store.editorDraftStore)
 
         // Case B: Even if currentDocumentID changes without documentWillChange while both files exist on disk,
         // libraryDidChange must verify the filesystem and refuse to treat selection change as a rename.
@@ -534,9 +569,8 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertTrue(flushedDirect)
 
         let finalDraftA = await store.editorDraftStore.loadDraft(for: docA)
-        let finalDraftB = await store.editorDraftStore.loadDraft(for: docB)
         XCTAssertEqual(finalDraftA?.editedText, unsavedA2)
-        XCTAssertNil(finalDraftB)
+        await assertDraftMissing(docB, in: store.editorDraftStore)
         XCTAssertEqual(try String(contentsOf: urlA, encoding: .utf8), originalA)
         XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), originalB)
     }
@@ -609,9 +643,8 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         try FileManager.default.removeItem(at: draftsDirURL)
         let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)
-        let persistedA = await store.editorDraftStore.loadDraft(for: docA)
         let persistedB = await store.editorDraftStore.loadDraft(for: docB)
-        XCTAssertNil(persistedA)
+        await assertDraftMissing(docA, in: store.editorDraftStore)
         XCTAssertEqual(persistedB?.editedText, criticalText)
         XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), originalA)
     }
@@ -715,10 +748,10 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         XCTAssertEqual(editor.text, editedText)
         XCTAssertFalse(editor.paneState?.saveState.isSaving ?? true)
 
-        let draftAtA = await store.editorDraftStore.loadDraft(for: docA)
         let draftAtB = await store.editorDraftStore.loadDraft(for: docB)
-        XCTAssertNil(draftAtA)
+        await assertDraftMissing(docA, in: store.editorDraftStore)
         XCTAssertEqual(draftAtB?.editedText, editedText)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: urlA.path))
         XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), originalA)
     }
 }

@@ -25,6 +25,11 @@ final class MarkdownFoldsStorageTests: XCTestCase, AppStoreFactoryTestSupport {
         }
         store.saveClosedFolds(ids, for: id)
         XCTAssertFalse(changed.withLock { $0 })
+        // The same observer must still notice a real change to a full note.
+        let one: Set = [MarkdownFoldID(Data(String(repeating: "x", count: 32).utf8))]
+        store.saveClosedFolds(one, for: id)
+        XCTAssertTrue(changed.withLock { $0 })
+        XCTAssertEqual(store.closedFolds(for: id), one)
     }
 
     func testMalformedFoldCachePreservesLibrariesAndCollections() async throws {
@@ -32,10 +37,14 @@ final class MarkdownFoldsStorageTests: XCTestCase, AppStoreFactoryTestSupport {
         defer { try? FileManager.default.removeItem(at: support) }
         let url = support.appendingPathComponent("state.json")
         var library = LibraryRecord(displayName: "Notes", rootPath: "/example")
-        let ids = await Set(try MarkdownFolds.parse("# H\nbody").regions.map(\.id))
+        let ids = await [
+            "A.md": Set(try MarkdownFolds.parse("# H\nbody").regions.map(\.id)),
+            "B.md": Set(try MarkdownFolds.parse("# Other\ntext").regions.map(\.id))
+        ]
+        XCTAssertFalse(ids.values.contains(where: \.isEmpty))
+        XCTAssertNotEqual(ids["A.md"], ids["B.md"])
         var folds = DocumentFolds()
-        folds["A.md"] = ids
-        folds["B.md"] = ids
+        for (path, closed) in ids { folds[path] = closed }
         library.documentFolds = folds
         var state = AppStateSnapshot()
         state.libraries = [library]
@@ -44,6 +53,7 @@ final class MarkdownFoldsStorageTests: XCTestCase, AppStoreFactoryTestSupport {
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         var records = try XCTUnwrap(json["libraries"] as? [[String: Any]])
         var entries = try XCTUnwrap(records[0]["documentFolds"] as? [[String: Any]])
+        XCTAssertEqual(entries.count, 2)
         XCTAssertEqual((entries.first?["ids"] as? [String])?.first?.count, 44)
         entries.insert(["path": "broken", "ids": ["bad"]], at: 1)
         let variants: [Any] = [false, "new", ["version": 3], entries]
@@ -55,8 +65,8 @@ final class MarkdownFoldsStorageTests: XCTestCase, AppStoreFactoryTestSupport {
             XCTAssertEqual(loaded.savedSearches, state.savedSearches)
             let restored = try XCTUnwrap(loaded.libraries.first)
             XCTAssertEqual(restored.id, library.id)
-            for path in ["A.md", "B.md"] {
-                XCTAssertEqual(restored.documentFolds?[path] ?? [], index == variants.count - 1 ? ids : [])
+            for path in ["A.md", "B.md", "broken"] {
+                XCTAssertEqual(restored.documentFolds?[path] ?? [], index == variants.count - 1 ? ids[path] ?? [] : [], path)
             }
         }
     }
@@ -85,7 +95,9 @@ final class MarkdownFoldsStorageTests: XCTestCase, AppStoreFactoryTestSupport {
         await store.lastMonitoringTask?.value
         XCTAssertEqual(store.library(for: library.id)?.rootIdentity, LibraryRootIdentity.capture(at: replacement))
         XCTAssertTrue(store.closedFolds(for: id).isEmpty)
-        XCTAssertNil(persistence.load().libraries.first?.documentFolds)
+        let saved = try XCTUnwrap(persistence.load().libraries.first { $0.id == library.id })
+        XCTAssertEqual(saved.rootIdentity, LibraryRootIdentity.capture(at: replacement))
+        XCTAssertNil(saved.documentFolds)
     }
 
     func testOnlyRegisteredLibrariesPersistFoldsAndRemovalForgetsThem() async throws {

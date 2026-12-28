@@ -28,11 +28,7 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         )
         let colors = AppearancePreferences.default.snapshot(for: .light).colors
         let bridge = PassageHTMLWebViewBridge(themeColors: colors)
-        preview.attach(webView: webView)
-        bridge.attach(webView: webView, selectionController: selection, themeColors: colors)
-        preview.onDocumentNavigationDidFinish = { url, rev in
-            bridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: rev)
-        }
+        connectHTMLPreview(preview, to: bridge, webView: webView, selection: selection, colors: colors)
         return (container, webView, preview, bridge, selection)
     }
 
@@ -64,7 +60,7 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
             ["slot": 1, "x": 10, "y": 10, "w": 20, "h": 10], // unknown slot
             ["slot": -1, "x": 10, "y": 10, "w": 20, "h": 10], // negative unknown slot
             ["slot": 0.5, "x": 10, "y": 10, "w": 20, "h": 10], // fractional slot
-            ["slot": true, "x": 10, "y": 10, "w": 20, "h": 10], // Bool disguised as NSNumber
+            ["slot": false, "x": 10, "y": 10, "w": 20, "h": 10], // Bool disguised as the allowed slot 0
             ["slot": 0, "x": false, "y": 10, "w": 20, "h": 10], // Bool coordinate
             ["slot": 0, "x": Double.nan, "y": 10, "w": 20, "h": 10],
             ["slot": 0, "x": 10, "y": Double.infinity, "w": 20, "h": 10],
@@ -112,7 +108,17 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
             XCTAssertEqual(fallback, [PassageHTMLHighlightRect(rect: CGRect(x: 10, y: 20, width: 30, height: 12), slot: 0)])
         }
 
-        // Output and scan count are bounded by maxNativeHighlightRects (512).
+        // Invalid entries use up the scan budget, so later valid ones are never reached.
+        let validEntry: [String: Any] = ["slot": 0, "x": 10, "y": 10, "w": 20, "h": 10]
+        XCTAssertTrue(
+            PassageHTMLWebViewBridge.decodeNativeHighlightRects(
+                [invalidEntries[0], invalidEntries[0], validEntry],
+                bounds: bounds,
+                pageZoom: 1.0,
+                validSlots: slots,
+                maxRects: 2
+            ).isEmpty
+        )
         let hugeInput = (0..<600).map { i in
             ["slot": 0, "x": Double(i % 200), "y": 10.0, "w": 10.0, "h": 10.0] as [String: Any]
         }
@@ -122,7 +128,7 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
             pageZoom: 1.0,
             validSlots: slots
         )
-        XCTAssertEqual(capped.count, PassageHTMLWebViewBridge.maxNativeHighlightRects)
+        XCTAssertEqual(capped.count, 512)
     }
 
     func testWebKitNumericSlotsAndCoordinatesRemainDistinctFromBooleans() async throws {
@@ -359,22 +365,32 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         XCTAssertNotEqual(p1Range.location, NSNotFound)
         XCTAssertNotEqual(p2Range.location, NSNotFound)
         let spanRange = NSRange(location: p1Range.location, length: NSMaxRange(p2Range) - p1Range.location)
-        _ = try await selection.setHighlights([
+        let span = try await selection.setHighlights([
             PassageHighlight(id: "span", utf16Range: spanRange, role: .privateNote)
         ]).get()
+        XCTAssertEqual(span.appliedCount, 1)
 
-        let chartMetricsRaw = try await webView.callAsyncJavaScript(
-            "const r = document.getElementById('chart').getBoundingClientRect(); return { top: r.top, bottom: r.bottom };",
+        let blocksRaw = try await webView.callAsyncJavaScript(
+            """
+            return Object.fromEntries(['p1', 'chart', 'p2'].map(id => {
+              const r = document.getElementById(id).getBoundingClientRect();
+              return [id, { top: r.top, height: r.height }];
+            }));
+            """,
             arguments: [:],
             in: nil,
             contentWorld: bridge.contentWorld
         )
-        let chartMetrics = try XCTUnwrap(chartMetricsRaw as? [String: Any])
-        let chartTop = try XCTUnwrap((chartMetrics["top"] as? NSNumber)?.doubleValue)
-        let chartBottom = try XCTUnwrap((chartMetrics["bottom"] as? NSNumber)?.doubleValue)
-        let chartInterior = CGRect(x: 0, y: chartTop + 4, width: 680, height: max(1, chartBottom - chartTop - 8))
-
-        XCTAssertGreaterThanOrEqual(overlay.highlightRects.count, 2)
+        let blocks = try XCTUnwrap(blocksRaw as? [String: [String: Double]])
+        func frame(_ id: String) throws -> CGRect {
+            let block = try XCTUnwrap(blocks[id])
+            return try CGRect(x: 0, y: XCTUnwrap(block["top"]), width: 680, height: XCTUnwrap(block["height"]))
+        }
+        for paragraph in ["p1", "p2"] {
+            let target = try frame(paragraph)
+            XCTAssertTrue(overlay.highlightRects.contains { $0.rect.intersects(target) }, "Missing highlight on \(paragraph)")
+        }
+        let chartInterior = try frame("chart").insetBy(dx: 0, dy: 4)
         for item in overlay.highlightRects {
             XCTAssertFalse(
                 item.rect.intersects(chartInterior),

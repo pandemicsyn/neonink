@@ -15,17 +15,6 @@ final class CollectionShortcutTests: XCTestCase {
         }
     }
 
-    private struct ItemMenu: View {
-        let store: AppStore
-        var body: some View {
-            if let id = store.focusedCollection {
-                CollectionCommands(store: store, id: id)
-            } else if let target = store.focusedLibraryItem {
-                LibraryItemActions(store: store, target: target, requiresFocus: true)
-            }
-        }
-    }
-
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private let trips = SavedSearch(name: "Trips", query: "tag:travel")
     private let films = SavedSearch(name: "Films", query: "tag:film")
@@ -63,7 +52,8 @@ final class CollectionShortcutTests: XCTestCase {
         store.setItemFocus(note, active: true)
         store.setCollectionFocus(trips.id, active: true)
         XCTAssertNil(store.focusedLibraryItem)
-        let menu = NSHostingMenu(rootView: ItemMenu(store: store))
+        // The scene can still name the note. The focused collection wins.
+        let menu = NSHostingMenu(rootView: FocusedLibraryCommands(store: store, itemTarget: note))
         menu.update()
         XCTAssertFalse(menu.items.contains { $0.title.contains("Trash") })
         XCTAssertTrue(menu.performKeyEquivalent(with: try commandDelete()))
@@ -80,7 +70,7 @@ final class CollectionShortcutTests: XCTestCase {
         // A late blur from the old row leaves the new target alone.
         store.setCollectionFocus(trips.id, active: false)
         XCTAssertEqual(store.focusedLibraryItem, note)
-        let noteMenu = NSHostingMenu(rootView: ItemMenu(store: store))
+        let noteMenu = NSHostingMenu(rootView: FocusedLibraryCommands(store: store, itemTarget: store.focusedLibraryItem))
         noteMenu.update()
         let trash = try XCTUnwrap(noteMenu.items.first { $0.title == "Move to Trash…" })
         XCTAssertEqual(trash.keyEquivalentModifierMask, .command)
@@ -89,6 +79,15 @@ final class CollectionShortcutTests: XCTestCase {
         store.setCollectionFocus(trips.id, active: true)
         store.openFind()
         XCTAssertNil(store.focusedCollection)
+
+        // An open draft hides commands for the note behind it.
+        store.resumeTestDraft()
+        XCTAssertNotNil(store.noteDrafts.active)
+        XCTAssertNil(store.focusedCollection)
+        let draftMenu = NSHostingMenu(rootView: FocusedLibraryCommands(store: store, itemTarget: note))
+        draftMenu.update()
+        let shown = draftMenu.items.map(\.title)
+        for title in ["Copy", "Rename…", "Move to Trash…", "Remove Collection…"] { XCTAssertFalse(shown.contains(title), title) }
     }
 
     func testClickingARowKeepsItsCommandsAndConfirmsRemoval() async throws {
@@ -106,16 +105,30 @@ final class CollectionShortcutTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await settle { store.itemReaderWindow === window }
 
+        // The rows sit one above the other, with Trips on top. Go through the
+        // app so the window's event monitor sees each click before the row does.
+        let row = NSHostingView(rootView: CollectionRow(store: store, search: trips).environment(store)).fittingSize.height
+        XCTAssertGreaterThan(row, 0)
+        func click(_ search: SavedSearch) throws {
+            let offset = row / 2 + 4
+            let point = NSPoint(x: host.bounds.midX, y: host.bounds.midY + (search.id == trips.id ? offset : -offset))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                )))
+            }
+        }
         // Selecting the current row again must restore the commands that a
         // mouse down clears.
-        for id in [trips.id, trips.id, films.id, trips.id] {
-            store.invalidateItemFocus()
-            store.selectCollectionRow(id)
-            XCTAssertNil(store.focusedCollection)
-            try await settle { store.focusedCollection == id }
+        for search in [trips, trips, films, trips] {
+            store.middlePane = .reviewInbox
+            try click(search)
+            try await settle { store.selectedSidebar == .collection(search.id) && store.middlePane == .documents }
+            try await settle { store.focusedCollection == search.id }
         }
 
-        let menu = NSHostingMenu(rootView: ItemMenu(store: store))
+        let menu = NSHostingMenu(rootView: FocusedLibraryCommands(store: store, itemTarget: nil))
         menu.update()
         XCTAssertTrue(menu.performKeyEquivalent(with: try commandDelete()))
         try await settle { window.attachedSheet != nil }
@@ -185,12 +198,19 @@ final class CollectionShortcutTests: XCTestCase {
         }
         XCTAssertNil(window.attachedSheet)
 
+        func fields(in view: NSView?) -> [String] {
+            guard let view else { return [] }
+            if let field = view as? NSTextField, field.isEditable { return [field.stringValue] }
+            return view.subviews.flatMap(fields(in:))
+        }
         // Edit and rename keep their shortcuts, and their keys stay in the sheet.
+        // Only Edit offers the search as well as the name.
         for flags in [NSEvent.ModifierFlags.command, .option] {
             showInbox()
             try await press("\r", 36, flags)
             try await settle { window.attachedSheet?.firstResponder is NSTextView }
             let sheet = try XCTUnwrap(window.attachedSheet)
+            XCTAssertEqual(fields(in: sheet.contentView), flags == .command ? ["Trips", "tag:travel"] : ["Trips"])
             try await press(" ", 49, in: sheet)
             XCTAssertEqual(store.middlePane, .reviewInbox)
             XCTAssertNil(store.focusedCollection)
@@ -315,8 +335,10 @@ final class CollectionShortcutTests: XCTestCase {
         defer { window.close() }
         store.setCollectionFocus(trips.id, active: true)
 
-        XCTAssertTrue(probe.sendDeleteToText(try delete(in: window)))
+        // The app's event monitor has to edit the text before the menu can match the key.
+        NSApp.sendEvent(try delete(in: window))
         XCTAssertEqual(text.string, "")
+        XCTAssertNil(store.collectionRequest)
         store.requestCollection(.remove, for: trips.id)
         XCTAssertNil(store.collectionRequest)
 
@@ -324,8 +346,9 @@ final class CollectionShortcutTests: XCTestCase {
         XCTAssertFalse(probe.sendDeleteToText(try delete(in: window)))
         let (sheet, field) = makeWindow()
         window.beginSheet(sheet)
-        XCTAssertTrue(probe.sendDeleteToText(try delete(in: sheet)))
+        NSApp.sendEvent(try delete(in: sheet))
         XCTAssertEqual(field.string, "")
+        XCTAssertNil(store.collectionRequest)
         store.requestCollection(.remove, for: trips.id)
         XCTAssertNil(store.collectionRequest)
         window.endSheet(sheet)

@@ -45,12 +45,15 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
         try await retry.applyRenames([a: b, b: a], operationID: operation)
         let edited = await retry.loadDraft(for: b)
         XCTAssertEqual(edited?.editedText, "Edited")
-        try await retry.discard(for: b)
+        let discarded = try await retry.discard(for: b)
+        XCTAssertEqual(discarded, .discarded(previousVersion: 3))
         _ = try await retry.save(EditorDraft(documentID: a, baseRawData: Data(), editedText: "New", version: 4))
         let reopened = EditorDraftStore(stateURL: state)
         try await reopened.applyRenames([a: b, b: a], operationID: operation)
         let new = await reopened.loadDraft(for: a)
         XCTAssertEqual(new?.editedText, "New")
+        let restored = await reopened.loadDraft(for: b)
+        XCTAssertNil(restored)
     }
 
     func testDraftFailureKeepsPendingOperationUntilRetry() async throws {
@@ -124,11 +127,15 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
         }
         try await store.applyRenames([id("A"): id("B")], operationID: operation, partial: true)
         let reopened = EditorDraftStore(stateURL: state)
+        func check(_ expected: [String: String], line: UInt = #line) async {
+            for name in ["A", "B", "X", "Y"] {
+                let draft = await reopened.loadDraft(for: id(name))
+                XCTAssertEqual(draft?.editedText, expected[name], name, line: line)
+            }
+        }
+        await check(["B": "A", "X": "X"])
         try await reopened.applyRenames([id("A"): id("B"), id("B"): id("A"), id("X"): id("Y")], operationID: operation)
-        let moved = await reopened.loadDraft(for: id("B"))
-        let independent = await reopened.loadDraft(for: id("Y"))
-        XCTAssertEqual(moved?.editedText, "A")
-        XCTAssertEqual(independent?.editedText, "X")
+        await check(["B": "A", "Y": "X"])
     }
 
     private func exercise(completed: Int, replay: Bool = false, restoreSource: Bool = false,
@@ -219,6 +226,7 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
         store.shutdownMonitoring()
         let (resumed, _, resumedInbox) = try makeStore(appSupportDir: support, libraries: [library])
         defer { resumed.shutdownMonitoring() }
+        var latest = after
         if blockDraft {
             let blocked = resumed.editorDraftStore.draftFileURL(for: id("Y"))
             try Data("Invalid draft".utf8).write(to: blocked)
@@ -231,12 +239,18 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
             let tracked = await resumedInbox.documentState(for: id("Z"))
             XCTAssertEqual(tracked?.currentRevision, sha256("Unrelated"))
             try FileManager.default.removeItem(at: blocked)
+            latest = try await scanSnapshot(for: library)
         }
         if replay {
             _ = await resumed.reconcileM4Stores(for: after, reconciliation: nil, reviewSummary: summary,
                                                 isInitialBaseline: false, activeExclusions: [], isCurrent: { true })
         }
-        await resumed.applySuccessfulSnapshot(after, reconciliation: nil, isInitialBaseline: true)
+        await resumed.applySuccessfulSnapshot(latest, reconciliation: nil, isInitialBaseline: true)
+        if blockDraft {
+            let kept = await resumedInbox.documentState(for: id("Z"))
+            XCTAssertEqual(kept?.presence, .present)
+            XCTAssertEqual(kept?.currentRevision, sha256("Unrelated"))
+        }
         // A monitor that missed the final baseline save can send the same explicit delta.
         if replay { await resumed.applySuccessfulSnapshot(after, reconciliation: delta, isInitialBaseline: false) }
         for (source, destination) in moves {
@@ -262,7 +276,7 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
         let newNotes = try await resumed.privateNoteStore.notes(for: id("X"))
         let newThreads = try await resumed.sharedCommentStore.threads(for: id("X"))
         XCTAssertEqual(newNotes.map(\.body), reuse ? ["New"] : [])
-        XCTAssertEqual(newThreads.first?.messages.first?.body, reuse ? "New" : nil)
+        XCTAssertEqual(newThreads.map { $0.messages.map(\.body) }, reuse ? [["New"]] : [])
         if replay {
             try FileManager.default.moveItem(at: folder.appendingPathComponent("Y.md"), to: folder.appendingPathComponent("Z.md"))
             _ = try writeUTF8("Replacement saved again", to: "X.md", in: folder)

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
@@ -114,6 +115,15 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
             }
         }
 
+        struct QuietEndpoint: AgentEndpoint {
+            func start(port: Int) async throws -> Int { port }
+            func stop() async {}
+            func notifyLibrariesChanged() async {}
+        }
+        func makeServer(_ store: AppStore, _ defaults: UserDefaults, _ tokens: SyntheticTokens) -> AgentServerModel {
+            AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, _, _, _ in QuietEndpoint() }
+        }
+
         let workspace = try makeTempDirectory(prefix: "QuietUpgrade")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let suite = "QuietUpgrade-\(UUID().uuidString)"
@@ -127,7 +137,7 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         try data.write(to: root.appendingPathComponent("plan.md"))
         let revision = DocumentRevisionHasher.sha256Hex(data: data)
         let (original, persistence) = try makeStore(appSupportDir: support)
-        original.agentServer = AgentServerModel(store: original, defaults: defaults, tokens: tokens)
+        original.agentServer = makeServer(original, defaults, tokens)
         defer { original.shutdownMonitoring() }
         let library = try XCTUnwrap(original.addLibrary(url: root))
         await original.lastMonitoringTask?.value
@@ -143,12 +153,16 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
             return queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: revision)
         }
         XCTAssertTrue(applied)
+        // A new profile is already Off, so only a saved On can show that revoking was saved.
+        await original.agentServer.setEnabled(true)
+        XCTAssertTrue(original.agentServer.isRunning)
+        XCTAssertTrue(makeServer(original, defaults, tokens).enabled)
         await original.agentServer.revokeToken()
         original.shutdownMonitoring()
 
         let (restored, _) = try makeStore(appSupportDir: support)
         defer { restored.shutdownMonitoring() }
-        restored.agentServer = AgentServerModel(store: restored, defaults: defaults, tokens: tokens)
+        restored.agentServer = makeServer(restored, defaults, tokens)
         await restored.agentServer.startIfEnabled()
         restored.restoreOnLaunch()
         await restored.restoreOnLaunchTask?.value
@@ -478,6 +492,7 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Even if in-memory exclusions diverge from state.json, non-off grant must fail closed.
         store.libraries[0].exclusions = ["secrets"]
+        store.statusBanner = nil
         XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id))
         XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
         XCTAssertEqual(store.statusBanner?.kind, .warning)
@@ -534,6 +549,7 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Case 2: MCP is writable (revocation succeeds) while AppSupport stays unwritable (state save fails).
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mcpDir.path)
+        store.statusBanner = nil
         store.removeLibrary(id: libA.id)
 
         // Library stays visible matching state.json on disk, grant is truthfully Off, and banner reports failure.
@@ -623,6 +639,7 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.statusBanner?.kind, .warning)
         XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
 
+        store.statusBanner = nil
         store.removeLibrary(id: libA.id)
         XCTAssertNotNil(store.library(for: libA.id))
         XCTAssertEqual(store.statusBanner?.kind, .warning)
@@ -924,6 +941,20 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
             )
         )
 
+        // Choose a different level so only the error can block saving.
+        XCTAssertFalse(LibrarySharingViewLogic.canSave(
+            selectedLevel: .readOnly, grantStatus: .off, isOffline: false,
+            storeErrorMessage: MCPAccessError.invalidGrantState.localizedDescription
+        ))
+        // Either sign of a missing folder blocks sharing by itself.
+        XCTAssertFalse(LibrarySharingViewLogic.canSave(
+            selectedLevel: .readOnly, grantStatus: .off, isOffline: true, storeErrorMessage: nil
+        ))
+        XCTAssertFalse(LibrarySharingViewLogic.canSave(
+            selectedLevel: .readOnly, grantStatus: .inactiveRootUnavailable(configuredLevel: .readWrite),
+            isOffline: false, storeErrorMessage: nil
+        ))
+
         let afterReset = LibrarySharingViewLogic.syncedSelectedLevel(
             grantStatus: .off,
             isOffline: false,
@@ -990,5 +1021,59 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         await store.lastRemoveLibraryTask?.value
         XCTAssertNil(store.sharingEditorLibrary)
         XCTAssertNil(store.exclusionsEditorLibrary)
+    }
+
+    func testSharingSheetKeepsAnUnsavedChoiceThroughExclusionsAndFollowsSavedChanges() async throws {
+        let workspace = try makeTempDirectory(prefix: "AppStoreMCPSharingView")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Project", isDirectory: true)
+        try writeUTF8("# Plan\n", to: "plan.md", in: root)
+        let (store, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("AppSupport", isDirectory: true))
+        defer { store.shutdownMonitoring() }
+        let library = try XCTUnwrap(store.addLibrary(url: root))
+        await store.lastMonitoringTask?.value
+
+        let hosted = HostedAccessibilityView(
+            LibrarySharingSettingsView(store: store, library: library, onCancel: { XCTFail("The sheet must stay open") }),
+            size: NSSize(width: 646, height: 640)
+        )
+        defer { hosted.close() }
+        func isOn(_ role: NSAccessibility.Role, _ name: String) -> Bool {
+            ((hosted.element(role, name) as? NSObject)?.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == true
+        }
+
+        // Choose a level without saving it.
+        let offered = await waitUntil { hosted.element(.radioButton, "Read Only")?.isAccessibilityEnabled?() == true }
+        XCTAssertTrue(offered)
+        XCTAssertTrue(isOn(.radioButton, "Off"))
+        XCTAssertEqual(hosted.element(.radioButton, "Read Only")?.accessibilityPerformPress?(), true)
+        let chosen = await waitUntil { isOn(.radioButton, "Read Only") }
+        XCTAssertTrue(chosen)
+
+        // Opening and closing Exclusions leaves the choice alone.
+        XCTAssertEqual(hosted.element(.button, "Exclusions…")?.accessibilityPerformPress?(), true)
+        let opened = await waitUntil {
+            hosted.window.attachedSheet?.contentView.map { hosted.element(.button, "Cancel", in: $0) != nil } == true
+        }
+        XCTAssertTrue(opened)
+        let sheet = try XCTUnwrap(hosted.window.attachedSheet?.contentView)
+        XCTAssertEqual(hosted.element(.button, "Cancel", in: sheet)?.accessibilityPerformPress?(), true)
+        let returned = await waitUntil {
+            hosted.window.attachedSheet == nil && hosted.element(.button, "Save Read Only")?.isAccessibilityEnabled?() == true
+        }
+        XCTAssertTrue(returned)
+        XCTAssertTrue(isOn(.radioButton, "Read Only"))
+        XCTAssertEqual(store.mcpGrantStatus(for: library.id), .off)
+
+        // Access saved elsewhere replaces the unsaved choice, then the Inbox setting follows too.
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
+        let followedAccess = await waitUntil { isOn(.radioButton, "Read & Write") }
+        XCTAssertTrue(followedAccess)
+        XCTAssertFalse(isOn(.radioButton, "Read Only"))
+        XCTAssertNotNil(hosted.element(.checkBox, "Send every agent edit to Inbox"))
+        XCTAssertFalse(isOn(.checkBox, "Send every agent edit to Inbox"))
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id, automaticReview: true))
+        let followedInbox = await waitUntil { isOn(.checkBox, "Send every agent edit to Inbox") }
+        XCTAssertTrue(followedInbox)
     }
 }

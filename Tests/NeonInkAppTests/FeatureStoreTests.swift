@@ -59,19 +59,35 @@ final class FeatureStoreTests: XCTestCase {
 
     func testRenameWaitsForCloudContentAndSuppressesNewNoteBanner() {
         let id = DocumentID(libraryID: UUID(), relativePath: "After.md")
-        let update = SnapshotReaderUpdate(id: id, reconciliation: .init(libraryID: id.libraryID),
-                                          isInitialBaseline: false, renamed: true, namingOpenNote: true,
-                                          awaitingContent: true, expectedRevision: nil, currentRevision: nil, loaded: nil)
-        XCTAssertFalse(update.reload)
-        XCTAssertNil(update.banner)
+        func update(namingOpenNote: Bool, awaitingContent: Bool) -> SnapshotReaderUpdate {
+            SnapshotReaderUpdate(id: id, reconciliation: .init(libraryID: id.libraryID),
+                                 isInitialBaseline: false, renamed: true, namingOpenNote: namingOpenNote,
+                                 awaitingContent: awaitingContent, expectedRevision: nil, currentRevision: nil, loaded: nil)
+        }
+        let quiet = update(namingOpenNote: true, awaitingContent: true)
+        XCTAssertFalse(quiet.reload)
+        XCTAssertNil(quiet.banner)
+
+        let downloaded = update(namingOpenNote: true, awaitingContent: false)
+        XCTAssertTrue(downloaded.reload)
+        XCTAssertNil(downloaded.banner)
+
+        let renamedElsewhere = update(namingOpenNote: false, awaitingContent: true)
+        XCTAssertFalse(renamedElsewhere.reload)
+        XCTAssertEqual(renamedElsewhere.banner?.kind, .info)
+        XCTAssertEqual(renamedElsewhere.banner?.message, "Document renamed to “After.md”.")
     }
 
     func testReadReceiptRequiresExactRevisionAndAllowsOneRescan() {
         let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
         var receipt = DeferredReadReceipt(token: 1, documentID: id, revision: "new", sourceText: nil, rejectedStoreRevision: "old")
-        func decision(_ scanned: String?, token: UInt64 = 1) -> DeferredReadReceipt.Decision {
-            receipt.decision(activeToken: token, activeID: id, currentRevision: "new", scannedRevision: scanned)
+        let other = DocumentID(libraryID: id.libraryID, relativePath: "Other.md")
+        func decision(_ scanned: String?, token: UInt64 = 1, active: DocumentID? = nil, current: String = "new") -> DeferredReadReceipt.Decision {
+            receipt.decision(activeToken: token, activeID: active ?? id, currentRevision: current, scannedRevision: scanned)
         }
+        XCTAssertEqual(decision("new", active: other), .discard)
+        XCTAssertEqual(decision("new", current: "newer"), .discard)
+        XCTAssertEqual(decision("other"), .discard)
         XCTAssertEqual(decision("old"), .rescan)
         receipt.hasObservedStaleSnapshot = true
         XCTAssertEqual(decision("old"), .discard)

@@ -75,8 +75,10 @@ final class FoldLayoutTests: XCTestCase, AppStoreFactoryTestSupport {
                     XCTAssertTrue(container.hitTest(view.convert(point, to: container)) === button, "\(needle) \(point) \(button.frame) \(String(describing: container.hitTest(view.convert(point, to: container))))")
                 }
                 button.performClick(nil)
+                XCTAssertEqual(view.foldFilter?.bodies.map(\.id), [region.id], "\(needle) must fold its own section")
                 XCTAssertEqual(view.selectedRange(), caret)
                 button.performClick(nil)
+                XCTAssertTrue(view.foldFilter?.bodies.isEmpty != false, "\(needle) must open again")
                 layout(view)
             }
             XCTAssertEqual(view.string, source)

@@ -12,7 +12,10 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
     private func check(_ input: String, _ expected: String, from: String = "travel", to: String = "trips") throws {
         let operation = try XCTUnwrap(TagRename(from: from, to: to))
         let result = try operation.rewrite(input, metadata: .extract(from: input))
-        XCTAssertEqual(result?.data ?? Data(input.utf8), Data(expected.utf8), input)
+        let data = Data(expected.utf8)
+        // A change with the same bytes would still list the note and save it.
+        guard data != Data(input.utf8) else { return XCTAssertNil(result, input) }
+        XCTAssertEqual(try XCTUnwrap(result, input).data, data, input)
     }
 
     func testYAMLAndMixedEndings() throws {
@@ -189,7 +192,9 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         // Nothing on the line is left out here, so there's nothing to mark.
         for text in ["#travel", "Above\nBefore #travel after  \n\nBelow", "%% #travel %%"] {
-            XCTAssertFalse(try pairs(text).contains { ($0.before.text + ($0.after?.text ?? "")).contains("…") }, text)
+            let edits = try pairs(text)
+            XCTAssertEqual(edits.count, 1, text)
+            XCTAssertFalse(edits.contains { ($0.before.text + ($0.after?.text ?? "")).contains("…") }, text)
         }
         // Without a space to cut at, keep the text instead of dropping it all.
         let solid = try XCTUnwrap(pairs(String(repeating: "旅", count: 100) + " #travel " + String(repeating: "海", count: 200)).first)
@@ -200,17 +205,23 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         let merge = try XCTUnwrap(TagRename(from: "a", to: "b"))
         let long = "very-long-subtag-name-that-is-over-sixty-bytes-long-1234567890"
         // Merging removes whole list lines, which can touch each other.
-        for lines in ["  - b/\(long)\n  - b\n  - a/\(long)\n  - a\n", "  - a\n  - a\n  - b\n", "  - b\r\n  - a\r\n  - a\r\n", "  - 海\n  - b\n  - a\n"] {
+        for (lines, removed) in [
+            ("  - b/\(long)\n  - b\n  - a/\(long)\n  - a\n", ["- a/\(long)", "- a"]), ("  - a\n  - a\n  - b\n", ["- a", "- a"]),
+            ("  - b\r\n  - a\r\n  - a\r\n", ["- a", "- a"]), ("  - 海\n  - b\n  - a\n", ["- a"])
+        ] {
             for shift in 0..<40 {
                 let body = String(repeating: "x", count: 30 + shift) + " %% #a %% end"
                 let edits = try pairs("---\ntags:\n\(lines)---\n" + body, merge)
                 let last = try XCTUnwrap(edits.last)
-                XCTAssertTrue(edits.dropLast().allSatisfy { $0.after == nil && $0.before.text.hasPrefix("- a") }, lines)
+                XCTAssertEqual(edits.dropLast().map(\.before.text), removed, lines)
+                XCTAssertTrue(edits.dropLast().allSatisfy { $0.after == nil }, lines)
                 XCTAssertTrue(last.hidden && last.before.text.hasSuffix(" %% #a %% end") && last.after?.text.hasSuffix(" %% #b %% end") == true, lines)
             }
         }
         for tags in ["[\"\u{3000}a\"]", "[b, 海, a]"] {
-            for edit in try pairs("---\ntags: \(tags)\n---\nEnd #a", merge) {
+            let edits = try pairs("---\ntags: \(tags)\n---\nEnd #a", merge)
+            XCTAssertEqual(edits.count, 2, tags)
+            for edit in edits {
                 XCTAssertFalse((edit.before.text + (edit.after?.text ?? "")).contains("\u{fffd}"), tags)
             }
         }
@@ -262,6 +273,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         let store = try await workspace(f, searches: searches)
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
+        let notes = (0..<4).map { "Note \($0).md" }
+        XCTAssertEqual(plan.rows.map(\.id), notes)
         func check(_ result: TagRenameResult?, scrollers: Int) async throws {
             let sheet = TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
                                        selected: plan.rows.first?.id, result: result)
@@ -274,19 +287,21 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }
-            func scrollViews(_ view: NSView) -> [NSScrollView] {
-                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
-            }
-            let found = scrollViews(host)
+            let found = find(NSScrollView.self, in: host)
             XCTAssertEqual(found.count, scrollers)
             for scroll in found {
                 let content = try XCTUnwrap(scroll.documentView).frame.height
                 XCTAssertGreaterThan(content, 0)
                 XCTAssertLessThanOrEqual(content, scroll.contentView.bounds.height + 1)
             }
+            guard result == nil else { return }
+            let table = try XCTUnwrap(find(NSTableView.self, in: host).first)
+            XCTAssertEqual(table.numberOfRows, notes.count)
+            XCTAssertEqual(table.rows(in: table.visibleRect), NSRange(location: 0, length: notes.count))
         }
         try await check(nil, scrollers: 3)
         let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.updated, notes)
         try await check(result, scrollers: 1)
     }
 
@@ -314,19 +329,6 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
-    private func keyWindow(_ content: some View, size: CGSize) -> NSWindow {
-        _ = NSApplication.shared
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.alphaValue = 0
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        window.contentView = host
-        window.orderBack(nil)
-        host.layoutSubtreeIfNeeded()
-        return window
-    }
-
     private func hold(_ key: String, _ code: UInt16, in window: NSWindow) throws {
         for _ in 0..<3 {
             try window.sendEvent(XCTUnwrap(NSEvent.keyEvent(
@@ -345,8 +347,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         let store = try await workspace(f, searches: [SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))])
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
-                                              selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
+                                                 selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
         func titles() throws -> [String] { try find(KeyboardButton.self, in: XCTUnwrap(window.contentView)).map(\.title) }
@@ -415,8 +417,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.rows.isEmpty)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
-                               size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
+                                  size: CGSize(width: 580, height: 560))
         defer { window.close() }
         func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
         for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -440,8 +442,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.rows.isEmpty)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
-                               size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
+                                  size: CGSize(width: 580, height: 560))
         defer { window.close() }
         for _ in 0..<200 where (window.firstResponder as? KeyboardButton)?.title != "Back" { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual((window.firstResponder as? KeyboardButton)?.title, "Back")
@@ -460,8 +462,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         let store = try await workspace(f, searches: [])
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
-                                              selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
+                                                 selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
         for _ in 0..<12 where (window.firstResponder as? KeyboardButton)?.title != "Back" {
@@ -481,7 +483,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         for index in 10..<13 { try f.write("Roll \(index).md", "#travel") }
         let store = try await workspace(f, searches: [])
         defer { store.shutdownMonitoring() }
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id), size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
         func focused() -> String? {
             (window.firstResponder as? KeyboardButton)?.title ?? (window.firstResponder as? NSTextView).map { "Name: " + $0.string }
@@ -544,7 +546,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
 
     func testReturnAndEscapeWorkFromAnywhereInTheSheet() async throws {
         var pressed = [String]()
-        let window = keyWindow(VStack {
+        let window = hiddenWindow(VStack {
             TextField("Name", text: .constant("trips"))
             List(["A", "B"], id: \.self, selection: .constant("A")) { Text($0) }
             KeyboardActionButton(title: "Cancel", key: .escape) { pressed.append("Cancel") }
@@ -714,9 +716,18 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         try f.write("Hidden.md", "%% #travel %%")
         let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
         XCTAssertEqual(plan.rows.map(\.hiddenCount), [0])
+        let inode = try fileNumber(f.file("Hidden.md"))
         try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false)
-        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+        // The new excluded folder alone would leave the path out.
+        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil)) {
+            XCTAssertEqual(($0 as? TagRenamePreview.Stale)?.path, "Hidden.md")
+        }
         XCTAssertEqual(try f.read("Hidden.md"), "%% #travel %%")
+        XCTAssertEqual(try fileNumber(f.file("Hidden.md")), inode)
+    }
+
+    private func fileNumber(_ url: URL) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int)
     }
 
     func testPreviewMarksHiddenTextOnlyInVaults() throws {
@@ -736,9 +747,13 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(plan.rows.map(\.hiddenCount), vault ? [1, 0] : [0, 0])
             if vault {
                 // The warning belongs to this preview. Check again if it no longer applies.
+                let inode = try fileNumber(f.file("Hidden.md"))
                 try FileManager.default.moveItem(at: f.file(".obsidian"), to: f.file("Old"))
-                XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+                XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil)) {
+                    XCTAssertEqual(($0 as? TagRenamePreview.Stale)?.path, "Hidden.md")
+                }
                 XCTAssertEqual(try f.read("Hidden.md"), hidden)
+                XCTAssertEqual(try fileNumber(f.file("Hidden.md")), inode)
                 try FileManager.default.moveItem(at: f.file("Old"), to: f.file(".obsidian"))
             }
             XCTAssertTrue(try plan.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
@@ -808,9 +823,11 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(plan.rows.isEmpty)
         XCTAssertEqual(plan.excluded, [.init(id: "East", isFolder: true)])
-        XCTAssertNil(plan.skipped["East"])
-        for path in ["Draft.md", "Lock.md", "Cloud.md", "Sky.md", "Invalid.md", "Huge.md"] { XCTAssertNotNil(plan.skipped[path], path) }
-        XCTAssertNil(plan.skipped["Page.html"])
+        XCTAssertEqual(plan.skipped, [
+            "Draft.md": "Unsaved changes", "Lock.md": "Read-only file or folder",
+            "Cloud.md": "Not downloaded from iCloud", "Sky.md": "Not downloaded from iCloud",
+            "Invalid.md": "Couldn’t read a complete UTF-8 note safely", "Huge.md": "Too large to edit safely"
+        ])
     }
 
     func testOpenEditorAndCancellation() async throws {
@@ -839,13 +856,16 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         do {
             _ = try await store.applyTagRename(reverse)
             XCTFail("Unsaved text should block the write")
-        } catch {}
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Finish editing"), error.localizedDescription)
+        }
+        XCTAssertEqual(try f.read("Note.md"), "#trips")
         XCTAssertEqual(store.sourceEditor.text, "Keep this")
         let blocked = try await store.previewTagRename(reverse.rename, in: f.library)
         XCTAssertNotNil(blocked.skipped["Note.md"])
         let task = Task { try await store.previewTagRename(rename, in: f.library) }
         task.cancel()
-        do { _ = try await task.value; XCTFail("Expected cancellation") } catch {}
+        do { _ = try await task.value; XCTFail("Expected cancellation") } catch is CancellationError {}
     }
 
     func testBreaksHeadersAndExcerpts() throws {
@@ -881,7 +901,7 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertEqual(attempts, ["A.md", "B.md"])
         XCTAssertEqual(result.remaining, ["B.md", "C.md"])
-        XCTAssertEqual(Set(result.failureReasons.values), ["Cancelled before saving"])
+        XCTAssertEqual(result.failureReasons, ["B.md": "Cancelled before saving", "C.md": "Cancelled before saving"])
         XCTAssertEqual(try f.read("A.md"), "#trips")
         try f.write("New.md", "#travel")
         let retry = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state, retry: plan.retry(result))
@@ -1235,6 +1255,8 @@ final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
                 try await syncIndex(store, f)
                 XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
                 XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md", "B.md"])
+                for _ in 0..<200 where log.rows().last != ["A.md", "B.md"] { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertEqual(log.rows().last, ["A.md", "B.md"], "The recorder stopped before the index sync")
                 XCTAssertTrue(log.rows().allSatisfy { $0.contains("A.md") }, "\(log.rows())")
                 XCTAssertEqual(store.currentDocumentID, open)
                 XCTAssertEqual(DocumentListView.selection(in: store.visibleDocuments, preferred: store.documentsCursor), open)

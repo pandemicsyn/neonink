@@ -42,7 +42,7 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
     }
 
     /// Goes around the pane, checks that both actions are neighbors with one stop each, then stops on Refresh.
-    private func reachRecovery(in window: NSWindow, _ name: String, line: UInt = #line) async throws -> (KeyboardButton, NSButton)? {
+    private func reachRecovery(in window: NSWindow, _ name: String, library: String? = nil, line: UInt = #line) async throws -> (KeyboardButton, NSButton)? {
         var stops: [NSResponder?] = []
         for _ in 0..<16 { try await stops.append(step(window)) }
         let found = stops.indices.filter { (stops[$0] as? NSButton)?.title == "Refresh" }
@@ -50,6 +50,13 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
               let reconnect = stops[first + 1] as? NSButton else {
             XCTFail("\(name): Tab didn’t reach Refresh and Reconnect Folder", line: line)
             return nil
+        }
+        XCTAssertEqual(reconnect.title, "Reconnect Folder…", name, line: line)
+        if let library {
+            XCTAssertTrue(reconnect is KeyboardButton, name, line: line)
+            XCTAssertEqual(try spoken(reconnect).accessibilityLabel(), "Reconnect \(library)", name, line: line)
+        } else {
+            XCTAssertTrue(reconnect is KeyboardMenuButton, name, line: line)
         }
         let lap = stops[first..<found[1]]
         XCTAssertEqual(lap.count(where: { $0 is KeyboardButton || $0 is KeyboardMenuButton }), 2, name, line: line)
@@ -77,14 +84,18 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
                 onReconnectLibrary: { reconnected.append($0) }, onRefreshLibraries: { refreshed.append($0) }
             ).environment(AppSceneCoordinator()))
             defer { window.close() }
-            let recovery = try await reachRecovery(in: window, "Inbox \(scope)")
+            let recovery = try await reachRecovery(in: window, "Inbox \(scope)", library: "Studio")
             let (refresh, reconnect) = try XCTUnwrap(recovery)
-            for (button, name) in [(refresh, "Refresh Studio"), (reconnect, "Reconnect Studio")] {
+            for (button, name, help) in [
+                (refresh, "Refresh Studio", "Look for the folder in the same place."),
+                (reconnect, "Reconnect Studio", "Choose the folder in its current location.")
+            ] {
                 let element = try spoken(button)
                 XCTAssertEqual(element.accessibilityLabel(), name)
                 XCTAssertEqual(element.accessibilityTitle() ?? "", "", "VoiceOver reads one name")
                 XCTAssertEqual(element.accessibilityRole(), .button)
-                XCTAssertEqual(element.accessibilityHelp(), button.toolTip)
+                XCTAssertEqual(element.accessibilityHelp(), help)
+                XCTAssertEqual(button.toolTip, help)
             }
 
             try window.sendPaneKey(" ", 49, modifiers: .option)
@@ -121,20 +132,20 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             store.selectedSidebar = sidebar
             let window = makeWindow(DocumentListView(store: store).environment(AppSceneCoordinator()))
             defer { window.close() }
-            _ = try await reachRecovery(in: window, "List \(sidebar)")
+            _ = try await reachRecovery(in: window, "List \(sidebar)", library: "Northlight")
         }
         store.selectedSidebar = .library(here.id)
         let note = DocumentID(libraryID: away.id, relativePath: "Fresh Snow.md")
         store.currentDocumentID = note
         let reader = makeWindow(UnloadedNoteView(store: store, id: note))
         defer { reader.close() }
-        _ = try await reachRecovery(in: reader, "Waiting note")
+        _ = try await reachRecovery(in: reader, "Waiting note", library: "Northlight")
         store.currentDocumentID = nil
         store.selectedSidebar = .library(away.id)
         XCTAssertEqual(store.restingReader, .reconnect(away.id))
         let resting = makeWindow(ReaderRestingView(store: store, state: .reconnect(away.id)))
         defer { resting.close() }
-        _ = try await reachRecovery(in: resting, "Resting reader")
+        _ = try await reachRecovery(in: resting, "Resting reader", library: "Northlight")
     }
 
     func testSeveralLibrariesUseANativeMenu() async throws {
@@ -149,6 +160,15 @@ final class OfflineKeyboardTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         XCTAssertEqual(try spoken(menu).accessibilityTitle(), "Reconnect Folder…")
         XCTAssertEqual(try spoken(menu).accessibilityHelp(), "Choose a library to reconnect.")
         menu.menu?.performActionForItem(at: 2)
+        XCTAssertEqual(chosen, [items[1].id])
+
+        // Tab leaves the menu in both directions without choosing anything.
+        XCTAssertTrue(window.makeFirstResponder(menu))
+        try window.sendPaneKey("\t", 48)
+        XCTAssertFalse(window.firstResponder === menu, "Tab moves on")
+        XCTAssertTrue(window.makeFirstResponder(menu))
+        try window.sendPaneKey("\u{19}", 48, modifiers: .shift)
+        XCTAssertTrue(window.firstResponder === recovery?.0, "Shift-Tab returns to Refresh")
         XCTAssertEqual(chosen, [items[1].id])
 
         // Opening the real menu would take over the screen, so only check that Space asks for it once.

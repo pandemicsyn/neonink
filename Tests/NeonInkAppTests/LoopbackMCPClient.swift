@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MCP
 import NeonInkCore
@@ -18,6 +19,26 @@ struct ToolCallOutcome: Sendable {
     let isError: Bool
     let payload: [String: MCP.Value]
     let rawText: String
+}
+
+/// Opens a fresh connection and returns its error, or nil when a listener accepts it.
+/// An HTTP request can’t tell a stopped service from one that accepts and never answers.
+func loopbackConnectionError(port: Int) -> POSIXErrorCode? {
+    let descriptor = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+    guard descriptor >= 0 else { return POSIXErrorCode(rawValue: errno) ?? .EIO }
+    defer { Darwin.close(descriptor) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = in_port_t(port).bigEndian
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let result = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    let code = errno
+    return result == 0 ? nil : POSIXErrorCode(rawValue: code) ?? .EIO
 }
 
 /// Raw HTTP fixture for the app and tool journeys. All requests use an

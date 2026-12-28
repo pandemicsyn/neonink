@@ -792,6 +792,7 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     "path": .string("secret.md")
                 ])
                 XCTAssertTrue(privateGet.isError)
+                XCTAssertTrue(unknownGet.isError)
                 XCTAssertEqual(privateGet.payload, unknownGet.payload)
                 XCTAssertEqual(privateGet.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
                 XCTAssertFalse(privateGet.rawText.contains("PrivateVault"))

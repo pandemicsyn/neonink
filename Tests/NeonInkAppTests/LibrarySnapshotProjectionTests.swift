@@ -39,12 +39,16 @@ final class LibrarySnapshotProjectionTests: XCTestCase {
         let review = try XCTUnwrap(projection.review?.snapshot(cleanReplacement: false, activeExclusions: ["Private"]))
         XCTAssertEqual(review.documents.map(\.id), [edited.id, local.id])
         XCTAssertEqual(review.downloadedDocumentIDs, [local.id])
-        XCTAssertEqual(review.pendingDocumentIDs.count, 3)
-        XCTAssertEqual(review, ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
-            from: scan, reconciliation: changes, activeExclusions: ["Private"]
-        ))
-        XCTAssertEqual(projection.review?.snapshot(cleanReplacement: true, activeExclusions: []),
-                       ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: scan, activeExclusions: []))
+        let pending = Set(["Notes/3.md", "Notes/4.md", "Hidden/5.md"].map { DocumentID(libraryID: id, relativePath: $0) })
+        XCTAssertEqual(review.pendingDocumentIDs, pending)
+        XCTAssertEqual(review.renames, [old.id: edited.id])
+        XCTAssertEqual(review.documents.map(\.contentRevision), ["revision-42", "revision-1"])
+        XCTAssertEqual(review.activeExclusions, ["Private"])
+        let clean = try XCTUnwrap(projection.review?.snapshot(cleanReplacement: true, activeExclusions: []))
+        XCTAssertEqual(clean, ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: scan, activeExclusions: []))
+        XCTAssertEqual(clean.pendingDocumentIDs, pending)
+        XCTAssertTrue(clean.renames.isEmpty)
+        XCTAssertTrue(clean.downloadedDocumentIDs.isEmpty)
     }
 
     func testTreeTracksEmptyFoldersAndImplicitParentCounts() async {

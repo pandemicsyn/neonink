@@ -120,6 +120,22 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["Trips"])
     }
 
+    func testNamesWithASlashAreRefusedEvenWhenTheFolderExists() throws {
+        let library = try fixture()
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("a")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        for kind in [LibraryCreation.folder, .note] {
+            for name in ["a/b", "a/\u{0301}Escape"] {
+                XCTAssertThrowsError(try kind.create(name: name, in: "", library: library, stateURL: state) { library }, name) { error in
+                    guard case .invalidPath? = error as? DocumentWriteError else { return XCTFail("Unexpected error for \(name): \(error)") }
+                }
+            }
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["a"])
+    }
+
     func testSidebarKeepsCombiningMarkFolderUnderItsParent() async throws {
         _ = try fixture()
         let child = "\u{0301}Iceland"
@@ -435,6 +451,9 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(store.searchScope, .library(studio.id))
         store.selectSidebar(.library(library.id))
         store.resumeTestDraft(at: .library(studio.id))
+        // The last search looked somewhere else. The draft still decides.
+        store.updateSearchScope(.library(library.id))
+        XCTAssertNotEqual(store.searchScope, .library(studio.id))
         store.listFilterQuery = "camera"
         store.searchFilteredText()
         XCTAssertEqual(store.searchScope, .library(studio.id))
@@ -507,6 +526,7 @@ final class LibraryCreationTests: XCTestCase {
         await store.saveNote(note)
         XCTAssertEqual(note.buffer.text, "Location")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: second.appendingPathComponent("Prints").path), [])
         store.offlineLibraryIDs = []
         await note.probe?.value
         XCTAssertNil(note.accessError)
@@ -549,11 +569,12 @@ final class LibraryCreationTests: XCTestCase {
         await store.saveNote(note)
         XCTAssertNotNil(note.warningMessage())
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        note.buffer.text = "```swift\nprint(1)\n```"
+        let body = "```swift\nprint(1)\n```"
+        note.buffer.text = body
         XCTAssertEqual(note.filename, "Untitled.md")
         note.buffer.name = "version.2"
         await store.saveNote(note)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("version.2.md")), Data(note.buffer.text.utf8))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("version.2.md")), Data(body.utf8))
     }
 
     func testInferredDuplicateAndLateCollision() async throws {
@@ -730,7 +751,8 @@ final class LibraryCreationTests: XCTestCase {
         try FileManager.default.removeItem(at: parent)
         store.refreshAllLibraries()
         try await waitUntil { store.missingFolderParent?.name == "Negatives" }
-        store.creation = nil
+        store.cancelFolderCreation()
+        XCTAssertNil(store.creation)
         store.beginCreation(.folder, at: .library(library.id))
         store.libraries = []
         XCTAssertNotNil(store.missingFolderParent)
@@ -829,13 +851,10 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [first, second]
-        let scanner = LibrarySnapshotScanner()
 
         func scan(_ library: LibraryRecord, hasTrips: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
             let previous = store.latestSnapshotsByLibrary[library.id]
-            let scanned = try await scanner.scanSnapshot(for: library).get()
-            let change = previous.map { LibraryReconciler.reconcile(previous: $0, current: scanned) }
-            await store.applySuccessfulSnapshot(scanned, reconciliation: change, isInitialBaseline: previous == nil)
+            _ = try await reconcileLibrary(library, into: store, previousSnapshot: previous)
             let applied = try XCTUnwrap(store.latestSnapshotsByLibrary[library.id], file: file, line: line)
             XCTAssertEqual(applied.folders.contains("Trips"), hasTrips, file: file, line: line)
         }
@@ -849,7 +868,7 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(store.selectedSidebar, selection)
         try files.createDirectory(at: other, withIntermediateDirectories: false)
         try await scan(second, hasTrips: true)
-        store.selectedSidebar = selection
+        XCTAssertEqual(store.selectedSidebar, selection)
         try files.removeItem(at: other)
         try await scan(second, hasTrips: false)
         XCTAssertEqual(store.selectedSidebar, selection)
@@ -953,8 +972,11 @@ final class LibraryCreationTests: XCTestCase {
             XCTAssertTrue(draft.isNameBlocked)
             XCTAssertEqual(draft.displayTitle, "Choose a file name")
             XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
+            draft.editingPath = false
+            let focus = draft.focusNameRequest
             await store.saveNote(draft)
             XCTAssertTrue(draft.editingPath)
+            XCTAssertGreaterThan(draft.focusNameRequest, focus)
             XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
         }
 
@@ -962,8 +984,11 @@ final class LibraryCreationTests: XCTestCase {
             draft.buffer.name = invalid
             XCTAssertTrue(draft.isNameBlocked)
             XCTAssertNotNil(draft.nameWarning())
+            draft.editingPath = false
+            let focus = draft.focusNameRequest
             await store.saveNote(draft)
-            XCTAssertTrue(draft.editingPath)
+            XCTAssertTrue(draft.editingPath, invalid)
+            XCTAssertGreaterThan(draft.focusNameRequest, focus, invalid)
             XCTAssertEqual(draft.buffer.name, invalid)
             XCTAssertTrue(store.noteDrafts.active === draft)
         }

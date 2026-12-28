@@ -88,6 +88,34 @@ final class LiveFoldingInteractionTests: XCTestCase {
         XCTAssertEqual(view.foldFilter?.hidden, [first.body.utf16])
     }
 
+    func testRevealUsesHalfOpenBodiesExceptWhenTypingAtTheEnd() async throws {
+        let text = "# A\nalpha\n## B\nsecret\n# C\nend"
+        let view = try await editor(text)
+        let folding = try XCTUnwrap(view.folding)
+        let regions = try XCTUnwrap(folding.state.model?.regions)
+        XCTAssertEqual(regions.count, 3)
+        guard regions.count == 3 else { return }
+        folding.performFold(.all)
+        let filter = try XCTUnwrap(view.foldFilter)
+        XCTAssertEqual(filter.hidden, [regions[0].body.utf16, regions[2].body.utf16])
+        let next = regions[0].body.utf16.upperBound
+        XCTAssertFalse(filter.reveal(NSRange(location: next, length: 0)), "The end belongs to the next heading.")
+        XCTAssertFalse(filter.reveal(NSRange(location: next, length: 2)))
+        XCTAssertTrue(filter.reveal((text as NSString).range(of: "secret")))
+        XCTAssertEqual(filter.hidden, [regions[2].body.utf16])
+        await mainQueueTurn()
+        XCTAssertEqual(folding.state.closed, [regions[2].id])
+
+        folding.performFold(.all)
+        let end = NSRange(location: text.utf16.count, length: 0)
+        let last = try XCTUnwrap(view.foldFilter)
+        XCTAssertFalse(last.reveal(end))
+        XCTAssertTrue(last.reveal(end, editing: true), "Typing after a hidden last line must show it.")
+        XCTAssertEqual(last.hidden, [regions[0].body.utf16])
+        await mainQueueTurn()
+        XCTAssertEqual(folding.state.closed, [regions[0].id, regions[1].id])
+    }
+
     func testRightToLeftButtonClearsTheLine() async throws {
         let view = try await editor("# שלום\nbody")
         let button = try XCTUnwrap(view.folding?.buttons.values.first)
@@ -122,11 +150,14 @@ final class LiveFoldingInteractionTests: XCTestCase {
         let revised = source.replacingOccurrences(of: "secret", with: "revised")
         XCTAssertTrue(view.applyExternalTextChangeUndoably(to: revised, selection: .init()))
         XCTAssertEqual(view.string, revised)
-        XCTAssertEqual(view.foldFilter?.hidden.count, 2)
+        XCTAssertEqual(view.foldFilter?.hidden, [16..<24, 28..<32])
+        XCTAssertEqual(view.accessibilityValue(), "# A\nrevised\n# B\n# C\n")
         view.undoManager?.undo()
         XCTAssertEqual(view.string, source)
+        XCTAssertEqual(view.foldFilter?.hidden, [15..<23, 27..<31])
         view.undoManager?.redo()
         XCTAssertEqual(view.string, revised)
+        XCTAssertEqual(view.foldFilter?.hidden, [16..<24, 28..<32])
     }
 
     func testMultipleSelectionsCopyAndBlockDestructiveCommands() async throws {
@@ -138,8 +169,9 @@ final class LiveFoldingInteractionTests: XCTestCase {
             view.folding?.performFold(.current)
             view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)), NSValue(range: NSRange(location: 2, length: 10))]
             XCTAssertEqual(view.selectedRanges.count, 2)
+            board.clearContents()
             XCTAssertTrue(view.writeSelection(to: board, types: [.string]))
-            XCTAssertTrue(board.string(forType: .string)?.contains("secret") == true)
+            XCTAssertEqual(board.string(forType: .string), "#\nA\nsecret\n#")
             switch action {
             case 0: view.deleteForward(nil)
             case 1: view.deleteWordBackward(nil)
@@ -157,6 +189,8 @@ final class LiveFoldingInteractionTests: XCTestCase {
     func testVisibleLineQueriesAgreeAcrossUnicodeSeparators() async throws {
         let view = try await editor("# A\nbody\n# B\na\u{2028}b\u{2029}c\n")
         view.folding?.performFold(.current)
+        XCTAssertEqual(view.foldFilter?.hidden, [4..<9])
+        XCTAssertEqual(view.accessibilityValue(), "# A\n# B\na\u{2028}b\u{2029}c\n")
         let visible = try XCTUnwrap(view.accessibilityValue()) as NSString
         for i in 0...visible.length {
             let line = view.accessibilityLine(for: i)

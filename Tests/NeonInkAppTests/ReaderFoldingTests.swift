@@ -8,6 +8,13 @@ import XCTest
 
 @MainActor
 final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
+    private func mount(_ scroll: NSScrollView) -> NSWindow {
+        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        return window
+    }
+
     func testProjectionAtReaderBoundary() async throws {
         _ = NSApplication.shared
         let root = try makeTempDirectory()
@@ -32,10 +39,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         let c = view().makeCoordinator()
         let scroll = c.makeScrollView()
         scroll.frame = NSRect(x: 0, y: 0, width: 350, height: 400)
-        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = scroll
+        let window = mount(scroll)
         defer { window.contentView = nil }
-        scroll.layoutSubtreeIfNeeded()
         c.applyViewUpdate(view())
         let text = try XCTUnwrap(c.textView)
         let generation = controller.documentGeneration
@@ -53,12 +58,16 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         let snapshot = try await c.capturePassageSnapshot(expectedGeneration: generation).get()
         XCTAssertEqual(snapshot.selectionRange, other)
         XCTAssertEqual(snapshot.visibleText, doc.attributedString.string)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        func passageCommands() throws -> [String] {
+            let commands = ["Private Highlight", "Private Note…", "Shared Comment…", "Research Selection…"]
+            return try XCTUnwrap(text.menu(for: event)).items.map(\.title).filter(commands.contains)
+        }
+        XCTAssertEqual(try passageCommands(), ["Private Highlight", "Private Note…", "Shared Comment…", "Research Selection…"])
         text.setSelectedRange(NSRange(location: 0, length: 10))
         let crossing = try await c.capturePassageSnapshot(expectedGeneration: generation).get()
         XCTAssertNil(crossing.selectionRange)
-        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        let menu = try XCTUnwrap(text.menu(for: event))
-        XCTAssertFalse(menu.items.contains { $0.title == "Shared Comment…" || $0.title == "Private Highlight" })
+        XCTAssertEqual(try passageCommands(), [])
         let highlights = try await c.applyHighlights([.init(id: "x", utf16Range: other)], expectedGeneration: generation).get()
         XCTAssertEqual(highlights.appliedCount, 1)
         XCTAssertNotNil(c.layoutManager?.temporaryAttribute(.underlineStyle, atCharacterIndex: 6, effectiveRange: nil))
@@ -66,6 +75,19 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertTrue(text.string.contains("secret"))
         XCTAssertEqual(state.closed, Set(regions.dropFirst(2).map(\.id)))
         XCTAssertEqual(c.currentFindMatches, [match])
+        // The end of a body belongs to the next heading.
+        let start = try XCTUnwrap(c.projection.controls.first)
+        XCTAssertEqual(start.id, regions[0].id)
+        let end = NSMaxRange(start.fold.body)
+        XCTAssertGreaterThan(end, NSMaxRange(match))
+        c.performFold(.all)
+        for boundary in [NSRange(location: end, length: 0), NSRange(location: end, length: 1)] {
+            c.reveal(boundary)
+            XCTAssertEqual(state.closed, Set(regions.map(\.id)), "\(boundary)")
+        }
+        c.reveal(NSRange(location: end - 1, length: 1))
+        XCTAssertFalse(state.closed.contains(regions[0].id))
+        XCTAssertTrue(state.closed.isSuperset(of: regions.dropFirst(2).map(\.id)))
         c.performFold(.all)
         c.applyViewUpdate(view(.headingID(doc.headings[1].id), revision: 2))
         XCTAssertTrue(text.string.contains("Nested"))
@@ -104,14 +126,12 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         let c = parent.makeCoordinator()
         let scroll = c.makeScrollView()
         scroll.frame = NSRect(x: 0, y: 0, width: 540, height: 350)
-        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = scroll
+        let window = mount(scroll)
         defer { window.contentView = nil }
-        scroll.layoutSubtreeIfNeeded()
         c.applyViewUpdate(parent)
         let text = try XCTUnwrap(c.textView)
         c.applyScrollTarget(.headingSlug("two"))
-        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        await mainQueueTurn()
         c.updateFoldButtons()
         let button = try XCTUnwrap(text.foldButtons[id])
         let y = button.frame.minY - text.visibleRect.minY
@@ -138,18 +158,38 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         let target = try MarkdownTarget.standalone(loaded.fileURL)
         let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"))
         defer { store.shutdownMonitoring() }
-        let window = MarkdownWindow(target: target, document: loaded, store: store, owner: MarkdownWindows())
-        window.folds.readerReady(loaded)
-        await window.folds.pending?.value
-        window.folds.foldAll()
-        window.readerFind.searchableText = { doc.attributedString.string }
-        window.find()
-        window.readerFind.updateQuery("target")
-        XCTAssertEqual(window.readerFind.matches.count, 2)
-        window.find(.nextMatch)
-        XCTAssertEqual(window.destination, .range((doc.attributedString.string as NSString).range(of: "target", options: .backwards)))
-        window.find(.previousMatch)
-        XCTAssertEqual(window.destination, .range((doc.attributedString.string as NSString).range(of: "target")))
+        let file = MarkdownWindow(target: target, document: loaded, store: store, owner: MarkdownWindows())
+        let host = NSHostingView(rootView: MarkdownFileView(file: file))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 420), styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        let full = doc.attributedString.string as NSString
+        func shows(_ check: (String) -> Bool) -> Bool {
+            host.layoutSubtreeIfNeeded()
+            return firstSubview(of: NeonInkTextView.self, in: host).map { check($0.string) } == true
+        }
+        // The mounted view supplies the text to search.
+        try await waitFor({ shows { $0 == doc.attributedString.string } && file.folds.model != nil }, message: "The note never rendered.")
+        XCTAssertEqual(file.readerFind.searchableText(), doc.attributedString.string)
+        file.find()
+        file.readerFind.updateQuery("target")
+        XCTAssertEqual(file.readerFind.matches.count, 2)
+        let steps: [(action: NSTextFinder.Action, options: NSString.CompareOptions, passage: String)] = [
+            (.nextMatch, .backwards, "second target"), (.previousMatch, [], "first target")
+        ]
+        for (action, options, passage) in steps {
+            // Finish the previous jump, or it could open the sections folded here.
+            try await waitFor({
+                host.layoutSubtreeIfNeeded()
+                return firstSubview(of: NeonInkTextView.self, in: host)?.reader?.lastScrollRequestRevision == file.revision
+            }, message: "The reader never followed the last match.")
+            await mainQueueTurn()
+            file.folds.foldAll()
+            try await waitFor({ shows { !$0.contains("target") } }, message: "The sections never folded.")
+            file.find(action)
+            XCTAssertEqual(file.destination, .range(full.range(of: "target", options: options)))
+            try await waitFor({ shows { $0.contains(passage) } }, message: "Find never revealed “\(passage)”.")
+        }
     }
 
     func testHostingTracksLateModelAndSavedFolds() async throws {
@@ -241,16 +281,11 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         func view(_ target: AppStore.ScrollTarget? = nil, _ revision: Int = 0) -> SelectableReaderView {
             SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: AppearancePreferences.default.snapshot(for: .light), foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: target, scrollRequestRevision: revision, passageSelectionController: controller, onContentWidthChange: { _ in }, onReadingPositionChange: { offset, _ in positions.append(offset) }, onLinkTap: { link = $0 })
         }
-        func turn() async {
-            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
-        }
         let c = view().makeCoordinator()
         let scroll = c.makeScrollView()
         scroll.frame = NSRect(x: 0, y: 0, width: 600, height: 500)
-        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = scroll
+        let window = mount(scroll)
         defer { window.contentView = nil }
-        scroll.layoutSubtreeIfNeeded()
         c.applyRepresentableUpdate(view())
         let text = try XCTUnwrap(c.textView)
         let printable = try XCTUnwrap(autoreleasepool { text.printableReader() })
@@ -262,7 +297,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertEqual((printable.layoutManager as? NeonInkLayoutManager)?.codeBlockRanges, doc.codeBlockRanges)
         for action in [SelectableReaderView.Coordinator.FoldAction.none, .all] {
             c.performFold(action)
-            await turn()
+            await mainQueueTurn()
             c.flushReadingPosition()
         }
         XCTAssertEqual(positions.count, 2)
@@ -276,7 +311,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
                 let button = try XCTUnwrap(text.foldButtons[id])
                 _ = button.sendAction(button.action, to: button.target)
             } else { c.performFold(action) }
-            await turn()
+            await mainQueueTurn()
             let expected = action == .none ? Set<MarkdownFoldID>() : all
             XCTAssertEqual(state.closed, expected)
             XCTAssertEqual(store.closedFolds(for: loaded.id), expected)
@@ -300,7 +335,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             XCTAssertEqual(state.closed, all)
             XCTAssertEqual(text.selectedRange(), entry.selection)
             XCTAssertTrue(text.string.contains("one") && text.string.contains("two"))
-            await turn()
+            await mainQueueTurn()
             XCTAssertEqual(state.closed.count, 1)
         }
         c.performFold(.all)
@@ -309,14 +344,14 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         find.updateQuery("target")
         for index in 0..<2 {
             c.applyRepresentableUpdate(view(find.scroll.target, index + 3))
-            await turn()
+            await mainQueueTurn()
             XCTAssertEqual(state.closed.count, 2 - index)
             XCTAssertEqual(find.currentIndex, index)
             find.next()
         }
         c.performFold(.all)
         c.applyRepresentableUpdate(view(.range(full.range(of: "three")), 5))
-        await turn()
+        await mainQueueTurn()
         let location = (text.string as NSString).range(of: "three").location
         let url = try XCTUnwrap(text.textStorage?.attribute(.link, at: location, effectiveRange: nil))
         text.clicked(onLink: url, at: location)
@@ -329,7 +364,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         window.contentView = nextScroll
         second.applyRepresentableUpdate(view())
         c.releaseReader()
-        await turn()
+        await mainQueueTurn()
         XCTAssertTrue(state.reader === second)
         XCTAssertEqual(state.closed, all)
         second.applyRepresentableUpdate(view(.range(two), 7))
@@ -338,7 +373,7 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         state.update(different, source: source, dialect: .init(), editing: false)
         XCTAssertEqual(state.closed, all)
         await state.pending?.value
-        await turn()
+        await mainQueueTurn()
         XCTAssertEqual(state.closed, all)
     }
 
@@ -361,10 +396,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             let c = parent.makeCoordinator()
             let scroll = c.makeScrollView()
             scroll.frame = NSRect(x: 0, y: 0, width: width, height: 800)
-            let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            window.contentView = scroll
+            let window = mount(scroll)
             defer { window.contentView = nil }
-            scroll.layoutSubtreeIfNeeded()
             c.applyViewUpdate(parent)
             let text = try XCTUnwrap(c.textView)
             let lm = try XCTUnwrap(c.layoutManager)
@@ -421,9 +454,6 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         let full = doc.attributedString.string as NSString
         let saved = full.range(of: "saved"), reading = full.range(of: "reading")
         let anchor = doc.makeReadingAnchor(atCharacterOffset: saved.location, scrollFraction: 0)
-        func turn() async {
-            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
-        }
         enum Scenario { case restore, early, jumped, leave, cancelled, empty }
         for scenario in [Scenario.restore, .early, .jumped, .leave, .cancelled, .empty] {
             let state = MarkdownFoldState()
@@ -441,17 +471,15 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             let c = view.makeCoordinator()
             let scroll = c.makeScrollView()
             scroll.frame = NSRect(x: 0, y: 0, width: 540, height: 320)
-            let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
-            window.contentView = scroll
+            let window = mount(scroll)
             defer { window.contentView = nil }
-            scroll.layoutSubtreeIfNeeded()
             c.applyRepresentableUpdate(view)
             if scenario == .cancelled {
                 let pending = try XCTUnwrap(state.pending)
                 pending.cancel()
                 await pending.value
             }
-            await turn()
+            await mainQueueTurn()
             let text = try XCTUnwrap(c.textView)
             let lm = try XCTUnwrap(c.layoutManager)
             func y(_ offset: Int) -> CGFloat {
@@ -482,8 +510,8 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             }
             await state.pending?.value
             c.applyRepresentableUpdate(makeView())
-            await turn()
-            await turn()
+            await mainQueueTurn()
+            await mainQueueTurn()
             switch scenario {
             case .early:
                 let location = (text.string as NSString).range(of: "reading")

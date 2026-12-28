@@ -8,67 +8,31 @@ import XCTest
 final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
-    private struct ScratchWorkspace {
-        let stateURL: URL
-        let libraryURL: URL
-        let library: LibraryRecord
-        let persistence: PersistenceStore
-        let draftStore: EditorDraftStore
-    }
-
     private func makeScratchWorkspace(
         prefix: String = "EditorDraftCollisionTests", bindRoot: Bool = false
-    ) throws -> ScratchWorkspace {
-        let rootURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        let appSupportURL = rootURL.appendingPathComponent("AppSupport", isDirectory: true)
-        let libraryURL = rootURL.appendingPathComponent("Library", isDirectory: true)
-        try FileManager.default.createDirectory(at: appSupportURL, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
-
+    ) throws -> EditorScratchWorkspace {
+        let workspace = try makeEditorScratchWorkspace(prefix: prefix, libraryName: "Docs", bindRoot: bindRoot)
+        // Teardown blocks run last first, so a blocked Drafts folder is writable again before it’s removed.
         addTeardownBlock {
-            let draftsURL = appSupportURL.appendingPathComponent("Drafts", isDirectory: true)
+            let draftsURL = workspace.draftStore.draftsDirectoryURL
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: draftsURL.path)
-            try? FileManager.default.removeItem(at: rootURL)
         }
-
-        let stateURL = appSupportURL.appendingPathComponent("state.json", isDirectory: false)
-        var library = LibraryRecord(displayName: "Docs", rootPath: libraryURL.path)
-        if bindRoot {
-            library.rootIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: libraryURL))
-        }
-        let persistence = PersistenceStore(fileURL: stateURL)
-        try persistence.save(
-            AppStateSnapshot(
-                libraries: [library],
-                selectedSidebar: .library(library.id)
-            )
-        )
-        let draftStore = EditorDraftStore(stateURL: stateURL)
-
-        return ScratchWorkspace(
-            stateURL: stateURL,
-            libraryURL: libraryURL,
-            library: library,
-            persistence: persistence,
-            draftStore: draftStore
-        )
+        return workspace
     }
 
-    private func loadDocument(
-        relativePath: String,
-        in workspace: ScratchWorkspace
-    ) throws -> LoadedDocument {
-        let docID = DocumentID(libraryID: workspace.library.id, relativePath: relativePath)
-        return try DocumentLoader.load(
-            documentID: docID,
-            in: workspace.library,
-            maxRenderBytes: DocumentLoader.defaultMaxRenderBytes
+    private func makeSession(
+        in workspace: EditorScratchWorkspace,
+        draftDebounceNanoseconds: UInt64 = 10_000_000
+    ) -> MarkdownEditorSession {
+        MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            draftDebounceNanoseconds: draftDebounceNanoseconds
         )
     }
 
     private func makeStore(
-        workspace: ScratchWorkspace
+        workspace: EditorScratchWorkspace
     ) throws -> AppStore {
         let reviewStore = try ReviewInboxStore(
             storageDirectoryURL: workspace.persistence.reviewStorageDirectoryURL
@@ -162,6 +126,9 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(retained)
         XCTAssertEqual(editor.unpersistedBufferDocumentID, docB)
         XCTAssertEqual(store.libraryRemovalBlocker(for: workspace.library.id), .unpersistedClosedBuffer(docB))
+        XCTAssertEqual(store.currentDocumentID, docC)
+        XCTAssertEqual(store.loadedDocument?.id, docC)
+        XCTAssertFalse(editor.isEditing)
 
         XCTAssertTrue(editor.recoverUnpersistedBuffer())
         await flushDocumentWork(store)
@@ -216,11 +183,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         try FileManager.default.removeItem(at: urlB)
 
         let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
-        let session = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let session = makeSession(in: workspace)
         let openResult = await session.open(document: loadedA, in: workspace.library)
         guard case .opened(_, _, let hasRecoverableAtOpen) = openResult else {
             return XCTFail("Expected clean open of a.md, got \(openResult)")
@@ -270,11 +233,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             )
         )
 
-        let session2 = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let session2 = makeSession(in: workspace)
         let loadedC = try loadDocument(relativePath: "c.md", in: workspace)
         _ = await session2.open(document: loadedC, in: workspace.library)
 
@@ -287,8 +246,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(discardOutcome, .discarded)
         XCTAssertFalse(session2.hasRecoverableDraft)
         XCTAssertTrue(session2.isEditable)
-        let removedDraftD = await workspace.draftStore.loadDraft(for: docD)
-        XCTAssertNil(removedDraftD)
+        await assertDraftMissing(docD, in: workspace.draftStore)
 
         // Normal editing and saving resume after explicit discard.
         session2.updateText("# Gamma\n\nEdited after discard.\n")
@@ -316,11 +274,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let corruptDestURL = workspace.draftStore.draftFileURL(for: docB)
         try Data("{corrupt json".utf8).write(to: corruptDestURL, options: .atomic)
 
-        let sessionClean = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let sessionClean = makeSession(in: workspace)
         let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
         _ = await sessionClean.open(document: loadedA, in: workspace.library)
 
@@ -349,11 +303,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let corruptDURL = workspace.draftStore.draftFileURL(for: docD)
         try Data("{corrupt d".utf8).write(to: corruptDURL, options: .atomic)
 
-        let sessionDirty = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let sessionDirty = makeSession(in: workspace)
         let loadedC = try loadDocument(relativePath: "c.md", in: workspace)
         _ = await sessionDirty.open(document: loadedC, in: workspace.library)
         let editedC = "# Gamma\n\nDirty C live edits.\n"
@@ -432,6 +382,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         guard case .saved = saveE else {
             return XCTFail("Expected save after blocked rename to succeed, got \(saveE)")
         }
+        XCTAssertEqual(try Data(contentsOf: urlF), Data(editedE.utf8))
         let stillPreservedF = await workspace.draftStore.loadDraft(for: docF)
         XCTAssertEqual(stillPreservedF?.editedText, hiddenDraftFText)
         XCTAssertTrue(sessionBlocked.hasRecoverableDraft)
@@ -460,11 +411,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             EditorDraft(documentID: docB1, baseRawData: Data(originalB.utf8), editedText: draftBText, version: 1)
         )
 
-        let session1 = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let session1 = makeSession(in: workspace)
         let loadedA1 = try loadDocument(relativePath: "a1.md", in: workspace)
         let open1 = await session1.open(document: loadedA1, in: workspace.library)
         guard case .opened(_, _, let hasRec1) = open1 else {
@@ -483,9 +430,8 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         // Discarding pending draft A1 must NOT hide draft B1; draft B1 must surface immediately.
         let discardedA1 = await session1.discardDraft()
         XCTAssertEqual(discardedA1, .discarded)
-        let checkA1 = await workspace.draftStore.loadDraft(for: docA1)
         let checkB1 = await workspace.draftStore.loadDraft(for: docB1)
-        XCTAssertNil(checkA1)
+        await assertDraftMissing(docA1, in: workspace.draftStore)
         XCTAssertEqual(checkB1?.editedText, draftBText)
         XCTAssertTrue(session1.hasRecoverableDraft)
         XCTAssertEqual(session1.draftRecovery?.canRecover, true)
@@ -508,11 +454,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             EditorDraft(documentID: docB2, baseRawData: Data(originalB.utf8), editedText: draftBText, version: 1)
         )
 
-        let session2 = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let session2 = makeSession(in: workspace)
         let loadedA2 = try loadDocument(relativePath: "a2.md", in: workspace)
         _ = await session2.open(document: loadedA2, in: workspace.library)
 
@@ -606,8 +548,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let preservedB = await workspace.draftStore.loadDraft(for: docB)
         XCTAssertEqual(preservedB?.editedText, draftBText)
         XCTAssertEqual(preservedB?.version, 1)
-        let staleDraft = await workspace.draftStore.loadDraft(for: docA)
-        XCTAssertNil(staleDraft)
+        await assertDraftMissing(docA, in: workspace.draftStore)
     }
 
     // MARK: - 6. Objection 2: Blocked Drafts Conflict + Use Disk Version Preserves Hidden Prior Draft
@@ -622,11 +563,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let loadedV1 = try loadDocument(relativePath: "plan.md", in: workspace)
 
         // 1. Persist v1 draft in session 1.
-        let session1 = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000
-        )
+        let session1 = makeSession(in: workspace, draftDebounceNanoseconds: 10_000_000_000)
         _ = await session1.open(document: loadedV1, in: workspace.library)
         session1.updateText(hiddenV1Draft)
         let closed1 = await session1.close()
@@ -694,8 +631,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(usedDiskAfterExplicitRecovery)
         XCTAssertFalse(session2.hasRecoverableDraft)
         XCTAssertTrue(session2.isEditable)
-        let discardedAfterOwnership = await relaunchedStore.loadDraft(for: loadedV1.id)
-        XCTAssertNil(discardedAfterOwnership)
+        await assertDraftMissing(loadedV1.id, in: relaunchedStore)
     }
 
     func testUseDiskVersionWhileStillBlockedKeepsPriorDraftGuardAfterLaterUnblock() async throws {
@@ -758,6 +694,8 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             EditorDraft(documentID: loaded.id, baseRawData: Data(baseText.utf8), editedText: hiddenV1Draft, version: 1)
         )
 
+        let hiddenDraftURL = workspace.draftStore.draftFileURL(for: loaded.id)
+        let hiddenBytes = try Data(contentsOf: hiddenDraftURL)
         let draftsURL = workspace.draftStore.draftsDirectoryURL
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: draftsURL.path)
 
@@ -774,20 +712,31 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let initialBlockedFlush = await session.flushDraft()
         XCTAssertFalse(initialBlockedFlush)
 
-        // Trigger a second in-flight draft flush and immediately undo to clean before it settles.
+        // Hold a second draft write after it leaves the queue, then undo to clean before it settles.
+        let entered = XCTestExpectation(description: "The draft write started")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        session.beforePriorDraftCheckForTesting = {
+            entered.fulfill()
+            for await _ in gate {}
+        }
         session.updateText("# Spec\n\nTemporary edit while blocked.\n")
         let flushTask = Task { @MainActor in
             await session.flushDraft()
         }
-        await Task.yield()
+        let reached = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(reached, .completed)
         session.updateText(baseText)
         XCTAssertFalse(session.hasUnsavedChanges)
 
-        // Unblock Drafts/ and let any queued draft work drain.
+        // Unblock Drafts/ and let the held write and any later work finish.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: draftsURL.path)
+        session.beforePriorDraftCheckForTesting = nil
+        release.finish()
         _ = await flushTask.value
         let drainedAfterUndo = await session.flushDraft()
         XCTAssertTrue(drainedAfterUndo)
+        XCTAssertEqual(try Data(contentsOf: hiddenDraftURL), hiddenBytes)
 
         // Hidden prior v1 draft must STILL be untouched!
         let afterUndo = await relaunchedStore.loadDraft(for: loaded.id)
@@ -816,8 +765,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         // Explicit discard clears the surfaced prior draft and restores normal editing.
         let discarded = await session.discardDraft()
         XCTAssertEqual(discarded, .discarded)
-        let afterDiscard = await relaunchedStore.loadDraft(for: loaded.id)
-        XCTAssertNil(afterDiscard)
+        await assertDraftMissing(loaded.id, in: relaunchedStore)
         XCTAssertTrue(session.isEditable)
     }
 
@@ -838,11 +786,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             EditorDraft(documentID: docB, baseRawData: Data(originalB.utf8), editedText: draftBText, version: 1)
         )
 
-        let session = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000
-        )
+        let session = makeSession(in: workspace)
         let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
         _ = await session.open(document: loadedA, in: workspace.library)
 
@@ -872,8 +816,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         _ = await session.flushDraft()
         XCTAssertEqual(try String(contentsOf: urlB, encoding: .utf8), updatedB)
-        let cleanedDraftB = await workspace.draftStore.loadDraft(for: docB)
-        XCTAssertNil(cleanedDraftB)
+        await assertDraftMissing(docB, in: workspace.draftStore)
         let remainingDraftA = await workspace.draftStore.loadDraft(for: docA)
         XCTAssertEqual(remainingDraftA?.editedText, draftBText)
     }
@@ -900,11 +843,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             )
         )
 
-        let session = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000
-        )
+        let session = makeSession(in: workspace, draftDebounceNanoseconds: 10_000_000_000)
         let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
         _ = await session.open(document: loadedA, in: workspace.library)
 
@@ -953,8 +892,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let destinationStillIntact = await workspace.draftStore.loadDraft(for: docB)
         XCTAssertEqual(destinationStillIntact?.editedText, draftBText)
-        let supersededSourceDraft = await workspace.draftStore.loadDraft(for: docA)
-        XCTAssertNil(supersededSourceDraft)
+        await assertDraftMissing(docA, in: workspace.draftStore)
 
         // Discarding docB's draft and reopening b.md must not resurrect docA's already-saved draft.
         let discardedB = await session.discardDraft()
@@ -962,11 +900,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         let closed = await session.close()
         XCTAssertTrue(closed)
 
-        let reopenedSession = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000
-        )
+        let reopenedSession = makeSession(in: workspace, draftDebounceNanoseconds: 10_000_000_000)
         let loadedB = try loadDocument(relativePath: "b.md", in: workspace)
         let reopenResult = await reopenedSession.open(document: loadedB, in: workspace.library)
         guard case .opened(_, _, let hasRecoverableOnReopen) = reopenResult else {
@@ -975,6 +909,40 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(hasRecoverableOnReopen)
         XCTAssertFalse(reopenedSession.hasRecoverableDraft)
         XCTAssertTrue(reopenedSession.isEditable)
+    }
+
+    func testAutosaveStillSavesTheFileAfterARenameCollision() async throws {
+        let workspace = try makeScratchWorkspace(prefix: "AutosaveAfterCollision")
+        let urlA = try writeUTF8("# Alpha\n", to: "a.md", in: workspace.libraryURL)
+        let urlB = workspace.libraryURL.appendingPathComponent("b.md", isDirectory: false)
+        let docA = DocumentID(libraryID: workspace.library.id, relativePath: "a.md")
+        let docB = DocumentID(libraryID: workspace.library.id, relativePath: "b.md")
+        let priorDraft = "# Beta\n\nEarlier draft.\n"
+        _ = try await workspace.draftStore.save(
+            EditorDraft(documentID: docB, baseRawData: Data("# Beta\n".utf8), editedText: priorDraft, version: 1)
+        )
+
+        let session = makeSession(in: workspace, draftDebounceNanoseconds: 10_000_000_000)
+        let loaded = try loadDocument(relativePath: "a.md", in: workspace)
+        _ = await session.open(document: loaded, in: workspace.library)
+        session.updateText("# Alpha\n\nBefore the move.\n")
+        try FileManager.default.moveItem(at: urlA, to: urlB)
+        let renamed = await session.handleExternalRenames([docA: docB])
+        XCTAssertFalse(renamed)
+
+        // Start autosaving after the collision so only the next edit can schedule a save.
+        session.startAutosaving(after: .seconds(60))
+        XCTAssertFalse(session.hasPendingAutosave)
+        let latest = "# Alpha\n\nAfter the move.\n"
+        session.updateText(latest)
+        XCTAssertTrue(session.hasPendingAutosave)
+        await session.flushAutosave()
+
+        XCTAssertEqual(try Data(contentsOf: urlB), Data(latest.utf8))
+        let preserved = await workspace.draftStore.loadDraft(for: docB)
+        XCTAssertEqual(preserved?.editedText, priorDraft)
+        XCTAssertTrue(session.hasRecoverableDraft)
+        XCTAssertFalse(session.isEditable)
     }
 
     func testPriorDraftGuardClearsStaleErrorWhenSlotBecomesEmptyOnSave() async throws {
@@ -994,11 +962,7 @@ final class EditorDraftCollisionTests: XCTestCase, BoolWaitUntilTestSupport {
             )
         )
 
-        let session = MarkdownEditorSession(
-            stateURL: workspace.stateURL,
-            draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000
-        )
+        let session = makeSession(in: workspace, draftDebounceNanoseconds: 10_000_000_000)
         let loadedA = try loadDocument(relativePath: "a.md", in: workspace)
         _ = await session.open(document: loadedA, in: workspace.library)
         session.updateText("# Alpha\n\nLive edit.\n")

@@ -93,7 +93,10 @@ final class ReviewInboxControllerTests: XCTestCase {
         XCTAssertEqual(scans, [library.id])
         XCTAssertEqual(banners.count, 1)
         XCTAssertNil(inbox.inboxReviewReceipt)
-        XCTAssertTrue(try XCTUnwrap(inbox.entries.first).needsReview)
+        let refreshed = try XCTUnwrap(inbox.entries.first)
+        XCTAssertTrue(refreshed.needsReview)
+        XCTAssertEqual(refreshed.target.revision, "second", "A rejected review shows the version that replaced it")
+        XCTAssertNotEqual(refreshed.target, target)
     }
 
     func testUndoReceiptRefreshesDuplicateNameWithoutChangingTarget() async throws {
@@ -241,16 +244,46 @@ final class ReviewInboxControllerTests: XCTestCase {
         XCTAssertEqual(state?.isPendingInInbox, true)
     }
 
-    func testSupersededRefreshCannotDrainOrPublish() async {
+    func testRefreshSupersededWhileDrainingCannotPublish() async throws {
         let inbox = ReviewInboxController(store: nil) { .init() }
         let monitor = LibraryChangeMonitor()
         var events: [String] = []
-        for pass in 1...2 {
+        let draining = expectation(description: "The first drain started")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        func start(_ pass: Int, hold: @escaping () async -> Void) throws -> Task<Void, Never> {
+            inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
+                               isCurrent: { true }, registration: { _ in nil }, isRegistered: { _ in false },
+                               drain: { events.append("drain \(pass)"); await hold() }, refresh: { events.append("refresh \(pass)") })
+            return try XCTUnwrap(inbox.refreshTask)
+        }
+        let first = try start(1) {
+            draining.fulfill()
+            // A detached task keeps waiting after the refresh is cancelled.
+            await Task.detached { for await _ in gate { break } }.value
+        }
+        await fulfillment(of: [draining], timeout: 5)
+        let second = try start(2) {}
+        guard second != first else { return XCTFail("A superseding refresh must start a new task") }
+        guard await finishes(second) else { return XCTFail("The new refresh must finish while the first drain is held") }
+        XCTAssertEqual(events, ["drain 1", "drain 2", "refresh 2"])
+        release.yield()
+        await first.value
+        XCTAssertEqual(events, ["drain 1", "drain 2", "refresh 2"])
+        XCTAssertFalse(inbox.isRefreshing)
+    }
+
+    func testRefreshSupersededBeforeItStartsCannotDrain() async throws {
+        let inbox = ReviewInboxController(store: nil) { .init() }
+        let monitor = LibraryChangeMonitor()
+        var events: [String] = []
+        let passes = try (1...2).map { pass in
             inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
                                isCurrent: { true }, registration: { _ in nil }, isRegistered: { _ in false },
                                drain: { events.append("drain \(pass)") }, refresh: { events.append("refresh \(pass)") })
+            return try XCTUnwrap(inbox.refreshTask)
         }
-        await inbox.refreshTask?.value
+        for pass in passes { await pass.value }
         XCTAssertEqual(events, ["drain 2", "refresh 2"])
         XCTAssertFalse(inbox.isRefreshing)
     }

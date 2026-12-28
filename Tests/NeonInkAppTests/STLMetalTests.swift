@@ -18,11 +18,15 @@ final class STLMetalTests: XCTestCase {
         XCTAssertEqual(camera.zoom, STLMetalCamera.defaultZoom)
 
         camera.orbit(deltaYaw: .pi * 3.0, deltaPitch: 10.0)
-        XCTAssertLessThanOrEqual(abs(camera.yaw), .pi + 1e-5)
+        XCTAssertEqual(camera.yaw, STLMetalCamera.defaultYaw - .pi, accuracy: 1e-4)
         XCTAssertEqual(camera.pitch, STLMetalCamera.pitchLimit, accuracy: 1e-5)
 
-        camera.orbit(deltaYaw: .nan, deltaPitch: -.infinity)
-        XCTAssertEqual(camera.pitch, STLMetalCamera.pitchLimit, accuracy: 1e-5)
+        // Either bad axis leaves the whole camera alone.
+        let steady = camera
+        camera.orbit(deltaYaw: .nan, deltaPitch: -0.1)
+        XCTAssertEqual(camera, steady)
+        camera.orbit(deltaYaw: 0.1, deltaPitch: -.infinity)
+        XCTAssertEqual(camera, steady)
 
         camera.orbit(deltaYaw: 0, deltaPitch: -10.0)
         XCTAssertEqual(camera.pitch, -STLMetalCamera.pitchLimit, accuracy: 1e-5)
@@ -31,9 +35,12 @@ final class STLMetalTests: XCTestCase {
         XCTAssertEqual(camera.zoom, STLMetalCamera.maxZoom, accuracy: 1e-5)
         camera.zoom(by: 0.001)
         XCTAssertEqual(camera.zoom, STLMetalCamera.minZoom, accuracy: 1e-5)
-        camera.zoom(by: -2.0)
-        camera.zoom(by: .nan)
-        XCTAssertEqual(camera.zoom, STLMetalCamera.minZoom, accuracy: 1e-5)
+        // Start between the limits, where clamping can't hide an accepted factor.
+        camera.zoom = 2
+        for factor: Float in [-2, 0, .nan] {
+            camera.zoom(by: factor)
+            XCTAssertEqual(camera.zoom, 2, "Accepted a zoom factor of \(factor)")
+        }
 
         camera.reset()
         XCTAssertEqual(camera, STLMetalCamera.default)
@@ -152,7 +159,7 @@ final class STLMetalTests: XCTestCase {
         let cancellableRenderer = STLMetalOffscreenRenderer(
             pipelineProvider: { throw STLMetalError.metalUnavailable },
             maxQueuedRenders: 2,
-            maxQueuedBytes: 2 * cube.vertexBufferByteCount,
+            maxQueuedBytes: 3 * cube.vertexBufferByteCount,
             beforeRender: { await cancelGate.enterAndWait() }
         )
         func render(_ mesh: STLMesh, completion: XCTestExpectation? = nil) -> Task<Data, Error> {
@@ -184,7 +191,8 @@ final class STLMetalTests: XCTestCase {
         let cancelledTask = render(cube)
         try await waitUntilQueuedCount(1, on: cancellableRenderer)
 
-        let larger = STLMesh(format: .binary, vertices: cube.vertices + cube.vertices, bounds: cube.bounds)
+        // One cube waits, leaving bytes for two more. Later the bytes allow a third, so only the count can refuse it.
+        let larger = STLMesh(format: .binary, vertices: cube.vertices + cube.vertices + cube.vertices, bounds: cube.bounds)
         try await requireRejection(larger, "The queue admitted more vertex bytes than its budget")
         let trailingTask = render(cube)
         try await waitUntilQueuedCount(2, on: cancellableRenderer)
@@ -262,6 +270,10 @@ final class STLMetalTests: XCTestCase {
         XCTAssertNotEqual(basePNG, orbitedPNG)
         let baseStats = analyzeImage(try decodePNG(basePNG))
         let zoomedStats = analyzeImage(try decodePNG(zoomedPNG))
+        // The orbit turns the long bar towards the viewer, so it covers less of the picture.
+        let orbitedStats = analyzeImage(try decodePNG(orbitedPNG))
+        XCTAssertGreaterThan(orbitedStats.foregroundPixelCount, 1_500)
+        XCTAssertLessThan(Double(orbitedStats.foregroundPixelCount), 0.85 * Double(baseStats.foregroundPixelCount))
         XCTAssertGreaterThan(zoomedStats.foregroundPixelCount, baseStats.foregroundPixelCount)
 
         for size in [CGSize(width: 320, height: 160), CGSize(width: 160, height: 320)] {
@@ -275,7 +287,7 @@ final class STLMetalTests: XCTestCase {
         }
     }
 
-    func testOffscreenZeroNormalsDepthOrderingEmptyMeshAndConcurrentReuse() async throws {
+    func testOffscreenZeroNormalsDepthOrderingEmptyMeshAndConcurrentOutput() async throws {
         try XCTSkipIf(MTLCreateSystemDefaultDevice() == nil, "Metal GPU unavailable on this host")
 
         let empty = STLMesh(format: .binary, vertices: [], bounds: STLBounds(min: .zero, max: .zero))
@@ -288,12 +300,23 @@ final class STLMetalTests: XCTestCase {
 
         // Zeroed normals fall back to screen-space geometric normals and two-sided lighting.
         let zeroNormalCube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1), zeroNormals: true)
-        let zeroStats = await analyzeImage(try decodePNG(try STLMetalThumbnail.render(
-            mesh: zeroNormalCube,
-            pixelSize: CGSize(width: 128, height: 128),
-            appearance: .dark
-        )))
-        XCTAssertGreaterThan(zeroStats.foregroundPixelCount, 1_000)
+        let litCube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
+        let side = 128
+        let size = CGSize(width: side, height: side)
+        let unlit = try await decodePNG(STLMetalThumbnail.render(mesh: zeroNormalCube, pixelSize: size, appearance: .dark, camera: .default))
+        let lit = try await decodePNG(STLMetalThumbnail.render(mesh: litCube, pixelSize: size, appearance: .dark, camera: .default))
+        XCTAssertGreaterThan(analyzeImage(unlit).foregroundPixelCount, 1_000)
+        let framing = STLMetalCamera.default.framing(for: litCube.bounds, viewportSize: size)
+        // The three faces towards the default camera, each at its center.
+        let faces: [Double] = [SIMD3<Float>(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)].map { center in
+            let clip = framing.viewProjectionMatrix * SIMD4((center - framing.modelCenter) * framing.modelScale, 1)
+            let x = Int((clip.x / clip.w + 1) / 2 * Float(side))
+            let y = Int((1 - clip.y / clip.w) / 2 * Float(side))
+            let expected = luminance(lit, x: x, y: y)
+            XCTAssertEqual(luminance(unlit, x: x, y: y), expected, accuracy: 4, "The face at \(center) lost its direction")
+            return expected
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(faces.max()) - XCTUnwrap(faces.min()), 20, "The faces need different light to tell them apart")
 
         // Depth test: front bright plate must occlude back dark plate regardless of triangle order.
         let bounds = STLBounds(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
@@ -325,7 +348,7 @@ final class STLMetalTests: XCTestCase {
         XCTAssertEqual(centerFrontFirst, centerBackFirst, accuracy: 2.0)
         XCTAssertGreaterThan(centerFrontFirst, centerBackOnly + 20.0)
 
-        // Concurrent renders serialize cleanly and reuse offscreen render targets deterministically.
+        // Concurrent renders serialize cleanly and produce the same bytes.
         let cube = makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1))
         let results = try await withThrowingTaskGroup(of: Data.self) { group in
             for _ in 0..<4 {
@@ -556,25 +579,49 @@ final class STLMetalTests: XCTestCase {
     }
 
     @MainActor
-    func testCanvasPresentsTheUnavailableGPUFallback() async {
+    func testCanvasPresentsTheUnavailableGPUFallback() async throws {
+        let unavailable = try await presentedFailure(.metalUnavailable)
+        let other = try await presentedFailure(.failed("Synthetic failure"))
+        XCTAssertNotEqual(unavailable, other, "The message must describe its failure.")
+    }
+
+    /// The picture of a failed view, once its message is drawn.
+    @MainActor
+    private func presentedFailure(_ error: STLMetalError, line: UInt = #line) async throws -> [UInt8] {
         var failure: STLMetalError?
         let host = NSHostingView(rootView: STLMetalView(
             mesh: makeBoxMesh(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1)),
             appearance: .dark,
-            pipelineProvider: { .failure(.metalUnavailable) },
+            pipelineProvider: { .failure(error) },
             onFailure: { failure = $0 }
         ))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 240),
+        let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 320, height: 240),
                               styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        defer { window.contentView = nil }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while failure == nil && ContinuousClock.now < deadline {
-            host.layoutSubtreeIfNeeded()
-            try? await Task.sleep(for: .milliseconds(5))
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
         }
-        XCTAssertEqual(failure, .metalUnavailable)
+        var image = DecodedImage(width: 0, height: 0, rgba: [])
+        var ink = 0
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ink < 100, ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            // Skip the progress message shown first.
+            if failure != nil {
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                image = try decodePNG(XCTUnwrap(bitmap.representation(using: .png, properties: [:])))
+                // Light text on the dark background.
+                ink = (0..<image.width * image.height).count { luminance(image, x: $0 % image.width, y: $0 / image.width) > 130 }
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(failure, error, line: line)
+        XCTAssertGreaterThanOrEqual(ink, 100, "The view shows no message.", line: line)
+        return image.rgba
     }
 
     @MainActor
@@ -633,7 +680,7 @@ final class STLMetalTests: XCTestCase {
         var lastReported: STLMetalCamera?
         view.onCameraChange = { lastReported = $0 }
         XCTAssertTrue(view.handleKeyAction(specialKey: .leftArrow, characters: nil, modifiers: []))
-        XCTAssertNotNil(lastReported)
+        XCTAssertEqual(lastReported, view.camera)
         XCTAssertEqual(view.accessibilityValue() as? String, "150% zoom, yaw 73°, pitch 11°")
         XCTAssertTrue(view.handleKeyAction(specialKey: .upArrow, characters: nil, modifiers: []))
         XCTAssertEqual(view.accessibilityValue() as? String, "150% zoom, yaw 73°, pitch 1°")
@@ -903,7 +950,11 @@ final class STLMetalTests: XCTestCase {
     }
 
     private func centerLuminance(_ img: DecodedImage) -> Double {
-        let i = ((img.height / 2) * img.width + (img.width / 2)) * 4
+        luminance(img, x: img.width / 2, y: img.height / 2)
+    }
+
+    private func luminance(_ img: DecodedImage, x: Int, y: Int) -> Double {
+        let i = (y * img.width + x) * 4
         return 0.2126 * Double(img.rgba[i]) + 0.7152 * Double(img.rgba[i + 1]) + 0.0722 * Double(img.rgba[i + 2])
     }
 

@@ -15,17 +15,6 @@ final class FavoritesTests: XCTestCase {
         return LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
     }
 
-    private func scan(_ store: AppStore, _ library: LibraryRecord) async throws {
-        let scanner = LibrarySnapshotScanner()
-        if let previous = store.latestSnapshotsByLibrary[library.id] {
-            let result = try await scanner.scanAndReconcile(library, against: previous).get()
-            await store.applySuccessfulSnapshot(result.snapshot, reconciliation: result.reconciliation, isInitialBaseline: false)
-        } else {
-            let snapshot = try await scanner.scanSnapshot(for: library).get()
-            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
-        }
-    }
-
     func testFavoritesSelectionUsesOnlySelectedSidebar() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let journal = try library("North")
@@ -94,6 +83,8 @@ final class FavoritesTests: XCTestCase {
         XCTAssertTrue(restored.visibleDocuments.isEmpty)
         try await scan(restored, first)
         XCTAssertEqual(restored.visibleDocuments.map(\.id), [a])
+        try await scan(restored, second)
+        XCTAssertEqual(restored.visibleDocuments.map(\.id), [a, b])
         store.openDocument(a)
         await store.loadTask?.value
         XCTAssertEqual(store.activeFavoriteTarget, a)
@@ -135,10 +126,16 @@ final class FavoritesTests: XCTestCase {
         try await scan(store, lib)
         XCTAssertFalse(store.isFavorite(id))
         store.toggleFavorite(id)
+        XCTAssertTrue(store.isFavorite(id))
+        store.saveImmediately()
+        guard case .loaded(let starred) = persistence.loadResult() else { return XCTFail("The star wasn’t saved") }
+        XCTAssertNotNil(starred.favorites[id])
         store.removeLibrary(id: lib.id)
         await store.flushPendingLibraryRemovalCleanup()
         XCTAssertTrue(store.favorites.isEmpty)
-        XCTAssertTrue(persistence.load().favorites.isEmpty)
+        let removed = try savedRegistry(persistence)
+        XCTAssertFalse(removed.libraries.contains { $0.id == lib.id })
+        XCTAssertTrue(removed.favorites.isEmpty)
     }
 
     func testAtomicWritesSurviveDelayedScansAndRelaunch() async throws {
@@ -160,14 +157,25 @@ final class FavoritesTests: XCTestCase {
             sectionID: "camp", preview: false, stateURL: persistence.fileURL,
             resolveSection: { data, _ in 0..<data.count }, reauthorize: { lib }
         )
-        store.saveImmediately()
         let latest = try await LibrarySnapshotScanner().scanSnapshot(for: lib).get()
-        let persisted = try XCTUnwrap(persistence.load().favorites[id])
-        XCTAssertTrue(persisted.matches(try XCTUnwrap(DocumentFavorite(id, library: lib, snapshot: latest))))
+        let identity = try XCTUnwrap(DocumentFavorite(id, library: lib, snapshot: latest))
+        // A relaunch forgets which files replaced each other, so the saved star must already name the newest one.
+        func checkSavedStar(line: UInt = #line) throws {
+            store.saveImmediately()
+            guard case .loaded(let state) = persistence.loadResult() else { return XCTFail("The star wasn’t saved", line: line) }
+            XCTAssertTrue(try XCTUnwrap(state.favorites[id], line: line).matches(identity), line: line)
+        }
+        try checkSavedStar()
         await store.applySuccessfulSnapshot(delayed, reconciliation: nil, isInitialBaseline: false)
         XCTAssertTrue(store.isFavorite(id))
+        try checkSavedStar()
         try await scan(store, lib)
         XCTAssertTrue(store.isFavorite(id))
+        try checkSavedStar()
+        let relaunched = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { relaunched.shutdownMonitoring() }
+        try await scan(relaunched, lib)
+        XCTAssertTrue(relaunched.isFavorite(id))
     }
 
     func testRepairKeepsUnopenedFavorite() async throws {

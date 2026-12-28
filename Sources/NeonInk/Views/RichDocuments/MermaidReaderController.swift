@@ -134,6 +134,7 @@ final class MermaidReaderController {
     private(set) var generation: UInt64 = 0
     private(set) var slots: [Slot] = []
     var onHeightChange: (() -> Void)?
+    var pasteboard = NSPasteboard.general
     var diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
     private var headings: [RenderedHeading] = []
     private(set) var zoomWindowController: MermaidDiagramZoomWindowController?
@@ -301,8 +302,8 @@ final class MermaidReaderController {
 
     func copySource(for diagramID: String) {
         guard let slot = slot(for: diagramID) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(slot.descriptor.source, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(slot.descriptor.source, forType: .string)
     }
 
     func openZoomViewer(for diagramID: String) {

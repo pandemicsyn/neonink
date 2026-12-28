@@ -2,6 +2,7 @@ import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
 import SwiftUI
+import Synchronization
 import XCTest
 
 @MainActor
@@ -31,13 +32,7 @@ final class CollectionRulesTests: XCTestCase {
     }
 
     private func scan() async throws {
-        let scanner = LibrarySnapshotScanner()
-        if let previous = store.latestSnapshotsByLibrary[library.id] {
-            let result = try await scanner.scanAndReconcile(library, against: previous).get()
-            await store.applySuccessfulSnapshot(result.snapshot, reconciliation: result.reconciliation, isInitialBaseline: false)
-        } else {
-            try await store.applySuccessfulSnapshot(scanner.scanSnapshot(for: library).get(), reconciliation: nil, isInitialBaseline: true)
-        }
+        try await scan(store, library)
         await store.lastSearchSyncTask?.value
         await store.collectionResults.task?.value
     }
@@ -229,6 +224,43 @@ final class CollectionRulesTests: XCTestCase {
         XCTAssertEqual(ready, .ready(1))
     }
 
+    func testCountWaitsForAnOrdinarySyncAfterItsProgressClears() async throws {
+        try await start(["Route Cards.md": unfinished])
+        let search = SavedSearch(name: "", query: "tag:sky", scope: .library(library.id))
+        let coordinator = store.searchCoordinator
+        let library = library!
+        let index = try await coordinator.openIndex().index
+        let reading = expectation(description: "Sync is reading the note")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let firstRead = Mutex(true)
+        await index.observeSyncForTesting { event in
+            guard event == .read("Route Cards.md"), firstRead.withLock({ first in defer { first = false }; return first }) else { return }
+            reading.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+        }
+        try write(unfinished + "\n#sky", to: "Route Cards.md")
+        let sync = Task { try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true) }
+        await fulfillment(of: [reading], timeout: 5)
+
+        // Only the coordinator knows about this work: nothing is rebuilding and no progress is showing.
+        store.indexingStatus.receive(nil)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        let pending = await coordinator.hasPendingWork(for: library.id)
+        XCTAssertTrue(pending)
+        XCTAssertFalse(store.isRebuildingSearchIndex)
+        XCTAssertNil(store.countObstacle(for: search))
+        let waiting = await store.countMatches(search)
+        XCTAssertEqual(waiting, .preparing)
+
+        release.signal()
+        try await sync.value
+        store.indexingStatus.receive(nil)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        let ready = await store.countMatches(search)
+        XCTAssertEqual(ready, .ready(1))
+    }
+
     func testRulesNameTheirScopeAndFilters() async throws {
         try await start([:])
         var search = SavedSearch(name: "Photos", query: "has:task has:attachment modified:7d", scope: .library(library.id),
@@ -291,26 +323,17 @@ final class CollectionRulesTests: XCTestCase {
         }
         try await settle { window.attachedSheet?.firstResponder is NSTextView }
         let sheet = try XCTUnwrap(window.attachedSheet)
-        // A text field passes Return to the default button through the app's
-        // current event, so take the key from the queue like the app does.
-        func pressReturn() throws {
-            try NSApp.postEvent(XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-            )), atStart: true)
-            try sheet.sendEvent(XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: .now, inMode: .default, dequeue: true)))
-        }
         let editor = try XCTUnwrap(sheet.firstResponder as? NSTextView)
         editor.insertText("photos", replacementRange: editor.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
-        try pressReturn()
+        try pressReturnToSave(in: sheet)
         try await settle { (sheet.firstResponder as? NSTextView)?.selectedRange() == NSRange(location: 0, length: 6) }
         XCTAssertNotNil(window.attachedSheet)
         XCTAssertEqual(store.savedSearches.count, 1)
         let field = try XCTUnwrap(sheet.firstResponder as? NSTextView)
         field.insertText("To finish", replacementRange: field.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
-        try pressReturn()
+        try pressReturnToSave(in: sheet)
         try await settle { self.store.savedSearches.count == 2 }
         let saved = try XCTUnwrap(store.savedSearches.last)
         XCTAssertEqual(saved.name, "To finish")

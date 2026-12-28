@@ -20,6 +20,35 @@ final class CrashReportingTests: XCTestCase {
         XCTAssertNil(scrubbed.request)
     }
 
+    func testEventsHideTheHomeFolderAndNestedDetails() throws {
+        let options = Options()
+        CrashReporting.configurePrivacy(options)
+        let note = NSHomeDirectory() + "/Notes/plan.md"
+
+        // Sentry is never started, so this event stays here.
+        let event = Event(level: .error)
+        event.message = SentryMessage(formatted: "Could not open \(note)")
+        event.exceptions = [Exception(value: "Missing \(note)", type: "ReadError")]
+        event.context = ["user info": ["path": note], "app": ["build": "412"]]
+        let breadcrumb = Breadcrumb(level: .info, category: "document")
+        breadcrumb.message = "Opened \(note)"
+        breadcrumb.setData(value: note, key: "path")
+        breadcrumb.setData(value: 3, key: "attempts")
+        breadcrumb.setData(value: ["path": note], key: "request")
+        event.breadcrumbs = [breadcrumb]
+
+        let scrubbed = try XCTUnwrap(options.beforeSend?(event))
+        XCTAssertEqual(scrubbed.message?.formatted, "Could not open ~/Notes/plan.md")
+        XCTAssertEqual(scrubbed.exceptions?.map(\.value), ["Missing ~/Notes/plan.md"])
+        XCTAssertNil(scrubbed.context?["user info"])
+        XCTAssertNotNil(scrubbed.context?["app"])
+        let kept = try XCTUnwrap(scrubbed.breadcrumbs?.first)
+        XCTAssertEqual(kept.message, "Opened ~/Notes/plan.md")
+        XCTAssertEqual(kept.data?["path"] as? String, "~/Notes/plan.md")
+        XCTAssertEqual(kept.data?["attempts"] as? Int, 3)
+        XCTAssertNil(kept.data?["request"])
+    }
+
     func testNoDSNLeavesReportingOff() {
         XCTAssertNil(CrashReporting.configuration(info: [:], environment: [:]))
         XCTAssertNil(CrashReporting.configuration(info: ["NeonInkSentryDSN": "  "], environment: [:]))

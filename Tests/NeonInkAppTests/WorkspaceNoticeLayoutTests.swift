@@ -16,8 +16,8 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         for width in [1_240, 920] {
             try await withWorkspace(source, width: CGFloat(width)) { store, window in
                 let editor = try XCTUnwrap(self.editor(in: window))
+                try await self.expectWorkspaceColumns(in: window)
                 let before = self.columns(in: window)
-                XCTAssertGreaterThanOrEqual(before.count, 2)
                 let top = self.top(of: editor)
 
                 let folding = try XCTUnwrap(editor.folding)
@@ -81,15 +81,23 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 let pane = self.frame(try XCTUnwrap(editor.enclosingScrollView))
                 // SwiftUI backs each focusable control with a view of the same size.
                 // The notice runs above the inspector too.
-                let notice = NSRect(x: pane.minX, y: 52, width: width - pane.minX, height: self.top(of: editor) - top)
-                let controls = self.descendants(content).filter { String(describing: type(of: $0)).contains("FocusRing") }.map(self.frame).filter { notice.contains($0) }
+                let noticeControls: @MainActor () -> [NSRect] = {
+                    let notice = NSRect(x: pane.minX, y: 52, width: width - pane.minX, height: self.top(of: editor) - top)
+                    return self.descendants(content).filter { String(describing: type(of: $0)).contains("FocusRing") }.map(self.frame).filter { notice.contains($0) }
+                }
+                let controls = noticeControls()
                 guard controls.count == 2 else { return XCTFail("Switch to Read and close at \(width): \(controls)") }
                 XCTAssertTrue(controls.contains { $0.width > 80 && $0.height >= 18 }, "\(controls)")
                 XCTAssertTrue(controls.contains { $0.width == 22 }, "\(controls)")
                 XCTAssertFalse(controls[0].intersects(controls[1]))
 
-                // Dismissing it, as the timer does, leaves everything alone.
-                store.banners.dismissBanner()
+                // Closing the notice leaves everything alone.
+                window.alphaValue = 0
+                window.orderBack(nil)
+                content.layoutSubtreeIfNeeded()
+                try self.click(XCTUnwrap(noticeControls().first { $0.width == 22 }), in: window)
+                let closed = await self.waitUntil(timeout: 1) { store.statusBanner == nil }
+                XCTAssertTrue(closed, "Dismiss notification at \(width)")
                 XCTAssertEqual(store.sourceEditor.mode, .live)
                 XCTAssertTrue(store.folds.closed.isEmpty)
                 XCTAssertNil(editor.foldFilter)
@@ -97,14 +105,23 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
 
                 let line = (source as NSString).range(of: "Line 700 of section 1.").location
                 XCTAssertEqual(CGFloat(try XCTUnwrap(store.sourceEditor.readingPosition.offsetIfCaretIsOffscreen())), CGFloat(line), accuracy: 1_000)
-                banner.action?.perform()
+                let returned = await self.waitUntil {
+                    content.layoutSubtreeIfNeeded()
+                    return self.top(of: editor) == top
+                }
+                XCTAssertTrue(returned)
+                folding.performFold(.all)
+                let repeated = try XCTUnwrap(store.statusBanner)
+                XCTAssertNotEqual(repeated.id, banner.id)
+                for _ in 0..<8 { try await Task.sleep(for: .milliseconds(20)); content.layoutSubtreeIfNeeded() }
+                try self.click(XCTUnwrap(noticeControls().first { $0.width > 80 }, "Switch to Read at \(width)"), in: window)
                 guard await self.waitUntil(timeout: 5, condition: {
                     content.layoutSubtreeIfNeeded()
                     return store.sourceEditor.mode == .read && self.visibleReaderText(in: window).contains("Line 700 of section 1.")
                 }) else { return XCTFail("Read opened somewhere else at \(width): \(self.visibleReaderText(in: window).prefix(200))") }
                 XCTAssertTrue(store.folds.closed.isEmpty)
                 // A notice left on screen can’t act on another mode.
-                banner.action?.perform()
+                repeated.action?.perform()
                 XCTAssertEqual(store.sourceEditor.mode, .read)
             }
         }
@@ -191,6 +208,63 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testARetainedLimitActionLeavesSourceAndOtherNotesAlone() async throws {
+        let source = "# Long\n\n" + String(repeating: "line\n", count: LiveFoldFilter.limit + 2)
+        try await withWorkspace(source, width: 920, other: "# Other\n\nStill in Live.\n") { store, window in
+            @MainActor func settle() async throws {
+                for _ in 0..<10 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    window.contentView?.layoutSubtreeIfNeeded()
+                }
+            }
+            // A new editor declines quietly until it has read the headings.
+            @MainActor func foldPastTheLimit() async throws -> StatusBanner.Action {
+                let declined = await self.waitUntil {
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    self.editor(in: window)?.folding?.performFold(.all)
+                    return store.statusBanner?.action != nil
+                }
+                XCTAssertTrue(declined)
+                return try XCTUnwrap(store.statusBanner?.action)
+            }
+            let long = try XCTUnwrap(store.currentDocumentID)
+            let fromSource = try await foldPastTheLimit()
+            store.sourceEditor.selectMode(.source)
+            let withdrawn = await self.waitUntil {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return store.statusBanner == nil && store.sourceEditor.mode == .source
+            }
+            XCTAssertTrue(withdrawn)
+            XCTAssertTrue(store.sourceEditor.isEditing)
+            fromSource.perform()
+            try await settle()
+            XCTAssertEqual(store.sourceEditor.mode, .source)
+            XCTAssertEqual(store.currentDocumentID, long)
+
+            store.sourceEditor.selectMode(.live)
+            let live = await self.waitUntil {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return store.sourceEditor.mode == .live && store.folds.liveCount == 0 && self.editor(in: window)?.folding != nil
+            }
+            guard live else { return XCTFail("Live did not reopen") }
+            let fromLongNote = try await foldPastTheLimit()
+            let other = DocumentID(libraryID: long.libraryID, relativePath: "Other.md")
+            store.openDocument(other)
+            await self.flushDocumentWork(store)
+            if store.sourceEditor.mode != .live { store.sourceEditor.selectMode(.live) }
+            let opened = await self.waitUntil {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return store.loadedDocument?.id == other && store.sourceEditor.mode == .live && store.sourceEditor.isEditing
+                    && self.editor(in: window)?.string.contains("Still in Live.") == true
+            }
+            guard opened else { return XCTFail("The other note did not open in Live") }
+            fromLongNote.perform()
+            try await settle()
+            XCTAssertEqual(store.currentDocumentID, other)
+            XCTAssertEqual(store.sourceEditor.mode, .live)
+        }
+    }
+
     private func visibleReaderText(in window: NSWindow) -> String {
         guard let view = window.contentView.map(descendants)?.lazy.compactMap({ $0 as? NeonInkTextView }).first,
               let manager = view.layoutManager, let container = view.textContainer else { return "" }
@@ -233,6 +307,45 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         editor.enclosingScrollView.map { round(frame($0).minY) } ?? -.infinity
     }
 
+    /// Clicks the middle of a control measured by `frame(_:)`, which counts down from the top.
+    private func click(_ control: NSRect, in window: NSWindow) throws {
+        let content = try XCTUnwrap(window.contentView)
+        let y = content.isFlipped ? control.midY : content.bounds.height - control.midY
+        let point = content.convert(NSPoint(x: control.midX, y: y), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+            )))
+        }
+    }
+
+    private func arrangedColumns(in window: NSWindow) -> [NSRect] {
+        let views = window.contentView.map(descendants) ?? []
+        guard let split = views.lazy.compactMap({ $0 as? NSSplitView }).first else { return [] }
+        return split.arrangedSubviews.filter { !$0.isHidden && $0.frame.width > 0 }.map { frame($0).integral }
+    }
+
+    /// Later checks only compare columns with this baseline, so it has to be right.
+    private func expectWorkspaceColumns(in window: NSWindow, line: UInt = #line) async throws {
+        let bounds = try XCTUnwrap(window.contentView).bounds
+        var previous: [NSRect] = []
+        var stable = 0
+        let settled = await waitUntil {
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let columns = self.arrangedColumns(in: window)
+            stable = columns.count == 3 && columns == previous ? stable + 1 : 0
+            previous = columns
+            return stable >= 5
+        }
+        XCTAssertTrue(settled, "Expected the sidebar, list and reader: \(previous)", line: line)
+        for (name, column) in zip(["sidebar", "list", "reader"], previous) {
+            XCTAssertTrue(bounds.contains(column), "\(name) leaves the window: \(column)", line: line)
+        }
+        XCTAssertEqual(previous.map(\.minX), previous.map(\.minX).sorted(), line: line)
+    }
+
     /// The hosting view inside each split item carries that column’s content.
     private func columns(in window: NSWindow) -> [NSRect] {
         let views = window.contentView.map(descendants) ?? []
@@ -240,11 +353,12 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         return split.arrangedSubviews.filter { !$0.isHidden && $0.frame.width > 0 }.flatMap { [$0] + $0.subviews }.map { frame($0).integral }
     }
 
-    private func withWorkspace(_ source: String, width: CGFloat, check: @MainActor (AppStore, NSWindow) async throws -> Void) async throws {
+    private func withWorkspace(_ source: String, width: CGFloat, other: String? = nil, check: @MainActor (AppStore, NSWindow) async throws -> Void) async throws {
         let base = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("Notes", isDirectory: true)
         _ = try writeUTF8(source, to: "Over the limit.md", in: root)
+        if let other { _ = try writeUTF8(other, to: "Other.md", in: root) }
         let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
         let host = NSHostingView(rootView: MainContentView(
             store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,

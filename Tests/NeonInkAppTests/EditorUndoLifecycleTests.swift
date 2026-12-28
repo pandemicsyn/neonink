@@ -9,14 +9,6 @@ import XCTest
 
 @MainActor
 final class EditorUndoLifecycleTests: XCTestCase {
-    private var lightTheme: ResolvedThemeSnapshot {
-        AppearancePreferences.default.snapshot(for: .light)
-    }
-
-    private var darkTheme: ResolvedThemeSnapshot {
-        AppearancePreferences.default.snapshot(for: .dark)
-    }
-
     private func mountBridge(
         text: Binding<String>,
         selection: Binding<EditorSelection>,
@@ -213,7 +205,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         host.frame = NSRect(x: 0, y: 0, width: 960, height: 640)
         host.layoutSubtreeIfNeeded()
 
-        let normalTextView = try XCTUnwrap(findEditableSourceTextView(in: host))
+        let normalTextView = try XCTUnwrap(findSourceTextViews(in: host).first(where: \.isEditable))
         let undoManager = try XCTUnwrap(normalTextView.undoManager)
         XCTAssertNotNil(normalTextView.textLayoutManager)
         XCTAssertEqual(normalTextView.string, draft)
@@ -238,7 +230,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
 
         // Diff is the initial conflict view. It keeps the editor detached until Edit Text.
-        XCTAssertNil(findEditableSourceTextView(in: host))
+        XCTAssertNil(findSourceTextViews(in: host).first(where: \.isEditable))
         XCTAssertNotNil(normalTextView.textLayoutManager)
         XCTAssertTrue(undoManager.canUndo)
 
@@ -254,7 +246,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         host.rootView = makePane(conflict: nil)
         host.layoutSubtreeIfNeeded()
 
-        let returnedTextView = try XCTUnwrap(findEditableSourceTextView(in: host))
+        let returnedTextView = try XCTUnwrap(findSourceTextViews(in: host).first(where: \.isEditable))
         XCTAssertTrue(returnedTextView === normalTextView)
         XCTAssertTrue(undoManager.canUndo)
         XCTAssertTrue(undoManager.canRedo)
@@ -317,7 +309,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertTrue(undoController.undoManager.canUndo)
 
         // Simulate switching Diff -> Merge (fresh bridge attaches same textView).
-        let (_, _, reattached) = mountBridge(
+        let (scroll2, coordinator2, reattached) = mountBridge(
             text: Binding(get: { draft }, set: { draft = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "unicode.md",
@@ -326,7 +318,11 @@ final class EditorUndoLifecycleTests: XCTestCase {
             frame: NSRect(x: 0, y: 0, width: 640, height: 420)
         )
 
+        undoController.onDetachedUndoRedo = { _, _ in XCTFail("A mounted editor must handle its own undo") }
+
         XCTAssertTrue(reattached === textView)
+        XCTAssertTrue(undoController.activeCoordinator === coordinator2)
+        XCTAssertTrue(scroll2.documentView === textView)
         XCTAssertTrue(undoController.undoManager.canUndo)
 
         undoController.undoManager.undo()
@@ -338,6 +334,8 @@ final class EditorUndoLifecycleTests: XCTestCase {
         finishEventTurn()
         XCTAssertTrue(SourceTextCodec.utf8BytesEqual(reattached.string, nfd))
         XCTAssertTrue(SourceTextCodec.utf8BytesEqual(draft, nfd))
+        // The controller only holds the coordinator weakly.
+        withExtendedLifetime((scroll2, coordinator2)) {}
     }
 
     // MARK: - [23] Undoable Hunk Merges in Both Merge and Diff Modes
@@ -477,7 +475,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertEqual(draft, diskText)
 
         // 3. Switch back to Merge mode: both Diff-mode and Merge-mode merges undo cleanly step by step!
-        let (_, _, reattached) = mountBridge(
+        let (remountedScroll, remountedCoordinator, reattached) = mountBridge(
             text: Binding(get: { draft }, set: { draft = $0 }),
             selection: Binding(get: { selection }, set: { selection = $0 }),
             documentID: "migration.md",
@@ -485,6 +483,10 @@ final class EditorUndoLifecycleTests: XCTestCase {
             accessibilityLabel: "Your draft",
             frame: NSRect(x: 0, y: 0, width: 500, height: 400)
         )
+        undoController.onDetachedUndoRedo = { _, _ in XCTFail("A mounted editor must handle its own undo") }
+        XCTAssertTrue(reattached === textView)
+        XCTAssertTrue(undoController.activeCoordinator === remountedCoordinator)
+        XCTAssertTrue(remountedScroll.documentView === textView)
 
         undoController.undoManager.undo()
         finishEventTurn()
@@ -496,6 +498,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertEqual(draft, initialDraft)
         XCTAssertEqual(reattached.string, initialDraft)
         XCTAssertFalse(undoController.undoManager.canUndo)
+        withExtendedLifetime((remountedScroll, remountedCoordinator)) {}
     }
 
     // MARK: - [24] & [25] Coalesced Nonblocking Diff, Cancellation, Stable Snapshot & Stale Guards
@@ -613,10 +616,49 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertEqual(snapshot.result.hunks.first?.lines.map(\.kind), [.removed, .added])
     }
 
+    func testConflictDiffSchedulerOnlyDelaysTyping() async throws {
+        // Anything that waits for this delay misses the deadline below.
+        let scheduler = EditorConflictDiffScheduler(debounceDuration: .seconds(60))
+        defer { scheduler.cancelActive() }
+        func finishes(_ task: Task<Void, Never>, within timeout: TimeInterval = 10) async -> Bool {
+            let finished = XCTestExpectation(description: "Diff task finished")
+            Task {
+                await task.value
+                finished.fulfill()
+            }
+            return await XCTWaiter.fulfillment(of: [finished], timeout: timeout) == .completed
+        }
+        let disk = "# Plan\n\nDisk body.\n"
+        let draft = "# Plan\n\nDraft body.\n"
+
+        let initialFinished = await finishes(scheduler.schedule(documentID: "plan.md", draftText: draft, diskText: disk))
+        XCTAssertTrue(initialFinished, "The first diff must not wait")
+        let shown = try XCTUnwrap(scheduler.snapshot)
+
+        // Typing waits, and returning to the displayed draft needs no new diff.
+        let first = scheduler.schedule(documentID: "plan.md", draftText: draft + "a", diskText: disk)
+        let typingFinished = await finishes(first, within: 1)
+        XCTAssertFalse(typingFinished, "Typing must wait")
+        XCTAssertFalse(first.isCancelled)
+        XCTAssertEqual(scheduler.snapshot, shown)
+        let second = scheduler.schedule(documentID: "plan.md", draftText: draft + "ab", diskText: disk)
+        let revertFinished = await finishes(scheduler.schedule(documentID: "plan.md", draftText: draft, diskText: disk))
+        XCTAssertTrue(revertFinished, "Reverting must not schedule another diff")
+        XCTAssertTrue(first.isCancelled)
+        XCTAssertTrue(second.isCancelled)
+        XCTAssertEqual(scheduler.snapshot, shown)
+
+        scheduler.requestImmediateNextDiff()
+        let mergeFinished = await finishes(scheduler.schedule(documentID: "plan.md", draftText: disk, diskText: disk))
+        XCTAssertTrue(mergeFinished, "The diff after a merge must not wait")
+        XCTAssertTrue(scheduler.isSnapshotFresh(draftText: disk, diskText: disk))
+    }
+
     // MARK: - [26] Bridge Echo Optimization Without Losing External / Unicode Fidelity
 
-    func testBridgeEchoRoundTripSkipsFullTextCompareWhilePreservingExternalAndUnicodeSync() {
-        var text = String(repeating: "Markdown paragraph line.\n", count: 80)
+    func testBridgeEchoRoundTripSkipsFullTextCompareWhilePreservingExternalAndUnicodeSync() throws {
+        let original = String(repeating: "Markdown paragraph line.\n", count: 80)
+        var text = original
         var selection = EditorSelection(location: 0, length: 0)
         let undoController = EditorUndoController()
 
@@ -639,6 +681,21 @@ final class EditorUndoLifecycleTests: XCTestCase {
             )
         }
         finishEventTurn()
+        XCTAssertEqual(text, "abcde" + original)
+        XCTAssertEqual(textView.string, "abcde" + original)
+
+        // A full sync would compare the view with the binding and remove this mark.
+        let storage = try XCTUnwrap(textView.textStorage)
+        let mark = NSRange(location: storage.length, length: 1)
+        storage.append(NSAttributedString(string: "!"))
+        undoController.recordSynchronizedText(text)
+        coordinator.syncExternalStateIfNeeded(
+            incomingText: text,
+            incomingSelection: selection,
+            documentID: "large.md",
+            undoResetRevision: 0
+        )
+        XCTAssertEqual(textView.string, text + "!")
 
         // Selection-only external update on the same echoed buffer also stays on the O(1) fast path.
         let movedSelection = EditorSelection(location: 10, length: 5)
@@ -649,6 +706,9 @@ final class EditorUndoLifecycleTests: XCTestCase {
             undoResetRevision: 0
         )
         XCTAssertEqual(textView.selectedRange(), movedSelection.nsRange)
+        XCTAssertEqual(textView.string, text + "!")
+        storage.replaceCharacters(in: mark, with: "")
+        undoController.recordSynchronizedText(text)
         XCTAssertTrue(undoController.isEchoText(text, documentID: "large.md", undoResetRevision: 0))
 
         // Genuine external text edit (including canonical-equivalent NFC/NFD mutation) MUST take the full path.
@@ -695,6 +755,15 @@ final class EditorUndoLifecycleTests: XCTestCase {
             XCTAssertEqual(owner.lineIndexCache.lineIndex(for: updated), EditorLineIndex(text: expected))
             owner.recordSynchronizedText(updated)
         }
+        // Add a line break to the cached index that isn't in the text. A single edit
+        // must carry that index forward. Rebuilding it would hide the difference.
+        let synced = try XCTUnwrap(owner.lastSynchronizedText)
+        owner.lineIndexCache.applyEdit(to: synced, range: NSRange(location: 0, length: 1), replacement: "\n", result: synced)
+        storage.append(NSAttributedString(string: "!"))
+        let updated = owner.textAfterEditing(in: view)
+        XCTAssertEqual(Array(updated.utf8), Array((expected + "!").utf8))
+        XCTAssertNotEqual(owner.lineIndexCache.lineIndex(for: updated), EditorLineIndex(text: updated))
+        owner.recordSynchronizedText(updated)
         // More than one mutation before the bridge syncs requires a full snapshot.
         storage.replaceCharacters(in: NSRange(location: 0, length: 1), with: "##")
         storage.append(NSAttributedString(string: "\n\nFinal note."))
@@ -723,22 +792,6 @@ final class EditorUndoLifecycleTests: XCTestCase {
     }
 
     // MARK: - Helpers
-
-    private func findEditableSourceTextView(in root: NSView) -> MarkdownSourceTextView? {
-        if let textView = root as? MarkdownSourceTextView, textView.isEditable {
-            return textView
-        }
-        for subview in root.subviews {
-            if let found = findEditableSourceTextView(in: subview) {
-                return found
-            }
-        }
-        return nil
-    }
-
-    private func finishEventTurn() {
-        _ = CFRunLoopRunInMode(.defaultMode, 0, false)
-    }
 
     private func drainMainRunLoop() {
         let deadline = Date().addingTimeInterval(0.05)

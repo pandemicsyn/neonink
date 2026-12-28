@@ -200,10 +200,10 @@ final class EditorAttachmentTests: XCTestCase {
         limits.batchBytes = 2
         XCTAssertEqual(try EditorAttachmentController.inputs(images, limits: limits).count, 2)
         limits.items = 1
-        XCTAssertThrowsError(try EditorAttachmentController.inputs(images, limits: limits))
+        XCTAssertThrowsError(try EditorAttachmentController.inputs(images, limits: limits)) { XCTAssertEqual($0 as? AttachmentFailure, .tooMany) }
         limits.items = 2
         limits.batchBytes = 1
-        XCTAssertThrowsError(try EditorAttachmentController.inputs(images, limits: limits))
+        XCTAssertThrowsError(try EditorAttachmentController.inputs(images, limits: limits)) { XCTAssertEqual($0 as? AttachmentFailure, .tooLarge) }
         let message = EditorAttachmentController.interrupted((0..<100).map { "Notes/attachments/\($0).png" })
         XCTAssertTrue(message.contains("100 files"))
         XCTAssertTrue(message.contains("Notes/attachments"))
@@ -311,6 +311,39 @@ extension EditorAttachmentTests {
         XCTAssertNotEqual(view.dragOperation(for: internalDrag, type: .string), .copy)
     }
 
+    func testInternalTextDragsKeepTheNativeOperation() throws {
+        let pasteboard = board([item(text: "this")])
+        defer { pasteboard.releaseGlobally() }
+        func operation(in view: NSTextView) -> NSDragOperation {
+            let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            view.string = "Move this word to the end"
+            view.setSelectedRange(NSRange(location: 5, length: 4))
+            XCTAssertTrue(window.makeFirstResponder(view))
+            view.layoutSubtreeIfNeeded()
+            let drag = AttachmentDrag(pasteboard)
+            drag.draggingDestinationWindow = window
+            drag.draggingSource = view
+            drag.draggingSourceOperationMask = [.move, .copy]
+            drag.draggingLocation = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+            return view.dragOperation(for: drag, type: .string)
+        }
+        let editor = MarkdownSourceTextView.makeTextKit2Editor()
+        editor.attachments = EditorAttachmentController(message: { text, warning in if warning { XCTFail(text) } }) {
+            .init(copy: { _ in AttachmentResult(markdown: "", copies: []) }, current: { true })
+        }
+        let plain = NSTextView(usingTextLayoutManager: true)
+        plain.isRichText = false
+        let native = operation(in: plain)
+        XCTAssertEqual(operation(in: editor), native)
+        try XCTSkipIf(native.isEmpty, "AppKit refused this simulated move, so only a real drag can check it.")
+    }
+
     /// Follow AppKit's path: find the registered destination under the pointer,
     /// then negotiate, prepare, perform and conclude with window coordinates.
     func testMountedEditorsNegotiateDropsAtThePointer() async throws {
@@ -380,9 +413,10 @@ extension EditorAttachmentTests {
                 XCTAssertTrue(destination.performDragOperation(drag))
                 destination.concludeDragOperation(drag)
                 destination.draggingEnded(drag)
-                try await wait { view.string != text }
                 let expected = (text as NSString).replacingCharacters(in: NSRange(location: offset, length: 0), with: "![A](A.png)")
+                try await wait { view.string != text && value != text }
                 XCTAssertEqual(view.string, expected, "live \(live), line \(line)")
+                XCTAssertEqual(value, expected, "live \(live), line \(line)")
 
                 view.isEditable = false
                 XCTAssertTrue(view.registeredDraggedTypes.isEmpty)

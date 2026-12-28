@@ -31,10 +31,7 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
         func resolve(at index: Int, with result: Result<T, any Error>) {
             guard continuations.indices.contains(index), let cont = continuations[index] else { return }
             continuations[index] = nil
-            switch result {
-            case .success(let value): cont.resume(returning: value)
-            case .failure(let error): cont.resume(throwing: error)
-            }
+            cont.resume(with: result)
         }
     }
 
@@ -43,6 +40,9 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
         addTeardownBlock { await gate.close() }
         return gate
     }
+
+    /// One red pixel, so a finished thumbnail has a picture to clear.
+    private nonisolated static let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")!
 
     private actor Counter {
         var value = 0
@@ -70,9 +70,7 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkSTLPreviewTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeTempDirectory(prefix: "NeonInkSTLPreviewTests")
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return dir
     }
@@ -327,9 +325,9 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
 
         let thumbCounter = Counter()
         let controller = STLPreviewController(
-            thumbnailRenderer: { mesh, _ in
-                let count = await thumbCounter.increment()
-                return Data("thumb-\(count)-\(mesh.bounds.maxExtent)".utf8)
+            thumbnailRenderer: { _, _ in
+                _ = await thumbCounter.increment()
+                return Self.pixel
             },
             watcherTimings: Self.testWatcherTimings
         )
@@ -343,6 +341,7 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(controller.isWatchingFile)
         XCTAssertEqual(first.mesh.bounds.maxExtent, 1, accuracy: 0.001)
+        XCTAssertNotNil(controller.thumbnailImage)
 
         try asciiSTL(scale: 4).write(to: stlURL, options: .atomic)
 
@@ -358,6 +357,7 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(refreshed.mesh.bounds.maxExtent, 4, accuracy: 0.001)
         let renderCount = await thumbCounter.value
         XCTAssertEqual(renderCount, 2)
+        XCTAssertNotNil(controller.thumbnailImage)
 
         controller.release()
         XCTAssertFalse(controller.isWatchingFile)
@@ -438,12 +438,14 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
         let url = try makeTempDir().appendingPathComponent("part.stl")
         try asciiSTL(scale: 1).write(to: url)
         let controller = STLPreviewController(
-            thumbnailRenderer: { _, _ in Data() },
+            thumbnailRenderer: { _, _ in Self.pixel },
             watcherTimings: Self.testWatcherTimings
         )
         defer { controller.release() }
         controller.start(request: .standalone(url: url), libraryLookup: { _ in nil }, appearance: .light)
         await controller.loadTask?.value
+        await controller.thumbnailTask?.value
+        XCTAssertNotNil(controller.thumbnailImage)
         XCTAssertTrue(controller.isWatchingFile)
         controller.viewMode = .interactive
         controller.camera.zoom(by: 2)

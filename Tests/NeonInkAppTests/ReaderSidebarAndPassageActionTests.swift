@@ -5,13 +5,14 @@ import NeonInkCore
 import XCTest
 
 @MainActor
-final class ReaderSidebarAndPassageActionTests: XCTestCase {
+final class ReaderSidebarAndPassageActionTests: XCTestCase, SelectableReaderTestSupport {
     // MARK: - Helpers
 
     private func makeDocumentContext(
         documentID: String = "lib:plan.md",
         revision: String = "rev-1",
-        canCreatePrivateNote: Bool = true
+        canCreatePrivateNote: Bool = true,
+        canCreateSharedComment: Bool = true
     ) -> ReviewDocumentContext {
         ReviewDocumentContext(
             documentID: documentID,
@@ -22,7 +23,7 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
                 currentRevision: ReviewRevisionToken(revision: revision, revisionGeneration: 1)
             ),
             canCreatePrivateNote: canCreatePrivateNote,
-            canCreateSharedComment: canCreatePrivateNote
+            canCreateSharedComment: canCreateSharedComment
         )
     }
 
@@ -38,38 +39,6 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
             quote: quote,
             sectionHeading: "Rollback"
         )
-    }
-
-    private func makeSelectableReaderHarness(
-        sourceText: String?,
-        sourceRevision: String?,
-        isSourceMode: Bool = true,
-        controller: PassageSelectionController
-    ) -> (view: SelectableReaderView, coordinator: SelectableReaderView.Coordinator, scrollView: NSScrollView) {
-        let view = SelectableReaderView(
-            documentID: DocumentID(libraryID: UUID(), relativePath: "plan.md"),
-            documentURL: URL(fileURLWithPath: "/tmp/plan.md"),
-            renderedDocument: nil,
-            sourceText: sourceText,
-            sourceRevision: sourceRevision,
-            documentFormat: .markdown,
-            isSourceMode: isSourceMode,
-            themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
-        )
-        let coordinator = view.makeCoordinator()
-        let scrollView = coordinator.makeScrollView()
-        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
-        coordinator.applyViewUpdate(view)
-        return (view, coordinator, scrollView)
     }
 
     // MARK: - F114: Sidebar Removal Confirmation Disables Remove When Blocked
@@ -92,6 +61,13 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
             .unpersistedClosedBuffer(docID),
             .editorOperationInFlight(docID)
         ]
+
+        let duplicateName = "Team/Project Docs"
+        for blocker in [nil, AppEditorController.LibraryRemovalBlocker.saveInFlight(docID)] {
+            let labeled = SidebarView.removalConfirmationState(for: library, blocker: blocker, label: duplicateName)
+            XCTAssertTrue(labeled.message.contains("“\(duplicateName)”"))
+            XCTAssertEqual(labeled.message.contains("Save or discard your edits"), blocker != nil)
+        }
 
         for blocker in blockers {
             let blocked = SidebarView.removalConfirmationState(for: library, blocker: blocker)
@@ -123,6 +99,26 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
         XCTAssertNil(session.requestedPrivateNoteFocus)
     }
 
+    func testComposerAudienceUsesItsOwnPermission() {
+        let privateOnly = makeDocumentContext(canCreateSharedComment: false)
+        let sharedOnly = makeDocumentContext(canCreatePrivateNote: false)
+        let cases: [(ReviewDocumentContext, ReviewAnnotationAudience, Bool)] = [
+            (privateOnly, .privateNote, true),
+            (privateOnly, .sharedComment, false),
+            (sharedOnly, .privateNote, false),
+            (sharedOnly, .sharedComment, true)
+        ]
+        for (document, audience, isAllowed) in cases {
+            let session = ReviewInspectorDraftSession()
+            let state = ReviewInspectorState(document: document, currentSelection: makeSelection())
+            let outcome = ReaderContainerView.openPrivateNoteComposerIfEligible(in: session, state: state, audience: audience)
+            XCTAssertEqual(outcome, isAllowed ? .opened : .unavailable)
+            let composer = session.draftStore.bucket(for: document.documentID).composer
+            XCTAssertEqual(composer.isExpanded, isAllowed)
+            if isAllowed { XCTAssertEqual(composer.audience, audience) }
+        }
+    }
+
     func testOpenPrivateNoteComposerPreservesExistingUnsentDraft() {
         let session = ReviewInspectorDraftSession()
         let document = makeDocumentContext()
@@ -152,6 +148,7 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
         let session = ReviewInspectorDraftSession()
         let selection = makeSelection()
 
+        // The shared permission stays on, so only the private one can refuse the note.
         let unavailableDoc = makeDocumentContext(canCreatePrivateNote: false)
         let unavailableState = ReviewInspectorState(document: unavailableDoc, currentSelection: selection)
         XCTAssertEqual(
@@ -194,6 +191,9 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase {
     func testPassageAdapterRejectsStaleGenerationAndPreparingSurfaceAcrossAllOperations() async {
         let controller = PassageSelectionController()
         let (_, coordinator, _) = makeSelectableReaderHarness(
+            documentID: DocumentID(libraryID: UUID(), relativePath: "plan.md"),
+            documentURL: URL(fileURLWithPath: "/tmp/plan.md"),
+            renderedDocument: nil,
             sourceText: nil,
             sourceRevision: "rev-loading",
             isSourceMode: true,

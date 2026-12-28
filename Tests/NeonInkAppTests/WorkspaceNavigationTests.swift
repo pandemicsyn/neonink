@@ -10,15 +10,15 @@ final class WorkspaceNavigationTests: XCTestCase {
     private let field = LibraryRecord(displayName: "Field Notes", rootPath: "/Field")
     private let studio = LibraryRecord(displayName: "Studio", rootPath: "/Studio")
 
-    private func file(_ path: String, in library: LibraryRecord? = nil) -> DocumentItem {
+    private func file(_ path: String, in library: LibraryRecord? = nil, title: String = "A repeated heading",
+                      isCloudOnly: Bool = false) -> DocumentItem {
         let id = DocumentID(libraryID: (library ?? field).id, relativePath: path)
-        return DocumentItem(id: id, title: "A repeated heading", fileName: id.fileName, relativePath: path,
-                            directoryPath: id.directoryPath, format: id.format, fileSize: 0, modifiedAt: nil)
+        return DocumentItem(id: id, title: title, fileName: id.fileName, relativePath: path,
+                            directoryPath: id.directoryPath, format: id.format, fileSize: 0, modifiedAt: nil, isCloudOnly: isCloudOnly)
     }
 
     private func makeStore() throws -> AppStore {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try makeTempDirectory()
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         return AppStore(persistence: PersistenceStore(fileURL: folder.appendingPathComponent("state.json")), autoLaunchRestore: false)
     }
@@ -26,12 +26,19 @@ final class WorkspaceNavigationTests: XCTestCase {
     func testSearchGuidanceFitsMinimumWindowHeight() throws {
         let store = try makeStore()
         for name in ["Field Notes", String(repeating: "Long library name ", count: 12)] {
+            var library = field
+            library.displayName = name
+            store.libraries = [library]
             let search = FullTextSearchView(
                 query: .constant(""), scope: .constant(.library(field.id)),
                 libraries: [SearchLibraryOption(id: field.id, displayName: name)],
                 state: .idle, colors: store.activeColors, onOpenResult: { _ in }, onDismiss: {}
             )
-            let host = NSHostingController(rootView: search)
+            // The store adds Save Collection beside the library, as in the app.
+            let host = NSHostingController(rootView: search.environment(store))
+            let narrow = host.sizeThatFits(in: NSSize(width: 260, height: 540))
+            XCTAssertLessThanOrEqual(narrow.width, 260, name)
+            XCTAssertLessThanOrEqual(narrow.height, 540, name)
             let minimum = host.sizeThatFits(in: .zero)
             XCTAssertLessThanOrEqual(minimum.height, 540, "Search must leave room for the title bar in a 600-point window.")
         }
@@ -308,10 +315,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(results().rows.first?.item.isCloudOnly, false)
         XCTAssertEqual(cache.computationCount, 2)
 
-        store.documentsByLibrary[studio.id] = [
-            DocumentItem(id: other.id, title: other.title, fileName: other.fileName, relativePath: other.relativePath,
-                         directoryPath: other.directoryPath, format: other.format, fileSize: 0, modifiedAt: nil, isCloudOnly: true)
-        ]
+        store.documentsByLibrary[studio.id] = [file("Prints.md", in: studio, isCloudOnly: true)]
         XCTAssertEqual(results().rows.first?.item.isCloudOnly, true)
         XCTAssertEqual(cache.computationCount, 3)
     }
@@ -386,10 +390,13 @@ final class WorkspaceNavigationTests: XCTestCase {
         let store = try makeStore()
         let east = SearchResultRowItem(documentID: file("East/Brief.md").id, title: "Harbour", libraryName: "Field Notes")
         let west = SearchResultRowItem(documentID: file("West/Brief.md").id, title: "Lighthouse", libraryName: "Field Notes")
-        store.searchState = .results([east, west])
+        let north = SearchResultRowItem(documentID: file("North/Brief.md").id, title: "Headland", libraryName: "Field Notes")
+        // West is never first, so falling back to the first row would show.
+        store.searchState = .results([east, west, north])
         store.searchCursor = SearchCursor(west)
         store.searchState = .searching
-        store.searchState = .results([west, east])
+        XCTAssertEqual(store.searchCursor?.match, west.id)
+        store.searchState = .results([east, north, west])
         XCTAssertEqual(store.searchCursor?.match, west.id)
         let revised = SearchResultRowItem(documentID: west.documentID, title: "Lighthouse", libraryName: "Field Notes", matchedHeadingSlug: "new")
         store.searchState = .results([east, revised])
@@ -465,15 +472,17 @@ final class WorkspaceNavigationTests: XCTestCase {
     }
 
     func testPassageUsesSectionAndUnicodeSafeSnippetInsteadOfFirstOccurrence() {
-        let text = "A green light.\n\n🌌 Another green light over the ridge." as NSString
+        // The passage also appears before the section, and the words appear alone inside it.
+        let text = "🌌 Another green light over the ridge.\n\n## Night\n\nA green light.\n\n🌌 Another green light over the ridge." as NSString
+        let section = text.range(of: "## Night").location
         let snippet = "…Another green light over the ridge."
         let highlight = (snippet as NSString).range(of: "green light")
         let result = SearchResultRowItem(documentID: file("Aurora.md").id, title: "Aurora", libraryName: "Field Notes",
                                          snippet: snippet, highlights: [.init(location: highlight.location, length: highlight.length)])
-        XCTAssertEqual(SearchPassage.match(result, in: text, from: 15), text.range(of: "green light", options: .backwards))
+        XCTAssertEqual(SearchPassage.match(result, in: text, from: section), text.range(of: "green light", options: .backwards))
         XCTAssertNil(SearchPassage.match(result, in: "different", from: 100))
         let broken = text.replacingOccurrences(of: "green light", with: "green\u{2028}light") as NSString
-        XCTAssertEqual(SearchPassage.match(result, in: broken, from: 15), text.range(of: "green light", options: .backwards))
+        XCTAssertEqual(SearchPassage.match(result, in: broken, from: section), text.range(of: "green light", options: .backwards))
     }
 
     func testFocusRestoresParagraphAndPinnedInspectorSurvivesLaunch() throws {
@@ -504,7 +513,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(resumed.selectedInspectorTab, .backlinks)
         resumed.hideInspector()
         resumed.saveImmediately()
-        XCTAssertNil(resumed.persistence.load().pinnedInspector)
+        XCTAssertNil(try savedRegistry(resumed.persistence).pinnedInspector)
     }
 
     func testInboxSidebarWaitsForRestoredRequestsAndKeepsSelection() throws {
@@ -612,28 +621,8 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(nestedRow.title, "Trips")
         XCTAssertEqual(nestedRow.accessibilityLabel, "Trips, Trips/Cove.md")
 
-        let cloudItem = DocumentItem(
-            id: nested,
-            title: "Cove",
-            fileName: nested.fileName,
-            relativePath: nested.relativePath,
-            directoryPath: nested.directoryPath,
-            format: nested.format,
-            fileSize: 0,
-            modifiedAt: nil,
-            isCloudOnly: true
-        )
-        let localItem = DocumentItem(
-            id: top,
-            title: "Cove",
-            fileName: top.fileName,
-            relativePath: top.relativePath,
-            directoryPath: top.directoryPath,
-            format: top.format,
-            fileSize: 0,
-            modifiedAt: nil,
-            isCloudOnly: false
-        )
+        let cloudItem = file(nested.relativePath, in: harbor, title: "Cove", isCloudOnly: true)
+        let localItem = file(top.relativePath, in: harbor, title: "Cove")
 
         let cloudLabel = DocumentListView.rowAccessibilityLabel(for: cloudItem, libraryName: "Harbor")
         let cloudHint = DocumentListView.rowAccessibilityHint(for: cloudItem)

@@ -8,16 +8,7 @@ import XCTest
 @MainActor
 final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     private func window(_ content: some View, width: CGFloat) -> NSWindow {
-        _ = NSApplication.shared
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 700), styleMask: .titled, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.alphaValue = 0
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        window.contentView = host
-        window.orderBack(nil)
-        host.layoutSubtreeIfNeeded()
-        return window
+        hiddenWindow(content, size: CGSize(width: width, height: 700))
     }
 
     private final class Widths { var name: CGFloat = 0, count: CGFloat = 0 }
@@ -91,7 +82,7 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
                 let focused = await waitUntil { store.focusedLibraryItem == target }
                 XCTAssertTrue(focused, "\(path) at \(width)")
                 try await settle(host)
-                XCTAssertNil(try changes(before, pixels(host)), "Focus from a click adds nothing")
+                XCTAssertNil(try changedRows(before, pixels(host)), "Focus from a click changes nothing")
                 XCTAssertEqual(rowMenus(in: host).count, 0)
                 try press(.keyDown, in: store)
                 try await settle(host)
@@ -196,7 +187,7 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
             let host = try XCTUnwrap(window.contentView)
             var images: [NSBitmapImageRep] = []
             // One digit can share the menu’s space. Four need more, so they only show beside a name that fits.
-            for count in [1111, 1888] {
+            for count in [7, 1111, 1888] {
                 if let folder = item.folder {
                     store.folderTreesByLibrary[library.id] = [FolderNode(libraryID: library.id, name: folder, relativePath: folder, children: [], documentCount: count)]
                 } else {
@@ -212,13 +203,17 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
                 try images.append(pixels(host))
             }
             let scale = CGFloat(images[0].pixelsWide) / images[0].size.width
-            var name = false, count = false
+            var name = false, count = false, shifted = false
             // Start below All Libraries, whose count changes too.
             for y in Int(180 * scale)..<Int(500 * scale) {
-                for x in Int(10 * scale)..<Int(190 * scale) where differs(images[0], images[1], x, y) {
-                    if CGFloat(x) < 130 * scale { name = true } else { count = true }
+                for x in Int(10 * scale)..<Int(190 * scale) {
+                    let named = CGFloat(x) < 130 * scale
+                    if named, differs(images[0], images[1], x, y) { shifted = true }
+                    guard differs(images[1], images[2], x, y) else { continue }
+                    if named { name = true } else { count = true }
                 }
             }
+            XCTAssertFalse(shifted, "\(item) moved when its count grew to four digits")
             XCTAssertFalse(name, "\(item) moved")
             XCTAssertEqual(count, item.showsCount, "\(item)")
         }
@@ -279,8 +274,8 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
             store.itemFeedback.focusRequest = target
             let focused = await waitUntil { store.focusedLibraryItem == target }
             XCTAssertTrue(focused)
-            store.invalidateItemFocus()
             store.selectSidebar(.allLibraries)
+            XCTAssertNil(store.focusedLibraryItem, "\(path) kept its outline after the selection changed")
             try await settle(host)
             XCTAssertEqual(rowMenus(in: host).count, 0, "\(path) kept a menu without an outline")
         }

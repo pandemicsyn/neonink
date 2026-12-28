@@ -65,12 +65,18 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let window = MarkdownWindow(target: target, document: try target.load(), store: store, owner: MarkdownWindows())
         await window.edit()
         await window.folds.pending?.value
+        XCTAssertTrue(window.session.isOpen)
+        XCTAssertTrue(window.folds.isUsingEditor)
+        // Live counts one unit per line ending, so the last body ends three units sooner.
+        XCTAssertEqual(window.folds.model?.regions.last?.body.utf16.upperBound, 18)
         window.folds.foldAll()
         await window.read()
         await window.folds.pending?.value
+        XCTAssertFalse(window.session.isOpen)
         XCTAssertFalse(window.folds.isUsingEditor)
-        XCTAssertEqual(window.folds.model?.regions.last?.body.utf16.upperBound, disk.utf16.count)
-        XCTAssertEqual(window.folds.closed.count, 2)
+        XCTAssertEqual(window.folds.model?.regions.last?.body.utf16.upperBound, 21)
+        XCTAssertEqual(window.folds.model?.regions.count, 2)
+        XCTAssertEqual(window.folds.closed, Set(window.folds.model?.regions.map(\.id) ?? []))
     }
 
     func testStandaloneWindowUsesSessionChangesWithoutPersisting() async throws {
@@ -246,8 +252,10 @@ final class MarkdownFoldStateTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertNil(store.folds.pending)
         try FileManager.default.removeItem(at: url)
         store.reloadCurrentDocumentPreservingAnchor(for: id, skipEntryRootGuard: true)
+        let reload = try XCTUnwrap(store.loadTask)
         XCTAssertTrue(rendering.isCancelled)
         await rendering.value
+        await reload.value
         await store.folds.pending?.value
         XCTAssertEqual(store.loadedDocument?.sourceText, source)
         XCTAssertEqual(store.folds.model?.regions.count, 4)

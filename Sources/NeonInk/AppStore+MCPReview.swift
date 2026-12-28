@@ -72,15 +72,18 @@ public extension AppStore {
     /// - When disk matches `request.revision` but `ReviewInboxStore` has not yet scanned that revision,
     ///   keeps the request pending and triggers a library rescan so it applies once reconciled.
     /// - Preserves read/review separation, leaves already-reviewed versions reviewed, and never auto-approves.
+    /// - `registrations` are the libraries as they were when the drain began. Defaults to the eligible ones now.
     @discardableResult
-    internal func consumePendingMCPReviewRequests(forLibraryID targetLibraryID: UUID?) async -> Bool {
+    internal func consumePendingMCPReviewRequests(
+        forLibraryID targetLibraryID: UUID?, registrations: [UUID: LibraryRecord]? = nil
+    ) async -> Bool {
         guard let reviewInboxStore else { return false }
         let generation = monitoringGeneration
 
         let queue = mcpReviewQueue
         // Bind the queue read to registrations eligible before suspension. A replacement
         // can finish its entire reset while the detached read is returning old requests.
-        let eligible = Dictionary(uniqueKeysWithValues: libraries.compactMap { library -> (UUID, LibraryRecord)? in
+        let eligible = registrations ?? Dictionary(uniqueKeysWithValues: libraries.compactMap { library -> (UUID, LibraryRecord)? in
             guard !offlineLibraryIDs.contains(library.id), library.pendingReviewReset == nil else { return nil }
             return (library.id, library)
         })

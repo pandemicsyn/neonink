@@ -391,6 +391,27 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
             )
         )
         XCTAssertEqual(fenceEdit.applying(to: fence), "`\(fence)`")
+
+        // A real block keeps both fences, its body and the paragraph after it.
+        let block = "```swift\nlet x = 1\n```"
+        let blockSource = block + "\n\nAfter.\n"
+        let blockEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .inlineCode,
+                in: blockSource,
+                selection: NSRange(location: 0, length: (block as NSString).length)
+            )
+        )
+        let blockResult = blockEdit.applying(to: blockSource)
+        XCTAssertEqual(blockResult, "````swift\nlet x = 1\n````\n\nAfter.\n")
+        XCTAssertEqual((blockResult as NSString).substring(with: blockEdit.resultingSelection), block)
+        for source in [blockSource, blockResult] {
+            let parsed = try XCTUnwrap(DocumentLoader.preview(source, path: "Note.md", in: nil).parsedDocument)
+            XCTAssertEqual(parsed.children.count, 2)
+            XCTAssertEqual((parsed.children.first as? CodeBlockNode)?.code, "let x = 1\n")
+            let last = try XCTUnwrap(parsed.children.last)
+            XCTAssertEqual(DocumentLoader.flattenPlainText(last), "After.")
+        }
     }
 
     func testLinkInsertionPreservesParsedDestinationsAndLabels() throws {
@@ -554,15 +575,23 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
             EditorMarkdownFormatter.makeEdit(command: .bold, in: paddedUnicodeSource, selection: paddedUnicodeRange)
         )
         XCTAssertEqual(unicodeBoldEdit.replacementRange, NSRange(location: 2, length: 8))
-        XCTAssertEqual(unicodeBoldEdit.applying(to: paddedUnicodeSource), "  **Hi 🚀 e\u{0301}**  \nNext")
+        // Swift strings compare e\u{0301} and \u{00E9} as equal, so compare bytes.
+        let unicodeBold = unicodeBoldEdit.applying(to: paddedUnicodeSource)
+        XCTAssertEqual(Array(unicodeBold.utf8), Array("  **Hi 🚀 e\u{0301}**  \nNext".utf8))
         XCTAssertEqual(unicodeBoldEdit.resultingSelection, NSRange(location: 4, length: 8))
+        XCTAssertEqual(
+            Array((unicodeBold as NSString).substring(with: unicodeBoldEdit.resultingSelection).utf8),
+            Array("Hi 🚀 e\u{0301}".utf8)
+        )
 
         let unicodeLinkEdit = try XCTUnwrap(
             EditorMarkdownFormatter.makeEdit(command: .link, in: paddedUnicodeSource, selection: paddedUnicodeRange)
         )
         XCTAssertEqual(unicodeLinkEdit.replacementRange, NSRange(location: 2, length: 8))
-        XCTAssertEqual(unicodeLinkEdit.applying(to: paddedUnicodeSource), "  [Hi 🚀 e\u{0301}](url)  \nNext")
+        let unicodeLink = unicodeLinkEdit.applying(to: paddedUnicodeSource)
+        XCTAssertEqual(Array(unicodeLink.utf8), Array("  [Hi 🚀 e\u{0301}](url)  \nNext".utf8))
         XCTAssertEqual(unicodeLinkEdit.resultingSelection, NSRange(location: 13, length: 3))
+        XCTAssertEqual((unicodeLink as NSString).substring(with: unicodeLinkEdit.resultingSelection), "url")
 
         // 6. Whitespace/newline-only selection never wraps newlines inside markers
         let blankLineSource = "Line 1\n   \nLine 3"
@@ -657,6 +686,33 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
                 selection: NSRange(location: 0, length: 0)
             )
         )
+    }
+
+    func testHeadingFormatsEverySelectedLineExceptBlanks() throws {
+        // The selection ends at the start of C, so C isn't part of it.
+        let source = "A\n\nB\nC"
+        let selection = NSRange(location: 0, length: 5)
+        let add = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .heading(level: 2), in: source, selection: selection)
+        )
+        let headings = add.applying(to: source)
+        XCTAssertEqual(headings, "## A\n\n## B\nC")
+        // Like bold, the new marker stays outside the selection, which still starts at A and stops before C.
+        XCTAssertEqual(add.resultingSelection, NSRange(location: 3, length: 8))
+        XCTAssertEqual((headings as NSString).substring(with: add.resultingSelection), "A\n\n## B\n")
+
+        let toggleOff = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .heading(level: 2), in: headings, selection: add.resultingSelection)
+        )
+        XCTAssertEqual(toggleOff.applying(to: headings), source)
+        XCTAssertEqual(toggleOff.resultingSelection, selection)
+
+        let mixed = "# A\n\n### B\nC"
+        let clear = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .clearHeading, in: mixed, selection: NSRange(location: 0, length: 11))
+        )
+        XCTAssertEqual(clear.applying(to: mixed), source)
+        XCTAssertEqual(clear.resultingSelection, selection)
     }
 
     // MARK: - Conflict Hunk Merging

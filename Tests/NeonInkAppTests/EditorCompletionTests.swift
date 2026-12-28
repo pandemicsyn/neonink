@@ -72,6 +72,61 @@ final class EditorCompletionTests: XCTestCase {
         XCTAssertNil(completion.panel)
     }
 
+    func testUpAndDownMoveInOppositeDirectionsAndWrap() async throws {
+        host()
+        defer { cleanup() }
+        let start = "# One\n## Two\n## Three\n\n[[#"
+        load(start)
+        await completion.request?.value
+        let rows = suggestions(in: completion.panel)
+        XCTAssertEqual(rows.count, 3)
+        let second = try XCTUnwrap(rows.dropFirst().first?.accessibilityLabel())
+        view.doCommand(by: #selector(NSResponder.moveUp(_:)))
+        XCTAssertEqual(rows.map { $0.isAccessibilitySelected() }, [false, false, true])
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(rows.map { $0.isAccessibilitySelected() }, [true, false, false])
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, start + second + "]]")
+        let undo = try XCTUnwrap(view.undoManager)
+        undo.undo()
+        XCTAssertEqual(view.string, start)
+        undo.redo()
+        XCTAssertEqual(view.string, start + second + "]]")
+    }
+
+    func testUndoAndRedoInAnAttachedEditorNeverReopenSuggestions() async {
+        let undoController = EditorUndoController()
+        let coordinator = EditorTextViewBridge(
+            text: .constant(original), selection: .constant(.init()), documentID: "test", themeSnapshot: lightTheme, undoController: undoController
+        ).makeCoordinator()
+        view = undoController.attach(
+            coordinator: coordinator, to: NSScrollView(), accessibilityLabel: "Editor", isEditable: true, themeSnapshot: lightTheme
+        )
+        coordinator.textView = view
+        host()
+        defer {
+            view.delegate = nil
+            cleanup()
+        }
+        undoController.recordSynchronizedText(original)
+        await completion.request?.value
+        XCTAssertNotNil(completion.panel)
+        view.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(view.string, original + "ther]]")
+        let undo = undoController.undoManager
+        undo.undo()
+        XCTAssertEqual(view.string, original)
+        XCTAssertNil(completion.request)
+        XCTAssertNil(completion.panel)
+        undo.redo()
+        XCTAssertEqual(view.string, original + "ther]]")
+        XCTAssertNil(completion.request)
+        XCTAssertNil(completion.panel)
+        XCTAssertTrue(undoController.activeCoordinator === coordinator, "Undo must go through the attached editor")
+    }
+
     func testEscapeStaysInDraftAndReturnRequiresMatch() async {
         host()
         defer { cleanup() }
@@ -118,6 +173,42 @@ final class EditorCompletionTests: XCTestCase {
         XCTAssertNil(completion.panel)
         XCTAssertNil(completion.request)
         view.unmarkText()
+    }
+
+    func testLateResultsNeverReplaceNewerSuggestions() async throws {
+        host()
+        defer { cleanup() }
+        completion.close()
+        let provider = EditorCompletionProvider(.buffer)
+        let entered = XCTestExpectation(description: "The first lookup has its results")
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        // Waiting on another task holds the first results even after their request is cancelled.
+        let hold = Task { for await _ in stream {} }
+        view.completion = EditorCompletionController(
+            view: view, source: .buffer, document: "test", theme: lightTheme,
+            results: { token, text, source in
+                let rows = await provider.results(token, text: text, snapshot: source)
+                if text.hasPrefix("# Old") {
+                    entered.fulfill()
+                    await hold.value
+                }
+                return rows
+            }
+        )
+        load("# Old\n\n[[#O")
+        let first = try XCTUnwrap(completion.request)
+        let reached = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(reached, .completed)
+        load("# New\n\n[[#N")
+        let second = try XCTUnwrap(completion.request)
+        guard await finishes(second) else { return XCTFail("A newer lookup must not wait for the held one") }
+        let panel = try XCTUnwrap(completion.panel)
+        XCTAssertEqual(suggestions(in: panel).map { $0.accessibilityLabel() }, ["New"])
+        release.finish()
+        await first.value
+        XCTAssertTrue(completion.panel === panel)
+        XCTAssertEqual(suggestions(in: completion.panel).map { $0.accessibilityLabel() }, ["New"])
     }
 
     func testNativeTypingThroughCoordinator() async throws {
@@ -182,7 +273,9 @@ extension EditorCompletionTests {
             let target = LibraryRecord(id: id.libraryID, displayName: "Fixture", rootPath: root.path)
             let text = "## Tokyo\n\n#\(tag)"
             if id.libraryID == library.id { try writeUTF8(text, to: path, in: root) }
-            try await index.upsert(.make(item: item, library: target, revision: "1", source: text))
+            // Headings come from the note itself, even when the index is behind.
+            let indexed = path == "Note.md" ? text.replacingOccurrences(of: "Tokyo", with: "Kyoto") : text
+            try await index.upsert(.make(item: item, library: target, revision: "1", source: indexed))
         }
         host()
         defer { cleanup() }
@@ -285,27 +378,34 @@ extension EditorCompletionTests {
         }
         load(original)
         await completion.request?.value
+        XCTAssertNotNil(completion.panel)
         let clip = try XCTUnwrap(view.enclosingScrollView?.contentView)
         NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clip)
         XCTAssertNil(completion.panel)
         load(original)
         await completion.request?.value
+        XCTAssertNotNil(completion.panel)
         view.selectedRanges = [NSValue(range: NSRange(location: 0, length: 1)), NSValue(range: NSRange(location: 5, length: 1))]
         completion.selectionChanged()
         XCTAssertNil(completion.panel)
         load(original)
         await completion.request?.value
+        XCTAssertNotNil(completion.panel)
         view.isEditable = false
         XCTAssertFalse(completion.handle(#selector(NSResponder.insertNewline(_:))))
         XCTAssertNil(completion.panel)
         view.isEditable = true
         load(original)
         await completion.request?.value
+        let removed = completion
+        XCTAssertNotNil(removed.panel)
         EditorCompletionController.configure(view, source: nil, document: "test", theme: theme)
         XCTAssertNil(view.completion)
+        XCTAssertNil(removed.panel)
         EditorCompletionController.configure(view, source: .buffer, document: "test", theme: theme)
         load(original)
         await completion.request?.value
+        XCTAssertNotNil(completion.panel)
         view.removeFromSuperview()
         XCTAssertNil(completion.panel)
     }
@@ -351,14 +451,7 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         window.alphaValue = 0
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
-        func editor(in view: NSView) -> MarkdownSourceTextView? {
-            if let editor = view as? MarkdownSourceTextView { return editor }
-            for child in view.subviews {
-                if let editor = editor(in: child) { return editor }
-            }
-            return nil
-        }
-        let view = try XCTUnwrap(editor(in: host))
+        let view = try XCTUnwrap(sourceView(host))
         XCTAssertNotNil(view.livePreview)
         XCTAssertTrue(window.makeFirstResponder(view))
         view.setSelectedRange(NSRange(location: 5, length: 0))
@@ -459,12 +552,7 @@ extension EditorCompletionTests {
         let index = try SearchIndex(databaseURL: database)
         let search = SearchIndexCoordinator(databaseURL: database, initialIndex: index)
         func configure(_ paths: [String], _ revision: UInt64) {
-            let items = paths.map { path in
-                DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path,
-                             fileName: (path as NSString).lastPathComponent, relativePath: path,
-                             directoryPath: (path as NSString).deletingLastPathComponent, format: .markdown,
-                             fileSize: 10, modifiedAt: nil)
-            }
+            let items = paths.map { item($0, in: library, size: 10) }
             let source = EditorCompletionSource(library: library, path: "Current.md", items: items,
                                                 search: search, revision: revision, metadataRevision: 1)
             EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
@@ -563,7 +651,12 @@ extension EditorCompletionTests {
                 await flushDocumentWork(store)
                 store.openLinkedDocument(target, fragment: row.target)
                 await flushDocumentWork(store)
-                XCTAssertEqual(store.renderedDocument?.heading(forSlug: row.target)?.outline.index, heading.index, row.target)
+                XCTAssertEqual(store.loadedDocument?.id, target, row.target)
+                guard case .headingSlug(let slug) = store.pendingScrollTarget else {
+                    XCTFail("\(row.target) opened at \(String(describing: store.pendingScrollTarget))")
+                    continue
+                }
+                XCTAssertEqual(store.renderedDocument?.heading(forSlug: slug)?.outline.index, heading.index, row.target)
                 XCTAssertNil(store.banners.statusBanner, row.target)
             }
 
@@ -770,9 +863,34 @@ extension EditorCompletionTests {
         XCTAssertEqual(changed.map(\.target), ["Osaka"])
     }
 
-    private func item(_ path: String, in library: LibraryRecord, size: Int64 = 1, modifiedAt: Date? = nil) -> DocumentItem {
-        DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path, fileName: path, relativePath: path,
-                     directoryPath: "", format: .markdown, fileSize: size, modifiedAt: modifiedAt)
+    func testScannedHeadingsReloadOnlyWithTheirRevision() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let plan = item("Plan.md", in: library, size: 8)
+        func source(planRevision: String, _ revision: UInt64) -> EditorCompletionSource {
+            let document = DocumentSnapshot(item: plan, revision: planRevision, filesystemIdentity: nil)
+            return .init(library: library, path: "Source.md", items: [plan], search: nil, revision: revision, metadataRevision: Int(revision),
+                         inventoryRevision: 1, snapshot: LibrarySnapshot(libraryID: library.id, rootPath: root.path, documents: [plan.id: document]))
+        }
+        try writeUTF8("## Tokyo", to: "Plan.md", in: root)
+        let provider = EditorCompletionProvider(source(planRevision: "tokyo", 1))
+        let first = try await rows("[[Plan#", from: provider)
+        XCTAssertEqual(first.map(\.target), ["Tokyo"])
+        try writeUTF8("## Osaka", to: "Plan.md", in: root)
+        let kept = try await rows("[[Plan#", from: provider, snapshot: source(planRevision: "tokyo", 2))
+        XCTAssertEqual(kept.map(\.target), ["Tokyo"])
+        // The size and date stay the same. Only the scanned revision changes.
+        let changed = try await rows("[[Plan#", from: provider, snapshot: source(planRevision: "osaka", 3))
+        XCTAssertEqual(changed.map(\.target), ["Osaka"])
+    }
+
+    private func item(
+        _ path: String, in library: LibraryRecord, size: Int64 = 1, modifiedAt: Date? = nil, format: DocumentFormat = .markdown
+    ) -> DocumentItem {
+        DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path, fileName: (path as NSString).lastPathComponent,
+                     relativePath: path, directoryPath: (path as NSString).deletingLastPathComponent, format: format, fileSize: size,
+                     modifiedAt: modifiedAt)
     }
 
     private func rows(_ text: String, from provider: EditorCompletionProvider, snapshot: EditorCompletionSource? = nil) async throws -> [CompletionRow] {
@@ -790,11 +908,7 @@ extension EditorCompletionTests {
         let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
         let tail = "Expeditions/2027"
         let paths = ["\(tail)/Iceland/Photography/Aurora.md", "\(tail)/North/Photography/Aurora.md", "Aurora Notes.md"]
-        let items = paths.map { path in
-            DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path,
-                         fileName: (path as NSString).lastPathComponent, relativePath: path,
-                         directoryPath: (path as NSString).deletingLastPathComponent, format: .markdown, fileSize: 10, modifiedAt: nil)
-        }
+        let items = paths.map { item($0, in: library, size: 10) }
         let source = EditorCompletionSource(library: library, path: "Today.md", items: items, search: nil, revision: 1, metadataRevision: 1,
                                             libraryLabel: "Northlight", locations: DocumentLocations([library.id: items]))
         EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
@@ -820,6 +934,11 @@ extension EditorCompletionTests {
             XCTAssertLessThanOrEqual(panel.frame.maxX, editor.maxX - 12)
             for row in rows {
                 for label in row.subviews { XCTAssertTrue(row.bounds.contains(label.frame), "\(width) \(label.frame)") }
+                let detail = try XCTUnwrap(row.visibleDetail)
+                let label = try XCTUnwrap(row.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == detail }, "\(width) \(detail)")
+                XCTAssertFalse(label.isHidden)
+                XCTAssertGreaterThan(label.frame.height, 0)
+                XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width - 1, "\(width) \(detail)")
             }
         }
         view.doCommand(by: #selector(NSResponder.moveDown(_:)))
@@ -834,13 +953,8 @@ extension EditorCompletionTests {
         defer { cleanup() }
         let theme = AppearancePreferences.default.snapshot(for: .light)
         let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
-        func item(_ path: String, _ format: DocumentFormat = .markdown) -> DocumentItem {
-            DocumentItem(id: DocumentID(libraryID: library.id, relativePath: path), title: path,
-                         fileName: (path as NSString).lastPathComponent, relativePath: path,
-                         directoryPath: (path as NSString).deletingLastPathComponent, format: format, fileSize: 10, modifiedAt: nil)
-        }
         let long = "Expeditions/2027/Iceland/Photography/Field team"
-        var items = [item("Aurora A.md"), item("\(long)/Aurora.md")]
+        var items = [item("Aurora A.md", in: library, size: 10), item("\(long)/Aurora.md", in: library, size: 10)]
         func configure(_ label: String, _ revision: UInt64) {
             let source = EditorCompletionSource(library: library, path: "Today.md", items: items, search: nil, revision: revision, metadataRevision: 1,
                                                 libraryLabel: label, locations: DocumentLocations([library.id: items]))
@@ -856,7 +970,7 @@ extension EditorCompletionTests {
         await completion.request?.value
         XCTAssertTrue(first === completion.panel)
         // Suggestions stay the same, but the copy makes another folder matter.
-        items.append(item("Expeditions/2027/North/Photography/Field team/Aurora.html", .html))
+        items.append(item("Expeditions/2027/North/Photography/Field team/Aurora.html", in: library, size: 10, format: .html))
         configure("Northlight", 3)
         await completion.request?.value
         XCTAssertEqual(suggestions(in: completion.panel).last?.visibleDetail, "Northlight › Iceland")
@@ -879,7 +993,10 @@ extension EditorCompletionTests {
         host()
         defer { cleanup() }
         await completion.request?.value
-        XCTAssertEqual(completion.panel?.contentView?.accessibilityHelp(), EditorCompletionController.keyHelp)
+        let help = try XCTUnwrap(completion.panel?.contentView?.accessibilityHelp())
+        for instruction in ["arrow keys to choose", "Return or Tab to insert", "Escape to dismiss"] {
+            XCTAssertTrue(help.contains(instruction), help)
+        }
         XCTAssertTrue(try XCTUnwrap(hint(in: completion.panel)).contains("↩ or ⇥ Insert     esc Dismiss"))
         view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(view.string, original + "ne]]")

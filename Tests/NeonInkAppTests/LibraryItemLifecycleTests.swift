@@ -214,7 +214,8 @@ final class LibraryItemLifecycleTests: XCTestCase {
         store.remapSelection(remove)
         XCTAssertNil(store.currentDocumentID)
         await store.reconcileItemChange(id)
-        for _ in 0..<200 where store.pendingItemScans[id] != nil || store.applyingItemScans[id, default: 0] != 0 { try await Task.sleep(for: .milliseconds(25)) }
+        try await waitFor({ store.pendingItemScans[id] == nil && store.applyingItemScans[id, default: 0] == 0 },
+                          message: "The scan after moving the note to the Trash never finished")
         XCTAssertEqual(store.itemFeedback.receipt?.target.id, original)
         XCTAssertEqual(store.itemFeedback.recovery?.open, original)
         XCTAssertTrue(store.itemFeedback.receipt?.trash == true)
@@ -254,11 +255,12 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let move = try LibraryItemPlan(library: library, source: "Field.md", action: .move, destination: "Map.md")
         XCTAssertFalse(move.matchesSnapshot(prior))
         store.scanLibrary(id: id)
-        for _ in 0..<200 {
-            if let snapshot = store.latestSnapshotsByLibrary[id], move.matchesSnapshot(snapshot), store.applyingItemScans[id, default: 0] == 0 { break }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        store.pendingItemScans[id] = store.latestSnapshotsByLibrary[id]
+        try await waitFor({
+            store.latestSnapshotsByLibrary[id].map { move.matchesSnapshot($0) } == true && store.applyingItemScans[id, default: 0] == 0
+        }, message: "The first scan never published the replaced file")
+        let refreshed = try XCTUnwrap(store.latestSnapshotsByLibrary[id])
+        XCTAssertTrue(move.matchesSnapshot(refreshed))
+        store.pendingItemScans[id] = refreshed
         store.scanLibrary(id: id)
         await store.lastMonitoringTask?.value
         XCTAssertNil(store.pendingItemScans[id])

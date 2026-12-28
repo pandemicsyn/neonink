@@ -23,12 +23,12 @@ final class AgentUILogicTests: XCTestCase {
         try files.copyItem(at: app, to: translocated)
         XCTAssertNil(CLIInstallation.helper(app: translocated))
         try Data("existing".utf8).write(to: link)
-        _ = CLIInstallation.install(app: app, home: home)
+        XCTAssertTrue(CLIInstallation.install(app: app, home: home).hasPrefix("Couldn’t install neonink."))
         XCTAssertEqual(try Data(contentsOf: link), Data("existing".utf8))
         try files.removeItem(at: link)
         try files.createSymbolicLink(atPath: link.path, withDestinationPath: "/old/Neon Ink.app/Contents/Helpers/neonink")
         for _ in 0..<2 {
-            _ = CLIInstallation.install(app: app, home: home)
+            XCTAssertEqual(CLIInstallation.install(app: app, home: home), "Installed at ~/.local/bin/neonink.")
             XCTAssertEqual(try files.destinationOfSymbolicLink(atPath: link.path), helper.path)
         }
     }
@@ -145,6 +145,17 @@ final class AgentUILogicTests: XCTestCase {
             ),
             .paused
         )
+        // Pausing stops the listener, so this is the state the server really reports.
+        XCTAssertEqual(
+            AgentServicePresentation.statusTone(
+                enabled: true,
+                isRunning: false,
+                isPaused: true,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            .paused
+        )
         XCTAssertEqual(
             AgentServicePresentation.statusTone(
                 enabled: true,
@@ -180,6 +191,16 @@ final class AgentUILogicTests: XCTestCase {
             AgentServicePresentation.menuBarSymbolName(
                 enabled: true,
                 isRunning: true,
+                isPaused: true,
+                isBusy: false,
+                errorMessage: nil
+            ),
+            "pause.circle"
+        )
+        XCTAssertEqual(
+            AgentServicePresentation.menuBarSymbolName(
+                enabled: true,
+                isRunning: false,
                 isPaused: true,
                 isBusy: false,
                 errorMessage: nil
@@ -444,10 +465,15 @@ final class AgentUILogicTests: XCTestCase {
         XCTAssertTrue(UI.connectionNextStep(for: .codex, reportedName: "codex", accessibleCount: 0).contains("empty list"))
         XCTAssertTrue(UI.connectionNextStep(for: .codex, reportedName: "codex", accessibleCount: 1).contains("Compare the names"))
         // The sign-in’s own request doesn’t mean the app has connected.
+        let names: [MCPClientConfiguration: String] = [
+            .codex: "Codex", .codexApp: "the Codex app", .claudeCode: "Claude Code",
+            .cursor: "Cursor", .stdio: "your app", .generic: "your app"
+        ]
         for client in MCPClientConfiguration.allCases {
             let next = UI.connectionNextStep(for: client, reportedName: "neonink-cli", accessibleCount: 1)
+            let name = try XCTUnwrap(names[client])
             XCTAssertTrue(next.contains("The sign-in command uses this name"))
-            XCTAssertTrue(next.contains("restart \(UI.appName(for: client))"))
+            XCTAssertTrue(next.contains("restart \(name) to see its request"))
         }
     }
 
@@ -478,9 +504,9 @@ final class AgentUILogicTests: XCTestCase {
             "Request"
         )
 
-        let fixedDate = Date(timeIntervalSince1970: 3661) // 01:01:01 UTC
+        let fixedDate = Date(timeIntervalSince1970: 50096) // 13:54:56 UTC
         let utc = TimeZone(secondsFromGMT: 0)!
-        XCTAssertEqual(AgentActivityFormatting.timestampText(fixedDate, timeZone: utc), "01:01:01")
+        XCTAssertEqual(AgentActivityFormatting.timestampText(fixedDate, timeZone: utc), "13:54:56")
     }
 
     // MARK: - App Lifecycle Policy & Coordinators

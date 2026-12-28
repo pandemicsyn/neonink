@@ -6,7 +6,9 @@ import Foundation
 @testable import NeonInkKit
 import NeonInkMCP
 @testable import NeonInkRendering
+import SwiftUI
 import Synchronization
+import WebKit
 import XCTest
 
 // MARK: - Free Shared Helpers
@@ -45,11 +47,16 @@ nonisolated func assertNoMetadataLeaked(
     file: StaticString = #filePath,
     line: UInt = #line
 ) throws {
-    let forbiddenTopLevel = ["MCP", "Review", "Annotations", "RevisionReview", "state.json", "search.sqlite"]
+    let forbiddenTopLevel = ["MCP", "Review", "Annotations", "RevisionReview", "Drafts", "state.json"]
+    // A prefix also covers the -wal, -shm and -journal files beside a database.
+    let forbiddenDatabases = ["search.sqlite", "positions.sqlite", "checkpoints.sqlite"]
     for root in roots {
         let entries = try FileManager.default.contentsOfDirectory(atPath: root.path)
         for name in forbiddenTopLevel {
             XCTAssertFalse(entries.contains(name), "Metadata '\(name)' leaked into \(root.path)", file: file, line: line)
+        }
+        for name in entries where forbiddenDatabases.contains(where: { name.hasPrefix($0) }) {
+            XCTFail("Metadata '\(name)' leaked into \(root.path)", file: file, line: line)
         }
         let enumerator = FileManager.default.enumerator(atPath: root.path)
         while let relPath = enumerator?.nextObject() as? String {
@@ -64,14 +71,60 @@ nonisolated func assertNoMetadataLeaked(
     }
 }
 
+/// Lets work already queued on the main dispatch queue run first.
+@MainActor
+func mainQueueTurn() async {
+    await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+}
+
 nonisolated func scanSnapshot(for library: LibraryRecord) async throws -> LibrarySnapshot {
     let scanner = LibrarySnapshotScanner()
     return try await scanner.scanSnapshot(for: library).get()
 }
 
+// MARK: - Shared Editor Views
+
+@MainActor
+var lightTheme: ResolvedThemeSnapshot {
+    AppearancePreferences.default.snapshot(for: .light)
+}
+
+@MainActor
+var darkTheme: ResolvedThemeSnapshot {
+    AppearancePreferences.default.snapshot(for: .dark)
+}
+
+@MainActor
+func sourceView(_ view: NSView) -> MarkdownSourceTextView? {
+    if let editor = view as? MarkdownSourceTextView { return editor }
+    for item in view.subviews {
+        if let editor = sourceView(item) { return editor }
+    }
+    return nil
+}
+
+@MainActor
+func findSourceTextViews(in root: NSView) -> [MarkdownSourceTextView] {
+    var found: [MarkdownSourceTextView] = []
+    if let textView = root as? MarkdownSourceTextView {
+        found.append(textView)
+    }
+    for subview in root.subviews {
+        found.append(contentsOf: findSourceTextViews(in: subview))
+    }
+    return found
+}
+
 // MARK: - Shared XCTestCase Helpers
 
 extension XCTestCase {
+    /// Models a real AppKit event boundary by completing one pass of the default run-loop mode so
+    /// `UndoManager`'s `groupsByEvent` observer closes the active implicit event group cleanly.
+    @MainActor
+    func finishEventTurn() {
+        _ = CFRunLoopRunInMode(.defaultMode, 0, false)
+    }
+
     nonisolated func makeTempDirectory(prefix: String = "NeonInkAppTests") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
@@ -99,21 +152,61 @@ extension XCTestCase {
         DocumentRevisionHasher.sha256Hex(data: Data(text.utf8))
     }
 
+    /// Every entry below root. Directories end in "/" and symbolic links store their
+    /// destination, so an added empty folder or a changed link also differs.
     nonisolated func directorySnapshot(at root: URL) throws -> [String: Data] {
         var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
-        )
-        while let url = enumerator?.nextObject() as? URL {
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey])
-            if values.isRegularFile == true {
-                let relative = url.path.replacingOccurrences(of: root.path + "/", with: "")
+        var failure: (any Error)?
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        let contents = FileManager.default.enumerator(at: root, includingPropertiesForKeys: Array(keys), options: []) { _, error in
+            failure = error
+            return false
+        }
+        let enumerator = try XCTUnwrap(contents)
+        while let url = enumerator.nextObject() as? URL {
+            let values = try url.resourceValues(forKeys: keys)
+            // The enumerator may return a /private/var URL for a /var root.
+            let relative = url.pathComponents.suffix(enumerator.level).joined(separator: "/")
+            if values.isSymbolicLink == true {
+                result[relative + "@"] = try Data(FileManager.default.destinationOfSymbolicLink(atPath: url.path).utf8)
+            } else if values.isDirectory == true {
+                result[relative + "/"] = Data()
+            } else if values.isRegularFile == true {
                 result[relative] = try Data(contentsOf: url)
             }
         }
+        if let failure { throw failure }
         return result
+    }
+
+    /// PersistenceStore.load returns an empty registry for a missing or damaged file. This throws instead.
+    nonisolated func savedRegistry(
+        _ persistence: PersistenceStore, file: StaticString = #filePath, line: UInt = #line
+    ) throws -> AppStateSnapshot {
+        let result = persistence.loadResult()
+        guard case .loaded(let registry) = result else {
+            XCTFail("Expected a saved library list, got \(result)", file: file, line: line)
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return registry
+    }
+
+    /// Unlike a nil loadDraft, this fails for a damaged or unreadable recovery copy.
+    @MainActor
+    func assertDraftMissing(
+        _ id: DocumentID, in drafts: EditorDraftStore, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let result = await drafts.loadResult(for: id)
+        XCTAssertEqual(result, .missing, "Recovery copy for \(id.relativePath)", file: file, line: line)
+    }
+
+    @MainActor
+    func firstSubview<T: NSView>(of type: T.Type, in root: NSView) -> T? {
+        if let match = root as? T { return match }
+        for child in root.subviews {
+            if let found = firstSubview(of: type, in: child) { return found }
+        }
+        return nil
     }
 
     @MainActor
@@ -133,6 +226,13 @@ extension XCTestCase {
         }
     }
 
+    /// Opens a note as the app does, relying on the store to tell the editor about the load.
+    @MainActor
+    func openFromStore(_ docID: DocumentID, in store: AppStore) async {
+        store.openDocument(docID, recordHistory: false, userInitiated: true)
+        await flushDocumentWork(store)
+    }
+
     @MainActor
     func openAndLoad(_ docID: DocumentID, in store: AppStore) async {
         store.openDocument(docID, recordHistory: false, userInitiated: true)
@@ -146,8 +246,7 @@ extension XCTestCase {
         into store: AppStore,
         previousSnapshot: LibrarySnapshot? = nil
     ) async throws -> LibrarySnapshot {
-        let scanner = LibrarySnapshotScanner()
-        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        let snapshot = try await scanSnapshot(for: library)
         let reconciliation = previousSnapshot.map {
             LibraryReconciler.reconcile(previous: $0, current: snapshot)
         }
@@ -157,6 +256,72 @@ extension XCTestCase {
             isInitialBaseline: previousSnapshot == nil
         )
         return snapshot
+    }
+
+    /// Reconciles against the store's published snapshot, or publishes a first one.
+    @MainActor
+    func scan(_ store: AppStore, _ library: LibraryRecord) async throws {
+        let scanner = LibrarySnapshotScanner()
+        if let previous = store.latestSnapshotsByLibrary[library.id] {
+            let result = try await scanner.scanAndReconcile(library, against: previous).get()
+            await store.applySuccessfulSnapshot(result.snapshot, reconciliation: result.reconciliation, isInitialBaseline: false)
+        } else {
+            let snapshot = try await scanner.scanSnapshot(for: library).get()
+            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        }
+    }
+
+    /// A text field passes Return to the default button through the app's
+    /// current event, so take the key from the queue like the app does.
+    @MainActor
+    func pressReturnToSave(in sheet: NSWindow) throws {
+        try NSApp.postEvent(XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        )), atStart: true)
+        try sheet.sendEvent(XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: .now, inMode: .default, dequeue: true)))
+    }
+
+    /// Waits for a task that a regression could leave behind a held gate. Release the gate when this returns false.
+    @MainActor
+    func finishes(_ task: Task<Void, Never>, within seconds: TimeInterval = 5) async -> Bool {
+        let done = XCTestExpectation(description: "The task finished")
+        Task {
+            await task.value
+            done.fulfill()
+        }
+        return await XCTWaiter.fulfillment(of: [done], timeout: seconds) == .completed
+    }
+
+    /// Lookups suspended until a move ends. The barrier is private, so read it by name. A rename fails the unwrap.
+    @MainActor
+    func lookupsWaitingForMove(in store: AppStore, file: StaticString = #filePath, line: UInt = #line) throws -> Int {
+        let moves = try XCTUnwrap(Mirror(reflecting: store.readingPositions).descendant("moves"), file: file, line: line)
+        return try Mirror(reflecting: moves).children.reduce(0) { count, entry in
+            let state = try XCTUnwrap(Mirror(reflecting: entry.value).children.first { $0.label == "value" }, file: file, line: line)
+            let readers = Mirror(reflecting: state.value).descendant("readers") as? [CheckedContinuation<Void, Never>]
+            return try count + XCTUnwrap(readers, file: file, line: line).count
+        }
+    }
+
+    /// Opens a note while a move holds its reading position and returns its load once the lookup is waiting.
+    @MainActor
+    func openBlockedByMove(
+        _ id: DocumentID, in store: AppStore, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> Task<Void, Never> {
+        let waiting = try lookupsWaitingForMove(in: store, file: file, line: line)
+        store.openDocument(id, recordHistory: false, userInitiated: false)
+        let load = try XCTUnwrap(store.loadTask, file: file, line: line)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while try lookupsWaitingForMove(in: store, file: file, line: line) == waiting {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("The lookup never reached the move.", file: file, line: line)
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.currentDocumentID, id, file: file, line: line)
+        return load
     }
 
     @MainActor
@@ -301,6 +466,48 @@ extension XCTestCase {
     }
 }
 
+// MARK: - Editor Scratch Workspace
+
+/// One saved library, with app state and drafts in a separate folder.
+struct EditorScratchWorkspace {
+    let rootURL: URL
+    let stateURL: URL
+    let libraryURL: URL
+    let library: LibraryRecord
+    let persistence: PersistenceStore
+    let draftStore: EditorDraftStore
+}
+
+@MainActor
+extension XCTestCase {
+    /// Every call gets its own folder, removed after the test.
+    func makeEditorScratchWorkspace(prefix: String, libraryName: String, bindRoot: Bool = false) throws -> EditorScratchWorkspace {
+        let rootURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: rootURL) }
+        let appSupportURL = rootURL.appendingPathComponent("AppSupport", isDirectory: true)
+        let libraryURL = rootURL.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: appSupportURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: libraryURL, withIntermediateDirectories: true)
+
+        let stateURL = appSupportURL.appendingPathComponent("state.json", isDirectory: false)
+        var library = LibraryRecord(displayName: libraryName, rootPath: libraryURL.path)
+        if bindRoot {
+            library.rootIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: libraryURL))
+        }
+        let persistence = PersistenceStore(fileURL: stateURL)
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id)))
+        return EditorScratchWorkspace(
+            rootURL: rootURL, stateURL: stateURL, libraryURL: libraryURL, library: library,
+            persistence: persistence, draftStore: EditorDraftStore(stateURL: stateURL)
+        )
+    }
+
+    func loadDocument(relativePath: String, in workspace: EditorScratchWorkspace) throws -> LoadedDocument {
+        try DocumentLoader.load(documentID: DocumentID(libraryID: workspace.library.id, relativePath: relativePath), in: workspace.library)
+    }
+}
+
 // MARK: - Opt-In Store & Polling Protocols
 
 @MainActor
@@ -310,8 +517,10 @@ extension AppStoreFactoryTestSupport {
     func makeStore(
         appSupportDir: URL,
         libraries: [LibraryRecord] = [],
+        selectedSidebar: SidebarSelection? = nil,
         currentDocument: DocumentID? = nil,
         baselines: [UUID: LibraryBaseline] = [:],
+        changeMonitor: LibraryChangeMonitor = LibraryChangeMonitor(),
         autoLaunchRestore: Bool = false
     ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
         let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
@@ -319,7 +528,7 @@ extension AppStoreFactoryTestSupport {
             try persistence.save(
                 AppStateSnapshot(
                     libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
+                    selectedSidebar: selectedSidebar ?? libraries.first.map { .library($0.id) } ?? .allLibraries,
                     currentDocument: currentDocument,
                     appearance: .default
                 )
@@ -328,7 +537,7 @@ extension AppStoreFactoryTestSupport {
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
         let store = AppStore(
             persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
+            changeMonitor: changeMonitor,
             reviewInboxStore: reviewStore,
             autoLaunchRestore: autoLaunchRestore
         )
@@ -338,35 +547,179 @@ extension AppStoreFactoryTestSupport {
 }
 
 @MainActor
-protocol DocumentReviewStoreTestSupport: XCTestCase {}
+protocol DocumentReviewStoreTestSupport: AppStoreFactoryTestSupport {}
 
 extension DocumentReviewStoreTestSupport {
+    func makeReviewFolders(in root: URL, library: String) throws -> (library: URL, appSupport: URL) {
+        let libraryDir = root.appendingPathComponent(library, isDirectory: true)
+        let appSupportDir = root.appendingPathComponent("AppSupport", isDirectory: true)
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
+        return (libraryDir, appSupportDir)
+    }
+
+    /// Pass the selection captured before the send so a later selection can’t replace it.
+    @discardableResult
+    func createAnnotation(
+        _ body: String,
+        audience: ReviewAnnotationAudience,
+        on document: ReviewDocumentContext,
+        selection: ReviewSelectionContext,
+        using controller: DocumentReviewController
+    ) async -> UUID {
+        let operationID = UUID()
+        controller.send(.createAnnotation(ReviewCreateAnnotationRequest(
+            operationID: operationID, documentID: document.documentID, revision: document.version.currentRevision,
+            selectionID: selection.selectionID, audience: audience, body: body
+        )))
+        await controller.waitForPendingTasks()
+        return operationID
+    }
+
     func makeStore(
         appSupportDir: URL,
         libraries: [LibraryRecord]
     ) throws -> (store: AppStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        try persistence.save(
-            AppStateSnapshot(
-                libraries: libraries,
-                selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                currentDocument: nil,
-                appearance: .default
-            )
+        // Naming currentDocument selects the general factory.
+        let made = try makeStore(appSupportDir: appSupportDir, libraries: libraries, currentDocument: nil)
+        return (made.store, made.reviewStore)
+    }
+}
+
+@MainActor
+protocol SelectableReaderTestSupport: XCTestCase {}
+
+extension SelectableReaderTestSupport {
+    func makeThemeSnapshot() -> ResolvedThemeSnapshot {
+        AppearancePreferences.default.snapshot(for: .light)
+    }
+
+    func makeSelectableReaderView(
+        documentID: DocumentID? = nil,
+        documentURL: URL? = nil,
+        renderedDocument: RenderedMarkdownDocument?,
+        sourceText: String?,
+        sourceRevision: String?,
+        documentFormat: DocumentFormat = .markdown,
+        isSourceMode: Bool = false,
+        themeSnapshot: ResolvedThemeSnapshot? = nil,
+        findMatches: [NSRange] = [],
+        activeFindMatchIndex: Int = 0,
+        findRevision: Int = 0,
+        controller: PassageSelectionController?
+    ) -> SelectableReaderView {
+        SelectableReaderView(
+            documentID: documentID,
+            documentURL: documentURL,
+            renderedDocument: renderedDocument,
+            sourceText: sourceText,
+            sourceRevision: sourceRevision,
+            documentFormat: documentFormat,
+            isSourceMode: isSourceMode,
+            themeSnapshot: themeSnapshot ?? makeThemeSnapshot(),
+            findMatches: findMatches,
+            activeFindMatchIndex: activeFindMatchIndex,
+            findRevision: findRevision,
+            scrollTarget: nil,
+            scrollRequestRevision: 0,
+            passageSelectionController: controller,
+            onContentWidthChange: { _ in },
+            onReadingPositionChange: { _, _ in },
+            onLinkTap: { _ in }
         )
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
+    }
+
+    func makeSelectableReaderHarness(
+        documentID: DocumentID? = nil,
+        documentURL: URL? = nil,
+        renderedDocument: RenderedMarkdownDocument?,
+        sourceText: String?,
+        sourceRevision: String?,
+        documentFormat: DocumentFormat = .markdown,
+        isSourceMode: Bool = false,
+        themeSnapshot: ResolvedThemeSnapshot? = nil,
+        findMatches: [NSRange] = [],
+        activeFindMatchIndex: Int = 0,
+        findRevision: Int = 0,
+        controller: PassageSelectionController?
+    ) -> (view: SelectableReaderView, coordinator: SelectableReaderView.Coordinator, scrollView: NSScrollView) {
+        let view = makeSelectableReaderView(
+            documentID: documentID,
+            documentURL: documentURL,
+            renderedDocument: renderedDocument,
+            sourceText: sourceText,
+            sourceRevision: sourceRevision,
+            documentFormat: documentFormat,
+            isSourceMode: isSourceMode,
+            themeSnapshot: themeSnapshot,
+            findMatches: findMatches,
+            activeFindMatchIndex: activeFindMatchIndex,
+            findRevision: findRevision,
+            controller: controller
         )
-        return (store, reviewStore)
+        let coordinator = view.makeCoordinator()
+        let scrollView = coordinator.makeScrollView()
+        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
+        coordinator.applyViewUpdate(view)
+        return (view, coordinator, scrollView)
     }
 }
 
 protocol TestRequestGate: Actor {
     func requestCount() -> Int
+}
+
+/// Hosts a SwiftUI view in an invisible window and drives it through accessibility.
+@MainActor
+final class HostedAccessibilityView<Content: View> {
+    /// Keeps the window off screen, along with any sheet the view presents.
+    private final class HiddenWindow: NSWindow {
+        override func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+            sheetWindow.alphaValue = 0
+            super.beginSheet(sheetWindow, completionHandler: handler)
+        }
+    }
+
+    private let previousAssistiveClient = TestAccessibility.isEnabled
+    let host: NSHostingView<Content>
+    let window: NSWindow
+
+    init(_ content: Content, size: NSSize) {
+        host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        window = HiddenWindow(
+            contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        TestAccessibility.isEnabled = true
+    }
+
+    func close() {
+        window.close()
+        TestAccessibility.isEnabled = previousAssistiveClient
+    }
+
+    /// Finds the first element whose label or title starts with `name`, in the view or in `root`.
+    func element(_ role: NSAccessibility.Role, _ name: String, in root: NSView? = nil) -> AnyObject? {
+        host.layoutSubtreeIfNeeded()
+        return TestAccessibility.element(role, name, in: root ?? host)
+    }
+}
+
+extension TestAccessibility {
+    /// SwiftUI's nodes answer the accessibility methods without declaring NSAccessibilityProtocol.
+    static func element(_ role: NSAccessibility.Role, _ name: String? = nil, in node: Any) -> AnyObject? {
+        let node = node as AnyObject
+        if node.accessibilityRole?() == role,
+           name.map({ prefix in
+               [node.accessibilityLabel?(), node.accessibilityTitle?()].contains { $0?.hasPrefix(prefix) == true }
+           }) ?? true { return node }
+        return (node.accessibilityChildren?() ?? []).lazy.compactMap { element(role, name, in: $0) }.first
+    }
 }
 
 @MainActor
@@ -398,13 +751,6 @@ extension BoolWaitUntilTestSupport {
         }
         return await condition()
     }
-
-    func waitUntil(
-        timeoutSeconds: TimeInterval,
-        condition: @MainActor () async -> Bool
-    ) async -> Bool {
-        await waitUntil(timeout: timeoutSeconds, condition: condition)
-    }
 }
 
 @MainActor
@@ -431,9 +777,7 @@ protocol HTMLPassageHarnessSupport: HTMLPassageWaitSupport {}
 
 extension HTMLPassageHarnessSupport {
     func makeWorkspace(_ prefix: String) throws -> (workspace: URL, root: URL, ruleDir: URL, appSupport: URL) {
-        let raw = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: raw, withIntermediateDirectories: true)
+        let raw = try makeTempDirectory(prefix: prefix)
         let workspace = LibraryFileSystem.canonicalDirectoryURL(for: raw)
         let root = workspace.appendingPathComponent("Reports", isDirectory: true)
         let ruleDir = workspace.appendingPathComponent("Rules", isDirectory: true)
@@ -463,6 +807,31 @@ extension HTMLPassageHarnessSupport {
 
     func nativeOverlay(in container: NSView) -> PassageHTMLHighlightOverlayView? {
         container.subviews.compactMap { $0 as? PassageHTMLHighlightOverlayView }.first
+    }
+}
+
+/// Attaches the preview first because the bridge reads its navigation delegate.
+@MainActor
+func connectHTMLPreview(
+    _ preview: IsolatedHTMLPreviewController,
+    to bridge: PassageHTMLWebViewBridge,
+    webView: WKWebView,
+    selection: PassageSelectionController,
+    colors: ThemePaletteColors
+) {
+    preview.attach(webView: webView)
+    bridge.attach(webView: webView, selectionController: selection, themeColors: colors)
+    preview.onDocumentNavigationDidFinish = { url, revision in
+        bridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
+    }
+}
+
+@MainActor
+func forwardHTMLPreviewFailures(from preview: IsolatedHTMLPreviewController, to bridge: PassageHTMLWebViewBridge) {
+    preview.onStateChange = { state in
+        if case .failed(let failure) = state {
+            bridge.handlePreviewFailure(reason: failure.message)
+        }
     }
 }
 

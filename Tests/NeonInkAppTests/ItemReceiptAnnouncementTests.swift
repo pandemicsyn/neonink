@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
@@ -5,6 +6,12 @@ import XCTest
 
 @MainActor
 final class ItemReceiptAnnouncementTests: XCTestCase {
+    /// Counts as the open library window without appearing on screen.
+    private final class OffscreenReaderWindow: NSWindow {
+        override var isVisible: Bool { true }
+        override var isKeyWindow: Bool { true }
+    }
+
     func testCopyAndTrashSpeakOnceWhenActionable() async throws {
         let base = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -29,8 +36,7 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         store.itemFeedback.queueAnnouncement()
         let copied = try XCTUnwrap(store.itemFeedback.receipt)
         XCTAssertNil(store.takeReceiptAnnouncement(copied.id))
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let snapshot = try await reconcileLibrary(library, into: store)
         store.organizingItem = true
         XCTAssertNil(store.takeReceiptAnnouncement(copied.id))
         store.organizingItem = false
@@ -61,9 +67,37 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         store.presentTrash(try XCTUnwrap(store.itemFeedback.recovery))
         store.itemFeedback.queueAnnouncement()
         let pending = try XCTUnwrap(store.itemFeedback.receipt)
-        try undo.restore(stateURL: state)
-        store.lastTrashedItem = nil
-        store.itemFeedback.receipt = nil
+        XCTAssertEqual(store.itemFeedback.pendingAnnouncement, pending.id)
+
+        _ = NSApplication.shared
+        let window = OffscreenReaderWindow(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        store.itemReaderWindow = window
+        // A failed Undo shows a modal alert. If the test gives up first, watch until Undo ends or the timer expires.
+        let alerts = failOnModalAlert()
+        defer {
+            if store.organizingItem {
+                Task {
+                    while store.organizingItem, alerts.isValid { try? await Task.sleep(for: .milliseconds(20)) }
+                    alerts.invalidate()
+                }
+            } else {
+                alerts.invalidate()
+            }
+        }
+        try store.checkReady(library)
+        guard undo.matches(library), window.attachedSheet == nil else { return XCTFail("Undo can’t run here") }
+        store.undoTrash()
+        XCTAssertNil(store.itemFeedback.pendingAnnouncement, "Undo silences the old message right away")
+        XCTAssertTrue(store.organizingItem)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while store.organizingItem, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(store.organizingItem)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("River/Archive/Blue.md")), Data("Blue.md".utf8))
+        XCTAssertNil(store.lastTrashedItem)
+        XCTAssertNil(store.itemFeedback.receipt)
+        XCTAssertNil(store.itemFeedback.recovery)
         XCTAssertNil(store.takeReceiptAnnouncement(pending.id))
     }
 
@@ -80,6 +114,12 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         store.itemFeedback.receipt = second
         store.itemFeedback.queueAnnouncement()
         XCTAssertNil(store.takeReceiptAnnouncement(first.id))
+        XCTAssertEqual(store.itemFeedback.pendingAnnouncement, second.id)
+        XCTAssertNil(store.itemFeedback.consumeAnnouncement(first.id))
+        XCTAssertEqual(store.itemFeedback.pendingAnnouncement, second.id)
+        XCTAssertEqual(store.itemFeedback.consumeAnnouncement(second.id), second.announcement)
+        XCTAssertNil(store.itemFeedback.consumeAnnouncement(second.id))
+        store.itemFeedback.queueAnnouncement()
         XCTAssertEqual(store.itemFeedback.pendingAnnouncement, second.id)
         store.itemFeedback.receipt = nil
         XCTAssertNil(store.itemFeedback.pendingAnnouncement)

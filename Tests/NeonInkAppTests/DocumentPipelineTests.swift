@@ -21,10 +21,11 @@ final class DocumentPipelineTests: XCTestCase {
     func testSupersededReadCannotPublishEvenForSameSelection() async throws {
         let (library, id, _) = try fixture()
         let pipeline = DocumentPipeline()
+        var delivered: [UInt64] = []
         pipeline.load(id, in: library, intent: .open(userInitiated: true), reviewStore: nil,
                       selection: { id }, prepare: { _ in true }, validate: {
                           pipeline.load(id, in: library, intent: .open(userInitiated: false), reviewStore: nil,
-                                        selection: { id }, prepare: { _ in true }, validate: { true }) { _, _ in }
+                                        selection: { id }, prepare: { _ in true }, validate: { true }) { _, token in delivered.append(token) }
                           return true
                       }) { _, _ in XCTFail("Superseded result published") }
         let first = try XCTUnwrap(pipeline.task)
@@ -32,8 +33,34 @@ final class DocumentPipelineTests: XCTestCase {
         XCTAssertTrue(first.isCancelled)
         await pipeline.task?.value
         XCTAssertFalse(pipeline.isLoading)
+        XCTAssertEqual(delivered, [pipeline.token])
         XCTAssertEqual(pipeline.document?.id, id)
         XCTAssertEqual(pipeline.receipt?.shouldMarkReadOnSuccess, false)
+    }
+
+    func testResetDuringLoadStopsLoadingAndPublishesNothing() async throws {
+        let (library, id, _) = try fixture()
+        let pipeline = DocumentPipeline()
+        let (entered, enter) = AsyncStream.makeStream(of: Void.self)
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        defer { open.finish() }
+        pipeline.load(id, in: library, intent: .open(userInitiated: true), reviewStore: nil,
+                      selection: { id }, prepare: { _ in
+                          enter.finish()
+                          for await _ in gate {}
+                          return true
+                      }, validate: { true }) { _, _ in XCTFail("Reset load was published") }
+        for await _ in entered {}
+        let load = try XCTUnwrap(pipeline.task)
+        XCTAssertTrue(pipeline.isLoading)
+        pipeline.reset()
+        XCTAssertFalse(pipeline.isLoading)
+        XCTAssertNil(pipeline.document)
+        open.finish()
+        await load.value
+        XCTAssertFalse(pipeline.isLoading)
+        XCTAssertNil(pipeline.document)
+        XCTAssertNil(pipeline.receipt)
     }
 
     func testRenameDuringFirstLoadKeepsReaderPendingUntilReplacementLoads() async throws {
@@ -60,17 +87,23 @@ final class DocumentPipelineTests: XCTestCase {
     func testReloadRetainsLastGoodViewAndNeverMarksRead() async throws {
         let (library, id, file) = try fixture()
         let pipeline = DocumentPipeline()
+        var delivered: [(text: String, revision: String, token: UInt64)] = []
         func load(_ intent: DocumentPipeline.Intent, valid: Bool = true) {
             pipeline.load(id, in: library, intent: intent, reviewStore: nil,
-                          selection: { id }, prepare: { _ in true }, validate: { valid }) { _, _ in
+                          selection: { id }, prepare: { _ in true }, validate: { valid }) { result, token in
                 XCTAssertTrue(valid)
+                delivered.append((result.document.sourceText, result.document.contentRevision, token))
             }
         }
         load(.open(userInitiated: true))
         XCTAssertTrue(pipeline.isLoading)
         await pipeline.task?.value
         let token = pipeline.token
+        XCTAssertEqual(delivered.map(\.text), ["# First"])
+        XCTAssertEqual(delivered.last?.token, token)
+        XCTAssertEqual(delivered.last?.revision, pipeline.document?.contentRevision)
         XCTAssertNil(pipeline.consumeReceipt(for: id, token: token + 1))
+        XCTAssertNil(pipeline.consumeReceipt(for: DocumentID(libraryID: library.id, relativePath: "other.md"), token: token))
         XCTAssertEqual(pipeline.consumeReceipt(for: id, token: token)?.shouldMarkReadOnSuccess, true)
         XCTAssertNil(pipeline.consumeReceipt(for: id, token: token))
         try Data("# Second".utf8).write(to: file)
@@ -79,15 +112,20 @@ final class DocumentPipelineTests: XCTestCase {
         await pipeline.task?.value
         XCTAssertEqual(pipeline.document?.sourceText, "# First")
         XCTAssertNil(pipeline.receipt)
+        XCTAssertEqual(delivered.count, 1)
         load(.reload)
         await pipeline.task?.value
         XCTAssertEqual(pipeline.document?.sourceText, "# Second")
         XCTAssertEqual(pipeline.receipt?.shouldMarkReadOnSuccess, false)
+        XCTAssertEqual(delivered.map(\.text), ["# First", "# Second"])
+        XCTAssertEqual(delivered.last?.token, pipeline.token)
+        XCTAssertEqual(delivered.last?.revision, pipeline.document?.contentRevision)
         try FileManager.default.removeItem(at: file)
         load(.reload)
         await pipeline.task?.value
         XCTAssertEqual(pipeline.document?.sourceText, "# Second")
         XCTAssertNil(pipeline.receipt)
+        XCTAssertEqual(delivered.count, 2)
     }
 
     func testShutdownCancelsOutstandingWorkAndDiscardsReceipts() async throws {
@@ -121,18 +159,22 @@ final class DocumentPipelineTests: XCTestCase {
         let theme = AppearanceStore().activeThemeSnapshot
         let first = DocumentRendering.Layout(width: 500, theme: theme)
         let second = DocumentRendering.Layout(width: 640, theme: theme)
+        var delivered: [ObjectIdentifier] = []
         func render(_ layout: DocumentRendering.Layout, accepted: Bool) {
-            pipeline.render(loaded, selection: { id }, layout: layout, wiki: nil, imagesChanged: { _ in }) { _, _ in
+            pipeline.render(loaded, selection: { id }, layout: layout, wiki: nil, imagesChanged: { _ in }) { rendered, _ in
                 XCTAssertTrue(accepted)
+                delivered.append(ObjectIdentifier(rendered.attributedString))
             }
         }
         render(first, accepted: true)
         await pipeline.rendering.task?.value
         let binding = try XCTUnwrap(pipeline.rendering.binding)
+        XCTAssertEqual(delivered, [binding.attributedStringID])
         render(second, accepted: false)
         XCTAssertTrue(pipeline.rendering.canKeep(second, for: loaded))
         pipeline.rendering.cancel()
         await pipeline.rendering.task?.value
+        XCTAssertEqual(delivered.count, 1)
         XCTAssertTrue(pipeline.rendering.canKeep(first, for: loaded))
         XCTAssertFalse(pipeline.rendering.canKeep(second, for: loaded))
         try Data("# Second".utf8).write(to: file)
@@ -142,6 +184,7 @@ final class DocumentPipelineTests: XCTestCase {
         pipeline.document = replacement
         await pipeline.rendering.task?.value
         XCTAssertFalse(pipeline.rendering.isRendering)
+        XCTAssertEqual(delivered.count, 1)
         XCTAssertEqual(pipeline.rendering.binding, binding)
         XCTAssertNil(pipeline.rendering.current(for: replacement))
         pipeline.reset()

@@ -404,6 +404,10 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertGreaterThan(stateV2.revisionGeneration, stateV1.revisionGeneration, file: file, line: line)
         XCTAssertEqual(stateV2.status, .unread, file: file, line: line)
         XCTAssertTrue(stateV2.isPendingInInbox, file: file, line: line)
+        // V1 is still waiting, so pending alone can’t show that the V2 submission arrived.
+        XCTAssertEqual(stateV2.lastReviewRequestedRevision, rev2, file: file, line: line)
+        XCTAssertEqual(stateV2.submittedGeneration, stateV2.revisionGeneration, file: file, line: line)
+        XCTAssertFalse(stateV2.isModifiedSinceSubmission, file: file, line: line)
 
         // 6. markRead advances read state without moving the pinned review baseline or approving.
         let loadedV2 = try await loadSurface(harness, spec.path)
@@ -500,6 +504,8 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let stateV2Reviewed = try await harness.reviewState(for: spec.path, file: file, line: line)
         XCTAssertEqual(stateV2Reviewed.status, .reviewed, file: file, line: line)
         XCTAssertFalse(stateV2Reviewed.isPendingInInbox, file: file, line: line)
+        XCTAssertTrue(stateV2Reviewed.isCurrentRevisionReviewed, file: file, line: line)
+        XCTAssertEqual(stateV2Reviewed.lastReviewedRevision, rev2, file: file, line: line)
 
         // 10. Later personal edit invalidates approval without entering Inbox.
         let rev3 = try applyPersonalEditV3(harness, spec.path, rev2, loadedV2.sourceText)

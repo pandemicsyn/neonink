@@ -4,38 +4,7 @@ import Foundation
 import XCTest
 
 @MainActor
-final class AppStoreLibraryRemovalTests: XCTestCase {
-    // MARK: - Helpers
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = [],
-        currentDocument: DocumentID? = nil,
-        baselines: [UUID: LibraryBaseline] = [:],
-        changeMonitor: LibraryChangeMonitor = LibraryChangeMonitor()
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty || currentDocument != nil || !baselines.isEmpty {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                    currentDocument: currentDocument,
-                    appearance: .default
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: changeMonitor,
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        store.libraryBaselines = baselines
-        return (store, persistence, reviewStore)
-    }
-
+final class AppStoreLibraryRemovalTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - 1. Late Refresh After Removal
 
     func testSupersededInboxScanKeepsLibraryMonitored() async throws {
@@ -48,19 +17,24 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         }))
         _ = await monitor.startMonitoring(library, baseline: nil)
         let inbox = ReviewInboxController(store: nil) { .init() }
-        func refresh() {
+        var drained: [Int] = []
+        func refresh(_ request: Int) {
             inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
                                isCurrent: { true }, registration: { _ in (library, nil) }, isRegistered: { _ in true },
-                               drain: {}, refresh: {})
+                               drain: { drained.append(request) }, refresh: {})
         }
         barrier.arm()
-        refresh()
+        refresh(1)
         let first = inbox.refreshTask
         await barrier.waitUntilEntered()
-        refresh()
+        refresh(2)
+        let replacement = inbox.refreshTask
         barrier.releasePausedScan()
         await first?.value
-        await inbox.refreshTask?.value
+        await replacement?.value
+        XCTAssertEqual(first?.isCancelled, true)
+        XCTAssertEqual(replacement?.isCancelled, false)
+        XCTAssertEqual(drained, [2])
         let monitored = await monitor.isMonitoring(libraryID: library.id)
         await monitor.stopMonitoring(libraryID: library.id)
         XCTAssertTrue(monitored)
@@ -184,10 +158,10 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
             defer { store.shutdownMonitoring() }
 
             let added = try XCTUnwrap(store.addLibrary(url: rootA))
-            let addTask = store.lastMonitoringTask
+            let addTask = try XCTUnwrap(store.lastMonitoringTask)
             store.removeLibrary(id: added.id)
             let removeTask = store.lastRemoveLibraryTask
-            await addTask?.value
+            await addTask.value
             await removeTask?.value
 
             let isMonitoringAdded = await store.changeMonitor.isMonitoring(libraryID: added.id)
@@ -204,11 +178,12 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
             )
             defer { store.shutdownMonitoring() }
 
-            store.updateLibraryExclusions(id: libB.id, exclusions: ["drafts/"])
-            let exclusionsTask = store.lastMonitoringTask
+            XCTAssertNil(store.lastMonitoringTask)
+            XCTAssertTrue(store.updateLibraryExclusions(id: libB.id, exclusions: ["drafts/"]))
+            let exclusionsTask = try XCTUnwrap(store.lastMonitoringTask)
             store.removeLibrary(id: libB.id)
             let removeTask = store.lastRemoveLibraryTask
-            await exclusionsTask?.value
+            await exclusionsTask.value
             await removeTask?.value
 
             let isMonitoringB = await store.changeMonitor.isMonitoring(libraryID: libB.id)
@@ -224,11 +199,13 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
             )
             defer { store.shutdownMonitoring() }
 
+            XCTAssertNil(store.lastMonitoringTask)
             store.reconnectLibrary(id: libC.id, to: rootC2)
-            let reconnectTask = store.lastMonitoringTask
+            XCTAssertEqual(store.library(for: libC.id)?.rootPath, LibraryFileSystem.canonicalDirectoryURL(for: rootC2).path)
+            let reconnectTask = try XCTUnwrap(store.lastMonitoringTask)
             store.removeLibrary(id: libC.id)
             let removeTask = store.lastRemoveLibraryTask
-            await reconnectTask?.value
+            await reconnectTask.value
             await removeTask?.value
 
             let isMonitoringC = await store.changeMonitor.isMonitoring(libraryID: libC.id)
@@ -439,18 +416,13 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
         XCTAssertEqual(store.loadedDocument?.id, docID)
         XCTAssertEqual(store.loadedDocument?.sourceText, docContent)
 
-        // Ensure search sync for the reconnected library succeeds (never tombstoned).
+        // Reconnecting must index the folder itself. Starting a sync here would hide a missing one.
         let reconnectedLib = try XCTUnwrap(store.library(for: library.id))
-        if let syncTask = store.lastSearchSyncTask {
-            await syncTask.value
-        } else {
-            try await store.searchCoordinator.enqueueSync(for: reconnectedLib, reconciliation: nil, forceFullSync: true)
+        let indexed = await waitUntil {
+            let hits = try? await store.searchCoordinator.searchWithSnippets("reconnectregressiontoken", in: [reconnectedLib])
+            return hits?.map(\.result.documentID) == [docID]
         }
-        let hits = try await store.searchCoordinator.searchWithSnippets(
-            "reconnectregressiontoken",
-            in: [reconnectedLib]
-        )
-        XCTAssertEqual(hits.map(\.result.documentID), [docID])
+        XCTAssertTrue(indexed)
 
         // Reconnected folder on disk must remain strictly read-only.
         XCTAssertEqual(try directorySnapshot(at: movedRoot), movedBefore)

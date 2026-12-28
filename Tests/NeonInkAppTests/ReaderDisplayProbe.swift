@@ -203,6 +203,18 @@ final class ReaderDisplayProbe: NSObject {
         guard zip(positions, positions.dropFirst()).allSatisfy(<) else {
             return XCTFail("Scrolls and both jumps must move forward.")
         }
+        // The last sampled jump is still on screen. Repeat both once sampling is over,
+        // so checking where they land adds nothing to the measured frames.
+        let destinations = [length / 2, length * 85 / 100]
+        guard shows(destinations[1]) else {
+            return XCTFail("The second jump stopped before its text.")
+        }
+        for destination in destinations {
+            coordinator.applyScrollTarget(.characterOffset(destination))
+            guard shows(destination) else {
+                return XCTFail("A jump to character \(destination) stopped before its text.")
+            }
+        }
         let budget = 1000.0 / Double(hz)
         for (index, phase) in ["idle", "scroll", "fast_scroll", "cold_jumps"].enumerated() {
             let slice = intervals[(index * hz)..<((index + 1) * hz)]
@@ -220,6 +232,11 @@ final class ReaderDisplayProbe: NSObject {
             let json = try JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
             print("[NeonInkDisplay] " + String(decoding: json, as: UTF8.self))
         }
+    }
+
+    private func shows(_ offset: Int) -> Bool {
+        scrollView.layoutSubtreeIfNeeded()
+        return NSLocationInRange(offset, coordinator.visibleCharacters())
     }
 
     static func summary(_ values: [Double], budget: Double) -> [String: Double] {

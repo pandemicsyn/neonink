@@ -41,6 +41,8 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
             store.reportReadingPosition(characterOffset: offset, scrollFraction: Double(offset) / 20)
         }
         let last = store.currentLiveAnchor
+        XCTAssertEqual(last.characterOffset, 18)
+        XCTAssertEqual(last.scrollFraction, 0.9)
         XCTAssertFalse(FileManager.default.fileExists(atPath: persistence.positionsDatabaseURL.path))
         let cached = try await store.readingPositions.anchor(for: note)
         XCTAssertEqual(cached, last)
@@ -69,7 +71,10 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
             await flushDocumentWork(store)
             XCTAssertEqual(store.loadedDocument?.id, id)
             if let previous = expected[id] { XCTAssertEqual(store.currentLiveAnchor, previous) }
-            store.reportReadingPosition(characterOffset: 6 + index * 3, scrollFraction: 0.2 + Double(index) / 10)
+            let fraction = 0.2 + Double(index) / 10
+            store.reportReadingPosition(characterOffset: 6 + index * 3, scrollFraction: fraction)
+            XCTAssertEqual(store.currentLiveAnchor.characterOffset, 6 + index * 3)
+            XCTAssertEqual(store.currentLiveAnchor.scrollFraction, fraction)
             expected[id] = store.currentLiveAnchor
         }
         let beforeQuit = try await store.readingPositions.database.anchor(for: c)
@@ -99,14 +104,15 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         let expected = ReadingAnchor(snippet: "Second paragraph", characterOffset: 26)
         try await store.readingPositions.database.save([a: ReadingAnchor(snippet: "First paragraph"), b: expected])
         store.readingPositions.beginMove([a: DocumentID(libraryID: alpha.id, relativePath: "Two.md")], in: alpha.id)
-        store.openDocument(a, recordHistory: false, userInitiated: false)
-        let started = await waitUntil { store.currentDocumentID == a && store.isLoadingDocument }
-        XCTAssertTrue(started)
-        let delayed = store.loadTask
+        defer { store.readingPositions.endMove(in: alpha.id) }
+        let delayed = try await openBlockedByMove(a, in: store)
         store.openDocument(b, recordHistory: false, userInitiated: false)
         await flushDocumentWork(store)
+        XCTAssertEqual(store.loadedDocument?.id, b)
+        XCTAssertEqual(store.currentLiveAnchor, expected)
+        XCTAssertEqual(try lookupsWaitingForMove(in: store), 1, "The cancelled lookup must still be waiting for the move.")
         store.readingPositions.endMove(in: alpha.id)
-        await delayed?.value
+        await delayed.value
         XCTAssertEqual(store.loadedDocument?.id, b)
         XCTAssertEqual(store.currentLiveAnchor, expected)
     }
@@ -311,7 +317,17 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         XCTAssertEqual(latest, later)
     }
 
-    func testRemovalAndCleanReplacementDoNotResurrectDebouncedOrQueuedWrites() async throws {
+    func testRemovalDoesNotResurrectDebouncedOrQueuedWrites() async throws {
+        try await assertPurgeClearsEveryCopy(queryRemovedFirst: true)
+    }
+
+    func testCleanReplacementDoesNotResurrectDebouncedOrQueuedWrites() async throws {
+        try await assertPurgeClearsEveryCopy(queryRemovedFirst: false)
+    }
+
+    /// Only the last recorded note stays in the one-entry cache, and reading another
+    /// note replaces it. Record the target last and read it first.
+    private func assertPurgeClearsEveryCopy(queryRemovedFirst: Bool) async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let removed = try library(at: root.appendingPathComponent("Removed"))
@@ -324,8 +340,11 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         store.readingPositions.record(ReadingAnchor(snippet: "Queued A"), for: a)
         store.readingPositions.record(ReadingAnchor(snippet: "Queued B"), for: b)
         store.flushReadingPositions()
-        store.readingPositions.record(ReadingAnchor(snippet: "Debounced A"), for: a)
-        store.readingPositions.record(ReadingAnchor(snippet: "Debounced B"), for: b)
+        let target = queryRemovedFirst ? a : b
+        let other = queryRemovedFirst ? b : a
+        for id in [other, target] {
+            store.readingPositions.record(ReadingAnchor(snippet: "Debounced \(id == a ? "A" : "B")"), for: id)
+        }
         store.removeLibrary(id: removed.id)
         await store.lastRemoveLibraryTask?.value
         XCTAssertNil(store.library(for: removed.id))
@@ -337,7 +356,7 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         store.flushReadingPositions()
         store.readingPositions.database.waitForWrites()
         let reader = ReadingPositionStore(databaseURL: persistence.positionsDatabaseURL)
-        for id in [a, b] {
+        for id in [target, other] {
             let saved = try await reader.anchor(for: id)
             let cached = try await store.readingPositions.anchor(for: id)
             XCTAssertNil(saved)
@@ -402,7 +421,9 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         let relaunched = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { relaunched.shutdownMonitoring() }
         await relaunched.cleanReplacementResetTasks[original.id]?.value
-        XCTAssertNil(persistence.load().libraries.first?.pendingReviewReset)
+        let saved = try XCTUnwrap(persistence.load().libraries.first { $0.id == original.id })
+        XCTAssertEqual(saved.rootIdentity, replacement.rootIdentity)
+        XCTAssertNil(saved.pendingReviewReset)
         let remaining = try await relaunched.readingPositions.database.contains(id)
         XCTAssertFalse(remaining)
         relaunched.openDocument(id, recordHistory: false, userInitiated: false)

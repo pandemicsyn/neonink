@@ -195,6 +195,9 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
             _ = try await revisionStore.approveByHuman(for: state, expected: auth)
         }
 
+        let seededX = await reviewStore.documentState(for: docX)
+        let originalX = try DocumentRevisionAuthority(reviewState: XCTUnwrap(seededX))
+
         _ = try await store.editorDraftStore.save(
             EditorDraft(documentID: docA, baseRawData: Data(textA.utf8), editedText: "Draft A", version: 1)
         )
@@ -233,6 +236,17 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let baselineAtB = await revisionStore.baseline(for: docB)
         XCTAssertEqual(baselineAtA?.authority.revision, sha256(textB))
         XCTAssertEqual(baselineAtB?.authority.revision, sha256(textA))
+
+        // Approvals follow the same moves, and nothing stays approved at X.
+        for (doc, text) in [(docA, textB), (docB, textA), (docY, textX)] {
+            let movedState = await reviewStore.documentState(for: doc)
+            let state = try XCTUnwrap(movedState)
+            XCTAssertEqual(state.currentRevision, sha256(text))
+            let approved = await revisionStore.isRevisionApproved(for: state)
+            XCTAssertTrue(approved, doc.relativePath)
+        }
+        let approvedAtX = await revisionStore.isRevisionApproved(documentID: docX, current: originalX)
+        XCTAssertFalse(approvedAtX)
 
         let draftAtA = await store.editorDraftStore.loadDraft(for: docA)
         let draftAtB = await store.editorDraftStore.loadDraft(for: docB)
@@ -391,12 +405,25 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertEqual(excludedThreads.count, 1)
         let excludedBaseline = await revisionStore.baseline(for: excludedID)
         XCTAssertNotNil(excludedBaseline)
+        let excludedState = await reviewStore.documentState(for: excludedID)
+        XCTAssertEqual(excludedState?.presence, .excluded)
+
+        // Including the same bytes again keeps the original approval.
+        store.libraries[0].exclusions = library.exclusions
+        let snapIncluded = try await scanSnapshot(for: store.libraries[0])
+        let recIncluded = LibraryReconciler.reconcile(previous: snapExcluded, current: snapIncluded)
+        await store.applySuccessfulSnapshot(snapIncluded, reconciliation: recIncluded, isInitialBaseline: false)
+        let rawIncludedState = await reviewStore.documentState(for: excludedID)
+        let includedState = try XCTUnwrap(rawIncludedState)
+        XCTAssertEqual(includedState.presence, .present)
+        let includedApproval = await revisionStore.isRevisionApproved(for: includedState)
+        XCTAssertTrue(includedApproval)
 
         // Delete `deletable.md` and modify `tracked.md` (v1 -> v2) in one batch.
         try FileManager.default.removeItem(at: deletableURL)
         _ = try writeUTF8(trackedV2, to: "tracked.md", in: libRoot)
         let snapDeleted = try await scanSnapshot(for: store.libraries[0])
-        let recDeleted = LibraryReconciler.reconcile(previous: snapExcluded, current: snapDeleted)
+        let recDeleted = LibraryReconciler.reconcile(previous: snapIncluded, current: snapDeleted)
         await store.applySuccessfulSnapshot(snapDeleted, reconciliation: recDeleted, isInitialBaseline: false)
 
         // Deleted doc loses stale notes/comments/approval/baseline, while preserving recoverable draft!
@@ -477,7 +504,8 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         store.openDocument(docID, userInitiated: true)
         await flushDocumentWork(store)
 
-        let targetOffset = (v1 as NSString).range(of: "Target paragraph").location
+        let original = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
+        let targetOffset = original.range(of: "Target paragraph").location
         store.reportReadingPosition(characterOffset: targetOffset, scrollFraction: 0.65)
         XCTAssertEqual(store.currentDocumentRevision, sha256(v1))
 
@@ -499,13 +527,20 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let retained = await reviewStore.retainedLastReadSource(for: docID)
         XCTAssertEqual(retained?.text, v2)
         XCTAssertTrue(store.reviewInboxEntries.isEmpty, "Human save must never create an Inbox entry.")
-        XCTAssertGreaterThan(store.currentLiveAnchor.characterOffset, 0, "Reading anchor must be preserved across reload.")
+        let reloaded = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
+        let movedOffset = reloaded.range(of: "Target paragraph").location
+        XCTAssertGreaterThan(movedOffset, targetOffset)
+        XCTAssertEqual(store.currentLiveAnchor.characterOffset, movedOffset, "The reading position must follow its paragraph.")
 
         let rawPostSaveState = await reviewStore.documentState(for: docID)
         let postSaveState = try XCTUnwrap(rawPostSaveState)
         XCTAssertEqual(postSaveState.status, .baseline)
         let approvalAfterSave = await revisionStore.currentApprovalStatus(for: postSaveState)
-        XCTAssertFalse(approvalAfterSave.isApproved, "Human save must invalidate prior approval.")
+        guard case .invalidatedByChange(let previous, let current) = approvalAfterSave else {
+            return XCTFail("Human save must invalidate prior approval, got \(approvalAfterSave)")
+        }
+        XCTAssertEqual(previous.authority, initialAuth)
+        XCTAssertEqual(current, DocumentRevisionAuthority(reviewState: postSaveState))
     }
 
     func testIntermediateWatcherSnapshotDoesNotAcknowledgeOrForgetANewerSave() async throws {
@@ -711,6 +746,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertTrue(threadsA.isEmpty)
         XCTAssertTrue(draftsA.isEmpty)
         XCTAssertEqual(approvalA, .notApproved)
+        XCTAssertEqual(try savedRegistry(persistence).libraries.map(\.id), [libB.id, libOffline.id])
 
         let notesB = try await store.privateNoteStore.allNotes(in: libB.id)
         let threadsB = try await store.sharedCommentStore.allThreads(in: libB.id)
@@ -737,7 +773,9 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         relaunched.restoreOnLaunch()
         await relaunched.restoreOnLaunchTask?.value
 
-        XCTAssertTrue(persistence.load().pendingLibraryRemovals.isEmpty)
+        let registry = try savedRegistry(persistence)
+        XCTAssertEqual(registry.libraries.map(\.id), [libB.id, libOffline.id])
+        XCTAssertTrue(registry.pendingLibraryRemovals.isEmpty)
         let prunedNotesA = try await relaunched.privateNoteStore.allNotes(in: libA.id)
         let prunedThreadsA = try await relaunched.sharedCommentStore.allThreads(in: libA.id)
         let prunedDraftsA = await relaunched.editorDraftStore.listDrafts(forLibraryID: libA.id)
@@ -800,7 +838,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let docID = DocumentID(libraryID: library.id, relativePath: "spec.md")
 
         weak var weakStore: AppStore?
-        var retainedHandler: MCPLiveToolHandler?
+        let handler: MCPLiveToolHandler
 
         do {
             let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
@@ -815,8 +853,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
                 body: "Please add rollback steps."
             )
 
-            let handler = store.makeMCPToolHandler()
-            retainedHandler = handler
+            handler = store.makeMCPToolHandler()
 
             let comments = try await handler.getComments(
                 MCPGetCommentsRequest(libraryID: library.id, path: "spec.md")
@@ -841,8 +878,9 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
             store.shutdownMonitoring()
         }
 
-        XCTAssertNotNil(retainedHandler)
-        let released = await waitUntil(timeoutSeconds: 2.0) {
+        // Optimized builds could otherwise release the handler before the check.
+        defer { withExtendedLifetime(handler) {} }
+        let released = await waitUntil(timeout: 2.0) {
             weakStore == nil
         }
         XCTAssertTrue(released, "MCPLiveToolHandler onFeedbackChange callback must not retain AppStore.")
@@ -1158,6 +1196,22 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let staleConfirmation = try await session.restoreAfterConfirmation(in: relaunched)
         XCTAssertFalse(staleConfirmation)
         relaunched.showOutline = true
+
+        // The file can also change on disk while the confirmation is open.
+        _ = try writeUTF8(unrelatedPlan, to: "docs/plan.md", in: libRoot)
+        do {
+            _ = try await session.restoreAfterConfirmation(in: relaunched)
+            XCTFail("A changed file must not republish comments")
+        } catch is CancellationError {}
+        _ = try writeUTF8(planV2, to: "docs/plan.md", in: libRoot)
+        let stillHidden = try await relaunched.makeMCPToolHandler().getComments(
+            MCPGetCommentsRequest(libraryID: library.id, path: "docs/plan.md", includeResolved: true)
+        )
+        XCTAssertTrue(stillHidden.threads.isEmpty)
+        let stillAvailable = try await relaunched.sharedCommentStore.hasRecoverableThreads(
+            for: planID, revision: session.version.revision
+        )
+        XCTAssertTrue(stillAvailable)
         let confirmed = try await session.restoreAfterConfirmation(in: relaunched)
         XCTAssertTrue(confirmed)
         let sharedAgain = try await relaunched.makeMCPToolHandler().getComments(
@@ -1348,5 +1402,12 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: orphanLib.id))
         XCTAssertTrue(try relaunched.privateNoteStore.hasRecords(forLibraryID: offlineLib.id))
         XCTAssertTrue(try relaunched.sharedCommentStore.hasRecords(forLibraryID: offlineLib.id))
+        // Presence also counts deleted records. None of them may become visible again.
+        for id in [orphanDoc, offlineDoc] {
+            let notes = try await relaunched.privateNoteStore.notes(for: id)
+            let threads = try await relaunched.sharedCommentStore.threads(for: id)
+            XCTAssertTrue(notes.isEmpty, id.relativePath)
+            XCTAssertTrue(threads.isEmpty, id.relativePath)
+        }
     }
 }

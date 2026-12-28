@@ -12,14 +12,16 @@ final class SearchFilterChoiceTests: XCTestCase {
     private var window: NSWindow!
     private var library: LibraryRecord!
 
-    private struct Pane: View {
+    struct Pane: View {
         let store: AppStore
+        var scope: Binding<FullTextSearchScope>?
+        var open: (SearchResultRowItem) -> Void = { _ in }
 
         var body: some View {
             FullTextSearchView(
                 query: Binding(get: { store.searchQuery }, set: store.updateSearchQuery),
-                scope: Binding(get: { store.searchScope }, set: store.updateSearchScope), libraries: store.searchLibraryOptions,
-                state: store.searchState, colors: store.activeColors, onOpenResult: { _ in }
+                scope: scope ?? Binding(get: { store.searchScope }, set: store.updateSearchScope), libraries: store.searchLibraryOptions,
+                state: store.searchState, colors: store.activeColors, onOpenResult: open
             ).environment(store)
         }
     }
@@ -99,7 +101,7 @@ final class SearchFilterChoiceTests: XCTestCase {
         try press(36, "\r")
         try await settle { self.store.searchQuery == "has:task " }
         let open = try await rows()
-        XCTAssertEqual(Set(open), ["Open.md", "Aurora.md"])
+        XCTAssertEqual(open.sorted(), ["Aurora.md", "Open.md"])
         // The next word starts a new term without pressing Space first.
         try typeAurora()
         try await settle { self.store.searchQuery == "has:task Aurora" }
@@ -114,7 +116,7 @@ final class SearchFilterChoiceTests: XCTestCase {
         try press(36, "\r")
         try await settle { self.store.searchQuery == "-has:task " }
         let others = try await rows()
-        XCTAssertEqual(Set(others), ["Done.md", "Syntax.md"])
+        XCTAssertEqual(others.sorted(), ["Done.md", "Syntax.md"])
 
         try await replace("has:")
         try await settle { (try? self.literalKey()) == true }
@@ -161,11 +163,7 @@ final class SearchFilterChoiceTests: XCTestCase {
             let expected = query.replacingOccurrences(of: "has:", with: "has:task")
             try await settle { self.store.searchQuery.count == expected.count + 1 }
             let sheet = try await openSaveSheet()
-            let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
-            name.insertText(query, replacementRange: name.selectedRange())
-            try await Task.sleep(for: .milliseconds(100))
-            try pressReturnToSave(in: sheet)
-            try await finishClosing()
+            try await save(sheet, as: query)
             XCTAssertEqual(store.savedSearches.last?.query, expected)
             store.selectSearch(scope: .library(library.id))
         }
@@ -176,22 +174,16 @@ final class SearchFilterChoiceTests: XCTestCase {
         try await settle { self.store.searchQuery == "has:task " }
         try await replace("film k ")
         let sheet = try await openSaveSheet()
-        let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
-        name.insertText("Sent", replacementRange: name.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
-        try pressReturnToSave(in: sheet)
-        try await finishClosing()
+        try await save(sheet, as: "Sent")
         XCTAssertEqual(store.savedSearches.last?.query, "film k ")
     }
 
-    /// A text field passes Return to the default button through the app's
-    /// current event, so take the key from the queue like the app does.
-    private func pressReturnToSave(in sheet: NSWindow) throws {
-        try NSApp.postEvent(XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
-        )), atStart: true)
-        try sheet.sendEvent(XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: .now, inMode: .default, dequeue: true)))
+    private func save(_ sheet: NSWindow, as name: String, line: UInt = #line) async throws {
+        let field = try XCTUnwrap(sheet.firstResponder as? NSTextView, line: line)
+        field.insertText(name, replacementRange: field.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        try pressReturnToSave(in: sheet)
+        try await finishClosing(line: line)
     }
 
     private func literalKey() throws -> Bool {
@@ -227,9 +219,14 @@ final class SearchFilterChoiceTests: XCTestCase {
         let accepted = try await openDates(moving: 0)
         try press(36, "\r", in: accepted)
         try await settle { self.window.attachedSheet == nil && self.store.searchQuery != query }
-        let calendar = SearchTime.live.calendar
-        let start = try XCTUnwrap(calendar.date(byAdding: .day, value: -6, to: Date()))
-        let expected = try "tag:travel " + XCTUnwrap(DateFilterSheet.filter(prefix: "modified:", start: start, end: Date(), calendar: calendar)) + " "
+        // The sheet opens on the last seven days. Spell them out instead of asking its own filter.
+        let day = DateFormatter()
+        day.calendar = Calendar(identifier: .gregorian)
+        day.locale = Locale(identifier: "en_US_POSIX")
+        day.dateFormat = "yyyy-MM-dd"
+        let today = Date()
+        let start = try XCTUnwrap(day.calendar.date(byAdding: .day, value: -6, to: today))
+        let expected = "tag:travel modified:\(day.string(from: start))..\(day.string(from: today)) "
         XCTAssertEqual(store.searchQuery, expected)
         XCTAssertNil(DocumentSearchQuery.unfinishedFilter(in: store.searchQuery))
         // The caret returns after the new filter, ready for another word.
@@ -301,11 +298,7 @@ final class SearchFilterChoiceTests: XCTestCase {
         try await start(["Trip.md": "#travel"])
         // Saving shows the new collection.
         var sheet = try await searchThenOpenSave()
-        let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
-        name.insertText("Trips", replacementRange: name.selectedRange())
-        try await Task.sleep(for: .milliseconds(100))
-        try pressReturnToSave(in: sheet)
-        try await finishClosing()
+        try await save(sheet, as: "Trips")
         XCTAssertEqual(store.savedSearches.map(\.name), ["Trips"])
         XCTAssertEqual(store.middlePane, .documents)
         XCTAssertFalse(queryHasFocus)
@@ -358,5 +351,29 @@ final class SearchFilterChoiceTests: XCTestCase {
         XCTAssertEqual(DocumentSearchQuery.unfinishedFilter(in: "has: film"), "has:")
         // 260 points less the gutters and the gap leaves the library at least 90.
         XCTAssertLessThanOrEqual(button.fittingSize.width, 260 - 24 - 8 - 90)
+    }
+
+    func testLibraryPickerKeepsItsWidthBesideSaveCollection() async throws {
+        let previous = TestAccessibility.isEnabled
+        TestAccessibility.isEnabled = true
+        defer { TestAccessibility.isEnabled = previous }
+        try await start(["Trip.md": "#travel"])
+        // Finish the tag so Save Collection replaces the completion choices.
+        try await replace("tag:travel ")
+        let host = try XCTUnwrap(window.contentView)
+        XCTAssertEqual(store.searchScope, .library(library.id))
+        // SwiftUI can draw the picker itself without an NSPopUpButton subview.
+        func pickerFrame() -> NSRect? { TestAccessibility.element(.popUpButton, in: host)?.accessibilityFrame?() }
+        func saveFrame() -> NSRect? { TestAccessibility.element(.button, "Save Collection", in: host)?.accessibilityFrame?() }
+        try await settle { pickerFrame() != nil && saveFrame() != nil }
+        let save = try XCTUnwrap(saveFrame())
+        let picker = try XCTUnwrap(pickerFrame())
+        XCTAssertGreaterThanOrEqual(picker.width, 90)
+        XCTAssertTrue(window.frame.contains(picker), "Picker outside window: \(picker)")
+        XCTAssertTrue(window.frame.contains(save), "Save outside window: \(save)")
+        XCTAssertLessThanOrEqual(picker.maxX, save.minX, "Picker overlaps Save: \(picker), \(save)")
+        let sheet = try await openSaveSheet()
+        try press(53, "\u{1b}", in: sheet)
+        try await settle { self.window.attachedSheet == nil }
     }
 }

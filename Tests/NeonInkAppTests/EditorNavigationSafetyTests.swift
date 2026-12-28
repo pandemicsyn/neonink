@@ -1,6 +1,6 @@
 import Foundation
 @testable import NeonInk
-import NeonInkCore
+@testable import NeonInkCore
 @testable import NeonInkKit
 import XCTest
 
@@ -153,6 +153,9 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertNil(store.library(for: libA.id))
         let remainingDrafts = await store.editorDraftStore.listDrafts(forLibraryID: libA.id)
         XCTAssertTrue(remainingDrafts.isEmpty)
+        let removedRecord = await store.editorDraftStore.loadResult(for: docA)
+        XCTAssertEqual(removedRecord, .missing)
+        XCTAssertFalse(try store.editorDraftStore.hasRecords(forLibraryID: libA.id))
         XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), savedText)
     }
 
@@ -205,6 +208,9 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertNil(store.library(for: libA.id))
         let draftsAfterRemoval = await store.editorDraftStore.listDrafts(forLibraryID: libA.id)
         XCTAssertTrue(draftsAfterRemoval.isEmpty)
+        let removedRecord = await store.editorDraftStore.loadResult(for: docA)
+        XCTAssertEqual(removedRecord, .missing)
+        XCTAssertFalse(try store.editorDraftStore.hasRecords(forLibraryID: libA.id))
         XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), originalText)
     }
 
@@ -269,7 +275,8 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertEqual(editor.text, unsavedText)
 
         // Navigating back to Doc A re-surfaces the original unsaved edits immediately.
-        await openAndLoad(docA, in: store)
+        await openFromStore(docA, in: store)
+        XCTAssertEqual(store.loadedDocument?.id, docA)
         XCTAssertTrue(editor.isEditing)
         XCTAssertNotNil(editor.paneState)
         XCTAssertEqual(editor.text, unsavedText)
@@ -532,8 +539,12 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertEqual(rawOutcome, .invalidRecord(.corruptedJSON))
 
         // Reader mode must fail closed and not advertise a corrupt record as a recoverable draft.
-        await openAndLoad(docB, in: store)
+        await store.editorDraftStore.resetStorageMetricsForTesting()
+        await openFromStore(docB, in: store)
         await editor.waitForDraftProbe()
+        let probeReads = await store.editorDraftStore.storageMetrics.draftFileReads
+        XCTAssertGreaterThan(probeReads, 0, "Opening the note must check its draft")
+        XCTAssertEqual(store.loadedDocument?.id, docB)
         XCTAssertFalse(editor.isEditing)
         XCTAssertFalse(editor.hasRecoverableDraft)
 
@@ -583,7 +594,7 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         XCTAssertEqual(try String(contentsOf: fileB, encoding: .utf8), originalB)
 
         // Now that a real matching draft exists, reader mode advertises it.
-        await openAndLoad(docB, in: store)
+        await openFromStore(docB, in: store)
         await editor.waitForDraftProbe()
         XCTAssertTrue(editor.hasRecoverableDraft)
     }

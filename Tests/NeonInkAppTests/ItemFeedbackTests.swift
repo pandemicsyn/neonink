@@ -87,9 +87,7 @@ final class ItemFeedbackTests: XCTestCase {
         try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: folder, currentDocument: route, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        let scanner = LibrarySnapshotScanner()
-        let initial = try await scanner.scanSnapshot(for: library).get()
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        _ = try await reconcileLibrary(library, into: store)
         store.setItemFocus(LibraryTarget(id: route, folder: false), active: true)
         store.openDocument(brief)
         XCTAssertNil(store.focusedLibraryItem)
@@ -158,8 +156,7 @@ final class ItemFeedbackTests: XCTestCase {
         try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        _ = try await reconcileLibrary(library, into: store)
 
         let diskConflict = ItemNameConflict(
             rejectedName: "Blue Hour.md",
@@ -183,18 +180,19 @@ final class ItemFeedbackTests: XCTestCase {
         } catch let conflict as ItemHistoryConflict {
             XCTAssertFalse(conflict.isExistingDocument)
             XCTAssertEqual(conflict.path, "Trips copy/Blue Hour.md")
-            let nameConflict = ItemNameConflict(
-                rejectedName: "Trips copy",
-                conflictingPath: conflict.path,
-                destinationPath: conflict.destination,
-                isHistoryOnly: !conflict.isExistingDocument
-            )
+            let nameConflict = ItemNameConflict(rejectedName: "Trips copy", history: conflict)
             let (historyAlert, _) = store.copyNameAlert(suggested: "Trips copy copy", conflict: nameConflict)
             XCTAssertEqual(historyAlert.messageText, "Name the copy")
             XCTAssertEqual(
                 historyAlert.informativeText,
                 "Earlier review or reading history in Neon Ink still uses “Trips copy/Blue Hour.md”. Nothing will be replaced."
             )
+            // The same path held by a real document is taken, not just remembered.
+            let existing = ItemHistoryConflict(path: conflict.path, destination: conflict.destination, isExistingDocument: true)
+            let (takenAlert, _) = store.copyNameAlert(
+                suggested: "Trips copy copy", conflict: ItemNameConflict(rejectedName: "Trips copy", history: existing)
+            )
+            XCTAssertEqual(takenAlert.informativeText, "“Trips copy/Blue Hour.md” is already taken. Nothing will be replaced.")
         }
     }
 
@@ -363,8 +361,7 @@ final class ItemFeedbackTests: XCTestCase {
         try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        _ = try await reconcileLibrary(library, into: store)
 
         let expectedUndoWarning = "Until you quit Neon Ink, you can undo the last move to Trash. Undo brings back files only. You may lose approvals, versions saved for comparison and Inbox requests. Shared comments stay hidden."
 
@@ -383,8 +380,8 @@ final class ItemFeedbackTests: XCTestCase {
 
         let multiAlert = store.confirmationAlert(try LibraryItemPlan(library: library, source: "Multi", action: .trash))
         XCTAssertTrue(multiAlert.informativeText.contains("All 3 items will move to Trash. That includes any files Neon Ink normally skips."))
-        let multiLines = try XCTUnwrap((multiAlert.accessoryView as? NSScrollView)?.documentView as? NSTextView).string.split(separator: "\n")
-        XCTAssertEqual(multiLines.count, 3)
+        let multiList = try XCTUnwrap((multiAlert.accessoryView as? NSScrollView)?.documentView as? NSTextView).string
+        XCTAssertEqual(multiList.components(separatedBy: "\n").sorted(), ["A.md", "Nested", "Nested/B.md"])
 
         let noReceiptPresentation = store.itemErrorPresentation(for: ItemOperationError.noReceipt, command: .trash, itemName: "Only.md", destinationFolder: "Single")
         XCTAssertEqual(noReceiptPresentation.title, "“Only.md” is in the Trash")
@@ -393,6 +390,9 @@ final class ItemFeedbackTests: XCTestCase {
 
         let oldPlan = try LibraryItemPlan(library: library, source: "Old.md", action: .trash)
         store.lastTrashedItem = try XCTUnwrap(oldPlan.commit(stateURL: state, trashDirectory: trash))
+        store.remapSelection(oldPlan)
+        XCTAssertEqual(store.itemFeedback.receipt?.target.id.relativePath, "Old.md")
+        XCTAssertEqual(store.itemFeedback.recovery?.target.id.relativePath, "Old.md")
         let onlyID = DocumentID(libraryID: library.id, relativePath: "Single/Only.md")
         store.currentDocumentID = onlyID
         let onlyPlan = try LibraryItemPlan(library: library, source: "Single/Only.md", action: .trash)

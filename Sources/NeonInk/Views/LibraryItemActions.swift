@@ -108,6 +108,24 @@ struct LibraryItemActions: View {
     }
 }
 
+/// Library menu commands for the row with keyboard focus.
+struct FocusedLibraryCommands: View {
+    let store: AppStore
+    let itemTarget: LibraryTarget?
+
+    var body: some View {
+        // Read the store directly. A scene value can stay empty after a
+        // sheet or alert closes, although the row still has focus.
+        if let id = store.focusedCollection {
+            CollectionCommands(store: store, id: id)
+            Divider()
+        } else if let itemTarget, store.noteDrafts.active == nil {
+            LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
+            Divider()
+        }
+    }
+}
+
 extension View {
     @ViewBuilder
     func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false, focused: Bool) -> some View {
@@ -323,6 +341,17 @@ struct ItemNameConflict: Equatable, Sendable {
     let conflictingPath: String
     let destinationPath: String
     let isHistoryOnly: Bool
+}
+
+extension ItemNameConflict {
+    init(rejectedName: String, history: ItemHistoryConflict) {
+        self.init(
+            rejectedName: rejectedName,
+            conflictingPath: history.path,
+            destinationPath: history.destination,
+            isHistoryOnly: !history.isExistingDocument
+        )
+    }
 }
 
 struct ItemErrorPresentation: Equatable, Sendable {
@@ -755,12 +784,7 @@ extension AppStore {
                                 isHistoryOnly: false
                             )
                         } catch let history as ItemHistoryConflict where action == .copy {
-                            conflict = ItemNameConflict(
-                                rejectedName: name,
-                                conflictingPath: history.path,
-                                destinationPath: history.destination,
-                                isHistoryOnly: !history.isExistingDocument
-                            )
+                            conflict = ItemNameConflict(rejectedName: name, history: history)
                         }
                         let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
                         let ext = folder ? "" : (name as NSString).pathExtension

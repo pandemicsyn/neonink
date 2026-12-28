@@ -135,40 +135,18 @@ final class HTMLPreviewSettingsTests: XCTestCase, BoolWaitUntilTestSupport {
         let report = root.appending(path: "report.html")
         var state = IsolatedHTMLPreviewState.idle
         var finished: [URL] = []
-        let host = NSHostingView(rootView: IsolatedHTMLPreviewView(
+        let hosted = HostedAccessibilityView(IsolatedHTMLPreviewView(
             documentURL: report, libraryRootURL: root, contentRevision: "one",
             themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
             onBlockedNavigation: { _ in }, onViewSource: {},
             onStateChange: { state = $0 },
             onDocumentNavigationDidFinish: { url, _ in finished.append(url) }
-        ).defaultAppStorage(defaults))
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 460),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.alphaValue = 0
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
-        // SwiftUI publishes its accessibility tree only while an assistive client is active.
-        func setAssistiveClientActive(_ active: Bool) {
-            NSApplication.shared.perform(
-                NSSelectorFromString("accessibilitySetValue:forAttribute:"),
-                with: NSNumber(value: active), with: "AXEnhancedUserInterface" as NSString
-            )
-        }
-        setAssistiveClientActive(true)
-        defer { setAssistiveClientActive(false) }
+        ).defaultAppStorage(defaults), size: NSSize(width: 640, height: 460))
+        defer { hosted.close() }
+        let host = hosted.host
 
         func page(in view: NSView) -> IsolatedHTMLWebView? {
             (view as? IsolatedHTMLWebView) ?? view.subviews.lazy.compactMap(page(in:)).first
-        }
-        // SwiftUI's nodes answer the accessibility methods without declaring NSAccessibilityProtocol.
-        func button(_ label: String, in element: Any) -> AnyObject? {
-            let element = element as AnyObject
-            if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
-            return (element.accessibilityChildren?() ?? []).lazy.compactMap { button(label, in: $0) }.first
         }
 
         // The report is missing, so the preview offers Retry.
@@ -176,7 +154,7 @@ final class HTMLPreviewSettingsTests: XCTestCase, BoolWaitUntilTestSupport {
         let offered = await waitUntil(timeout: 10) {
             host.layoutSubtreeIfNeeded()
             guard case .failed = state else { return false }
-            retry = button("Retry Isolated Preview", in: host)
+            retry = hosted.element(.button, "Retry Isolated Preview")
             return retry != nil
         }
         XCTAssertTrue(offered, "No Retry button after \(state)")

@@ -9,11 +9,13 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
+final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport, SelectableReaderTestSupport {
     func testCancellingRenderOnWhatsNewResizeStopsDetachedWorker() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
-        let (store, _, _) = try makeStore(appSupportDir: root, libraries: [])
+        // Missing state would start the welcome flow.
+        try PersistenceStore(fileURL: root.appendingPathComponent("state.json")).save(AppStateSnapshot())
+        let store = try makeStore(appSupportDir: root).store
         let url = try writeUTF8("# Release notes", to: "releases.md", in: root)
         let loaded = try WhatsNewReleaseNotes.loadDocument(from: url)
         store.whatsNewDocument = loaded
@@ -42,32 +44,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                                                 fileSizeBytes: 1, sourceText: "?", isTruncatedExcerpt: false,
                                                 parsedDocument: nil, outline: [], fallbackReason: .invalidUTF8, parseDiagnostics: [])
         XCTAssertFalse(store.isWhatsNewRenderPending)
-    }
-
-    // MARK: - Helpers
-
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord],
-        currentDocument: DocumentID? = nil
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        try persistence.save(
-            AppStateSnapshot(
-                libraries: libraries,
-                selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
-                currentDocument: currentDocument,
-                appearance: .default
-            )
-        )
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
-        return (store, persistence, reviewStore)
     }
 
     func testPassiveRefreshKeepsComparisonAndFailedRefreshKeepsDocument() async throws {
@@ -99,14 +75,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     // MARK: - Live Preview
-
-    private func sourceView(_ view: NSView) -> MarkdownSourceTextView? {
-        if let editor = view as? MarkdownSourceTextView { return editor }
-        for item in view.subviews {
-            if let editor = sourceView(item) { return editor }
-        }
-        return nil
-    }
 
     /// Opt in with NEONINK_LIVE_BENCH=1 and a release test build. Includes
     /// the mounted workspace, MarkdownEditorSession bindings and native layout.
@@ -261,7 +229,9 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                                 XCTAssertTrue(view.visibleRect.intersects(revealed))
                                 // Each exit includes a fresh layout for newly edited content.
                                 let value = step == cycles - 1 ? "1600" : String(5000 + entries.count)
-                                view.insertText(value, replacementRange: NSRange(location: selection.location, length: 4))
+                                let edited = NSRange(location: selection.location, length: 4)
+                                view.insertText(value, replacementRange: edited)
+                                XCTAssertEqual(view.textStorage?.mutableString.substring(with: edited), value)
                                 display()
                                 let end = CACurrentMediaTime()
                                 view.setSelectedRange(outside)
@@ -301,6 +271,13 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                                 edits.append((edited - start) * 1000)
                                 layouts.append((laidOut - edited) * 1000)
                             }
+                            // Balanced edits end at the same text even when every one is ignored.
+                            if step == 0 || step == 20 {
+                                let inserted = workload != "1" ? step + 1 : 1
+                                XCTAssertEqual(view.textStorage?.length, length + inserted)
+                                XCTAssertEqual(view.selectedRange().location, selection.location + inserted)
+                                XCTAssertEqual(store.sourceEditor.text, view.string)
+                            }
                         }
                     }
                     XCTAssertEqual(view.selectedRange(), selection)
@@ -336,7 +313,9 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 view.scrollRangeToVisible(cell)
                 display()
                 let replacement = step == 39 ? value : String(6000 + step)
-                view.insertText(replacement, replacementRange: NSRange(location: cell.location, length: 4))
+                let edited = NSRange(location: cell.location, length: 4)
+                view.insertText(replacement, replacementRange: edited)
+                XCTAssertEqual(view.textStorage?.mutableString.substring(with: edited), replacement)
                 display()
                 let destination = try XCTUnwrap(preview.glyphRect(at: outside.location))
                 view.scroll(NSPoint(x: 0, y: max(0, destination.midY - view.visibleRect.height / 2)))
@@ -350,6 +329,11 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 times.append((CACurrentMediaTime() - start) * 1000)
                 let after = try XCTUnwrap(preview.glyphRect(at: outside.location))
                 XCTAssertTrue(view.visibleRect.intersects(after))
+                if step == 39 {
+                    // Measuring an offscreen header lays it out, so check only after the last sample.
+                    let header = try XCTUnwrap(preview.glyphRect(at: table.range(of: "| Lens").location))
+                    XCTAssertGreaterThan(header.height, 100, "The table didn’t return to a grid.")
+                }
             }
         }
         print("Below \(rows) rows changed exit p95 \(times.sorted()[37]) ms (\(times.count) transitions)")
@@ -407,16 +391,23 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         panel.setFrameOrigin(NSPoint(x: -4000, y: -4000))
         panel.orderBack(nil)
+        let view = try await openInLive(id, in: store, host: host)
+        try await check(store, view, panel, url)
+        store.sourceEditor.selectMode(.read)
+        _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    private func openInLive(
+        _ id: DocumentID, in store: AppStore, host: NSView, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> MarkdownSourceTextView {
         store.openDocument(id)
         await flushDocumentWork(store)
         let ready = await waitUntil {
             host.layoutSubtreeIfNeeded()
             return store.sourceEditor.mode == .live && sourceView(host)?.livePreview != nil
         }
-        XCTAssertTrue(ready)
-        try await check(store, XCTUnwrap(sourceView(host)), panel, url)
-        store.sourceEditor.selectMode(.read)
-        _ = await store.sourceEditor.flushPendingDraft()
+        XCTAssertTrue(ready, file: file, line: line)
+        return try XCTUnwrap(sourceView(host), file: file, line: line)
     }
 
     private func settled(_ panel: NSPanel, _ condition: @MainActor () -> Bool) async -> Bool {
@@ -482,10 +473,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
     func testLiveFoldAttachmentPasteAcrossSelectionStopsBeforeCopy() async throws {
         let source = "# One\nprotected\n# Two\nvisible"
         try await withLiveWorkspace(source) { store, view, panel, url in
-            guard await waitUntil(condition: {
-                panel.contentView?.layoutSubtreeIfNeeded()
-                return view.folding?.buttons.count == 2
-            }) else { return XCTFail("No Live controls") }
+            guard await settled(panel, { view.folding?.buttons.count == 2 }) else { return XCTFail("No Live controls") }
             let region = try XCTUnwrap(store.folds.model?.regions.first)
             let undo = try XCTUnwrap(view.undoManager)
             let board = NSPasteboard.withUniqueName()
@@ -528,10 +516,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let source = "# One\nbefore\nprotected\nafter\n# Two\nvisible"
         for replacing in [false, true] {
             try await withLiveWorkspace(source) { store, view, panel, url in
-                guard await waitUntil(condition: {
-                    panel.contentView?.layoutSubtreeIfNeeded()
-                    return view.folding?.buttons.count == 2
-                }) else { return XCTFail("No Live controls") }
+                guard await settled(panel, { view.folding?.buttons.count == 2 }) else { return XCTFail("No Live controls") }
                 let region = try XCTUnwrap(store.folds.model?.regions.first)
                 let undo = try XCTUnwrap(view.undoManager)
                 let board = NSPasteboard.withUniqueName()
@@ -595,10 +580,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let link = paste ? "[Gear.stl](attachments/Gear.stl)" : "[[#Zebra]]"
             let result = source.replacingOccurrences(of: "insert " + token, with: "insert " + link)
             try await withLiveWorkspace(source) { store, view, panel, url in
-                guard await waitUntil(condition: {
-                    panel.contentView?.layoutSubtreeIfNeeded()
-                    return view.folding?.buttons.count == 2
-                }) else { return XCTFail("No Live controls") }
+                guard await settled(panel, { view.folding?.buttons.count == 2 }) else { return XCTFail("No Live controls") }
                 let undo = try XCTUnwrap(view.undoManager)
                 let caret = NSMaxRange((source as NSString).range(of: "insert " + token))
                 view.setSelectedRange(NSRange(location: caret, length: 0))
@@ -662,10 +644,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let source = "# See [[#Z" + body + "# Zebra\nend"
         let expected = "# See [[#Zebra]]" + body + "# Zebra\nend"
         try await withLiveWorkspace(source) { store, view, panel, url in
-            guard await waitUntil(condition: {
-                panel.contentView?.layoutSubtreeIfNeeded()
-                return view.folding?.buttons.count == 2
-            }) else { return XCTFail("No Live controls") }
+            guard await settled(panel, { view.folding?.buttons.count == 2 }) else { return XCTFail("No Live controls") }
             panel.orderOut(nil)
             panel.setFrameOrigin(NSScreen.main?.visibleFrame.origin ?? .zero)
             XCTAssertTrue(panel.makeFirstResponder(view))
@@ -687,14 +666,14 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let shifted = try XCTUnwrap(view.foldFilter?.hidden.first)
             XCTAssertEqual((view.string as NSString).substring(with: NSRange(shifted)), String(body.dropFirst()))
             XCTAssertEqual(store.folds.closed, [region.id])
-            XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
+            XCTAssertEqual(view.accessibilityValue(), "# See [[#Zebra]]\n# Zebra\nend")
             XCTAssertTrue(undo.canUndo)
             undo.undo()
             XCTAssertEqual(view.string, source)
             XCTAssertEqual(store.sourceEditor.text, source)
             XCTAssertEqual(view.foldFilter?.hidden, [region.body.utf16])
             XCTAssertEqual(store.folds.closed, [region.id])
-            XCTAssertFalse(view.accessibilityValue()?.contains("protected") == true)
+            XCTAssertEqual(view.accessibilityValue(), "# See [[#Z\n# Zebra\nend")
             XCTAssertFalse(undo.canUndo)
             undo.redo()
             XCTAssertEqual(view.string, expected)
@@ -755,10 +734,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let source = "# One\nhidden\n# Two\nvisible"
         for explicit in [false, true] {
             try await withLiveWorkspace(source) { store, view, panel, url in
-                guard await waitUntil(condition: {
-                    panel.contentView?.layoutSubtreeIfNeeded()
-                    return view.folding?.buttons.count == 2
-                }) else { return XCTFail("Missing Live controls") }
+                guard await settled(panel, { view.folding?.buttons.count == 2 }) else { return XCTFail("Missing Live controls") }
                 panel.makeFirstResponder(view)
                 let first = try XCTUnwrap(store.folds.model?.regions.first)
                 view.folding?.toggle(first.id)
@@ -841,10 +817,13 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertNil(view.foldFilter)
 
             // Jump repeatedly without letting layout settle between actions.
-            store.followHeading("Other")
-            store.followHeading("Line")
+            // End away from the current heading, or ignoring every jump would pass.
             store.followHeading("Plan")
-            try await expectVisible(offset("## Plan"), "consecutive links", view, in: panel)
+            store.followHeading("Line")
+            store.followHeading("Other")
+            try await expectVisible(offset("# Other"), "consecutive links", view, in: panel)
+            try await settle(view, in: panel)
+            try await expectVisible(offset("# Other"), "consecutive links after layout", view, in: panel)
             folding.toggle(regions[0].id)
             folding.performFold(.none)
             folding.toggle(regions[1].id)
@@ -1083,10 +1062,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
     func testLiveFoldReloadPreservesUnchangedSectionAndSavesExternalText() async throws {
         let original = "# One\nhidden\n# Two\nold\n# Three\nlast"
         try await withLiveWorkspace(original) { store, view, panel, url in
-            guard await waitUntil(condition: {
-                panel.contentView?.layoutSubtreeIfNeeded()
-                return view.folding?.buttons.count == 3
-            }) else { return XCTFail("No Live buttons") }
+            guard await settled(panel, { view.folding?.buttons.count == 3 }) else { return XCTFail("No Live buttons") }
             let id = try XCTUnwrap(store.currentDocumentID)
             let regions = try XCTUnwrap(store.folds.model?.regions)
             view.folding?.toggle(regions[0].id)
@@ -1116,10 +1092,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let editor = store.sourceEditor
             let session = editor.session
             session.startAutosaving(after: .seconds(60))
-            guard await waitUntil(condition: {
-                panel.contentView?.layoutSubtreeIfNeeded()
-                return view.folding?.buttons.count == 2
-            }) else { return XCTFail("No Live buttons") }
+            guard await settled(panel, { view.folding?.buttons.count == 2 }) else { return XCTFail("No Live buttons") }
             let first = try XCTUnwrap(store.folds.model?.regions.first)
             view.folding?.toggle(first.id)
             view.insertText("!", replacementRange: NSRange(location: original.utf16.count, length: 0))
@@ -1268,7 +1241,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
-    func testSourceAndLiveKeepTheScrolledParagraphAndFlushOnNavigation() async throws {
+    func testSourceAndLiveKeepTheScrolledParagraphAcrossModeChangesAndSave() async throws {
         let grid = "| Stop | ISO |\n| --- | --- |\n" + (1...40).map { "| Stop \($0) | 800 |\n" }.joined() + "\n"
         let body = (1...110).map { "Paragraph \($0) [link](https://example.com/path/\($0))\n\n" }.joined()
         try await withLiveWorkspace(grid + grid + grid + body) { store, view, panel, _ in
@@ -1317,6 +1290,21 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testLeavingLiveFlushesTheLastScrollBeforeOpeningAnotherNote() async throws {
+        let body = (1...110).map { "Paragraph \($0) **field notes**\n\n" }.joined()
+        try await withLiveWorkspace(body) { store, view, _, url in
+            let note = try XCTUnwrap(store.currentDocumentID)
+            try writeUTF8("# Another", to: "another.md", in: url.deletingLastPathComponent())
+            // Leave before the editor's scroll debounce fires.
+            try await scrollToParagraph("Paragraph 30 ", in: view)
+            store.openDocument(DocumentID(libraryID: note.libraryID, relativePath: "another.md"))
+            await flushDocumentWork(store)
+            XCTAssertEqual(store.loadedDocument?.id.relativePath, "another.md")
+            let left = try await store.readingPositions.anchor(for: note)
+            XCTAssertEqual(left?.snippet.hasPrefix("Paragraph 30 "), true, left?.snippet ?? "No saved position")
+        }
+    }
+
     func testReadingPositionsInRepeatedAndFormattedProseKeepTheirSection() async throws {
         let source = (1...80).map {
             "## Step \($0)\n\n**Status** done for item, see [the full guide](https://example.com/long/path/\($0)/index.html).\n\nNo open questions remain here today.\n\n"
@@ -1327,14 +1315,21 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertTrue(ready)
             await flushDocumentWork(store)
             let text = try XCTUnwrap(store.renderedDocument?.attributedString.string) as NSString
-            let start = text.range(of: "Step 60").location
             let document = try XCTUnwrap(store.loadedDocument)
-            for needle in ["No open questions", "Status"] {
-                let match = text.range(of: needle, range: NSRange(location: start, length: text.length - start))
+            let start = text.range(of: "Step 60").location
+            let end = text.range(of: "Step 61").location
+            guard start != NSNotFound, end != NSNotFound, start < end else {
+                return XCTFail("Steps 60 and 61 must be rendered in order, not at \(start) and \(end)")
+            }
+            let section = (source as NSString).range(of: "## Step 60").location..<(source as NSString).range(of: "## Step 61").location
+            for (needle, paragraph) in [("No open questions", "No open questions remain"), ("Status", "**Status** done for item")] {
+                let match = text.range(of: needle, range: NSRange(location: start, length: end - start))
+                guard match.location != NSNotFound else { return XCTFail("\(needle) is missing from Step 60") }
                 store.reportReadingPosition(characterOffset: match.location, scrollFraction: 0.75)
                 let target = try XCTUnwrap(store.initialEditorSelection(for: document)).location
-                XCTAssertGreaterThanOrEqual(target, (source as NSString).range(of: "## Step 60").location)
-                XCTAssertLessThan(target, (source as NSString).range(of: "## Step 61").location)
+                guard section.contains(target) else { return XCTFail("\(needle) mapped to \(target), outside Step 60 at \(section)") }
+                let line = (source as NSString).paragraphRange(for: NSRange(location: target, length: 0))
+                XCTAssertTrue((source as NSString).substring(with: line).hasPrefix(paragraph), needle)
             }
         }
     }
@@ -1343,14 +1338,16 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let source = "| Lens | Note |\n|---|---|\n| wide | alpha |\n| tele | needle |\n\nSee [details](hidden.md)\n\n"
             + (1...80).map { "## Step \($0)\n\nDescription\n\n" }.joined()
         try await withLiveWorkspace(source) { store, view, panel, _ in
-            panel.makeFirstResponder(view)
+            XCTAssertTrue(panel.makeFirstResponder(view))
             let document = try XCTUnwrap(store.currentDocumentID)
             store.focusedLibraryItem = LibraryTarget(id: DocumentID(libraryID: document.libraryID, relativePath: "Trips"), folder: true)
             store.openFind()
             XCTAssertNil(store.focusedLibraryItem)
             let ready = await waitUntil { view.enclosingScrollView?.isFindBarVisible == true }
             XCTAssertTrue(ready)
-            XCTAssertFalse(panel.firstResponder === view)
+            let bar = try XCTUnwrap(view.enclosingScrollView?.findBarView)
+            let focused = await settled(panel) { (panel.firstResponder as? NSView)?.isDescendant(of: bar) == true }
+            XCTAssertTrue(focused, "Find must focus its search field, not \(String(describing: panel.firstResponder)).")
             for match in ["needle", "hidden.md"] {
                 let result = (source as NSString).range(of: match)
                 view.setSelectedRange(result)
@@ -1366,16 +1363,11 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                     return (view.livePreview != nil) == (mode == .live)
                 }
                 XCTAssertTrue(switched)
-                for _ in 0..<2 {
+                for pass in 1...2 {
                     view.scroll(.zero)
                     XCTAssertEqual(view.visibleRect.minY, 0, accuracy: 1)
                     store.jumpToHeading(heading)
-                    let jumped = await waitUntil {
-                        panel.contentView?.layoutSubtreeIfNeeded()
-                        return view.visibleRect.minY > 0
-                    }
-                    XCTAssertTrue(jumped)
-                    XCTAssertEqual(view.selectedRange().location, (source as NSString).range(of: "## Step 60").location)
+                    try await expectVisible((source as NSString).range(of: "## Step 60").location, "\(mode) jump \(pass)", view, in: panel)
                 }
             }
         }
@@ -1426,10 +1418,28 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(research.resultIndex, 0)
             guard case .failed = research.citationResult else { return XCTFail("Expected a copy option") }
             XCTAssertNil(research.pending)
-            view.setSelectedRange((disk as NSString).range(of: "- Green light"))
+
+            // Start from a passage that accepts a citation, so only the moved selection can refuse it.
+            let bullet = (disk as NSString).range(of: "- Green light")
+            view.setSelectedRange(bullet)
+            store.researchSelection()
+            let safe = try XCTUnwrap(store.passageResearch)
+            XCTAssertFalse(safe === research)
+            safe.results = [source]
+            view.setSelectedRange((disk as NSString).range(of: "- [ ] Check the sky"))
             store.cite(source)
-            guard case .failed = research.citationResult else { return XCTFail("Selection moved") }
-            XCTAssertNil(research.pending)
+            XCTAssertEqual(safe.citationResult, .failed("Select the passage again and choose Use Selection."))
+            XCTAssertNil(safe.pending)
+            XCTAssertEqual(view.string, disk)
+            view.setSelectedRange(bullet)
+            store.cite(source)
+            let cited = await waitUntil { safe.pending == nil }
+            XCTAssertTrue(cited)
+            XCTAssertEqual(safe.citationResult, .added)
+            XCTAssertEqual(view.string, disk + " [Sky](https://sky.example)")
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, disk)
+
             view.setSelectedRange((disk as NSString).range(of: "- [ ] Check the sky"))
             store.researchSelection()
             XCTAssertTrue(store.passageResearch?.message?.contains("can’t add") == true)
@@ -1472,10 +1482,14 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             store.cite(second)
             let added = await waitUntil { research.pending == nil }
             XCTAssertTrue(added)
-            XCTAssertTrue(view.string.contains("[Two]"), research.citationResult?.text ?? "")
+            // Each link goes right after the selected words, so the newest comes first.
+            let cited = disk + " [Two](https://two.example) [One](https://one.example)"
+            XCTAssertEqual(view.string, cited, research.citationResult?.text ?? "")
             XCTAssertEqual(store.passageResearch?.results, [first, second])
             store.cite(first)
             XCTAssertNil(research.pending)
+            XCTAssertEqual(research.citationResult, .alreadyLinked)
+            XCTAssertEqual(view.string, cited)
             view.setSelectedRange(NSRange(location: 0, length: 5))
             store.researchSelection()
             XCTAssertEqual(store.passageResearch?.query, disk)
@@ -1596,6 +1610,20 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             store.researchSelection()
             let reopened = await waitUntil { store.passageResearch?.query == claim }
             XCTAssertTrue(reopened)
+
+            // Click elsewhere while Research is open. Closing returns to the claim.
+            reader.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertTrue(panel.makeFirstResponder(nil))
+            XCTAssertNotEqual(reader.selectedRange(), selection)
+            XCTAssertFalse(panel.firstResponder === reader)
+            store.closeResearch()
+            let restored = await settled(panel) {
+                reader.selectedRange() == selection && panel.firstResponder === reader && store.canResearchSelection
+            }
+            XCTAssertTrue(restored)
+            store.researchSelection()
+            let resumed = await waitUntil { store.passageResearch?.query == claim }
+            XCTAssertTrue(resumed)
             store.cite(ResearchSource(url: URL(string: "https://example.org")!, title: "Sky"))
             let inserted = await waitUntil { store.sourceEditor.text == disk + " [Sky](https://example.org)" }
             XCTAssertTrue(inserted, store.passageResearch?.citationResult?.text ?? "Draft did not open")
@@ -1659,6 +1687,12 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Toggle Task" })
             XCTAssertEqual(action.handler?(), true)
             XCTAssertEqual(view.string, checked)
+            XCTAssertEqual(store.sourceEditor.text, checked)
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, source)
+            XCTAssertEqual(store.sourceEditor.text, source)
+            view.undoManager?.redo()
+            XCTAssertEqual(view.string, checked)
 
             view.setSelectedRange((checked as NSString).range(of: "code"))
             XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name == "Toggle Task" } ?? false)
@@ -1690,14 +1724,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                             styleMask: .borderless, backing: .buffered, defer: false)
         panel.contentView = host
         defer { panel.contentView = nil }
-        store.openDocument(id)
-        await flushDocumentWork(store)
-        let appeared = await waitUntil {
-            host.layoutSubtreeIfNeeded()
-            return editor.mode == .live && sourceView(host)?.livePreview != nil
-        }
-        XCTAssertTrue(appeared)
-        let view = try XCTUnwrap(sourceView(host))
+        let view = try await openInLive(id, in: store, host: host)
         let preview = try XCTUnwrap(view.livePreview)
         panel.makeFirstResponder(view)
         let text = view.string as NSString
@@ -1743,14 +1770,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         panel.contentView = host
         defer { panel.contentView = nil }
 
-        store.openDocument(id)
-        await flushDocumentWork(store)
-        let appeared = await waitUntil {
-            host.layoutSubtreeIfNeeded()
-            return editor.mode == .live && sourceView(host)?.livePreview != nil
-        }
-        XCTAssertTrue(appeared)
-        let view = try XCTUnwrap(sourceView(host))
+        let view = try await openInLive(id, in: store, host: host)
         XCTAssertEqual(editor.livePreviewDocument?.libraryRoot.standardizedFileURL.path, root.standardizedFileURL.path)
         XCTAssertEqual(view.string, "# Trip\n\n- [ ] Pack\n## Route\nWalk [back](#trip)")
         XCTAssertFalse(view.isRichText)
@@ -1977,10 +1997,12 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         store.handleLinkTap(rawHref: try XCTUnwrap(WikiLink.matches("[[Plan#New settings|Exposure]]").first).href)
         await store.wikiTask?.value
         await flushDocumentWork(store)
-        let rendered = try XCTUnwrap(store.renderedDocument)
-        let heading = try XCTUnwrap(rendered.heading(forSlug: "new-settings"))
+        let original = try XCTUnwrap(store.renderedDocument)
         store.reRenderPreservingAnchor(contentWidth: 461)
         await flushDocumentWork(store)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        XCTAssertFalse(rendered.attributedString === original.attributedString, "The new width must render again.")
+        let heading = try XCTUnwrap(rendered.heading(forSlug: "new-settings"))
         XCTAssertEqual(store.pendingScrollTarget, .characterOffset(heading.range.location))
         let text = rendered.attributedString.string as NSString
         for (row, expected) in zip(rows, ["camera table 👩🏽‍🚀", "lens", longLabel]) {
@@ -2046,10 +2068,14 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(store.find.matches, [expected])
             XCTAssertTrue(store.find.isBacklinkHighlight)
             if index == 0 {
-                store.find.next()
-                XCTAssertTrue(store.find.isBacklinkHighlight)
-                store.find.previous()
-                XCTAssertTrue(store.find.isBacklinkHighlight)
+                for step in [store.find.next, store.find.previous] {
+                    store.pendingScrollTarget = .characterOffset(0)
+                    let revision = store.scrollRequestRevision
+                    step()
+                    XCTAssertGreaterThan(store.scrollRequestRevision, revision)
+                    XCTAssertEqual(store.pendingScrollTarget, .range(expected))
+                    XCTAssertTrue(store.find.isBacklinkHighlight)
+                }
                 XCTAssertTrue(store.setShowSourceView(true))
                 XCTAssertFalse(store.find.isBacklinkHighlight)
                 XCTAssertTrue(store.find.matches.isEmpty)
@@ -2081,10 +2107,14 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(store.backlinkNavigation.selectedID, row.id)
             XCTAssertEqual(store.backlinkNavigation.filter, "camera")
         }
-        try body.replacingOccurrences(of: link, with: "[camera table](Archive.md)").write(to: url, atomically: true, encoding: .utf8)
+        let rewritten = body.replacingOccurrences(of: link, with: "[camera table](Archive.md)")
+        try rewritten.write(to: url, atomically: true, encoding: .utf8)
         store.openBacklink(try XCTUnwrap(rows.first))
         await flushDocumentWork(store)
+        XCTAssertEqual(store.loadedDocument?.id.relativePath, "Shoot-Plan.md")
+        XCTAssertEqual(store.loadedDocument?.sourceText, rewritten)
         XCTAssertTrue(store.find.matches.isEmpty)
+        XCTAssertFalse(store.find.isBacklinkHighlight)
     }
 
     func testLinkModesHistoryBacklinkAndMissingRecovery() async throws {
@@ -2290,7 +2320,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                     await reopened.restoreOnLaunchTask?.value
                     await flushDocumentWork(reopened)
                     let positioned = await settled(panel) {
-                        guard reopened.sourceEditor.mode == mode, let editor = self.sourceView(host),
+                        guard reopened.sourceEditor.mode == mode, let editor = sourceView(host),
                               editor.pendingPositionRestore == nil else { return false }
                         return self.topParagraph(editor)?.hasPrefix(label) == true
                     }
@@ -2565,6 +2595,16 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         let editor = store.sourceEditor
 
+        // Opening runs in a task, so refusal is only known once it settles.
+        func assertEditingRefused(_ id: DocumentID, line: UInt = #line) async {
+            XCTAssertEqual(store.loadedDocument?.id, id, line: line)
+            XCTAssertFalse(editor.canBeginEditing, line: line)
+            editor.beginEditing()
+            await editor.waitForEditorOpen()
+            XCTAssertFalse(editor.isEditing, line: line)
+            XCTAssertNil(editor.paneState, line: line)
+        }
+
         // No document selected.
         XCTAssertFalse(editor.canBeginEditing)
         XCTAssertFalse(editor.isEditing)
@@ -2577,35 +2617,36 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let htmlID = DocumentID(libraryID: library.id, relativePath: "report.html")
         editor.documentWillChange()
         await openAndLoad(htmlID, in: store)
-        XCTAssertFalse(editor.canBeginEditing)
-        editor.beginEditing()
-        XCTAssertFalse(editor.isEditing)
-        XCTAssertNil(editor.paneState)
+        await assertEditingRefused(htmlID)
 
         // Invalid UTF-8 Markdown -> never editable.
         let invalidID = DocumentID(libraryID: library.id, relativePath: "invalid.md")
         editor.documentWillChange()
         await openAndLoad(invalidID, in: store)
-        XCTAssertFalse(editor.canBeginEditing)
-        editor.beginEditing()
-        XCTAssertFalse(editor.isEditing)
+        await assertEditingRefused(invalidID)
 
         // Oversized / truncated Markdown -> never editable.
         let hugeID = DocumentID(libraryID: library.id, relativePath: "huge.md")
         editor.documentWillChange()
         await openAndLoad(hugeID, in: store)
-        XCTAssertFalse(editor.canBeginEditing)
-        editor.beginEditing()
-        XCTAssertFalse(editor.isEditing)
-
-        let excludedID = DocumentID(libraryID: library.id, relativePath: "private/secret.md")
-        editor.documentWillChange()
-        await openAndLoad(excludedID, in: store)
-        XCTAssertFalse(editor.canBeginEditing)
+        await assertEditingRefused(hugeID)
 
         editor.documentWillChange()
         await openAndLoad(noteID, in: store)
         XCTAssertTrue(editor.canBeginEditing)
+
+        // An excluded path never opens, so the note stays selected.
+        await openAndLoad(DocumentID(libraryID: library.id, relativePath: "private/secret.md"), in: store)
+        XCTAssertEqual(store.loadedDocument?.id, noteID)
+        XCTAssertTrue(editor.canBeginEditing)
+
+        // Exclude the loaded note itself to reach the editor's own check.
+        let index = try XCTUnwrap(store.libraries.firstIndex { $0.id == library.id })
+        store.libraries[index].exclusions = ["private", "note.md"]
+        await assertEditingRefused(noteID)
+        store.libraries[index].exclusions = library.exclusions
+        XCTAssertTrue(editor.canBeginEditing)
+
         store.offlineLibraryIDs.insert(library.id)
         editor.libraryDidChange(library.id)
         XCTAssertFalse(editor.canBeginEditing)
@@ -2644,8 +2685,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(editor.isEditing)
 
         XCTAssertEqual(try Data(contentsOf: fileURL), exactBytes)
-        let savedDraft = await store.editorDraftStore.loadDraft(for: docID)
-        XCTAssertNil(savedDraft)
+        await assertDraftMissing(docID, in: store.editorDraftStore)
         XCTAssertFalse(editor.hasRecoverableDraft)
     }
 
@@ -2767,9 +2807,11 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let fileURL = try writeData(initialBytes, to: "rollout.md", in: libraryRoot)
 
         let library = LibraryRecord(displayName: "Docs", rootPath: libraryRoot.path)
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        defer { store.shutdownMonitoring() }
         let docID = DocumentID(libraryID: library.id, relativePath: "rollout.md")
         let editor = store.sourceEditor
+        _ = try await reconcileLibrary(library, into: store)
 
         await openAndLoad(docID, in: store)
         let originalRevision = store.currentDocumentRevision
@@ -2803,11 +2845,18 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(editor.isEditing)
         XCTAssertEqual(editor.text, "# Rollout\n\nStep one updated.\nStep two.")
 
-        // Human save must never implicitly enqueue an MCP review submission.
+        // A human save must never submit a review, whether queued or already delivered.
+        await store.humanSaveRescanTasks[library.id]?.value
+        let savedRevision = DocumentRevisionHasher.sha256Hex(data: expectedBytes)
+        let recorded = await waitUntil { await reviewStore.documentState(for: docID)?.currentRevision == savedRevision }
+        XCTAssertTrue(recorded)
+        let review = await reviewStore.documentState(for: docID)
+        XCTAssertEqual(review?.status, .baseline)
+        await store.refreshReviewInboxFromStore()
+        XCTAssertTrue(store.reviewInboxEntries.isEmpty)
         let pendingMCP = try store.mcpReviewQueue.pendingRequests()
         XCTAssertTrue(pendingMCP.isEmpty)
-        let draftAfterSave = await store.editorDraftStore.loadDraft(for: docID)
-        XCTAssertNil(draftAfterSave)
+        await assertDraftMissing(docID, in: store.editorDraftStore)
     }
 
     func testHumanSaveReauthorizesAgainstPersistedLibraryState() async throws {
@@ -2974,8 +3023,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let discarded = await waitUntil { !editor.hasRecoverableDraft && editor.paneState?.draftRecovery == nil }
         XCTAssertTrue(discarded)
 
-        let persisted = await store.editorDraftStore.loadDraft(for: docID)
-        XCTAssertNil(persisted)
+        await assertDraftMissing(docID, in: store.editorDraftStore)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), diskText)
     }
 
@@ -3017,6 +3065,19 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
     // MARK: - Conflict Detection & Explicit Reviewed Choices
 
+    private func editSeededPlan(
+        root: URL, support: URL, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> (library: LibraryRecord, store: AppStore, id: DocumentID, editor: AppEditorController) {
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let store = try makeStore(appSupportDir: support, libraries: [library]).store
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        await openAndLoad(id, in: store)
+        store.sourceEditor.beginEditing()
+        let opened = await waitUntil { store.sourceEditor.isEditing }
+        XCTAssertTrue(opened, file: file, line: line)
+        return (library, store, id, store.sourceEditor)
+    }
+
     func testShowInReaderUsesTheComparedRevisionWithoutEditingOrDroppingTheDraft() async throws {
         let workspace = try makeTempDirectory(prefix: "ShowSavedChange")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -3025,26 +3086,39 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let original = "# Plan\n\nA paragraph on disk.\n\nReview this saved change.\n"
         let url = try writeUTF8(original, to: "plan.md", in: root)
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library])
-        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
-        let editor = store.sourceEditor
-        await openAndLoad(id, in: store)
-        editor.beginEditing()
-        let opened = await waitUntil { editor.isEditing }
-        XCTAssertTrue(opened)
-        editor.text = "Draft"
+        let (_, store, id, editor) = try await editSeededPlan(root: root, support: support)
+        let draft = original.replacingOccurrences(of: "on disk", with: "in a draft")
+        editor.text = draft
+        editor.selection = EditorSelection(location: (draft as NSString).range(of: "A paragraph").location)
         store.jumpFromChangesView(lineNumber: 5, utf16Offset: nil, comparedText: "A previous revision")
+        // A mistaken return runs in a task, so let it settle before checking.
+        await editor.flushPendingDraft()
+        XCTAssertEqual(store.statusBanner?.message, "The saved file changed. Reopen the comparison to jump to this change.")
         XCTAssertTrue(editor.isEditing)
-        XCTAssertEqual(editor.text, "Draft")
+        XCTAssertEqual(editor.text, draft)
+
+        let loaded = try XCTUnwrap(store.loadedDocument)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        let reader = makeSelectableReaderHarness(
+            documentID: loaded.id, documentURL: loaded.fileURL, renderedDocument: rendered,
+            sourceText: loaded.sourceText, sourceRevision: loaded.contentRevision, controller: store.passageSelection
+        )
+        defer { withExtendedLifetime(reader) {} }
+        XCTAssertNil(store.passageSelection.lastNavigationResult)
         store.jumpFromChangesView(lineNumber: 5, utf16Offset: nil, comparedText: original)
         let flushed = await editor.flushPendingDraft()
         XCTAssertTrue(flushed)
         XCTAssertFalse(editor.isEditing)
         XCTAssertTrue(editor.hasRecoverableDraft)
         let saved = await store.editorDraftStore.loadDraft(for: id)
-        XCTAssertEqual(saved?.editedText, "Draft")
+        XCTAssertEqual(saved?.editedText, draft)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original)
+        // The draft caret sits in another paragraph.
+        let jumped = await waitUntil { store.passageSelection.lastNavigationResult != nil }
+        XCTAssertTrue(jumped)
+        let result = try XCTUnwrap(store.passageSelection.lastNavigationResult)
+        let landed = (rendered.attributedString.string as NSString).substring(with: result.resolvedRange)
+        XCTAssertTrue(landed.contains("Review this saved change."), landed)
     }
 
     func testReturningToReaderUsesCurrentDraftBaseAfterConflictAndDiscard() async throws {
@@ -3055,14 +3129,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         _ = try writeUTF8("Original", to: "plan.md", in: root)
         _ = try writeUTF8("Other", to: "other.md", in: root)
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library])
-        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
-        let editor = store.sourceEditor
-        await openAndLoad(id, in: store)
-        editor.beginEditing()
-        let opened = await waitUntil { editor.isEditing }
-        XCTAssertTrue(opened)
+        let (library, store, id, editor) = try await editSeededPlan(root: root, support: support)
         editor.text = "First draft"
         _ = try writeUTF8("External change", to: "plan.md", in: root)
         store.reloadCurrentDocumentPreservingAnchor(for: id)
@@ -3103,14 +3170,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         let url = try writeUTF8("# Plan\n\nInitial.\n", to: "plan.md", in: root)
         _ = try writeUTF8("# Another\n", to: "another.md", in: root)
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library])
-        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
-        let editor = store.sourceEditor
-        await openAndLoad(id, in: store)
-        editor.beginEditing()
-        let opened = await waitUntil { editor.isEditing }
-        XCTAssertTrue(opened)
+        let (library, store, id, editor) = try await editSeededPlan(root: root, support: support)
         let draft = "# Plan\n\nDraft only 🎒.\n"
         editor.text = draft
         editor.documentWillChange()
@@ -3193,7 +3253,10 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Standard save must refuse to overwrite an active conflict.
         editor.save()
+        let refusalSettled = await editor.flushPendingDraft()
+        XCTAssertTrue(refusalSettled)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "# Plan\n\nAgent revision on disk.\n")
+        XCTAssertEqual(editor.text, "# Plan\n\nHuman draft edit.\n")
         XCTAssertNotNil(editor.paneState?.conflict)
 
         // Choice 1: Explicit Save Reviewed Draft commits merged content against the compared disk revision.
@@ -3223,8 +3286,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(usedDisk)
         XCTAssertEqual(editor.paneState?.saveState, .clean)
-        let remainingDraft = await store.editorDraftStore.loadDraft(for: docID)
-        XCTAssertNil(remainingDraft)
+        await assertDraftMissing(docID, in: store.editorDraftStore)
     }
 
     // MARK: - External Rename & Exclusion Handling
@@ -3332,29 +3394,16 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Attach a rendered reader with the STALE pre-save revision before returning to reader:
         // the scheduled jump must NOT fire on the stale revision.
-        let staleView = SelectableReaderView(
+        let reader = makeSelectableReaderHarness(
             documentID: initialLoaded.id,
             documentURL: initialLoaded.fileURL,
             renderedDocument: initialRendered,
             sourceText: initialLoaded.sourceText,
             sourceRevision: initialLoaded.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
             themeSnapshot: theme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: store.passageSelection,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+            controller: store.passageSelection
         )
-        let coordinator = staleView.makeCoordinator()
-        let scrollView = coordinator.makeScrollView()
-        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
-        coordinator.applyViewUpdate(staleView)
+        defer { withExtendedLifetime(reader) {} }
 
         let targetNeedle = "verified blue-green rollback checklist"
         let utf16Offset = (editedMarkdown as NSString).range(of: targetNeedle).location
@@ -3378,26 +3427,15 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             contentWidth: 680
         )
 
-        let updatedView = SelectableReaderView(
+        reader.coordinator.applyViewUpdate(makeSelectableReaderView(
             documentID: reloadedDoc.id,
             documentURL: reloadedDoc.fileURL,
             renderedDocument: reloadedRendered,
             sourceText: reloadedDoc.sourceText,
             sourceRevision: reloadedDoc.contentRevision,
-            documentFormat: .markdown,
-            isSourceMode: false,
             themeSnapshot: theme,
-            findMatches: [],
-            activeFindMatchIndex: 0,
-            findRevision: 0,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: store.passageSelection,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
-        )
-        coordinator.applyViewUpdate(updatedView)
+            controller: store.passageSelection
+        ))
 
         let jumped = await waitUntil { store.passageSelection.lastNavigationResult != nil }
         XCTAssertTrue(jumped)
@@ -3428,7 +3466,9 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         await openAndLoad(docA, in: store)
 
         // Start opening Doc A, double-trigger beginEditing, then immediately switch to Doc B.
+        XCTAssertEqual(store.loadedDocument?.id, docA)
         editor.beginEditing()
+        XCTAssertTrue(editor.isOpening)
         editor.beginEditing()
         editor.documentWillChange()
         await openAndLoad(docB, in: store)
