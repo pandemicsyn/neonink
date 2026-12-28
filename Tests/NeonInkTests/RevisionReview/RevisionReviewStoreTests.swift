@@ -872,6 +872,25 @@ final class RevisionReviewStoreTests: XCTestCase {
 
     // MARK: - 5. Stale Authority & Unavailable Document Rejections
 
+    func testOlderQueuedObservationCannotReplaceANewerApprovalAtCommit() async throws {
+        let appDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: appDir) }
+        let store = try RevisionReviewStore(stateURL: appDir.appendingPathComponent("state.json"))
+        let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
+        let current = DocumentRevisionAuthority(revision: sha256("Approved"), revisionGeneration: 1)
+        let rebased = DocumentRevisionAuthority(revision: sha256("Edit"), revisionGeneration: 2)
+        let date = Date()
+        _ = try await store.approveByHuman(documentID: id, expected: current, current: current, at: date)
+        let older = try await store.observeRevision(documentID: id, current: rebased, stagedAt: date.addingTimeInterval(-1))
+        XCTAssertEqual(older, .unchanged(current))
+        let approved = await store.isRevisionApproved(documentID: id, current: current)
+        XCTAssertTrue(approved)
+        let later = try await store.observeRevision(documentID: id, current: rebased, stagedAt: date.addingTimeInterval(1))
+        XCTAssertEqual(later, .observed(rebased))
+        let stale = await store.isRevisionApproved(documentID: id, current: current)
+        XCTAssertFalse(stale)
+    }
+
     func testStaleAuthorityRejectedAcrossActionsQueriesAndRelaunch() async throws {
         let appDir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: appDir) }

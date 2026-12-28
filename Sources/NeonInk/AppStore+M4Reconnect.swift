@@ -471,18 +471,20 @@ extension AppStore {
         try? researchService.revokeFolderGrant(for: libraryID)
         clearBlockedMismatchedRootState(for: libraryID)
         libraries[index].pendingReviewReset = queueAlreadyReset ? .inboxOnly : .queueAndInbox
+        libraries[index].pendingCollectionIndex = UUID()
         cleanReplacementResetState[libraryID] = .needsReviewResetAndBaseline
         discardFavorites(in: libraryID)
         if currentDocumentID?.libraryID == libraryID || loadedDocument?.id.libraryID == libraryID {
             clearActiveDocument()
         }
         libraries[index].lastDocumentPath = nil
-        libraries[index].readingPositions = [:]
+        readingPositions.discard(in: libraryID)
         libraries[index].documentFolds = nil
         documentsByLibrary[libraryID] = nil
         folderTreesByLibrary[libraryID] = nil
         latestSnapshotsByLibrary[libraryID] = nil
         libraryBaselines[libraryID] = nil
+        forgetCheckpoint(libraryID)
         history.removeLibrary(libraryID)
         pendingFullSearchResyncLibraryIDs.insert(libraryID)
         mcpCatchUpRescanAttemptsByLibrary.removeValue(forKey: libraryID)
@@ -519,6 +521,9 @@ extension AppStore {
                 self.recentChanges.forgetEdits(in: libraryID)
                 guard let inbox = self.reviewInboxStore else { throw CocoaError(.fileReadUnknown) }
                 try await inbox.removeLibrary(libraryID)
+                guard !Task.isCancelled, self.monitoringGeneration == generation,
+                      self.library(for: libraryID)?.rootIdentity == identity else { return }
+                try await self.readingPositions.removeLibrary(libraryID)
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
                       let liveIndex = self.libraries.firstIndex(where: { $0.id == libraryID }),
                       self.libraries[liveIndex].rootIdentity == identity else { return }

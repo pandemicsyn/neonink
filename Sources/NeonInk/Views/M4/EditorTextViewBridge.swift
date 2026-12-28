@@ -32,9 +32,20 @@ public final class MarkdownSourceTextView: NSTextView {
     var folding: LiveFolding?
     var foldFilter: LiveFoldFilter?
 
+    var pendingPositionRestore: (() -> Void)?
+
     override public func layout() {
         super.layout()
         folding?.schedule()
+        // SwiftUI can mount a zero-width editor for an entire run loop.
+        // Wait for the real column width, then scroll outside the layout pass.
+        if pendingPositionRestore != nil, !visibleRect.isEmpty {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let restore = pendingPositionRestore, !visibleRect.isEmpty else { return }
+                pendingPositionRestore = nil
+                restore()
+            }
+        }
     }
 
     private(set) var reopenedBody: NSRange?

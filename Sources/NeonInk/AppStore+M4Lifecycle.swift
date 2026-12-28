@@ -12,10 +12,10 @@ extension AppStore {
     /// Match the exact saved bytes against the monitor and the durable review
     /// store. An earlier scan can land between two saves, even after navigation.
     @discardableResult
-    func acknowledgeEditorSaves(in snapshot: LibrarySnapshot) async -> Bool {
+    func acknowledgeEditorSaves(in snapshot: LibrarySnapshot, matching ids: Set<DocumentID>? = nil) async -> Bool {
         guard let reviewInboxStore else { return false }
         var didApply = false
-        for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID {
+        for (id, saved) in pendingEditorSaves where id.libraryID == snapshot.libraryID && ids?.contains(id) != false {
             guard pendingEditorSaves[id] === saved else { continue }
             do {
                 guard try await saved.acknowledge(id, snapshot: snapshot, in: reviewInboxStore) else { continue }
@@ -50,9 +50,10 @@ extension AppStore {
             discardEditorSave(saved, for: id)
         }
         // An unchanged rescan emits no event when the watcher won the race.
-        if outcome.reconciliation?.hasChanges == false,
-           await acknowledgeEditorSaves(in: outcome.snapshot) {
-            await refreshReviewInboxFromStore()
+        let ids = Set(requested.compactMap { pendingEditorSaves[$0.key] === $0.value ? $0.key : nil })
+        if !ids.isEmpty, outcome.reconciliation?.hasChanges == false,
+           await acknowledgeEditorSaves(in: outcome.snapshot, matching: ids) {
+            await refreshReviewInboxFromStore(affected: ids)
         }
     }
 
@@ -123,7 +124,7 @@ extension AppStore {
                         dirtyRelativePaths: dirtyPaths
                     )
                 } else {
-                    result = await self.changeMonitor.startMonitoring(
+                    result = await self.changeMonitor.startOrRefresh(
                         currentLib,
                         baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline
                     )
@@ -176,6 +177,7 @@ extension AppStore {
         for snapshot: LibrarySnapshot,
         reconciliation: LibraryReconciliation?,
         reviewSummary: ReviewReconcileSummary?,
+        previous: LibraryBaseline? = nil,
         isInitialBaseline: Bool,
         activeExclusions: [String],
         recovering: Bool = false,
@@ -184,20 +186,57 @@ extension AppStore {
         let libraryID = snapshot.libraryID
         // The monitor and Inbox baselines can be lost independently. Ignore only
         // each authority's own initial inventory, keeping the other's real changes.
-        let delta = Self.buildM4SnapshotDelta(
+        var delta = Self.buildM4SnapshotDelta(
             libraryID: libraryID,
             reconciliation: isInitialBaseline ? nil : reconciliation,
-            reviewSummary: reviewSummary?.wasInitialBaseline == true ? nil : reviewSummary,
+            reviewSummary: reviewSummary?.wasInitialBaseline == true && reviewSummary?.renameOperationID == nil ? nil : reviewSummary,
             activeExclusions: activeExclusions
         )
-        guard !delta.isEmpty else {
-            return false
+        if reviewSummary == nil {
+            // Leave annotations and drafts in place until the move handoff
+            // commits. A reused source can be deleted again in the meantime.
+            let pending = await reviewInboxStore?.pendingRenames(for: libraryID) ?? []
+            let receipt = workspaceMoves[libraryID]
+            var held = Set((receipt?.pendingReviewPaths ?? []).map { DocumentID(libraryID: libraryID, relativePath: $0) })
+            for batch in pending { held.formUnion(batch.pendingReviewDocuments) }
+            // Standalone deletions and returns can still be applied immediately
+            // offline. Once a move blocks the queue, later changes must wait
+            // for the original owner of each path to be reconciled first.
+            var blocked = !held.isEmpty || !pending.isEmpty
+            for batch in receipt?.deferred ?? [] {
+                blocked = blocked || !batch.renamedDocuments.isEmpty
+                if blocked { held.formUnion(batch.pendingReviewDocuments) }
+            }
+            held.formUnion(delta.renames.keys)
+            held.formUnion(delta.renames.values)
+            delta.renames.removeAll()
+            delta.changed.subtract(held)
+            delta.deleted.subtract(held)
+            delta.added.subtract(held)
         }
         guard isCurrent() else {
             return false
         }
 
         let operationID = reviewSummary?.renameOperationID
+        // Position receipts are independently idempotent. A failed annotation
+        // or draft at the head must not strand positions for later moves.
+        var positionsCommitted = true
+        if let reviewSummary, operationID != nil {
+            do {
+                try await readingPositions.recoverIfNeeded(in: libraryID, inbox: reviewInboxStore,
+                                                           reconciling: reviewSummary, recovering: recovering)
+            } catch {
+                positionsCommitted = false
+                guard isCurrent() else { return false }
+                CrashReporting.record(error, operation: "reading_positions.move")
+                showBanner("Neon Ink couldn’t move your reading positions. Refresh the library to try again.", kind: .warning)
+            }
+            guard isCurrent() else { return false }
+        }
+        // An imported addition can turn out to be an unchanged note that
+        // returned to scope. Its receipt still needs an acknowledgment.
+        guard !delta.isEmpty || operationID != nil else { return false }
         if let operationID {
             guard await reviewInboxStore?.pendingRename(for: libraryID)?.renameOperationID == operationID,
                   isCurrent() else { return false }
@@ -212,7 +251,7 @@ extension AppStore {
             delta: delta,
             renameSources: renameSources,
             renameDestinations: renameDestinations,
-            staged: reviewSummary, snapshot: snapshot
+            staged: reviewSummary, snapshot: snapshot, previous: previous
         )
         guard isCurrent() else {
             return didMutate
@@ -221,7 +260,7 @@ extension AppStore {
         // 1. RevisionReviewStore (atomic batch renames/swaps + tracked deletions/recreations/changes).
         // Other participants can still commit when one is unavailable. In particular
         // the editor must follow a live move even if an annotation write failed.
-        var allCommitted = revisionReviewStore != nil
+        var allCommitted = (revisionReviewStore != nil || delta.isEmpty) && positionsCommitted
         if let revisionReviewStore {
             let mutatedRevisionStore = await reconcileRevisionReviewStore(
                 revisionReviewStore,
@@ -321,6 +360,13 @@ extension AppStore {
     /// any user library folders on disk.
     func purgeM4Stores(forLibraryID libraryID: UUID) async -> Bool {
         var succeeded = revisionReviewStore != nil
+        do {
+            try await readingPositions.removeLibrary(libraryID)
+        } catch {
+            succeeded = false
+            CrashReporting.record(error, operation: "reading_positions.remove_library")
+            showBanner("Neon Ink couldn’t clear this library’s reading positions. Reopen Neon Ink to try again.", kind: .warning)
+        }
         do {
             _ = try await privateNoteStore.purgeLibrary(libraryID)
         } catch {
@@ -446,7 +492,7 @@ extension AppStore {
         delta: M4SnapshotDelta,
         renameSources: Set<DocumentID>,
         renameDestinations: Set<DocumentID>,
-        staged: ReviewReconcileSummary?, snapshot: LibrarySnapshot
+        staged: ReviewReconcileSummary?, snapshot: LibrarySnapshot, previous: LibraryBaseline?
     ) async -> AnnotationReconciliationPlan {
         var recreated = await resolveRecreatedAnnotationDocumentIDs(
             added: delta.added,
@@ -463,7 +509,7 @@ extension AppStore {
             if let saved = staged?.stagedAuthorities {
                 if let former = saved[docID.relativePath] { tombstones[docID] = former.revision }
                 else { recreated.insert(docID) }
-            } else if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID) {
+            } else if let formerRevision = await resolveDeletedDocumentFormerRevision(for: docID, committed: staged != nil, previous: previous) {
                 tombstones[docID] = formerRevision
             } else {
                 // Without a last-seen revision, retain each record under its own anchor.
@@ -518,8 +564,11 @@ extension AppStore {
         )
     }
 
-    private func resolveDeletedDocumentFormerRevision(for documentID: DocumentID) async -> String? {
-        if let reviewInboxStore,
+    private func resolveDeletedDocumentFormerRevision(for documentID: DocumentID, committed: Bool, previous: LibraryBaseline?) async -> String? {
+        // After a failed write the readable Inbox row can predate an edit
+        // observed immediately before deletion. Anchor to that verified edit.
+        if !committed, let revision = previous?.lastRevision(of: documentID) { return revision }
+        if committed, let reviewInboxStore,
            let state = await reviewInboxStore.documentState(for: documentID) {
             let trimmed = state.currentRevision.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, trimmed == state.currentRevision {
@@ -544,7 +593,7 @@ extension AppStore {
             }
             if let saved = staged?.stagedAuthorities {
                 if let generation = saved[docID.relativePath]?.revisionGeneration, generation > 0 { recreated.insert(docID) }
-            } else if let reviewInboxStore,
+            } else if staged != nil, let reviewInboxStore,
                       let state = await reviewInboxStore.documentState(for: docID),
                       state.revisionGeneration > 0 {
                 recreated.insert(docID)
@@ -568,6 +617,13 @@ extension AppStore {
         var didMutate = false
         let operationID = staged?.renameOperationID
         let stagedAt = staged?.renameStagedAt
+        // The Inbox keeps this bit until the entire queue drains, including
+        // ordinary edits that arrived behind an imported move during repair.
+        var repairing = false
+        if let staged, operationID != nil, !delta.changed.isEmpty {
+            repairing = await reviewInboxStore?.needsAuthorityRecovery(for: staged.libraryID) == true
+            guard isCurrent() else { return didMutate }
+        }
 
         do {
             if !delta.renames.isEmpty {
@@ -577,7 +633,8 @@ extension AppStore {
                         return didMutate
                     }
                     let metadata = await revisionReviewStore.reconciliationMetadata(for: oldID)
-                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, staged: staged, metadata: metadata) {
+                    if let authority = await resolveRevisionAuthority(for: newID, snapshot: snapshot, staged: staged, metadata: metadata,
+                                                                      repairingChange: repairing) {
                         updatedAuthorities[newID] = authority
                     }
                 }
@@ -607,11 +664,17 @@ extension AppStore {
                 guard staged?.stagedAuthorities?[docID.relativePath] != nil || snapshot.documents[docID]?.revision != nil,
                       let existing = await revisionReviewStore.reconciliationMetadata(for: docID) else { continue }
                 guard isCurrent() else { return didMutate }
-                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, staged: staged, metadata: existing) else { continue }
+                if staged == nil, delta.added.contains(docID), !existing.isDeleted,
+                   let prior = existing.latestAuthority, prior.revision == snapshot.documents[docID]?.revision { continue }
+                guard let authority = await resolveRevisionAuthority(for: docID, snapshot: snapshot, staged: staged, metadata: existing,
+                                                                     repairingChange: repairing && changed.contains(docID)) else { continue }
 
                 // Removal or a replacement can invalidate this publication during either lookup.
                 guard isCurrent() else { return didMutate }
-                if delta.added.contains(docID) || existing.isDeleted {
+                // Re-entering the scope can look like a new path. Until the
+                // Inbox confirms a recreation, preserve an existing review.
+                let confirmedAddition = staged != nil && staged?.importedFromWorkspace != true && delta.added.contains(docID)
+                if confirmedAddition || existing.isDeleted {
                     _ = try await revisionReviewStore.handleDocumentRecreated(
                         docID,
                         authority: authority,
@@ -621,7 +684,8 @@ extension AppStore {
                     _ = try await revisionReviewStore.observeRevision(
                         documentID: docID,
                         current: authority,
-                        format: docID.format
+                        format: docID.format,
+                        stagedAt: staged?.stagedAt(for: docID)
                     )
                 }
                 didMutate = true
@@ -641,13 +705,28 @@ extension AppStore {
     private func resolveRevisionAuthority(
         for documentID: DocumentID,
         snapshot: LibrarySnapshot,
-        staged: ReviewReconcileSummary?, metadata: RevisionReviewStore.ReconciliationMetadata?
+        staged: ReviewReconcileSummary?, metadata: RevisionReviewStore.ReconciliationMetadata?, repairingChange: Bool
     ) async -> DocumentRevisionAuthority? {
-        if let saved = staged?.stagedAuthorities { return saved[documentID.relativePath] }
-        if let reviewInboxStore,
-           let state = await reviewInboxStore.documentState(for: documentID) {
+        if let saved = staged?.stagedAuthorities {
+            guard let current = saved[documentID.relativePath] else { return nil }
+            guard repairingChange || staged?.wasInitialBaseline == true || staged?.importedFromWorkspace == true,
+                  let prior = metadata?.latestAuthority else { return current }
+            // A fresh Inbox starts counting at zero. A coalesced edit followed
+            // by a revert can have the approved bytes again. Advance past that
+            // approval once, without invalidating a newer decision on replay.
+            let floor = prior.revisionGeneration
+            if let approved = metadata?.latestAuthorityApprovedAt, let stagedAt = staged?.stagedAt(for: documentID), approved > stagedAt {
+                return nil
+            }
+            let advance = prior.revision != current.revision || (repairingChange && metadata?.latestAuthorityApprovedAt != nil)
+            let next = advance && floor < .max ? floor + 1 : floor
+            return .init(revision: current.revision, revisionGeneration: max(next, current.revisionGeneration))
+        }
+        if staged != nil, let reviewInboxStore, let state = await reviewInboxStore.documentState(for: documentID) {
             return DocumentRevisionAuthority(reviewState: state)
         }
+        // A failed Inbox commit can leave a readable but obsolete row. Only
+        // the verified snapshot can tell us which revision we observed.
         guard let revision = snapshot.documents[documentID]?.revision else { return nil }
         let floor = metadata?.latestAuthority?.revisionGeneration ?? 0
         return DocumentRevisionAuthority(revision: revision, revisionGeneration: floor == .max ? .max : floor + 1)

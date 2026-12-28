@@ -84,7 +84,7 @@ final class ItemFeedbackTests: XCTestCase {
         let route = DocumentID(libraryID: library.id, relativePath: "Journal/Outtakes/Route.md")
         let brief = DocumentID(libraryID: library.id, relativePath: "Brief.md")
         let persistence = PersistenceStore(fileURL: state)
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: folder, currentDocument: route, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: folder, currentDocument: route, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let scanner = LibrarySnapshotScanner()
@@ -155,7 +155,7 @@ final class ItemFeedbackTests: XCTestCase {
         let state = base.appendingPathComponent("state.json")
         let library = LibraryRecord(displayName: "Harbor", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let persistence = PersistenceStore(fileURL: state)
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
@@ -362,7 +362,7 @@ final class ItemFeedbackTests: XCTestCase {
         let state = base.appendingPathComponent("state.json")
         let library = LibraryRecord(displayName: "Harbor", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let persistence = PersistenceStore(fileURL: state)
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()

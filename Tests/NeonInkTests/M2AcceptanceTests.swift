@@ -62,8 +62,7 @@ final class M2AcceptanceTests: XCTestCase {
         let alphaLib = LibraryRecord(
             displayName: "Alpha",
             rootPath: alphaRoot.path,
-            lastDocumentPath: "plans/rollout.md",
-            readingPositions: ["plans/rollout.md": anchor]
+            lastDocumentPath: "plans/rollout.md"
         )
         let betaLib = LibraryRecord(displayName: "Beta", rootPath: betaRoot.path)
         let rolloutID = DocumentID(libraryID: alphaLib.id, relativePath: "plans/rollout.md")
@@ -127,14 +126,15 @@ final class M2AcceptanceTests: XCTestCase {
                 libraries: [alphaLib, betaLib],
                 selectedSidebar: .library(alphaLib.id),
                 currentDocument: rolloutID,
-                appearance: .default,
-                libraryBaselines: [
-                    alphaLib.id: alphaBase.snapshot.baseline,
-                    betaLib.id: betaBase.snapshot.baseline
-                ]
+                appearance: .default
             )
         )
 
+        let checkpoints = LibraryCheckpointStore(persistence: persistence)
+        try await checkpoints.save(alphaBase.snapshot.baseline, for: alphaLib)
+        try await checkpoints.save(betaBase.snapshot.baseline, for: betaLib)
+
+        try await ReadingPositionStore(databaseURL: persistence.positionsDatabaseURL).save([rolloutID: anchor])
         try await coordinator.enqueueSync(for: alphaLib, reconciliation: nil, forceFullSync: true)
         try await coordinator.enqueueSync(for: betaLib, reconciliation: nil, forceFullSync: true)
 
@@ -180,7 +180,9 @@ final class M2AcceptanceTests: XCTestCase {
         XCTAssertEqual(try snapshotDirectoryInventory(at: betaRoot), betaDigestBefore)
 
         let reloadedState = persistence.load()
-        XCTAssertEqual(reloadedState.libraries.first(where: { $0.id == alphaLib.id })?.readingPositions["plans/rollout.md"], anchor)
+        XCTAssertEqual(reloadedState.libraries.first(where: { $0.id == alphaLib.id })?.lastDocumentID, rolloutID)
+        let restored = try await ReadingPositionStore(databaseURL: persistence.positionsDatabaseURL).anchor(for: rolloutID)
+        XCTAssertEqual(restored, anchor)
 
         let reviewStateAfter = await reviewStore.documentState(for: rolloutID)
         XCTAssertEqual(reviewStateAfter?.currentRevision, rolloutRev)

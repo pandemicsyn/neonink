@@ -69,7 +69,7 @@ struct TagTree: Sendable {
         guard !store.isRebuildingSearchIndex else { return nil }
         return TagInventoryKey(libraries: store.libraries.filter {
             !store.offlineLibraryIDs.contains($0.id) && (scope == nil || scope == $0.id)
-        }, revision: store.tagInventoryRevision)
+        }, revision: store.tagRevision(in: scope))
     }
 
     func load(_ key: TagInventoryKey?, store: AppStore) async {

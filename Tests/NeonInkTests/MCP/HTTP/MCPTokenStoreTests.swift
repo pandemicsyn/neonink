@@ -1,4 +1,5 @@
 import Foundation
+import NeonInkCore
 @testable import NeonInkDesktop
 import os
 import Security
@@ -115,6 +116,20 @@ private final class MockKeychainBackend: MCPKeychainBackend {
 }
 
 final class MCPTokenStoreTests: XCTestCase {
+    func testFreshWorkspaceCannotLoadPreviousBetaSecrets() throws {
+        let root = try makeAutoCleaningTempDirectory()
+        let backend = MockKeychainBackend()
+        let previous = root.appending(path: "NeonInk/state.json")
+        let current = WorkspaceLocation.stateURL(in: root)
+        for purpose in [KeychainMCPTokenStore.Purpose.server, .desktopServer, .desktopHelper] {
+            let old = KeychainMCPTokenStore(stateURL: previous, service: purpose.rawValue, backend: backend)
+            let fresh = KeychainMCPTokenStore(stateURL: current, service: purpose.rawValue, backend: backend)
+            let secret = try old.replace()
+            XCTAssertNil(try fresh.load())
+            XCTAssertEqual(try old.load(), secret)
+        }
+    }
+
     func testHelperSecretUsesItsOwnLocalItem() throws {
         let backend = MockKeychainBackend()
         let state = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

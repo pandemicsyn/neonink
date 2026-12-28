@@ -20,8 +20,7 @@ final class MCPCanonicalPathAndPackagePolicyTests: XCTestCase {
                 libraries: [library],
                 selectedSidebar: .library(library.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let accessStore = MCPAccessStore(stateURL: stateURL)

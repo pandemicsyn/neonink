@@ -96,6 +96,35 @@ public extension LibraryFileSystem {
         return result
     }
 
+    private static func hasWildcard(_ pattern: String) -> Bool {
+        pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
+    }
+
+    /// Compile once when checking many paths in the same library. Most scopes
+    /// contain only literal names. Leave glob and subpath semantics to the scanner.
+    internal struct ExclusionRules: Sendable {
+        private var names = Set<String>()
+        private var patterns: [String] = []
+
+        init(_ exclusions: [String]) {
+            for rule in normalizedExclusions(exclusions) {
+                if rule.unicodeScalars.contains("/") || hasWildcard(rule) {
+                    patterns.append(rule)
+                } else {
+                    names.insert(rule)
+                }
+            }
+        }
+
+        func excludes(_ path: String) -> Bool {
+            // A leading combining mark can share a Character with the slash.
+            for part in path.unicodeScalars.split(separator: "/") {
+                if part.first == "." || names.contains(String(part)) { return true }
+            }
+            return !patterns.isEmpty && isPathExcluded(relativePath: path, normalizedExclusions: patterns)
+        }
+    }
+
     /// Returns true if `relativePath` (relative to a library root) should be excluded under hidden-path
     /// rules or `exclusions` (supports component names, relative subpath prefixes, and shell globs).
     static func isPathExcluded(
@@ -128,7 +157,7 @@ public extension LibraryFileSystem {
         }
 
         for pattern in normalizedExclusions {
-            let hasWildcard = pattern.contains("*") || pattern.contains("?") || pattern.contains("[")
+            let hasWildcard = Self.hasWildcard(pattern)
             if pattern.unicodeScalars.contains("/") {
                 if hasWildcard {
                     if pattern.hasSuffix("/**") {

@@ -187,13 +187,18 @@ extension AppStore {
         for id in ids where offlineLibraryIDs.contains(id) && !scanningLibraryIDs.contains(id) {
             scanLibrary(id: id, onFinish: { [weak self] found in
                 guard let self, let library = offlineLibrary(id) else { return }
-                if found {
-                    // A readable folder can still be the wrong one. Repeat why it stays offline.
-                    guard let blocked = blockedMismatchedRootByLibrary[id], let record = self.library(for: id) else { return }
-                    if case .matched = LibraryRootIdentity.evaluateReconnect(for: record, candidateURL: record.rootURL).match { return }
-                    showBanner(blocked.message, kind: .warning)
-                    return
+                // The monitor rejects an unrelated directory before reading its files.
+                // Repeat why it stays offline even when the scan itself failed.
+                if let blocked = blockedMismatchedRootByLibrary[id], let record = self.library(for: id) {
+                    switch LibraryRootIdentity.evaluateReconnect(for: record, candidateURL: record.rootURL).match {
+                    case .mismatched, .unverifiable:
+                        showBanner(blocked.message, kind: .warning)
+                        return
+                    case .matched: return
+                    case .missing: break
+                    }
                 }
+                guard !found else { return }
                 showBanner("Neon Ink still can’t reach “\(library.name)”. Connect its drive or choose Reconnect Folder.", kind: .warning)
             })
         }

@@ -247,7 +247,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
         let persistence = PersistenceStore(fileURL: support.appendingPathComponent("state.json"))
         try FileManager.default.createDirectory(at: persistence.reviewStorageDirectoryURL, withIntermediateDirectories: true)
-        try Data("{".utf8).write(to: persistence.reviewStorageDirectoryURL.appendingPathComponent("state.json"))
+        try Data("{".utf8).write(to: persistence.reviewStorageDirectoryURL.appendingPathComponent("review.sqlite"))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [library]

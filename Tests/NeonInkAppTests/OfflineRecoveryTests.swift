@@ -33,6 +33,7 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             let baseline = try await LibrarySnapshotScanner().scanSnapshot(for: library).get().baseline
             let (store, _, _) = try makeStore(appSupportDir: support, libraries: [library, other], currentDocument: note,
                                               baselines: [library.id: baseline])
+            try await LibraryCheckpointStore(persistence: store.persistence).save(baseline, for: library)
             try store.saveCollection(collection)
             store.selectSidebar(.collection(collection.id))
             XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: library.id))

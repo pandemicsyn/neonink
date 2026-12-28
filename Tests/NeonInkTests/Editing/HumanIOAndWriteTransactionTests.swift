@@ -43,17 +43,8 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func persistLibraries(
-        _ libraries: [LibraryRecord],
-        baselines: [UUID: LibraryBaseline] = [:]
-    ) throws {
-        let persistence = PersistenceStore(fileURL: stateURL)
-        try persistence.save(
-            AppStateSnapshot(
-                libraries: libraries,
-                libraryBaselines: baselines
-            )
-        )
+    private func persistLibraries(_ libraries: [LibraryRecord]) throws {
+        try PersistenceStore(fileURL: stateURL).save(AppStateSnapshot(libraries: libraries))
     }
 
     private func lstatIdentityAndMtime(at url: URL) throws -> (identity: FilesystemIdentity, modifiedAt: Date) {
@@ -152,21 +143,8 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
     // MARK: - F46: Lightweight State Registration Reauthorizer & Fresh In-Lock Checks
 
     func testStateReauthorizerParsesStateOncePerReadAndSaveWhenUnchanged() throws {
-        // Populate state.json with heavy reading positions, bookmark data, and baselines
-        // to verify lightweight registration-only decoding ignores unrelated state payloads.
-        var heavyReadingPositions: [String: ReadingAnchor] = [:]
-        var baselineMetadata: [DocumentRevisionMetadata] = []
-        for idx in 0..<250 {
-            let relPath = "archive/doc-\(idx).md"
-            heavyReadingPositions[relPath] = ReadingAnchor(characterOffset: idx * 42, scrollFraction: 0.5)
-            baselineMetadata.append(
-                DocumentRevisionMetadata(
-                    documentID: DocumentID(libraryID: library.id, relativePath: relPath),
-                    revision: DocumentRevisionHasher.emptyContentRevision,
-                    fileSize: 1024
-                )
-            )
-        }
+        // A registration read should ignore separate scan history, even if damaged.
+        let persistence = PersistenceStore(fileURL: stateURL)
         let heavyLibrary = LibraryRecord(
             id: library.id,
             displayName: library.displayName,
@@ -174,13 +152,10 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
             bookmarkData: Data(repeating: 0xAB, count: 4096),
             exclusions: library.exclusions,
             lastDocumentPath: "notes/plan.md",
-            readingPositions: heavyReadingPositions,
             rootIdentity: library.rootIdentity
         )
-        try persistLibraries(
-            [heavyLibrary],
-            baselines: [heavyLibrary.id: LibraryBaseline(libraryID: heavyLibrary.id, metadata: baselineMetadata)]
-        )
+        try persistLibraries([heavyLibrary])
+        try Data("broken checkpoint".utf8).write(to: persistence.checkpointURL)
 
         let initialBytes = Data("# Plan\n\nInitial.\n".utf8)
         let updatedBytes = Data("# Plan\n\nUpdated.\n".utf8)
@@ -314,7 +289,8 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
             #"{"schemaVersion":true,"libraries":[]}"#,
             #"{"schemaVersion":null,"libraries":[]}"#,
             #"{"schemaVersion":"1","libraries":[]}"#,
-            #"{"schemaVersion":2,"libraries":[{"id":"\#(lib.id.uuidString)","displayName":"A","rootPath":"\#(lib.rootPath)","exclusions":[]},{"id":"\#(lib.id.uuidString)","displayName":"B","rootPath":"\#(lib.rootPath)","exclusions":[]}]}"#
+            #"{"schemaVersion":2,"libraries":[]}"#,
+            #"{"schemaVersion":\#(AppStateSnapshot.currentSchemaVersion),"libraries":[{"id":"\#(lib.id.uuidString)","displayName":"A","rootPath":"\#(lib.rootPath)","exclusions":[]},{"id":"\#(lib.id.uuidString)","displayName":"B","rootPath":"\#(lib.rootPath)","exclusions":[]}]}"#
         ]
 
         for payload in invalidPayloads {

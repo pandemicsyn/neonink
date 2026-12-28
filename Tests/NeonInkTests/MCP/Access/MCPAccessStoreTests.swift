@@ -99,27 +99,28 @@ final class MCPAccessStoreTests: XCTestCase {
             displayName: "Private Diary",
             rootPath: LibraryFileSystem.canonicalDirectoryURL(for: privateRoot).path,
             bookmarkData: Data("private-bookmark".utf8),
-            lastDocumentPath: "secret.md",
-            readingPositions: ["secret.md": ReadingAnchor(headingPath: ["Secret"], snippet: "Top secret", characterOffset: 12, scrollFraction: 0.4)]
+            lastDocumentPath: "secret.md"
         )
         let docsLib = LibraryRecord(
             displayName: "Team Docs",
             rootPath: LibraryFileSystem.canonicalDirectoryURL(for: docsRoot).path,
             bookmarkData: Data("docs-bookmark".utf8),
             exclusions: ["./drafts/", "build", "drafts"],
-            lastDocumentPath: "index.md",
-            readingPositions: ["index.md": ReadingAnchor(headingPath: ["Intro"], snippet: "Private note snippet", characterOffset: 42, scrollFraction: 0.5)]
+            lastDocumentPath: "index.md"
         )
         let projectLib = LibraryRecord(
             displayName: "Migration Project",
             rootPath: LibraryFileSystem.canonicalDirectoryURL(for: projectRoot).path,
             bookmarkData: Data("project-bookmark".utf8),
             exclusions: ["vendor"],
-            lastDocumentPath: "plan.md",
-            readingPositions: ["plan.md": ReadingAnchor(headingPath: ["Rollout"], snippet: "Where I stopped reading", characterOffset: 99, scrollFraction: 0.8)]
+            lastDocumentPath: "plan.md"
         )
 
         try saveLibraries([privateLib, docsLib, projectLib], to: stateURL)
+        // Grant checks must succeed without consulting any private reading history.
+        let positions = PersistenceStore(fileURL: stateURL).positionsDatabaseURL
+        let inaccessible = Data("not a position database".utf8)
+        try inaccessible.write(to: positions)
 
         let appWriter = MCPAccessStore(stateURL: stateURL)
         let serverReader = MCPAccessStore(stateURL: stateURL)
@@ -147,7 +148,7 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertEqual(authorizedDocs.exclusions, ["drafts", "build"])
         XCTAssertNil(authorizedDocs.bookmarkData)
         XCTAssertNil(authorizedDocs.lastDocumentPath)
-        XCTAssertTrue(authorizedDocs.readingPositions.isEmpty)
+        XCTAssertFalse(try String(decoding: JSONEncoder().encode(authorizedDocs), as: UTF8.self).contains("readingPositions"))
 
         // Read-only library denies write with .writeAccessRequired.
         XCTAssertThrowsError(try serverReader.authorize(libraryID: docsLib.id, write: true)) { error in
@@ -159,7 +160,8 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertEqual(authorizedProject.id, projectLib.id)
         XCTAssertNil(authorizedProject.bookmarkData)
         XCTAssertNil(authorizedProject.lastDocumentPath)
-        XCTAssertTrue(authorizedProject.readingPositions.isEmpty)
+        XCTAssertFalse(try String(decoding: JSONEncoder().encode(authorizedProject), as: UTF8.self).contains("readingPositions"))
+        XCTAssertEqual(try Data(contentsOf: positions), inaccessible)
 
         // Private and unknown UUIDs return the exact same .accessDenied error for both read & write.
         let unknownID = UUID()
@@ -302,7 +304,7 @@ final class MCPAccessStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
 
         // Case C: Unsupported schemaVersion (future version 99 and version 0)
-        for badVersion in [0, 99] {
+        for badVersion in [0, 1, 2, 99] {
             let badPayload = "{\"schemaVersion\": \(badVersion), \"libraries\": []}"
             try Data(badPayload.utf8).write(to: stateURL, options: .atomic)
             XCTAssertThrowsError(try store.sharedLibraries()) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
@@ -317,7 +319,7 @@ final class MCPAccessStoreTests: XCTestCase {
         try saveLibraries([lib], to: stateURL)
         XCTAssertNoThrow(try store.authorize(libraryID: lib.id, write: false))
         var damaged = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as? [String: Any])
-        damaged["libraryBaselines"] = "damaged"
+        damaged["pendingLibraryRemovals"] = "damaged"
         try JSONSerialization.data(withJSONObject: damaged).write(to: stateURL, options: .atomic)
         XCTAssertThrowsError(try store.authorize(libraryID: lib.id, write: false)) { XCTAssertEqual($0 as? MCPAccessError, .invalidState) }
 

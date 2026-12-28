@@ -238,11 +238,11 @@ final class MarkdownFoldsTests: XCTestCase {
         XCTAssertEqual(try decoder.decode(LibraryRecord.self, from: data), library)
         let a = DocumentID(libraryID: library.id, relativePath: "A.md")
         let b = DocumentID(libraryID: library.id, relativePath: "B.md")
-        let result = LibraryRenameAnchorCarryover.carryOver(readingPositions: [:], documentFolds: folds, lastDocumentPath: nil, renamed: [a: b, b: a], libraryID: library.id)
+        let result = LibraryRenameAnchorCarryover.carryOver(documentFolds: folds, lastDocumentPath: nil, renamed: [a: b, b: a], libraryID: library.id)
         XCTAssertTrue(result.changed)
         XCTAssertEqual(result.documentFolds?["A.md"], [ids[1]])
         XCTAssertEqual(result.documentFolds?["B.md"], [ids[0]])
-        let overwrite = LibraryRenameAnchorCarryover.carryOver(readingPositions: [:], documentFolds: folds, lastDocumentPath: nil, renamed: [a: b], libraryID: library.id)
+        let overwrite = LibraryRenameAnchorCarryover.carryOver(documentFolds: folds, lastDocumentPath: nil, renamed: [a: b], libraryID: library.id)
         XCTAssertEqual(overwrite.documentFolds?["B.md"], [ids[0]])
         XCTAssertEqual(overwrite.documentFolds?["A.md"], [])
         for i in 0..<128 { folds["\(i)"] = [ids[0]] }

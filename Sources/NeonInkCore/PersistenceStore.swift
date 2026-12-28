@@ -9,10 +9,11 @@ public enum PersistenceLoadResult: Equatable, Sendable {
 }
 
 public struct AppStateSnapshot: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = WorkspaceLocation.version
 
     public var schemaVersion: Int
     public var libraries: [LibraryRecord]
+    package var workspaceMoves: [UUID: WorkspaceMoveReceipt] = [:]
     package var pendingLibraryRemovals: Set<UUID> = []
     public var selectedSidebar: SidebarSelection
     package var savedSearches: [SavedSearch] = []
@@ -26,8 +27,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     package var currentMarkdownMode: String?
     public var pinnedInspector: String?
     public var appearance: AppearancePreferences
-    /// Persisted cold-start library revision baselines stored strictly outside user libraries.
-    public var libraryBaselines: [UUID: LibraryBaseline]
     /// Absent in states saved before the welcome tour was introduced.
     public var welcomeCompleted: Bool?
     /// Latest app version that launched with this state file.
@@ -42,7 +41,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         currentDocument: DocumentID? = nil,
         pinnedInspector: String? = nil,
         appearance: AppearancePreferences = .default,
-        libraryBaselines: [UUID: LibraryBaseline] = [:],
         welcomeCompleted: Bool? = nil,
         lastSeenAppVersion: String? = nil,
         pendingWhatsNewVersion: String? = nil
@@ -53,7 +51,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.currentDocument = currentDocument
         self.pinnedInspector = pinnedInspector
         self.appearance = appearance
-        self.libraryBaselines = libraryBaselines
         self.welcomeCompleted = welcomeCompleted
         self.lastSeenAppVersion = lastSeenAppVersion
         self.pendingWhatsNewVersion = pendingWhatsNewVersion
@@ -62,15 +59,15 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case schemaVersion
         case libraries
+        case workspaceMoves
         case pendingLibraryRemovals
         case selectedSidebar
-        case savedSearches, selectedCollection
+        case savedSearches
         case favorites
         case currentDocument
         case currentMarkdownMode
         case pinnedInspector
         case appearance
-        case libraryBaselines
         case welcomeCompleted
         case lastSeenAppVersion
         case pendingWhatsNewVersion
@@ -78,8 +75,12 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        self.libraries = try container.decodeIfPresent([LibraryRecord].self, forKey: .libraries) ?? []
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        guard schemaVersion == Self.currentSchemaVersion else {
+            throw DecodingError.dataCorruptedError(forKey: .schemaVersion, in: container, debugDescription: "Unsupported workspace version.")
+        }
+        self.libraries = try container.decode([LibraryRecord].self, forKey: .libraries)
+        workspaceMoves = try container.decodeIfPresent([UUID: WorkspaceMoveReceipt].self, forKey: .workspaceMoves) ?? [:]
         pendingLibraryRemovals = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingLibraryRemovals) ?? []
         self.selectedSidebar = try container.decodeIfPresent(SidebarSelection.self, forKey: .selectedSidebar) ?? .allLibraries
         if let entries = try? container.decode([Entry].self, forKey: .savedSearches) {
@@ -89,9 +90,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
                 search.name = search.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 if search.valid(among: savedSearches), seen.insert(search.id).inserted { savedSearches.append(search) }
             }
-        }
-        if let id = try? container.decode(UUID.self, forKey: .selectedCollection), savedSearches.contains(where: { $0.id == id }) {
-            selectedSidebar = .collection(id)
         }
         if case .collection(let id) = selectedSidebar, !savedSearches.contains(where: { $0.id == id }) {
             selectedSidebar = .allLibraries
@@ -104,35 +102,15 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.welcomeCompleted = try container.decodeIfPresent(Bool.self, forKey: .welcomeCompleted)
         self.lastSeenAppVersion = try container.decodeIfPresent(String.self, forKey: .lastSeenAppVersion)
         self.pendingWhatsNewVersion = try container.decodeIfPresent(String.self, forKey: .pendingWhatsNewVersion)
-
-        if let rawBaselines = try container.decodeIfPresent([String: LibraryBaseline].self, forKey: .libraryBaselines) {
-            var decoded: [UUID: LibraryBaseline] = [:]
-            decoded.reserveCapacity(rawBaselines.count)
-            for (rawKey, baseline) in rawBaselines {
-                if let uuid = UUID(uuidString: rawKey) {
-                    decoded[uuid] = baseline
-                } else {
-                    decoded[baseline.libraryID] = baseline
-                }
-            }
-            self.libraryBaselines = decoded
-        } else {
-            self.libraryBaselines = [:]
-        }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(libraries, forKey: .libraries)
+        if !workspaceMoves.isEmpty { try container.encode(workspaceMoves, forKey: .workspaceMoves) }
         if !pendingLibraryRemovals.isEmpty { try container.encode(pendingLibraryRemovals, forKey: .pendingLibraryRemovals) }
-        if case .collection(let id) = selectedSidebar {
-            // Earlier versions reject the entire workspace on an unfamiliar sidebar case.
-            try container.encode(SidebarSelection.allLibraries, forKey: .selectedSidebar)
-            try container.encode(id, forKey: .selectedCollection)
-        } else {
-            try container.encode(selectedSidebar, forKey: .selectedSidebar)
-        }
+        try container.encode(selectedSidebar, forKey: .selectedSidebar)
         if !savedSearches.isEmpty { try container.encode(savedSearches, forKey: .savedSearches) }
         if !favorites.isEmpty { try container.encode(favorites, forKey: .favorites) }
         try container.encodeIfPresent(currentDocument, forKey: .currentDocument)
@@ -142,15 +120,6 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encodeIfPresent(welcomeCompleted, forKey: .welcomeCompleted)
         try container.encodeIfPresent(lastSeenAppVersion, forKey: .lastSeenAppVersion)
         try container.encodeIfPresent(pendingWhatsNewVersion, forKey: .pendingWhatsNewVersion)
-
-        if !libraryBaselines.isEmpty {
-            var stringKeyed: [String: LibraryBaseline] = [:]
-            stringKeyed.reserveCapacity(libraryBaselines.count)
-            for (id, baseline) in libraryBaselines {
-                stringKeyed[id.uuidString] = baseline
-            }
-            try container.encode(stringKeyed, forKey: .libraryBaselines)
-        }
     }
 }
 
@@ -163,17 +132,14 @@ struct ValidatedState: Decodable {
     private enum CodingKeys: CodingKey { case schemaVersion, libraries }
 
     static func accepts(_ snapshot: AppStateSnapshot) -> Bool {
-        (1...AppStateSnapshot.currentSchemaVersion).contains(snapshot.schemaVersion)
+        snapshot.schemaVersion == AppStateSnapshot.currentSchemaVersion
             && Set(snapshot.libraries.map(\.id)).count == snapshot.libraries.count
             && snapshot.pendingLibraryRemovals.isDisjoint(with: snapshot.libraries.map(\.id))
     }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        _ = try container.nestedUnkeyedContainer(forKey: .libraries)
-        let version = container.contains(.schemaVersion) ? try container.decode(Int.self, forKey: .schemaVersion) : 1
         snapshot = try AppStateSnapshot(from: decoder)
-        guard (1...AppStateSnapshot.currentSchemaVersion).contains(version), Self.accepts(snapshot) else {
+        guard Self.accepts(snapshot) else {
             throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Unsupported app state."))
         }
     }
@@ -192,15 +158,7 @@ public final class PersistenceStore: Sendable {
 
     init(fileURL: URL?, beforeRememberingForTesting: (@Sendable () -> Void)?) {
         self.beforeRememberingForTesting = beforeRememberingForTesting
-        if let fileURL {
-            self.fileURL = fileURL
-        } else {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            self.fileURL = appSupport
-                .appendingPathComponent("NeonInk", isDirectory: true)
-                .appendingPathComponent("state.json", isDirectory: false)
-        }
+        self.fileURL = fileURL ?? WorkspaceLocation.stateURL()
     }
 
     /// Durable storage directory for `ReviewInboxStore` co-located beside `state.json`,
@@ -278,12 +236,14 @@ public final class PersistenceStore: Sendable {
         let result = loadResult()
         guard result == .missing else { return result }
         let base = fileURL.deletingLastPathComponent()
-        for path in ["Review/state.json", "RevisionReview/state.json", "Annotations/Private/notes.json",
-                     "Annotations/Shared/threads.json", "MCP/access.json"] {
+        let databases = ["Review/review.sqlite", checkpointURL.lastPathComponent, positionsDatabaseURL.lastPathComponent]
+        let records = databases.flatMap { name in ["", "-wal", "-shm", "-journal"].map { name + $0 } }
+        for path in records + ["Review/state.json", "RevisionReview/state.json", "Annotations/Private/notes.json",
+                               "Annotations/Shared/threads.json", "MCP/access.json"] {
             var info = stat()
             if Darwin.lstat(base.appendingPathComponent(path).path, &info) == 0 || errno != ENOENT { return .invalid }
         }
-        for path in ["Drafts", "MCP/ReviewQueue/pending", "MCP/ReviewQueue/acknowledged", "Review/snapshots", "RevisionReview/snapshots"] {
+        for path in ["Drafts", "MCP/ReviewQueue/pending", "MCP/ReviewQueue/acknowledged", "Review/retained", "Review/snapshots", "RevisionReview/snapshots"] {
             do {
                 let entries = try FileManager.default.contentsOfDirectory(atPath: base.appendingPathComponent(path).path)
                 if entries.contains(where: { !$0.hasPrefix(".") || $0.hasPrefix(".draft.") }) { return .invalid }
@@ -303,11 +263,9 @@ public final class PersistenceStore: Sendable {
     }
 
     public func save(_ snapshot: AppStateSnapshot) throws {
-        // Baselines make this file large. Launch saves it repeatedly on the main actor, usually unchanged.
         if let known = unchanged, known.snapshot == snapshot {
             beforeRememberingForTesting?()
-            // Keep the newer copy. It shares storage with the next save, which makes comparing baselines
-            // cheap. Another save may have landed since, so only touch the entry just compared.
+            // A concurrent save may have landed since. Only touch the entry just compared.
             current.withLock { if $0?.file == known.file { $0?.snapshot = snapshot } }
             return
         }
@@ -316,7 +274,18 @@ public final class PersistenceStore: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(snapshot)
-        try data.write(to: fileURL, options: .atomic)
+        if snapshot.workspaceMoves.isEmpty {
+            try data.write(to: fileURL, options: .atomic)
+        } else {
+            // A checkpoint may commit as soon as this write returns. Sync the
+            // navigation receipt and its directory before SQLite advances.
+            guard let directory = try AppStateFileStorage.openBaseDirectory(at: dir, createIfMissing: true) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            defer { Darwin.close(directory) }
+            try AppStateFileStorage.writeAtomically(data: data, inDirectoryFD: directory, targetName: fileURL.lastPathComponent,
+                                                    targetPath: fileURL.path, noClobber: false, operation: "Save moved note locations")
+        }
         remember(snapshot, data: data)
     }
 }

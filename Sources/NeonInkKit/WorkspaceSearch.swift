@@ -40,6 +40,7 @@ public extension SearchSessionController {
     func indexSnapshot(
         for library: LibraryRecord, snapshot: LibrarySnapshot? = nil,
         reconciliation: LibraryReconciliation?, initialBaseline: Bool,
+        onQueuedSyncCompleted: SearchIndexCoordinator.QueuedSyncCompletion? = nil,
         pendingFullSync: inout Set<UUID>, isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void
     ) -> Task<Void, Never> {
@@ -47,6 +48,7 @@ public extension SearchSessionController {
         let full = initialBaseline || reconciliation == nil || pendingFullSync.remove(library.id) != nil
         return enqueueSync(
             for: library, reconciliation: reconciliation, forceFullSync: full, snapshot: snapshot,
+            onQueuedSyncCompleted: onQueuedSyncCompleted,
             isLibraryPresent: isLibraryPresent, onSynced: onSynced,
             onCorruption: { [weak self] in self?.onCorruptionDetected?() }
         )

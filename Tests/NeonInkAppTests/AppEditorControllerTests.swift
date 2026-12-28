@@ -45,8 +45,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 libraries: libraries,
                 selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
                 currentDocument: currentDocument,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -2178,6 +2177,103 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(rendered.resolveCharacterOffset(for: removed), offset)
     }
 
+    func testRelaunchKeepsTheTopEditorParagraphWithoutScrollingAgain() async throws {
+        let prose = String(repeating: "The path follows the old coast road. ", count: 5)
+        let source = (1...100).map { "## Paragraph \($0)\n\n\(prose)\n\n" }.joined()
+        for mode in [MarkdownWorkspaceMode.live, .source] {
+            try await withLiveWorkspace(source) { store, view, panel, _ in
+                let label = "## Paragraph 50"
+                try await scrollToParagraph(label, in: view)
+                store.sourceEditor.selectMode(mode)
+                let switched = await settled(panel) {
+                    (view.livePreview != nil) == (mode == .live) && self.topParagraph(view)?.hasPrefix(label) == true
+                }
+                XCTAssertTrue(switched)
+                store.saveImmediately()
+                let expected = store.currentLiveAnchor
+                let margin = try XCTUnwrap(expected.viewport?.lineY)
+                panel.contentView = nil
+                store.shutdownMonitoring()
+
+                for _ in 0..<2 {
+                    let reopened = AppStore(persistence: store.persistence, autoLaunchRestore: true)
+                    defer { reopened.shutdownMonitoring() }
+                    let reader = ReaderContainerView(store: reopened, reviewDraftSession: ReviewInspectorDraftSession())
+                    let host = NSHostingView(rootView: reader.environment(AppSceneCoordinator()))
+                    panel.contentView = host
+                    await reopened.restoreOnLaunchTask?.value
+                    await flushDocumentWork(reopened)
+                    let positioned = await settled(panel) {
+                        guard reopened.sourceEditor.mode == mode, let editor = self.sourceView(host),
+                              editor.pendingPositionRestore == nil else { return false }
+                        return self.topParagraph(editor)?.hasPrefix(label) == true
+                    }
+                    let editor = try XCTUnwrap(sourceView(host))
+                    XCTAssertTrue(positioned, "\(mode) reopened at \(topParagraph(editor) ?? "no paragraph")")
+                    let position = try XCTUnwrap(MarkdownViewport.capture(in: editor))
+                    XCTAssertEqual(position.offset, expected.characterOffset)
+                    XCTAssertEqual(position.y, margin, accuracy: 1)
+                    reopened.saveImmediately()
+                    XCTAssertEqual(reopened.currentLiveAnchor.characterOffset, expected.characterOffset)
+                    XCTAssertEqual(try XCTUnwrap(reopened.currentLiveAnchor.viewport?.lineY), margin, accuracy: 1)
+                    panel.contentView = nil
+                }
+            }
+        }
+    }
+
+    func testSavedEditorPositionYieldsToScrollOrNewSelectionBeforeLayout() async throws {
+        let body = (1...90).map { "Paragraph \($0) on the coastal path.\n\n" }.joined()
+        try await withLiveWorkspace(body) { store, view, panel, _ in
+            let placement = store.sourceEditor.readingPosition
+            let scroll = try XCTUnwrap(view.enclosingScrollView)
+            let target = (body as NSString).range(of: "Paragraph 60").location
+            for liveScroll in [true, false] {
+                placement.detach(view)
+                view.setSelectedRange(NSRange(location: target, length: 0))
+                view.scroll(.zero)
+                store.reportEditorReadingPosition(characterOffset: target, scrollFraction: 0.6, lineY: 12)
+                placement.attach(view)
+                XCTAssertNotNil(view.pendingPositionRestore)
+                if liveScroll {
+                    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+                    XCTAssertNil(view.pendingPositionRestore)
+                } else {
+                    view.setSelectedRange(NSRange(location: 0, length: 0))
+                }
+                let settled = await settled(panel) { view.pendingPositionRestore == nil }
+                XCTAssertTrue(settled)
+                XCTAssertEqual(view.visibleRect.minY, 0, accuracy: 1)
+            }
+        }
+    }
+
+    func testSaveRefreshesAPreviouslySampledEditorLineWithoutAnotherScroll() async throws {
+        let body = (1...90).map { "Paragraph \($0) on the coastal path.\n\n" }.joined()
+        try await withLiveWorkspace(body) { store, view, panel, _ in
+            let target = (body as NSString).range(of: "Paragraph 50")
+            panel.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: NSMaxRange(target), length: 0))
+            try await scrollToParagraph("Paragraph 50", in: view)
+            store.saveImmediately()
+            let initial = store.currentLiveAnchor
+            XCTAssertEqual(initial.characterOffset, target.location)
+            view.insertText(" here", replacementRange: view.selectedRange())
+            XCTAssertTrue(store.sourceEditor.session.hasUnsavedChanges)
+            store.saveImmediately()
+            let top = view.visibleRect.minY
+            guard case .saved(let result) = await store.sourceEditor.session.save() else {
+                return XCTFail("Could not save the note")
+            }
+            store.saveImmediately()
+            XCTAssertEqual(view.visibleRect.minY, top, accuracy: 1)
+            XCTAssertNotEqual(initial.viewport?.revision, result.revision)
+            XCTAssertEqual(store.currentLiveAnchor.viewport?.revision, result.revision)
+            XCTAssertTrue(store.currentLiveAnchor.snippet.hasPrefix("Paragraph 50 here"))
+            XCTAssertEqual(store.currentLiveAnchor.characterOffset, initial.characterOffset)
+        }
+    }
+
     func testLaunchResumesOnlyTheCurrentMarkdownModeAndPosition() async throws {
         for mode in [MarkdownWorkspaceMode.read, .live, .source] {
             let workspace = try makeTempDirectory()
@@ -2303,7 +2399,8 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         await store.whatsNewRenderTask?.value
         store.closeWhatsNew()
         XCTAssertEqual(store.pendingScrollTarget, .anchor(expected))
-        XCTAssertEqual(store.libraries.first?.readingPositions[note.relativePath], expected)
+        let saved = try await store.readingPositions.database.anchor(for: note)
+        XCTAssertEqual(saved, expected)
         store.reRenderPreservingAnchor(contentWidth: 410)
         let heading = try XCTUnwrap(store.loadedDocument?.outline.last)
         store.jumpToHeading(heading)
@@ -2664,8 +2761,7 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 libraries: [],
                 selectedSidebar: .allLibraries,
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
 

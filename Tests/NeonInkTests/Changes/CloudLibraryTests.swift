@@ -274,6 +274,116 @@ struct CloudLibraryTests {
         #expect(returned?.inboxReason == .reviewRequested)
     }
 
+    @Test(arguments: [nil, "Note.md", "A"] as [String?], ["A", "B"])
+    func `a visible file move takes precedence over its offloaded parent`(earlierOffload: String?, parent: String) async throws {
+        let library = try fixture(["A/Note.md", "A/Other.md"])
+        let root = library.rootURL
+        defer { try? FileManager.default.removeItem(at: root) }
+        func id(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+        let source = id("A/Note.md")
+        let visible = id("C/Note.md")
+        let replacement = id("\(parent)/Note.md")
+        let sibling = id("\(parent)/Other.md")
+        let monitor = LibraryChangeMonitor(eventSource: nil)
+        let local = try await monitor.startMonitoring(library).get().snapshot
+        func offload(_ name: String) async throws -> LibraryScanOutcome {
+            let offline = ICloudDrive(metadata: { url in
+                ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == name ? .cloudOnly : .local)
+            }, startDownload: { _ in Issue.record("Monitoring must not download the folder") })
+            return try await ICloudDrive.$current.withValue(offline) { try await monitor.rescan(libraryID: library.id).get() }
+        }
+        let before = if let earlierOffload {
+            try await offload(earlierOffload).snapshot
+        } else {
+            local
+        }
+
+        try FileManager.default.createDirectory(at: root.appending(path: "C"), withIntermediateDirectories: false)
+        try FileManager.default.moveItem(at: root.appending(path: source.relativePath), to: root.appending(path: visible.relativePath))
+        try Data("unrelated".utf8).write(to: root.appending(path: source.relativePath))
+        if parent != "A" {
+            try FileManager.default.moveItem(at: root.appending(path: "A"), to: root.appending(path: parent))
+        }
+        let result = try await offload(parent)
+        var moves = [source: visible]
+        if parent != "A" { moves[id("A/Other.md")] = sibling }
+        #expect(result.reconciliation?.renamed == moves)
+        #expect(result.reconciliation?.added.isEmpty == true)
+        #expect(result.reconciliation?.removed.isEmpty == true)
+        #expect(!result.snapshot.isAwaitingContent(replacement))
+        #expect(result.snapshot.isAwaitingContent(sibling))
+
+        var stream = await monitor.updates().makeAsyncIterator()
+        let replay = await stream.next()
+        let recovered = await replay?.event(after: before)
+        #expect(recovered?.reconciliation?.renamed == moves)
+        #expect(recovered?.snapshot?.isAwaitingContent(replacement) == false)
+        if earlierOffload == "A" {
+            let saved = try JSONDecoder().decode(LibraryBaseline.self, from: JSONEncoder().encode(before.baseline))
+            let resumed = await replay?.event(after: nil, baseline: saved)
+            #expect(resumed?.reconciliation?.renamed == moves)
+        }
+        let returned = try await monitor.rescan(libraryID: library.id).get()
+        #expect(returned.reconciliation?.isEmpty == true)
+        #expect(returned.reconciliation?.availabilityChanged.contains(replacement) == true)
+        await monitor.shutdown()
+    }
+
+    @Test func `a lagging subscriber cannot adopt the replacement's pending folder move`() async throws {
+        let library = try fixture(["A/Note.md"])
+        let root = library.rootURL
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = DocumentID(libraryID: library.id, relativePath: "A/Note.md")
+        let moved = DocumentID(libraryID: library.id, relativePath: "Moved.md")
+        let replacement = DocumentID(libraryID: library.id, relativePath: "B/Note.md")
+        let monitor = LibraryChangeMonitor(eventSource: nil)
+        let before = try await monitor.startMonitoring(library).get().snapshot
+        let profile = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let inbox = try ReviewInboxStore(storageDirectoryURL: profile)
+        _ = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: before))
+        _ = try await inbox.applyReviewRequest(documentID: original, expectedRevision: try #require(before.documents[original]?.revision))
+        try FileManager.default.moveItem(at: root.appending(path: original.relativePath), to: root.appending(path: moved.relativePath))
+        try Data("replacement".utf8).write(to: root.appending(path: original.relativePath))
+        let missed = try await monitor.rescan(libraryID: library.id).get().snapshot
+        let revision = try #require(missed.documents[original]?.revision)
+
+        try FileManager.default.moveItem(at: root.appending(path: "A"), to: root.appending(path: "B"))
+        let offline = ICloudDrive { url in
+            ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == "B" ? .cloudOnly : .local)
+        }
+        let latest = try await ICloudDrive.$current.withValue(offline) { try await monitor.rescan(libraryID: library.id).get() }
+        #expect(latest.reconciliation?.renamed == [original: replacement])
+        var stream = await monitor.updates().makeAsyncIterator()
+        let update = await stream.next()
+        let recovered = await update?.event(after: before)
+        #expect(recovered?.reconciliation?.renamed == [original: moved])
+        #expect(recovered?.snapshot?.pendingPaths[replacement.relativePath]?.lastRevision == revision)
+        let summary = try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+            from: try #require(recovered?.snapshot), reconciliation: recovered?.reconciliation
+        ))
+        #expect(summary.renamedDocuments.map(\.to) == [moved])
+        #expect(await inbox.documentState(for: moved)?.inboxReason == .reviewRequested)
+        #expect(await inbox.documentState(for: replacement) == nil)
+        await monitor.shutdown()
+    }
+
+    @Test func `an existing hard link does not prove a note left an offloaded folder`() async throws {
+        let library = try fixture(["A/Note.md"])
+        let root = library.rootURL
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hidden = DocumentID(libraryID: library.id, relativePath: "A/Note.md")
+        try FileManager.default.linkItem(at: root.appending(path: hidden.relativePath), to: root.appending(path: "Other.md"))
+        let scanner = LibrarySnapshotScanner()
+        let before = try await scanner.scanSnapshot(for: library).get()
+        let offline = ICloudDrive { url in
+            ICloudMetadata(isUbiquitous: true, availability: url.lastPathComponent == "A" ? .cloudOnly : .local)
+        }
+        let result = try await ICloudDrive.$current.withValue(offline) { try await scanner.scanAndReconcile(library, against: before).get() }
+        #expect(result.snapshot.isAwaitingContent(hidden))
+        #expect(result.reconciliation?.isEmpty == true)
+    }
+
     @Test func `unlisted folder moves`() async throws {
         let library = try fixture(["Trips/Note.md", "Local.md"])
         defer { try? FileManager.default.removeItem(at: library.rootURL) }
@@ -342,7 +452,7 @@ struct CloudLibraryTests {
         #expect(again.reconciliation?.added.isEmpty == true)
     }
 
-    @Test func `moves during first listing`() async throws {
+    @Test(arguments: [false, true]) func `moves during first listing`(edited: Bool) async throws {
         let library = try fixture(["Trips/Known.md", "Outside.md"])
         defer { try? FileManager.default.removeItem(at: library.rootURL) }
         let scanner = LibrarySnapshotScanner()
@@ -356,6 +466,7 @@ struct CloudLibraryTests {
         let root = library.rootURL
         try FileManager.default.moveItem(at: root.appending(path: "Trips"), to: root.appending(path: "Travels"))
         try FileManager.default.moveItem(at: root.appending(path: "Outside.md"), to: root.appending(path: "Travels/Outside.md"))
+        if edited { try Data("revised".utf8).write(to: root.appending(path: "Travels/Known.md")) }
         try Data("Unseen".utf8).write(to: root.appending(path: "Travels/Unseen.md"))
         let result = try await scanner.scanAndReconcile(library, against: hidden.snapshot.baseline).get()
         func id(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
@@ -364,6 +475,7 @@ struct CloudLibraryTests {
         ])
         #expect(result.reconciliation?.removed.isEmpty == true)
         #expect(result.reconciliation?.added.isEmpty == true)
+        #expect(result.reconciliation?.modified == (edited ? [id("Travels/Known.md")] : []))
         #expect(result.reconciliation?.availabilityChanged.contains(id("Travels/Unseen.md")) == true)
     }
 }

@@ -69,7 +69,6 @@ final class TagInteractionTests: XCTestCase {
         var library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
         let key = TagInventoryKey(libraries: [library], revision: 1)
         library.lastDocumentPath = "Daybreak.md"
-        library.readingPositions["Daybreak.md"] = .init()
         XCTAssertEqual(key, TagInventoryKey(libraries: [library], revision: 1))
         XCTAssertTrue(key.sameScope(as: TagInventoryKey(libraries: [library], revision: 2)))
         library.exclusions.append("Archive")

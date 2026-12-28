@@ -986,6 +986,9 @@ struct ReaderContainerView: View {
                 guard !store.isPresentingWhatsNew, store.loadedDocument?.id == loaded.id else { return }
                 store.reRenderPreservingAnchor(contentWidth: width)
             },
+            onReadingInteraction: { [token = store.activeLoadToken] in
+                store.readerDidScroll(loaded.id, token: token, source: isSourceMode)
+            },
             onReadingPositionChange: { offset, fraction in
                 guard store.loadedDocument?.id == loaded.id, store.loadedDocument?.contentRevision == loaded.contentRevision,
                       isSourceMode == store.showSourceView,

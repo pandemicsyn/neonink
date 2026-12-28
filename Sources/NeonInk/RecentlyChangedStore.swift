@@ -40,6 +40,9 @@ import Observation
     @ObservationIgnored private var dataVersion: UInt64 = 0
     @ObservationIgnored private var refreshToken: UInt64 = 0
     @ObservationIgnored private var needsRebuild: Bool = false
+    /// Empty while a full rebuild is pending. Otherwise these are all edits
+    /// after the last committed date order, including edits while hidden.
+    @ObservationIgnored private var pendingReplacements = Set<DocumentID>()
     @ObservationIgnored var refreshTask: Task<Void, Never>?
     @ObservationIgnored var syncBuildThreshold: Int = 2_000
     @ObservationIgnored var burstCoalesceDuration: Duration = .milliseconds(50)
@@ -74,6 +77,7 @@ import Observation
             self.records = edits
             self.dataVersion &+= 1
             self.needsRebuild = true
+            self.pendingReplacements.removeAll()
             self.refresh(coalesceIfBusy: true)
         }
     }
@@ -176,6 +180,31 @@ import Observation
     }
 
     func invalidate(purgeStaleCache: Bool) {
+        pendingReplacements.removeAll()
+        refreshAfterChanges(purgeStaleCache: purgeStaleCache)
+    }
+
+    func replace(_ changes: LibrarySnapshotProjection.Replacements, in scan: LibrarySnapshot) {
+        if !needsRebuild || !pendingReplacements.isEmpty {
+            for (id, old) in changes.previousItems {
+                guard let item = scan.documents[id]?.item else { continue }
+                if old.modifiedAt != item.modifiedAt || old.title != item.title { pendingReplacements.insert(id) }
+            }
+            // An identical rewrite can supersede a recorded agent edit even
+            // when both the file size and modification date stayed the same.
+            for record in records where record.libraryID == scan.libraryID {
+                let id = DocumentID(libraryID: scan.libraryID, relativePath: record.path)
+                if changes.ids.contains(id) { pendingReplacements.insert(id) }
+            }
+            if pendingReplacements.isEmpty {
+                reloadHistory()
+                return
+            }
+        }
+        refreshAfterChanges(purgeStaleCache: false)
+    }
+
+    private func refreshAfterChanges(purgeStaleCache: Bool) {
         dataVersion &+= 1
         needsRebuild = true
 
@@ -208,8 +237,13 @@ import Observation
 
         let catalog = currentCatalog()
         let totalCount = documentCount(in: catalog)
+        let replacements = pendingReplacements
         if records.isEmpty && (totalCount == 0 || totalCount <= syncBuildThreshold) {
             cancelBuild()
+            if !replacements.isEmpty, let patched = snapshot.replacing(replacements, in: catalog, records: records) {
+                commit(patched, incremental: true)
+                return
+            }
             let snapshot = RecentlyChangedPresentation.buildSnapshot(
                 libraries: catalog.libraries,
                 documentsByLibrary: catalog.documentsByLibrary,
@@ -228,6 +262,7 @@ import Observation
         let coalesceDelay: Duration = (coalesceIfBusy && wasBusy) ? burstCoalesceDuration : .zero
         let customBuilder = asyncBuilder
         let records = records
+        let previous = replacements.isEmpty ? nil : snapshot
 
         refreshTask = Task { [weak self] in
             if coalesceDelay > .zero {
@@ -249,7 +284,7 @@ import Observation
                     offlineLibraryIDs: catalog.offlineLibraryIDs
                 )
                 let currentTotal = inputs.reduce(0) { $0 + $1.items.count }
-                if records.isEmpty && (currentTotal == 0 || currentTotal <= self.syncBuildThreshold) {
+                if previous == nil, records.isEmpty && (currentTotal == 0 || currentTotal <= self.syncBuildThreshold) {
                     let snapshot = RecentlyChangedPresentation.buildSnapshot(from: inputs)
                     self.refreshTask = nil
                     self.isLoading = false
@@ -263,8 +298,14 @@ import Observation
             let targetVersion = prepared.targetVersion
             let inputs = prepared.inputs
 
+            var incremental = false
             let builtSnapshot: RecentlyChangedSnapshot?
-            if let customBuilder {
+            if let previous, let patched = await Task.detached(priority: .userInitiated, operation: {
+                previous.replacing(replacements, in: prepared.catalog, records: records)
+            }).value {
+                incremental = true
+                builtSnapshot = patched
+            } else if let customBuilder {
                 builtSnapshot = await customBuilder(inputs)
             } else {
                 builtSnapshot = await Task.detached(priority: .userInitiated) {
@@ -286,16 +327,17 @@ import Observation
             self.refreshTask = nil
             self.isLoading = false
             if let builtSnapshot {
-                self.commit(builtSnapshot)
+                self.commit(builtSnapshot, incremental: incremental)
             }
         }
     }
 
-    private func commit(_ snapshot: RecentlyChangedSnapshot) {
+    private func commit(_ snapshot: RecentlyChangedSnapshot, incremental: Bool = false) {
         self.snapshot = snapshot
         items = snapshot.allItems
         needsRebuild = false
-        rebuildCount += 1
+        pendingReplacements.removeAll()
+        if !incremental { rebuildCount += 1 }
         applyScopeFilter()
     }
 

@@ -13,6 +13,7 @@ final class HumanSaveRescanTests: XCTestCase {
 
     private final class ScanBarrier: Sendable {
         private let state = OSAllocatedUnfairLock(initialState: State())
+        let hashes = OSAllocatedUnfairLock(initialState: Set<String>())
         private let enteredContinuation: AsyncStream<Void>.Continuation
         let enteredStream: AsyncStream<Void>
         private struct State {
@@ -107,8 +108,7 @@ final class HumanSaveRescanTests: XCTestCase {
                 libraries: [library],
                 selectedSidebar: .library(library.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
@@ -117,7 +117,8 @@ final class HumanSaveRescanTests: XCTestCase {
             // Both targeted saves and full refreshes open the root. Only refreshes require discovery.
             beforeOpenRootForTesting: {
                 barrier.recordAndPauseIfArmed()
-            }
+            },
+            beforeHashForTesting: { path in _ = barrier.hashes.withLock { $0.insert(path) } }
         )
         let monitor = LibraryChangeMonitor(
             configuration: LibraryChangeMonitorConfiguration(
@@ -295,7 +296,7 @@ final class HumanSaveRescanTests: XCTestCase {
 
     // MARK: - 2. Different Files Rehash Both Without Full-Library Rehash
 
-    func testOverlappingSavesForDifferentFilesRehashBothWithoutRehashingUntouchedFiles() async throws {
+    func testOverlappingSavesThroughHardLinksAlsoRecoverUnreportedChanges() async throws {
         let aV1 = "# File A\n\nBody v1.\n"
         let bV1 = "# File B\n\nBody v1.\n"
         let untouchedV1 = "# Untouch\nBody v1.\n"
@@ -344,8 +345,8 @@ final class HumanSaveRescanTests: XCTestCase {
         XCTAssertEqual(snapA?.documents[docB]?.revision, sha256(bV2))
         XCTAssertEqual(
             snapA?.documents[docUntouched]?.revision,
-            sha256(untouchedV1),
-            "Untouched file with unchanged stat must reuse cached digest instead of full rehash"
+            sha256(untouchedV2),
+            "A hard link may change through an unreported alias even with the same size and timestamp"
         )
 
         // Part B: back-to-back synchronous saves for two different files coalesce without losing either.
@@ -366,11 +367,11 @@ final class HumanSaveRescanTests: XCTestCase {
         let snapB = await harness.monitor.snapshot(for: harness.library.id)
         XCTAssertEqual(snapB?.documents[docA]?.revision, sha256(aV3))
         XCTAssertEqual(snapB?.documents[docB]?.revision, sha256(bV3))
-        XCTAssertEqual(snapB?.documents[docUntouched]?.revision, sha256(untouchedV1))
+        XCTAssertEqual(snapB?.documents[docUntouched]?.revision, sha256(untouchedV3))
         XCTAssertEqual(
             harness.barrier.scanCount - scansBeforeBurst,
             1,
-            "Synchronous saves for two files before scan start should coalesce into one targeted scan"
+            "Synchronous saves for two files before scan start should coalesce into one scan"
         )
     }
 
@@ -425,9 +426,10 @@ final class HumanSaveRescanTests: XCTestCase {
         let snapA = await harness.monitor.snapshot(for: harness.library.id)
         XCTAssertEqual(snapA?.documents[docA]?.revision, sha256(aV2))
         XCTAssertEqual(snapA?.documents[docFSEvent]?.revision, sha256(fsEventV2))
-        XCTAssertEqual(snapA?.documents[docUntouched]?.revision, sha256(untouchedV1))
+        XCTAssertEqual(snapA?.documents[docUntouched]?.revision, sha256(untouchedV2))
 
-        // Part B: a pending full-scan obligation is preserved and rehashes all files including untouched.md.
+        // Part B: confirm a history gap forces hashing even the unchanged alias.
+        harness.barrier.hashes.withLock { $0.removeAll() }
         let aV3 = "# File A\n\nBody v3.\n"
         try overwriteViaAliasPreservingStat(aV3, relativePath: "a.md", in: harness)
 
@@ -446,6 +448,7 @@ final class HumanSaveRescanTests: XCTestCase {
 
         let snapB = await harness.monitor.snapshot(for: harness.library.id)
         XCTAssertEqual(snapB?.documents[docA]?.revision, sha256(aV3))
+        XCTAssertEqual(harness.barrier.hashes.withLock { $0 }, ["a.md", "fsevent.md", "untouched.md"])
         XCTAssertEqual(
             snapB?.documents[docUntouched]?.revision,
             sha256(untouchedV2),

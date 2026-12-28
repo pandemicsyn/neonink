@@ -130,6 +130,17 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
     }
 
     func testHoverRevealsTheMenuInPlace() async throws {
+        // Some locked sessions suppress even directly delivered SwiftUI hover
+        // events. Probe a plain view independently of the sidebar in that case.
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+           session["CGSSessionScreenIsLocked"] as? Bool == true {
+            var entered = false
+            let control = window(Color.blue.onHover { if $0 { entered = true } }, width: 220)
+            defer { control.close() }
+            try await settle(XCTUnwrap(control.contentView))
+            try await movePointer(to: NSPoint(x: 90, y: 350), in: control)
+            try XCTSkipUnless(entered, "This locked Mac didn’t deliver hover events to a plain SwiftUI view. Run on an unlocked desktop.")
+        }
         let workspace = try makeTempDirectory(prefix: "SidebarHover")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = LibraryRecord(displayName: "Field Notes", rootPath: "/missing/Field Notes")
@@ -140,16 +151,6 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
         let window = window(SidebarView(store: store), width: 220)
         defer { window.close() }
         let host = try XCTUnwrap(window.contentView)
-        func move(to point: NSPoint) async throws {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(
-                with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
-            ))
-            // Tell the hosting view directly, so the test never moves the real pointer.
-            host.mouseExited(with: event)
-            host.mouseEntered(with: event)
-            try await settle(host)
-        }
         for path in ["", "Coastal walks"] {
             // Focus shows where each menu belongs.
             try press(.keyDown, in: store)
@@ -162,11 +163,11 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
             XCTAssertEqual(rowMenus(in: host).count, 0)
             // Point at the name, then at the menu itself.
             for x in [90, place.midX] {
-                try await move(to: NSPoint(x: x, y: place.midY))
+                try await movePointer(to: NSPoint(x: x, y: place.midY), in: window)
                 let menu = try XCTUnwrap(rowMenus(in: host).first, "\(path) at \(x)")
                 XCTAssertEqual(menu.convert(menu.bounds, to: nil), place)
             }
-            try await move(to: NSPoint(x: 90, y: 20))
+            try await movePointer(to: NSPoint(x: 90, y: 20), in: window)
             XCTAssertEqual(rowMenus(in: host).count, 0, "Leaving restores the count")
         }
     }
@@ -372,6 +373,18 @@ final class SidebarRowTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnt
     private func rowMenus(in host: NSView) -> [NSPopUpButton] {
         func find(_ view: NSView) -> [NSPopUpButton] { [view as? NSPopUpButton].compactMap(\.self) + view.subviews.flatMap(find) }
         return find(host).sorted { $0.convert(NSPoint.zero, to: nil).y > $1.convert(NSPoint.zero, to: nil).y }.dropFirst().map(\.self)
+    }
+
+    private func movePointer(to point: NSPoint, in window: NSWindow) async throws {
+        let host = try XCTUnwrap(window.contentView)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .mouseMoved, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ))
+        // Tell the hosting view directly, so the test never moves the real pointer.
+        host.mouseExited(with: event)
+        host.mouseEntered(with: event)
+        try await settle(host)
     }
 
     private func settle(_ host: NSView) async throws {

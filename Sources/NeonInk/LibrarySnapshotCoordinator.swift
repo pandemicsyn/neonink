@@ -7,8 +7,7 @@ import Observation
 @MainActor @Observable
 final class LibrarySnapshotCoordinator {
     private let queue = LibrarySnapshotQueue()
-    private(set) var revision: UInt64 = 0
-    var latest: [UUID: LibrarySnapshot] = [:] { didSet { revision &+= 1 } }
+    var latest: [UUID: LibrarySnapshot] = [:]
     var pending: [UUID: LibrarySnapshot] = [:]
     private(set) var applying: [UUID: Int] = [:]
 
@@ -22,6 +21,7 @@ final class LibrarySnapshotCoordinator {
     struct Catalog {
         let items: [DocumentItem]?
         let tree: [FolderNode]?
+        var baseline: LibraryBaseline?
     }
 
     func apply<Context>(
@@ -29,8 +29,11 @@ final class LibrarySnapshotCoordinator {
         reconciliation: LibraryReconciliation?,
         isInitialBaseline: Bool,
         includeReview: Bool,
+        monitorUpdate: LibraryChangeUpdate? = nil,
+        savedBaseline: () -> LibraryBaseline? = { nil },
         registration: @escaping @MainActor () -> Registration?,
         awaitPrerequisites: @MainActor () async -> Void,
+        resolvedSnapshot: @MainActor (LibrarySnapshot) async -> Void = { _ in },
         authorize: @MainActor () async -> M4RootGuardOutcome,
         awaitReset: @MainActor () async -> Void,
         catalog: () -> Catalog,
@@ -44,6 +47,7 @@ final class LibrarySnapshotCoordinator {
             guard registration() != nil else { return }
             await awaitPrerequisites()
             guard !Task.isCancelled, let current = registration(), current.library.rootPath == registered.rootPath,
+                  monitorUpdate?.matches(current.library) != false,
                   snapshot.scannedRootIdentity != nil || current.library.rootIdentity == registered.rootIdentity else { return }
 
             let root = LibraryFileSystem.canonicalDirectoryURL(for: URL(fileURLWithPath: snapshot.rootPath, isDirectory: true))
@@ -55,7 +59,8 @@ final class LibrarySnapshotCoordinator {
 
             @MainActor func matchingRoot() -> Registration? {
                 guard !Task.isCancelled, let live = registration(), live.library.rootPath == registered.rootPath,
-                      live.library.rootIdentity == identity else { return nil }
+                      live.library.rootIdentity == identity, live.library.exclusions == registered.exclusions,
+                      snapshot.matchesExclusions(live.library.exclusions) else { return nil }
                 return live
             }
             @MainActor func ready() -> Registration? {
@@ -65,24 +70,48 @@ final class LibrarySnapshotCoordinator {
                 return live
             }
             guard ready() != nil else { return }
+            // Resolve the delta inside the per-library turn. An earlier publication
+            // can have been rejected, delayed by a move, or already applied.
+            var snapshot = snapshot
+            var reconciliation = reconciliation
+            var isInitialBaseline = isInitialBaseline
+            if let monitorUpdate {
+                let previous = latest[id]
+                guard let event = await monitorUpdate.event(after: previous, baseline: previous == nil ? savedBaseline() : nil),
+                      let resolved = event.snapshot,
+                      monitorUpdate.isCurrentSession, ready() != nil else { return }
+                snapshot = resolved
+                reconciliation = event.reconciliation
+                isInitialBaseline = reconciliation == nil
+            }
+            await resolvedSnapshot(snapshot)
+            guard let authorized = ready() else { return }
             let previous = catalog()
+            let canReplace = !isInitialBaseline && !replaced && !current.offline && !authorized.offline && authorized.reset == nil
             let projection = await LibrarySnapshotProjection.prepare(
                 snapshot, reconciliation: reconciliation, includeReview: includeReview,
-                previousItems: previous.tree == nil ? nil : previous.items, previousFolders: latest[id]?.folders
+                previousItems: previous.tree == nil ? nil : previous.items, previousFolders: latest[id]?.folders,
+                previousSnapshot: canReplace ? latest[id] : nil, previousBaseline: previous.baseline
             )
             guard ready() != nil else { return }
             // A directory can change during projection without a monitor callback.
             let url = bound.library.rootURL
             let disk = await Task.detached(priority: .userInitiated) { LibraryRootIdentity.capture(at: url) }.value
             guard let live = ready(), let disk, identity.matches(disk),
+                  monitorUpdate?.matches(live.library) != false,
                   snapshot.scannedRootIdentity == nil || snapshot.scannedRootIdentity == disk.filesystemIdentity,
                   root.path == LibraryFileSystem.canonicalDirectoryURL(for: live.library.rootURL).path else { return }
 
             let replacement = replaced || live.reset != nil
+            if let ids = projection.replacementIDs {
+                // A block, removal or reconnect can clear the predecessor during preparation.
+                guard !replacement, !live.offline, let prior = latest[id],
+                      reconciliation?.verifiedReplacementIDs(from: prior, to: snapshot) == ids else { return }
+            }
             let publication = LibrarySnapshotPublication(
                 snapshot: snapshot, library: live.library, projection: projection, previousTree: previous.tree,
                 previousFolders: latest[id]?.folders, wasOffline: current.offline, cleanReplacement: replacement,
-                reconciliation: replacement ? nil : reconciliation, isInitialBaseline: replacement || isInitialBaseline
+                reconciliation: replacement ? nil : projection.reconciliation, isInitialBaseline: replacement || isInitialBaseline
             )
             applying[id, default: 0] += 1
             defer {

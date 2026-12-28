@@ -876,7 +876,7 @@ final class TagRenameTests: XCTestCase {
         let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
         let result = try plan.apply(stateURL: f.state, openNote: nil) { path in
             if path == "B.md" {
-                try PersistenceStore(fileURL: f.state).save(AppStateSnapshot(libraries: [], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+                try PersistenceStore(fileURL: f.state).save(AppStateSnapshot(libraries: [], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default))
             }
         }
         XCTAssertEqual(result.remaining, ["B.md"])

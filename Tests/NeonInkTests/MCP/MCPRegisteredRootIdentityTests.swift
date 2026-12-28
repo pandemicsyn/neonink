@@ -216,14 +216,6 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
             bookmarkData: Data("private-bookmark".utf8),
             exclusions: ["./build/"],
             lastDocumentPath: "plan.md",
-            readingPositions: [
-                "plan.md": ReadingAnchor(
-                    headingPath: ["Plan"],
-                    snippet: "Private reading anchor",
-                    characterOffset: 10,
-                    scrollFraction: 0.25
-                )
-            ],
             rootIdentity: identityA
         )
         try saveLibraries([library], to: stateURL)
@@ -239,14 +231,14 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
         XCTAssertNil(authorized.rootIdentity)
         XCTAssertNil(authorized.bookmarkData)
         XCTAssertNil(authorized.lastDocumentPath)
-        XCTAssertTrue(authorized.readingPositions.isEmpty)
+        XCTAssertFalse(try String(decoding: JSONEncoder().encode(authorized), as: UTF8.self).contains("readingPositions"))
 
         let shared = try store.sharedLibraries()
         XCTAssertEqual(shared.count, 1)
         XCTAssertNil(shared[0].rootIdentity)
         XCTAssertNil(shared[0].bookmarkData)
         XCTAssertNil(shared[0].lastDocumentPath)
-        XCTAssertTrue(shared[0].readingPositions.isEmpty)
+        XCTAssertFalse(try String(decoding: JSONEncoder().encode(shared[0]), as: UTF8.self).contains("readingPositions"))
 
         // Schema v1 keeps root details unchanged. Only the local grant carries a sharing period ID.
         let rawGrantData = try Data(contentsOf: store.accessFileURL)

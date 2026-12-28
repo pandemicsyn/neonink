@@ -6,7 +6,7 @@ import Synchronization
 import XCTest
 
 @MainActor
-final class LibraryLaunchSyncTests: XCTestCase {
+final class LibraryLaunchSyncTests: XCTestCase, BoolWaitUntilTestSupport {
     func testIndexingProgressFollowsScopeAndClearsOnCompletion() async {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -161,6 +161,8 @@ final class LibraryLaunchSyncTests: XCTestCase {
             await store.restoreOnLaunchTask?.value
             await fulfillment(of: [synced], timeout: 10)
             await store.lastSearchSyncTask?.value
+            let committed = await waitUntil { !store.isPublishingSnapshot(for: library.id) }
+            XCTAssertTrue(committed)
             store.saveImmediately()
             store.shutdownMonitoring()
             return store
@@ -168,7 +170,8 @@ final class LibraryLaunchSyncTests: XCTestCase {
 
         let first = try await launch()
         XCTAssertEqual(hashes.withLock { $0.sorted() }, ["A.md", "B.md", "Plan.md", "Report.html"])
-        let baseline = try XCTUnwrap(persistence.load().libraryBaselines[library.id])
+        let checkpoint = try await LibraryCheckpointStore(persistence: persistence).load(for: library)
+        let baseline = try XCTUnwrap(checkpoint?.baseline)
         let withoutCounters = baseline.documents.values.filter { $0.fileVersion == nil }.map(\.documentID.relativePath).sorted()
         func checkSearchActivity(including paths: [String] = []) {
             let events = activity.withLock { $0 }

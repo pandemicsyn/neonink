@@ -1152,8 +1152,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
                 libraries: [lib],
                 selectedSidebar: .library(lib.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
 

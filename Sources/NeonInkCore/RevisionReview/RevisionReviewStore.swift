@@ -744,6 +744,19 @@ public actor RevisionReviewStore {
     package struct ReconciliationMetadata: Sendable {
         package let isDeleted: Bool
         package let latestAuthority: DocumentRevisionAuthority?
+        package var latestAuthorityApprovedAt: Date?
+    }
+
+    /// Used only to repair an Inbox baseline. Return the tracked revisions,
+    /// without reading retained sources or walking the library inventory.
+    package func reconciliationMetadata(in libraryID: UUID) -> [DocumentID: ReconciliationMetadata] {
+        let key = state.libraryKey(for: libraryID)
+        guard let library = state.libraries[key] else { return [:] }
+        var result: [DocumentID: ReconciliationMetadata] = [:]
+        for record in library.documents.values {
+            result[record.documentID] = reconciliationMetadata(for: record.documentID)
+        }
+        return result
     }
 
     package func reconciliationMetadata(for documentID: DocumentID) -> ReconciliationMetadata? {
@@ -751,7 +764,10 @@ public actor RevisionReviewStore {
         guard let record = state.libraries[key]?.documents[documentID.relativePath] else { return nil }
         let authorities = [record.lastObservedAuthority, record.approval?.authority, record.baseline?.authority]
         let latest = authorities.compactMap { $0 }.max { $0.revisionGeneration < $1.revisionGeneration }
-        return ReconciliationMetadata(isDeleted: record.isDeleted, latestAuthority: latest)
+        return ReconciliationMetadata(
+            isDeleted: record.isDeleted, latestAuthority: latest,
+            latestAuthorityApprovedAt: record.approval?.authority == latest ? record.approval?.approvedAt : nil
+        )
     }
 
     /// Returns a combined read-only view of the document's pinned baseline and current approval status.
@@ -808,6 +824,7 @@ public actor RevisionReviewStore {
         documentID: DocumentID,
         current: DocumentRevisionAuthority,
         format: DocumentFormat? = nil,
+        stagedAt: Date? = nil,
         at date: Date = Date()
     ) throws -> RevisionObservationResult {
         guard current.isValidRevision else {
@@ -825,6 +842,11 @@ public actor RevisionReviewStore {
         }
 
         if let observed = record.lastObservedAuthority {
+            // Recheck after the caller's lookup. A human may have approved a
+            // newer publication while an older queued receipt was suspended.
+            if let stagedAt, let approval = record.approval, approval.authority == observed, approval.approvedAt > stagedAt {
+                return .unchanged(observed)
+            }
             if isStale(current, relativeTo: observed) {
                 return .rejected(
                     .staleAuthority(documentID: documentID, provided: current, lastObserved: observed)

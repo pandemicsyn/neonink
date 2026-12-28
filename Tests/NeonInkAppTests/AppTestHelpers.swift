@@ -304,8 +304,7 @@ extension AppStoreFactoryTestSupport {
                     libraries: libraries,
                     selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
                     currentDocument: currentDocument,
-                    appearance: .default,
-                    libraryBaselines: baselines
+                    appearance: .default
                 )
             )
         }
@@ -316,6 +315,7 @@ extension AppStoreFactoryTestSupport {
             reviewInboxStore: reviewStore,
             autoLaunchRestore: autoLaunchRestore
         )
+        store.libraryBaselines = baselines
         return (store, persistence, reviewStore)
     }
 }
@@ -334,8 +334,7 @@ extension DocumentReviewStoreTestSupport {
                 libraries: libraries,
                 selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)

@@ -363,7 +363,7 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         XCTAssertTrue(window.makeFirstResponder(view))
         view.setSelectedRange(NSRange(location: 5, length: 0))
         let revision = store.documentCatalogRevision
-        let metadata = store.tagInventoryRevision
+        let metadata = store.searchIndexRevision
         for character in " See [[Aur" {
             if character == "r" {
                 XCTAssertTrue(window.isVisible)
@@ -381,10 +381,10 @@ extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSu
         XCTAssertEqual(suggestions(in: panel).map { $0.accessibilityLabel() }, ["Aurora.md, Field Journal › East", "Aurora.md, Field Journal › West"])
         view.doCommand(by: #selector(NSResponder.moveDown(_:)))
         let saved = await waitUntil(timeout: 10) {
-            store.documentCatalogRevision > revision && store.tagInventoryRevision > metadata &&
+            store.documentCatalogRevision > revision && store.searchIndexRevision > metadata &&
                 (try? String(contentsOf: file, encoding: .utf8)) == "Today See [[Aur"
         }
-        XCTAssertTrue(saved, "catalog \(revision) → \(store.documentCatalogRevision), tags \(metadata) → \(store.tagInventoryRevision), state \(store.sourceEditor.session.saveState)")
+        XCTAssertTrue(saved, "catalog \(revision) → \(store.documentCatalogRevision), index \(metadata) → \(store.searchIndexRevision), state \(store.sourceEditor.session.saveState)")
         host.layoutSubtreeIfNeeded()
         await controller.request?.value
         XCTAssertTrue(controller.panel === panel)

@@ -41,56 +41,60 @@ extension AppStore {
     func countObstacle(for search: SavedSearch) -> CollectionCount? {
         let scoped = libraries.filter { search.scope.libraryID == nil || search.scope.libraryID == $0.id }
         if scoped.isEmpty { return .unavailable }
-        if scoped.contains(where: { offlineLibraryIDs.contains($0.id) }) { return .offline }
+        if scoped.contains(where: { offlineLibraryIDs.contains($0.id) || blockedMismatchedRootByLibrary[$0.id] != nil }) { return .offline }
         if search.reading.status != .any, reviewInboxStore == nil { return .unavailable }
-        if waitingForHistory(search) || scoped.contains(where: { scanningLibraryIDs.contains($0.id) || latestSnapshotsByLibrary[$0.id] == nil }) {
-            return .preparing
+        if waitingForHistory(search) { return .preparing }
+        for library in scoped {
+            guard !scanningLibraryIDs.contains(library.id), !isPublishingSnapshot(for: library.id),
+                  let snapshot = latestSnapshotsByLibrary[library.id], SearchLibraryScope(library).accepts(snapshot) else { return .preparing }
         }
-        if search.needsIndex, isRebuildingSearchIndex || indexingProgress(for: search.scope.libraryID) != nil { return .preparing }
+        if search.needsIndex, isRebuildingSearchIndex || indexingProgress(for: search.scope.libraryID) != nil ||
+            scoped.contains(where: { $0.pendingCollectionIndex != nil }) { return .preparing }
         return nil
     }
 
-    func countMatches(_ search: SavedSearch) async -> CollectionCount {
+    func countMatches(_ search: SavedSearch, time: SearchTime = .live) async -> CollectionCount {
         if let obstacle = countObstacle(for: search) { return obstacle }
-        let connected = search.connected(libraries, offline: offlineLibraryIDs)
-        // A folder can disappear before the monitor notices. Check away from the main thread.
-        let reachable = await Task.detached { connected.allSatisfy { LibraryFileSystem.isDirectoryAvailable($0.rootURL) } }.value
-        guard reachable else { return .offline }
+        let scope = collectionScope(for: search)
+        let token = collectionResults.token
+        let revision = collectionIndexRevision(for: search)
+        let calendar = collectionResults.calendarRevision
+        let ids = scope.connected.map(\.id)
         var matches = Set<DocumentID>()
         if search.needsIndex {
-            // Progress names one library at a time, and short syncs report none.
-            guard await !isIndexing(connected) else { return .preparing }
+            let connected = collectionLibraries(for: search)
+            // Don't count a partially rewritten collection while the open list
+            // is intentionally still showing its previous membership.
+            guard !Task.isCancelled, !collectionResults.rewritten.keys.contains(where: { ids.contains($0.libraryID) }),
+                  await !searchCoordinator.isUpdatingCollections(in: ids) else { return .preparing }
             do {
-                guard let found = try await searchCoordinator.collectionMatches(search.query, in: connected) else { return .preparing }
+                guard let found = try await searchCoordinator.collectionMatches(search.query, in: connected, time: time) else {
+                    return .preparing
+                }
                 matches = found
-            } catch { return .unavailable }
-            guard await !isIndexing(connected) else { return .preparing }
+            } catch is CancellationError { return .preparing }
+            catch { return .unavailable }
+            guard await !searchCoordinator.isUpdatingCollections(in: ids) else { return .preparing }
         }
+        // A folder can disappear or be replaced before the monitor notices.
+        let reachable = await Task.detached { scope.connected.allSatisfy(\.isReachable) }.value
         if let obstacle = countObstacle(for: search) { return obstacle }
+        guard !Task.isCancelled, scope == collectionScope(for: search), token == collectionResults.token,
+              calendar == collectionResults.calendarRevision, revision == collectionIndexRevision(for: search) else { return .preparing }
+        guard reachable else { return .offline }
         return .ready(members(of: search, matches: matches).count)
-    }
-
-    private func isIndexing(_ libraries: [LibraryRecord]) async -> Bool {
-        for library in libraries where await searchCoordinator.hasPendingWork(for: library.id) { return true }
-        return false
-    }
-
-    func members(of search: SavedSearch, matches: Set<DocumentID>) -> Set<DocumentID> {
-        search.members(libraries: libraries, offline: offlineLibraryIDs, documents: documentsByLibrary, matches: matches,
-                       read: inbox.readDocuments, changed: changedSinceReading,
-                       favorites: search.reading.favoritesOnly ? Set(favorites.keys.filter(isFavorite)) : [], retained: nil)
     }
 }
 
 struct CollectionMatchCount: View {
     private struct Request: Equatable {
-        let query: String
-        let scope: FullTextSearchScope
+        let query: [UInt8]
+        let scope: CollectionResults.Scope
         let reading: ReadingFilter
         let obstacle: CollectionCount?
         let index: Int
-        let catalog: UInt64
-        let snapshots: UInt64
+        let favoriteSnapshot: UInt64
+        let calendar: Int
         let read: Set<DocumentID>
         let changed: Set<DocumentID>
         let favorites: [DocumentID: DocumentFavorite]
@@ -105,9 +109,13 @@ struct CollectionMatchCount: View {
         let reading = search.reading.status != .any
         let starred = search.reading.favoritesOnly
         Text((obstacle ?? count).label)
-            .task(id: Request(query: search.query, scope: search.scope, reading: search.reading, obstacle: obstacle,
-                              index: store.tagInventoryRevision, catalog: store.documentCatalogRevision,
-                              snapshots: starred ? store.snapshotRevision : 0, read: reading ? store.inbox.readDocuments : [],
+            .onAppear { store.checkCollectionDay() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in store.checkCollectionDay() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in store.checkCollectionDay() }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in store.checkCollectionDay() }
+            .task(id: Request(query: Array(search.query.utf8), scope: store.collectionScope(for: search), reading: search.reading, obstacle: obstacle,
+                              index: store.collectionIndexRevision(for: search), favoriteSnapshot: starred ? store.favoriteSnapshotRevision : 0, calendar: store.collectionResults.calendarRevision,
+                              read: reading ? store.inbox.readDocuments : [],
                               changed: reading ? store.changedSinceReading : [], favorites: starred ? store.favorites : [:])) {
                 count = .counting
                 try? await Task.sleep(for: .milliseconds(150))

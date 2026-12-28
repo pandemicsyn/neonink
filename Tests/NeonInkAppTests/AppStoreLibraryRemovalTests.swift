@@ -21,8 +21,7 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
                     libraries: libraries,
                     selectedSidebar: libraries.first.map { .library($0.id) } ?? .allLibraries,
                     currentDocument: currentDocument,
-                    appearance: .default,
-                    libraryBaselines: baselines
+                    appearance: .default
                 )
             )
         }
@@ -33,6 +32,7 @@ final class AppStoreLibraryRemovalTests: XCTestCase {
             reviewInboxStore: reviewStore,
             autoLaunchRestore: false
         )
+        store.libraryBaselines = baselines
         return (store, persistence, reviewStore)
     }
 

@@ -308,7 +308,6 @@ public enum HumanMarkdownReadService {
     }
 
     private struct StateRegistrationSnapshot: Decodable {
-        let schemaVersion: Int?
         let libraries: [LibraryRegistrationEntry]
 
         private enum CodingKeys: String, CodingKey {
@@ -318,18 +317,10 @@ public enum HumanMarkdownReadService {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            if container.contains(.schemaVersion) {
-                let version = try container.decode(Int.self, forKey: .schemaVersion)
-                guard version >= 1, version <= AppStateSnapshot.currentSchemaVersion else {
-                    throw DecodingError.dataCorruptedError(
-                        forKey: .schemaVersion,
-                        in: container,
-                        debugDescription: "Unsupported state.json schemaVersion."
-                    )
-                }
-                self.schemaVersion = version
-            } else {
-                self.schemaVersion = nil
+            guard try container.decode(Int.self, forKey: .schemaVersion) == AppStateSnapshot.currentSchemaVersion else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .schemaVersion, in: container, debugDescription: "Unsupported state.json schemaVersion."
+                )
             }
             self.libraries = try container.decode([LibraryRegistrationEntry].self, forKey: .libraries)
         }
@@ -350,7 +341,6 @@ public enum HumanMarkdownReadService {
                 bookmarkData: nil,
                 exclusions: exclusions,
                 lastDocumentPath: nil,
-                readingPositions: [:],
                 rootIdentity: rootIdentity
             )
         }

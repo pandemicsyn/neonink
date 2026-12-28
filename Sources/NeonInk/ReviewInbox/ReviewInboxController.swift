@@ -21,6 +21,11 @@ final class ReviewInboxController {
     var isRefreshing = false
     var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshToken: UInt64 = 0
+    @ObservationIgnored private var pendingChanges = Set<DocumentID>()
+    @ObservationIgnored private var needsCompleteRefresh = true
+    @ObservationIgnored private var entryIndices: [DocumentID: Int] = [:]
+    @ObservationIgnored private(set) var lastRefreshIDs: Set<DocumentID>?
+    @ObservationIgnored private(set) var completeRefreshCount = 0
     private(set) var readingHistoryLoaded: Set<UUID> = []
     private(set) var readDocuments: Set<DocumentID> = []
     private(set) var changedSinceReading: Set<DocumentID> = []
@@ -72,6 +77,7 @@ final class ReviewInboxController {
 
     func invalidate(libraryID: UUID) {
         refreshToken &+= 1
+        needsCompleteRefresh = true
         awaitingInitialScan.remove(libraryID)
         entries.removeAll { $0.documentID.libraryID == libraryID }
         comparableRevisions = comparableRevisions.filter { $0.key.libraryID != libraryID }
@@ -81,10 +87,7 @@ final class ReviewInboxController {
         if reviewedReceipt?.documentID.libraryID == libraryID { reviewedReceipt = nil }
     }
 
-    func refresh(libraries: () -> [LibraryRecord], offlineIDs: () -> Set<UUID>) async -> Bool {
-        refreshToken &+= 1
-        let token = refreshToken
-
+    func refresh(libraries: () -> [LibraryRecord], offlineIDs: () -> Set<UUID>, affected: Set<DocumentID>? = nil) async -> Bool {
         guard let reviewInboxStore else {
             entries = []
             comparableRevisions = [:]
@@ -94,19 +97,45 @@ final class ReviewInboxController {
             return false
         }
 
+        // A read can evict a retained comparison in another library. Register
+        // all work before taking the token so a superseding refresh inherits it.
+        let evicted = await reviewInboxStore.takeEvictedSnapshotIDs()
+        pendingChanges.formUnion(evicted)
+        if let affected { pendingChanges.formUnion(affected) }
+        else { needsCompleteRefresh = true }
+        refreshToken &+= 1
+        let token = refreshToken
+
+        if !needsCompleteRefresh {
+            let ids = pendingChanges
+            let states = await Self.states(for: ids, in: reviewInboxStore)
+            let registered = libraries()
+            let online = Set(registered.map(\.id)).subtracting(offlineIDs())
+            guard refreshToken == token else { return false }
+            if online == readingHistoryLoaded, ids.allSatisfy({ online.contains($0.libraryID) }),
+               update(ids, from: states, libraries: registered) {
+                pendingChanges.removeAll()
+                lastRefreshIDs = ids
+                return true
+            }
+            // An Inbox insertion or removal can change duplicate names and row order.
+            needsCompleteRefresh = true
+        }
+
         let presentDocs = await reviewInboxStore.inboxCandidates()
         let states = libraries().isEmpty ? [] : await reviewInboxStore.allLibraryStates()
-        guard refreshToken == token else { return false }
-
         let libraries = libraries()
         let connectedIDs = Set(libraries.map(\.id)).subtracting(offlineIDs())
+        guard refreshToken == token else { return false }
+        completeRefreshCount += 1
+        needsCompleteRefresh = false
+        pendingChanges.removeAll()
+        lastRefreshIDs = nil
         let connectedDocs = presentDocs.filter { connectedIDs.contains($0.id.libraryID) }
         readDocuments = Set(connectedDocs.lazy.filter(\.isCurrentRevisionRead).map(\.id))
         changedSinceReading = Set(connectedDocs.lazy.filter(\.hasChangesSinceLastRead).map(\.id))
         comparableRevisions = Dictionary(uniqueKeysWithValues: connectedDocs.compactMap { doc in
-            guard doc.hasChangesSinceLastRead, let retained = doc.retainedReadSource,
-                  retained.revision == doc.lastReadRevision, retained.revision != doc.currentRevision else { return nil }
-            return (doc.id, doc.currentRevision)
+            Self.comparableRevision(doc).map { (doc.id, $0) }
         })
         readingHistoryLoaded = connectedIDs
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
@@ -114,6 +143,7 @@ final class ReviewInboxController {
             from: connectedDocs,
             libraryNamesByID: libraryNamesByID
         )
+        entryIndices = Dictionary(uniqueKeysWithValues: entries.indices.map { (entries[$0].documentID, $0) })
 
         if let receipt = reviewedReceipt, !entries.contains(where: { $0.id == receipt.id && $0.isReviewed }) {
             reviewedReceipt = nil
@@ -126,6 +156,58 @@ final class ReviewInboxController {
         }
 
         return true
+    }
+
+    /// Fetch the batch in one actor turn, without enumerating reading history.
+    private static func states(for ids: Set<DocumentID>, in store: isolated ReviewInboxStore) -> [DocumentID: ReviewDocumentState] {
+        var states: [DocumentID: ReviewDocumentState] = [:]
+        for id in ids { states[id] = store.documentState(for: id) }
+        return states
+    }
+
+    private func update(_ ids: Set<DocumentID>, from states: [DocumentID: ReviewDocumentState], libraries: [LibraryRecord]) -> Bool {
+        var rows: [Int: ReviewInboxRowItem] = [:]
+        for id in ids {
+            let state = states[id]
+            let submitted = state?.presence == .present && state?.status != .baseline
+            guard let index = entryIndices[id] else {
+                if submitted { return false }
+                continue
+            }
+            guard submitted, let state, entries.indices.contains(index), entries[index].documentID == id,
+                  let library = libraries.first(where: { $0.id == id.libraryID }) else { return false }
+            let old = entries[index]
+            let row = ReviewInboxPresentationAdapter.makeRowItem(
+                fromSource: state, libraryName: library.displayName, isDuplicateFileName: old.isDuplicateFileName
+            )
+            guard row.detectedAt == old.detectedAt else { return false }
+            if old != row { rows[index] = row }
+        }
+        for id in ids {
+            let state = states[id]?.presence == .present ? states[id] : nil
+            let read = state?.isCurrentRevisionRead == true
+            let changed = state?.hasChangesSinceLastRead == true
+            if read != readDocuments.contains(id) {
+                if read { readDocuments.insert(id) } else { readDocuments.remove(id) }
+            }
+            if changed != changedSinceReading.contains(id) {
+                if changed { changedSinceReading.insert(id) } else { changedSinceReading.remove(id) }
+            }
+            let revision = state.flatMap(Self.comparableRevision)
+            if comparableRevisions[id] != revision { comparableRevisions[id] = revision }
+        }
+        for (index, row) in rows { entries[index] = row }
+        if let receipt = reviewedReceipt, ids.contains(receipt.documentID),
+           states[receipt.documentID]?.inboxTarget != receipt.target || states[receipt.documentID]?.status != .reviewed {
+            reviewedReceipt = nil
+        }
+        return true
+    }
+
+    private nonisolated static func comparableRevision(_ doc: ReviewDocumentState) -> String? {
+        guard doc.hasChangesSinceLastRead, let retained = doc.retainedReadSource,
+              retained.revision == doc.lastReadRevision, retained.revision != doc.currentRevision else { return nil }
+        return doc.currentRevision
     }
 
     func recordInboxDecision(_ result: ReviewActionResult) {

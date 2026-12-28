@@ -792,7 +792,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         for i in 1...25 { try Data("Trip".utf8).write(to: root.appendingPathComponent("Trip \(i).md")) }
         let library = LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let persistence = PersistenceStore(fileURL: base.appendingPathComponent("state.json"))
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let initial = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
@@ -1151,8 +1151,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                 libraries: [lib],
                 selectedSidebar: .library(lib.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)

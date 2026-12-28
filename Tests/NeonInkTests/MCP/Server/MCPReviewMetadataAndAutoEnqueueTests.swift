@@ -49,8 +49,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                 libraries: [rwLibrary, roLibrary, privLibrary],
                 selectedSidebar: .library(rwLibrary.id),
                 currentDocument: nil,
-                appearance: .default,
-                libraryBaselines: [:]
+                appearance: .default
             )
         )
 
@@ -161,7 +160,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             func register(_ libraries: [LibraryRecord]) throws {
                 try PersistenceStore(fileURL: fixture.stateURL).save(AppStateSnapshot(
                     libraries: libraries, selectedSidebar: .library(fixture.readWriteLibrary.id), currentDocument: nil,
-                    appearance: .default, libraryBaselines: [:]
+                    appearance: .default
                 ))
             }
             func write(_ path: String) throws -> (LibraryRecord, DocumentWriteResult) {

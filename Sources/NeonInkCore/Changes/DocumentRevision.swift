@@ -166,12 +166,71 @@ public struct DocumentSnapshot: Hashable, Identifiable, Sendable {
 
 /// Point-in-time snapshot of all discovered documents in a library, keyed by `DocumentID`.
 public struct LibrarySnapshot: Equatable, Sendable {
+    /// Process-local evidence. Keep only the previous tokens, never a chain of snapshots
+    /// or identity tables. A synthetic snapshot cannot supply a scanner generation.
+    final class Generation: Sendable {}
+
+    private var scan: LibrarySnapshotScanner.VerifiedScan?
+    var scanGeneration: Generation? { scan?.generation }
+    var inventoryGeneration: Generation? { scan?.inventoryGeneration }
+    var identityCounts: [FilesystemIdentity: Int]? { scan?.identityCounts }
+
+    /// Only the candidate files were visited since the last discovery.
+    var hasInheritedInventory: Bool { scan?.predecessor != nil }
+
+    mutating func finishScan(_ verified: LibrarySnapshotScanner.VerifiedScan) {
+        scan = verified
+    }
+
+    func replacementIDs(from previous: Self) -> Set<DocumentID>? {
+        // The monitor can have confirmed one or more silent echoes since the
+        // last event. Accept its exact input or that exact published inventory.
+        guard let scan, let prior = previous.scanGeneration,
+              prior === scan.predecessor || prior === scan.publishedPredecessor else { return nil }
+        return scan.replacementIDs
+    }
+
+    /// Discovery evidence is a cache, independent of snapshot value equality.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.scanStartedAt == rhs.scanStartedAt && lhs.capturedAt == rhs.capturedAt && lhs.hasSameInventory(as: rhs)
+    }
+
+    private func hasSameInventory(as other: Self) -> Bool {
+        libraryID == other.libraryID && rootPath == other.rootPath &&
+            scannedRootIdentity == other.scannedRootIdentity && scannedExclusions == other.scannedExclusions &&
+            documents == other.documents && folders == other.folders &&
+            cloudDocuments == other.cloudDocuments && isICloudDrive == other.isICloudDrive &&
+            unavailableDocuments == other.unavailableDocuments && unlistedFolders == other.unlistedFolders &&
+            folderIdentities == other.folderIdentities && pendingPaths == other.pendingPaths
+    }
+
+    /// Keep the last published generation across silent scans while giving each
+    /// result its own token. Only full discovery needs to compare the inventory.
+    mutating func prepareForPublication(after previous: Self, changes: LibraryReconciliation) -> Bool {
+        if changes.hasChanges || !changes.modificationDateChanged.isEmpty || !changes.availabilityChanged.isEmpty { return true }
+        guard scan != nil || previous.scan != nil else { return !hasSameItemInventory(as: previous) }
+        guard let published = previous.inventoryGeneration, scan != nil else { return true }
+        if changes.verifiedReplacementIDs(from: previous, to: self) != nil {
+            // A new inode or write counter still matters to the checkpoint.
+            return inventoryGeneration !== published
+        }
+        guard scan?.predecessor == nil, hasSameInventory(as: previous) else { return true }
+        scan?.inventoryGeneration = published
+        return false
+    }
+
+    /// Ordering for in-process delivery only. Standalone scans and persisted baselines have no session.
+    public internal(set) var monitorVersion: LibraryChangeVersion?
+    /// Captured by the monitor after matching the registration and the scanner's pinned directory.
+    var verifiedRootIdentity: LibraryRootIdentity?
+    /// The subscriber may know more about an unavailable folder than the monitor did.
+    var hasSubscriberCloudHistory = false
     /// Identity of the directory pinned during discovery. Synthetic snapshots may omit it.
     public let scannedRootIdentity: FilesystemIdentity?
     /// Visible directory paths, including those without supported documents.
-    public internal(set) var folders: Set<String> = []
+    public internal(set) var folders: Set<String> = [] { didSet { scan = nil } }
     /// Only a completed filesystem scan can supply the inventory used for search.
-    var scannedExclusions: [String]?
+    var scannedExclusions: [String]? { didSet { scan = nil } }
     public let libraryID: UUID
     public let rootPath: String
     /// Discovery can overlap a move that completes before capturedAt.
@@ -179,14 +238,13 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public let capturedAt: Date
     public let documents: [DocumentID: DocumentSnapshot]
     /// Name-only inventory. No revision until downloaded.
-    public internal(set) var cloudDocuments: [DocumentID: DocumentItem] = [:]
-    public internal(set) var isICloudDrive = false
-    var unavailableDocuments: [DocumentID: DocumentItem] = [:]
+    public internal(set) var cloudDocuments: [DocumentID: DocumentItem] = [:] { didSet { scan = nil } }
+    public internal(set) var isICloudDrive = false { didSet { scan = nil } }
+    var unavailableDocuments: [DocumentID: DocumentItem] = [:] { didSet { scan = nil } }
     /// Paths whose children could not be enumerated. The empty path means the library root.
-    package internal(set) var unlistedFolders: Set<String> = []
-    var folderIdentities: [String: CloudFileIdentity] = [:]
-    var folderMoves: [DocumentID: DocumentID] = [:]
-    var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:]
+    package internal(set) var unlistedFolders: Set<String> = [] { didSet { scan = nil } }
+    var folderIdentities: [String: CloudFileIdentity] = [:] { didSet { scan = nil } }
+    var pendingPaths: [String: LibraryBaseline.PendingEntry] = [:] { didSet { scan = nil } }
 
     package func isAwaitingContent(_ id: DocumentID) -> Bool {
         id.libraryID == libraryID && pendingPaths[id.relativePath] != nil
@@ -199,11 +257,36 @@ public struct LibrarySnapshot: Equatable, Sendable {
         }
     }
 
+    /// A file may have left its parent before the parent moved or was offloaded.
+    /// Let the file's own identity resolve that move, even if its old name was reused.
+    private func unobservedChildren(from prior: LibraryBaseline) -> Set<String> {
+        // A surviving hard link at its original path isn't evidence of a move.
+        var arrivals = Set<FilesystemIdentity>()
+        for (id, document) in documents {
+            if let identity = document.filesystemIdentity, prior.documents[id]?.filesystemIdentity != identity {
+                arrivals.insert(identity)
+            }
+        }
+        arrivals.formUnion(pendingPaths.values.compactMap { $0.identity?.filesystemIdentity })
+        var paths = Set<String>()
+        for (path, entry) in prior.pendingPaths {
+            if let identity = entry.lastKnownIdentity, arrivals.contains(identity) { continue }
+            paths.insert(path)
+        }
+        if !unlistedFolders.isEmpty {
+            for (id, document) in prior.documents where documents[id] == nil {
+                if let identity = document.filesystemIdentity, arrivals.contains(identity) { continue }
+                paths.insert(id.relativePath)
+            }
+        }
+        return paths
+    }
+
     mutating func rememberCloudHistory(from prior: LibraryBaseline) {
         guard prior.libraryID == libraryID else { return }
         // Descendants of an offloaded directory are unknown, not deleted. Do not display stale names.
         if !unlistedFolders.isEmpty {
-            let paths = Set(prior.documents.keys.map(\.relativePath)).union(prior.pendingPaths.keys)
+            let paths = unobservedChildren(from: prior)
             for folder in unlistedFolders {
                 let previousFolder = folderIdentities[folder].flatMap { identity in
                     prior.unlistedIdentities.first { $0.value == identity && !folders.contains($0.key) }?.key
@@ -216,9 +299,6 @@ public struct LibrarySnapshot: Equatable, Sendable {
                     guard documents[id] == nil, pendingPaths[destination] == nil else { continue }
                     guard !LibraryFileSystem.isPathExcluded(relativePath: destination, exclusions: scannedExclusions ?? []) else { continue }
                     pendingPaths[destination] = LibraryBaseline.PendingEntry()
-                    if path != destination {
-                        folderMoves[DocumentID(libraryID: libraryID, relativePath: path)] = DocumentID(libraryID: libraryID, relativePath: destination)
-                    }
                 }
             }
         }
@@ -226,7 +306,16 @@ public struct LibrarySnapshot: Equatable, Sendable {
         for path in pendingPaths.keys {
             let id = DocumentID(libraryID: libraryID, relativePath: path)
             let source = sources[id] ?? id
-            pendingPaths[path]?.lastRevision = prior.documents[source]?.revision ?? prior.pendingPaths[source.relativePath]?.lastRevision
+            let file = prior.documents[source]
+            let pending = prior.pendingPaths[source.relativePath]
+            pendingPaths[path]?.lastRevision = file?.revision ?? pending?.lastRevision
+            if cloudDocuments[id] == nil, unavailableDocuments[id] == nil {
+                // An unlisted child has no current identity. Preserve the last
+                // observation so a later listing can contradict a folder move.
+                let known = file?.filesystemIdentity ?? pending?.lastKnownIdentity
+                pendingPaths[path]?.lastSystemNumber = known?.systemNumber
+                pendingPaths[path]?.lastFileNumber = known?.fileNumber
+            }
         }
     }
 
@@ -242,11 +331,20 @@ public struct LibrarySnapshot: Equatable, Sendable {
     }
 
     func pendingRenames(from prior: LibraryBaseline) -> [DocumentID: DocumentID] {
-        var renames = folderMoves
-        for (old, new) in listedFolderMoves(from: prior) where !unlistedFolders.contains(new) {
-            for path in prior.pendingPaths.keys {
-                guard let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: old + "/") else { continue }
-                let target = DocumentID(libraryID: libraryID, relativePath: new + "/" + suffix)
+        // Re-derive moves from this particular predecessor. A stored move into an
+        // unlisted folder could name the wrong source after a delivery gap.
+        var renames: [DocumentID: DocumentID] = [:]
+        let moves = listedFolderMoves(from: prior)
+        func destination(of path: String, from old: String, to new: String) -> DocumentID? {
+            guard let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: old + "/") else { return nil }
+            return DocumentID(libraryID: libraryID, relativePath: new + "/" + suffix)
+        }
+        let paths = moves.isEmpty ? [] : unobservedChildren(from: prior)
+        for (old, new) in moves {
+            for path in paths {
+                // A subscriber can miss both the offload and the folder move.
+                guard unlistedFolders.contains(new) || prior.pendingPaths[path] != nil else { continue }
+                guard let target = destination(of: path, from: old, to: new) else { continue }
                 guard prior.documents[target] == nil, prior.pendingPaths[target.relativePath] == nil,
                       documents[target] != nil || isAwaitingContent(target) else { continue }
                 renames[DocumentID(libraryID: libraryID, relativePath: path)] = target
@@ -259,7 +357,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
         var old = prior.documents.compactMapValues(\.filesystemIdentity)
         var new = documents.compactMapValues(\.filesystemIdentity)
         for (path, entry) in prior.pendingPaths {
-            old[DocumentID(libraryID: libraryID, relativePath: path)] = entry.identity?.filesystemIdentity
+            old[DocumentID(libraryID: libraryID, relativePath: path)] = entry.lastKnownIdentity
         }
         for (path, entry) in pendingPaths {
             new[DocumentID(libraryID: libraryID, relativePath: path)] = entry.identity?.filesystemIdentity
@@ -271,10 +369,16 @@ public struct LibrarySnapshot: Equatable, Sendable {
                   let target = targets.first?.key, source.format == target.format,
                   documents[source] == nil, pendingPaths[source.relativePath] == nil,
                   prior.documents[target] == nil, prior.pendingPaths[target.relativePath] == nil else { continue }
-            let before = prior.pendingPaths[source.relativePath]?.identity
+            let before = prior.pendingPaths[source.relativePath]
             let after = pendingPaths[target.relativePath]?.identity
             guard before != nil || after != nil else { continue }
-            if let before, let after, before != after { continue }
+            if let placeholder = before?.identity, let after, placeholder != after { continue }
+            if let before, before.identity == nil {
+                // An older inode alone can't prove ownership after an unlisted
+                // interval. Require the same revision or a verified parent move.
+                let sameRevision = before.lastRevision.map { documents[target]?.revision == $0 } == true
+                guard sameRevision || moves.contains(where: { destination(of: source.relativePath, from: $0.key, to: $0.value) == target }) else { continue }
+            }
             renames[source] = target
         }
         return renames
@@ -299,13 +403,19 @@ public struct LibrarySnapshot: Equatable, Sendable {
     /// Deterministically sorted list of discovered `DocumentItem`s, matching `LibraryFileSystem.scanLibrary` order.
     public var sortedItems: [DocumentItem] {
         (documents.values.map(\.item) + cloudDocuments.values + unavailableDocuments.values)
-            .sorted { lhs, rhs in
-                let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
-                if cmp != .orderedSame {
-                    return cmp == .orderedAscending
-                }
-                return lhs.relativePath < rhs.relativePath
-            }
+            .sorted { Self.pathPrecedes($0.relativePath, $1.relativePath) }
+    }
+
+    /// Synthetic snapshots can omit the scope. A scan of an older scope cannot
+    /// establish the current catalog after a change to library exclusions.
+    package func matchesExclusions(_ exclusions: [String]) -> Bool {
+        scannedExclusions == nil || scannedExclusions == exclusions
+    }
+
+    /// Keep binary searches of the published catalog in lockstep with full discovery.
+    package static func pathPrecedes(_ lhs: String, _ rhs: String) -> Bool {
+        let comparison = lhs.localizedStandardCompare(rhs)
+        return comparison == .orderedSame ? lhs < rhs : comparison == .orderedAscending
     }
 
     /// Lightweight metadata map suitable for reconciliation or persistence.
@@ -323,10 +433,24 @@ public struct LibrarySnapshot: Equatable, Sendable {
 /// Encodes documents as a deterministically sorted array for clean JSON/SQLite portability.
 public struct LibraryBaseline: Equatable, Codable, Sendable {
     public let libraryID: UUID
-    public let documents: [DocumentID: DocumentRevisionMetadata]
+    public private(set) var documents: [DocumentID: DocumentRevisionMetadata]
     struct PendingEntry: Codable, Equatable, Sendable {
         var lastRevision: String?
         var identity: CloudFileIdentity?
+        var lastSystemNumber: UInt64?
+        var lastFileNumber: UInt64?
+
+        var lastKnownIdentity: FilesystemIdentity? {
+            if let identity { return identity.filesystemIdentity }
+            guard let lastSystemNumber, let lastFileNumber else { return nil }
+            return FilesystemIdentity(systemNumber: lastSystemNumber, fileNumber: lastFileNumber)
+        }
+    }
+
+    /// A cloud eviction retains the last verified revision until the file returns.
+    package func lastRevision(of id: DocumentID) -> String? {
+        guard id.libraryID == libraryID else { return nil }
+        return documents[id]?.revision ?? pendingPaths[id.relativePath]?.lastRevision
     }
 
     private(set) var pendingPaths: [String: PendingEntry] = [:]
@@ -349,6 +473,48 @@ public struct LibraryBaseline: Equatable, Codable, Sendable {
         pendingPaths = snapshot.pendingPaths
         unlistedFolders = snapshot.unlistedFolders
         unlistedIdentities = snapshot.folderIdentities.filter { snapshot.unlistedFolders.contains($0.key) }
+    }
+
+    /// Placeholder history lives with the checkpoint header, separate from local file rows.
+    struct Availability: Codable, Equatable, Sendable {
+        var pendingPaths: [String: PendingEntry]
+        let unlistedFolders: Set<String>
+        let unlistedIdentities: [String: CloudFileIdentity]
+
+        init(_ baseline: LibraryBaseline) {
+            pendingPaths = baseline.pendingPaths
+            unlistedFolders = baseline.unlistedFolders
+            unlistedIdentities = baseline.unlistedIdentities
+        }
+    }
+
+    init(libraryID: UUID, documents: [DocumentID: DocumentRevisionMetadata], availability: Availability) {
+        self.libraryID = libraryID
+        self.documents = documents
+        pendingPaths = availability.pendingPaths
+        unlistedFolders = availability.unlistedFolders
+        unlistedIdentities = availability.unlistedIdentities
+    }
+
+    /// A live predecessor can identify a folder that moved and became unavailable
+    /// between deliveries. Keep this additional evidence out of saved baselines.
+    init(reconciling previous: LibrarySnapshot, with current: LibrarySnapshot) {
+        self.init(snapshot: previous)
+        guard !current.unlistedFolders.isEmpty else { return }
+        let deferred = Set(current.unlistedFolders.compactMap { current.folderIdentities[$0] })
+        for (path, identity) in previous.folderIdentities where deferred.contains(identity) {
+            unlistedIdentities[path] = identity
+        }
+    }
+
+    /// A verified same-path batch cannot change cloud history or membership. Mutate
+    /// one copy of the map for the whole batch, retaining unchanged file evidence.
+    package mutating func applyReplacements(from snapshot: LibrarySnapshot, ids: Set<DocumentID>) {
+        for id in ids {
+            if let metadata = snapshot.documents[id]?.metadata, documents[id] != metadata {
+                documents[id] = metadata
+            }
+        }
     }
 
     private enum CodingKeys: String, CodingKey {

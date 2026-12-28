@@ -123,7 +123,8 @@ public final class SearchSessionController {
         scope: FullTextSearchScope,
         libraries: [LibraryRecord],
         offlineLibraryIDs: Set<UUID>,
-        modifiedDatesByDocumentID: [DocumentID: Date]
+        modifiedDatesByDocumentID: [DocumentID: Date],
+        modifiedAt: (@MainActor (DocumentID) -> Date?)? = nil
     ) -> Task<Void, Never>? {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         invalidateSearchQueries()
@@ -177,10 +178,19 @@ public final class SearchSessionController {
                     limit: Self.resultLimit, time: time
                 )
                 guard !Task.isCancelled, self.searchQueryToken == token, !self.isRebuildingSearchIndex else { return }
+                // When a live catalog is available, look up dates only for the
+                // bounded result page. An edit can re-run an active query.
+                var dates = modifiedDatesByDocumentID
+                if let modifiedAt {
+                    for match in rawMatches {
+                        let id = match.result.documentID
+                        dates[id] = modifiedAt(id)
+                    }
+                }
                 let rows = SearchPresentationAdapter.makeSearchResultRowItems(
                     from: rawMatches,
                     libraryNamesByID: libraryNamesByID,
-                    modifiedDatesByDocumentID: modifiedDatesByDocumentID
+                    modifiedDatesByDocumentID: dates
                 )
                 self.setSearchState(.results(rows))
                 // A failed count leaves the rows alone. The list says how many it shows.
@@ -295,6 +305,7 @@ public final class SearchSessionController {
         reconciliation: LibraryReconciliation?,
         forceFullSync: Bool,
         snapshot: LibrarySnapshot? = nil,
+        onQueuedSyncCompleted: SearchIndexCoordinator.QueuedSyncCompletion? = nil,
         isLibraryPresent: @escaping @MainActor () -> Bool,
         onSynced: @escaping @MainActor () -> Void,
         onCorruption: @escaping @MainActor () -> Void
@@ -306,7 +317,8 @@ public final class SearchSessionController {
                     for: library,
                     reconciliation: reconciliation,
                     forceFullSync: forceFullSync,
-                    snapshot: snapshot
+                    snapshot: snapshot,
+                    onQueuedSyncCompleted: onQueuedSyncCompleted
                 )
                 guard isLibraryPresent() else { return }
                 onSynced()

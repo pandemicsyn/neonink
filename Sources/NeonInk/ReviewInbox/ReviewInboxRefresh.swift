@@ -27,7 +27,7 @@ extension ReviewInboxController {
                 if monitored {
                     _ = await monitor.rescan(libraryID: id, forceFullHash: true)
                 } else {
-                    _ = await monitor.startMonitoring(library, baseline: baseline)
+                    _ = await monitor.startOrRefresh(library, baseline: baseline)
                 }
                 // A superseding refresh shares the same monitor registration.
                 if !isCurrent() || !isRegistered(id) { await monitor.stopMonitoring(libraryID: id) }

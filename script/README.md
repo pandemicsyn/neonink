@@ -207,3 +207,29 @@ The report shows the median and all five sorted samples after one warmup in the 
 - `applySnapshotMs` measures the elapsed time to apply that update to the app store, including review reconciliation. The test waits for search indexing and flushes pending state writes between samples. This metric includes suspension time and cannot by itself establish main-thread latency.
 - `findQueryMs` measures matching a common word in roughly 2 MiB of source through publication of all matches. Compare with `findReturnMs`, the synchronous call time. If results arrive later, the test checks for completion at millisecond intervals.
 - `findNextHighlightsMs` measures the reader coordinator update in a 780 × 700 point viewport after advancing one result, excluding scrolling and display presentation.
+
+### Library updates and relaunch
+
+Run the [library benchmarks](../Tests/NeonInkAppTests/LibraryPerformanceTests.swift) separately on an idle Mac. Each test removes its temporary notes and private profiles. Fixture creation and external edits are outside the timers.
+
+```sh
+NEONINK_LIBRARY_BENCH_NOTES=1000 swift test -c release -Xswiftc -warnings-as-errors --test-product NeonInkAppTests --filter LibraryPerformanceTests
+```
+
+Use 120, 1,000, 10,000 or 50,000 notes per library. Set `NEONINK_LIBRARY_BENCH_LIBRARIES=10` for ten libraries (50,000 notes total maximum). The report gives medians and samples in run order after one warmup. Set `NEONINK_LIBRARY_BENCH_SAMPLES` to 1–9 to override the default of five.
+
+- For 1, 2, 20, 21 and 100 replacements, compare scanner visits and hashes, publication including review and the explicit save. Index completion is measured from the start of publication. `indexWaitMs` is the remaining wait after publication returns. Every batch checks all indexed revisions. Compare index reads and hashes with the number of metadata rows visited. The Inbox counters report the last operation before the sample ends.
+- Collection timings separate the tagged text query, a repeat using cached membership, filtering and an unread-only collection. The first query displaces the cached answer without clearing SQLite pages. Read timings cover opening through automatic read tracking, manual reads on loaded notes, position saves and direct Inbox writes with and without source, including eviction. The position test measures enqueue and commit separately, then checks the saved anchor through a second connection.
+- Launch times start at app store creation for each fresh profile, unchanged reopen and reopen after two edits. The rendered note and search milestones are cumulative and measured in-process. They exclude window presentation.
+
+### Choosing between targeted indexing and a full sync
+
+The [index strategy benchmark](../Tests/NeonInkAppTests/IndexStrategyPerformanceTests.swift) compares the same proportion of edits under both strategies. It changes the files before each sample, alternates run order, checks the number of metadata rows visited and compares every indexed revision to the scanner. Timings cover the index call and exclude fixture setup, edits, scanning and validation. A full sync can reuse matching records, so it does less work than an explicit rebuild.
+
+```sh
+NEONINK_INDEX_BENCH_NOTES=1000 swift test -c release -Xswiftc -warnings-as-errors --test-product NeonInkAppTests --filter IndexStrategyPerformanceTests
+```
+
+The default inputs are `snapshot` (a fresh, complete scan) and `disk` (no scanner snapshot). On a local APFS volume, add `NEONINK_INDEX_BENCH_INPUTS=snapshot,replacement,disk` to measure the common case where the scanner verified just the changed paths. This `replacement` input can supply revisions, but a full sync still has to discover membership on disk. If the scanner needs full discovery, the benchmark stops to keep the samples distinct. Reduce the batch size or run on a volume that supports targeted scans.
+
+Choose 120 through 50,000 notes. The default run measures 1%, 5%, 10%, 25%, 50%, 75% and 100% changed, with one warmup and three measured samples for each combination. Set `NEONINK_INDEX_BENCH_PERCENTAGES=10,25,50` for a shorter sweep or `NEONINK_INDEX_BENCH_SAMPLES=5` for more samples. Larger runs can take several minutes.

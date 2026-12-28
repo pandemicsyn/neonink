@@ -73,7 +73,6 @@ final class WikiTests: XCTestCase {
         let source = DocumentID(libraryID: library.id, relativePath: "A.md")
         let initial = WikiLibrary(library: library, source: source)
         library.lastDocumentPath = "B.md"
-        library.readingPositions["B.md"] = .init()
         XCTAssertEqual(initial, WikiLibrary(library: library, source: source))
         library.exclusions.append("private")
         XCTAssertNotEqual(initial, WikiLibrary(library: library, source: source))

@@ -108,10 +108,12 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
     public var bookmarkData: Data?
     /// Saved atomically with a replacement identity. Older registrations have no pending reset.
     public var pendingReviewReset: PendingReviewReset?
+    /// A replacement can reuse every old document ID. Keep collections off the
+    /// prior index across launches until this particular replacement commits.
+    package var pendingCollectionIndex: UUID?
     public var rootIdentity: LibraryRootIdentity?
     public var exclusions: [String]
     public var lastDocumentPath: String?
-    public var readingPositions: [String: ReadingAnchor]
     // Optional for workspaces saved before folding.
     public var documentFolds: DocumentFolds?
 
@@ -122,7 +124,6 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
         bookmarkData: Data? = nil,
         exclusions: [String] = LibraryRecord.defaultExclusions,
         lastDocumentPath: String? = nil,
-        readingPositions: [String: ReadingAnchor] = [:],
         rootIdentity: LibraryRootIdentity? = nil
     ) {
         self.id = id
@@ -132,7 +133,6 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
         self.rootIdentity = rootIdentity
         self.exclusions = exclusions
         self.lastDocumentPath = lastDocumentPath
-        self.readingPositions = readingPositions
     }
 
     public var rootURL: URL {

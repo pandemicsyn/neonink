@@ -1,26 +1,13 @@
 import Foundation
 
-// MARK: - Internal Codable Schema
+// MARK: - Private Inbox records
 
-struct PersistedFilesystemIdentity: Codable, Equatable, Hashable, Sendable {
-    var systemNumber: UInt64
-    var fileNumber: UInt64
-
-    init(_ identity: FilesystemIdentity) {
-        self.systemNumber = identity.systemNumber
-        self.fileNumber = identity.fileNumber
-    }
-
-    var filesystemIdentity: FilesystemIdentity {
-        FilesystemIdentity(systemNumber: systemNumber, fileNumber: fileNumber)
-    }
-}
-
-struct PersistedRetainedSource: Codable, Equatable, Hashable, Sendable {
+struct PersistedRetainedSource: Equatable, Hashable, Sendable {
     var revision: String
     var fileName: String
     var byteCount: Int
     var capturedAt: Date
+    var digest: String
 
     var metadata: RetainedSourceMetadata {
         RetainedSourceMetadata(revision: revision, byteCount: byteCount, capturedAt: capturedAt)
@@ -29,7 +16,7 @@ struct PersistedRetainedSource: Codable, Equatable, Hashable, Sendable {
 
 struct PersistedSubmission: Codable, Equatable, Sendable {
     let revision: String
-    let generation: UInt64
+    var generation: UInt64
     var date: Date
     var reason: ReviewInboxReason
     var metadata: ReviewSubmissionMetadata?
@@ -37,13 +24,13 @@ struct PersistedSubmission: Codable, Equatable, Sendable {
     var isAutomatic: Bool { reason == .newDocument || reason == .changed }
 }
 
-struct PersistedDocumentRecord: Codable, Equatable, Sendable {
+struct PersistedDocumentRecord: Equatable, Sendable {
     var id: DocumentID
     var title: String
     var format: DocumentFormat
     var fileSize: Int64
     var modifiedAt: Date?
-    var filesystemIdentity: PersistedFilesystemIdentity?
+    var filesystemIdentity: FilesystemIdentity?
     var presence: ReviewDocumentPresence
     var origin: ReviewDocumentOrigin
 
@@ -78,7 +65,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
         self.format = document.format
         self.fileSize = document.fileSize
         self.modifiedAt = document.modifiedAt
-        self.filesystemIdentity = document.filesystemIdentity.map(PersistedFilesystemIdentity.init)
+        self.filesystemIdentity = document.filesystemIdentity
         self.presence = .present
         self.origin = origin
         self.currentRevision = document.contentRevision
@@ -89,66 +76,41 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
         self.lastChangedAt = origin == .baseline ? nil : timestamp
     }
 
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decode(DocumentID.self, forKey: .id)
-        self.title = try container.decode(String.self, forKey: .title)
-        self.format = try container.decode(DocumentFormat.self, forKey: .format)
-        self.fileSize = try container.decode(Int64.self, forKey: .fileSize)
-        self.modifiedAt = try container.decodeIfPresent(Date.self, forKey: .modifiedAt)
-        self.filesystemIdentity = try container.decodeIfPresent(
-            PersistedFilesystemIdentity.self,
-            forKey: .filesystemIdentity
-        )
-        self.presence = try container.decode(ReviewDocumentPresence.self, forKey: .presence)
-        self.origin = try container.decode(ReviewDocumentOrigin.self, forKey: .origin)
-
-        self.currentRevision = try container.decode(String.self, forKey: .currentRevision)
-        self.previousRevision = try container.decodeIfPresent(String.self, forKey: .previousRevision)
-        self.baselineRevision = try container.decodeIfPresent(String.self, forKey: .baselineRevision)
-        self.revisionGeneration = try container.decode(UInt64.self, forKey: .revisionGeneration)
-
-        self.lastReadRevision = try container.decodeIfPresent(String.self, forKey: .lastReadRevision)
-        self.lastReadGeneration = try container.decodeIfPresent(UInt64.self, forKey: .lastReadGeneration)
-        self.lastReadAt = try container.decodeIfPresent(Date.self, forKey: .lastReadAt)
-        self.lastReviewedRevision = try container.decodeIfPresent(String.self, forKey: .lastReviewedRevision)
-        self.lastReviewedGeneration = try container.decodeIfPresent(UInt64.self, forKey: .lastReviewedGeneration)
-        self.lastReviewedAt = try container.decodeIfPresent(Date.self, forKey: .lastReviewedAt)
-
-        self.submission = try container.decodeIfPresent(PersistedSubmission.self, forKey: .submission)
-            ?? Self.decodeFlatSubmission(from: decoder)
-
-        self.firstSeenAt = try container.decode(Date.self, forKey: .firstSeenAt)
-        self.lastSeenAt = try container.decode(Date.self, forKey: .lastSeenAt)
-        self.lastChangedAt = try container.decodeIfPresent(Date.self, forKey: .lastChangedAt)
-        self.renamedFrom = try container.decodeIfPresent(DocumentID.self, forKey: .renamedFrom)
-        self.lastRenamedAt = try container.decodeIfPresent(Date.self, forKey: .lastRenamedAt)
-        self.deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
-        self.excludedAt = try container.decodeIfPresent(Date.self, forKey: .excludedAt)
-
-        self.retainedSource = try container.decodeIfPresent(PersistedRetainedSource.self, forKey: .retainedSource)
-        self.retainedSourceUnavailableReason = try container.decodeIfPresent(
-            RetainedSourceUnavailableReason.self,
-            forKey: .retainedSourceUnavailableReason
-        )
+    /// Same-path scans only need to compare the fields supplied by the scanner.
+    /// A new observation time alone does not require a durable edit.
+    func matchesObservation(_ document: ReviewSnapshotDocument) -> Bool {
+        currentRevision == document.contentRevision && modifiedAt == document.modifiedAt
+            && fileSize == document.fileSize && filesystemIdentity == document.filesystemIdentity
+            && title == document.title && id.relativePath.utf8.elementsEqual(document.id.relativePath.utf8)
     }
 
-    /// Version 1 stored the submission directly on the document. Ignore older request-only history.
-    private enum FlatKeys: CodingKey {
-        case submittedRevision, submittedGeneration, submittedAt, inboxReason, submissionMetadata
+    /// Changes to dates and filesystem identity alone retain the revision authority.
+    mutating func observe(_ document: ReviewSnapshotDocument, at timestamp: Date) -> Bool {
+        id = document.id
+        title = document.title
+        format = document.format
+        fileSize = document.fileSize
+        modifiedAt = document.modifiedAt
+        filesystemIdentity = document.filesystemIdentity
+        presence = .present
+        lastSeenAt = timestamp
+        deletedAt = nil
+        excludedAt = nil
+        return observeRevision(document.contentRevision, at: timestamp)
     }
 
-    private static func decodeFlatSubmission(from decoder: any Decoder) throws -> PersistedSubmission? {
-        let fields = try decoder.container(keyedBy: FlatKeys.self)
-        guard let revision = try fields.decodeIfPresent(String.self, forKey: .submittedRevision) else { return nil }
-        return try PersistedSubmission(
-            revision: revision,
-            generation: fields.decode(UInt64.self, forKey: .submittedGeneration),
-            date: fields.decode(Date.self, forKey: .submittedAt),
-            reason: fields.decode(ReviewInboxReason.self, forKey: .inboxReason),
-            metadata: fields.decodeIfPresent(ReviewSubmissionMetadata.self, forKey: .submissionMetadata)
-                .flatMap { $0.isEmpty ? nil : $0 }
-        )
+    mutating func observeRevision(_ revision: String, at timestamp: Date) -> Bool {
+        guard currentRevision != revision else { return false }
+        previousRevision = currentRevision
+        currentRevision = revision
+        revisionGeneration &+= 1
+        lastChangedAt = timestamp
+        return true
+    }
+
+    /// SQLite compares path bytes. Swift compares strings by canonical equivalence.
+    func matchesStorage(_ other: PersistedDocumentRecord) -> Bool {
+        self == other && id.relativePath.utf8.elementsEqual(other.id.relativePath.utf8)
     }
 
     var hasSubmission: Bool { submission != nil }
@@ -174,9 +136,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     }
 
     /// `true` when the active submission has been reviewed at its exact `(revision, generation)`
-    /// or superseded by a review recorded at a strictly newer generation (for example, legacy
-    /// pre-submission-only state where an explicit request at gen 0 was later edited and reviewed
-    /// at gen 1). An older review (`lastReviewedGeneration < submittedGeneration`) never satisfies
+    /// or superseded by a review recorded at a strictly newer generation. An older review never satisfies
     /// a newer submission, even when content reverts to the same revision hash.
     var isSubmissionReviewed: Bool {
         guard let submission, let lastReviewedRevision, let lastReviewedGeneration else { return false }
@@ -208,7 +168,7 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
             format: format,
             fileSize: fileSize,
             modifiedAt: modifiedAt,
-            filesystemIdentity: filesystemIdentity?.filesystemIdentity,
+            filesystemIdentity: filesystemIdentity,
             presence: presence,
             origin: origin,
             inboxReason: submission?.reason,
@@ -243,238 +203,120 @@ struct PersistedDocumentRecord: Codable, Equatable, Sendable {
     }
 }
 
-struct PersistedLibraryRecord: Codable, Equatable, Sendable {
-    var pendingRenames: [ReviewReconcileSummary]?
-    var libraryID: UUID
-    var isBaselined: Bool
-    var connectionState: ReviewLibraryConnectionState
+struct PersistedLibraryRecord: Codable, Equatable {
+    let libraryID: UUID
+    var isBaselined = false
+    var connectionState: ReviewLibraryConnectionState = .connected
     var baselineEstablishedAt: Date?
     var lastReconciledAt: Date?
-    var documents: [String: PersistedDocumentRecord]
-
-    init(
-        libraryID: UUID,
-        isBaselined: Bool = false,
-        connectionState: ReviewLibraryConnectionState = .connected,
-        baselineEstablishedAt: Date? = nil,
-        lastReconciledAt: Date? = nil,
-        documents: [String: PersistedDocumentRecord] = [:]
-    ) {
-        self.libraryID = libraryID
-        self.isBaselined = isBaselined
-        self.connectionState = connectionState
-        self.baselineEstablishedAt = baselineEstablishedAt
-        self.lastReconciledAt = lastReconciledAt
-        self.documents = documents
-    }
+    /// Committed with each move imported from the registry, even after the
+    /// downstream stores have drained their queue and acknowledged the move.
+    var lastWorkspaceMove: UUID?
+    /// A live transaction may have committed even when it returned an error.
+    /// Keep this marker separate so it cannot overwrite an unretired import.
+    var lastPublishedMove: UUID?
+    /// A crash after draining the queue must still force authority repair.
+    var needsAuthorityRecovery: Bool?
 }
 
-struct PersistedReviewStore: Codable, Equatable, Sendable {
-    static let currentSchemaVersion = 2
+/// Actor-owned projection for the synchronous, nonthrowing query API. Apply a batch only
+/// after SQLite commits. Keeping each library in its own object avoids copying a document
+/// dictionary when an action still holds a reference to its library.
+final class ReviewLibrary {
+    var record: PersistedLibraryRecord
+    var pendingRenames: [ReviewReconcileSummary] = []
+    private(set) var documents: [String: PersistedDocumentRecord] = [:]
+    private(set) var candidates: Set<String> = []
+    private(set) var retained: Set<String> = []
+    private(set) var retainedBytes = 0
+    private(set) var present = 0
+    private(set) var disconnected = 0
+    private(set) var unread = 0
+    private(set) var readPending = 0
+    private(set) var reviewed = 0
 
-    var schemaVersion: Int
-    var libraries: [String: PersistedLibraryRecord]
-    var history: [ReviewHistoryEvent]
-
-    init(
-        schemaVersion: Int = PersistedReviewStore.currentSchemaVersion,
-        libraries: [String: PersistedLibraryRecord] = [:],
-        history: [ReviewHistoryEvent] = []
-    ) {
-        self.schemaVersion = schemaVersion
-        self.libraries = libraries
-        self.history = history
+    init(_ record: PersistedLibraryRecord) {
+        self.record = record
     }
 
-    func libraryKey(for libraryID: UUID) -> String {
-        libraryID.uuidString
-    }
-}
-
-private struct SchemaVersionProbe: Decodable {
-    let schemaVersion: Int
-}
-
-// MARK: - Storage Engine
-
-struct ReviewStorageEngine: Sendable {
-    let storageDirectoryURL: URL
-    let stateFileURL: URL
-    let snapshotsDirectoryURL: URL
-
-    init(storageDirectoryURL: URL) {
-        let standardized = storageDirectoryURL.standardizedFileURL
-        self.storageDirectoryURL = standardized
-        self.stateFileURL = standardized.appendingPathComponent("state.json", isDirectory: false)
-        self.snapshotsDirectoryURL = standardized.appendingPathComponent("snapshots", isDirectory: true)
+    func remove(_ path: String) {
+        if let old = documents.removeValue(forKey: path) { account(old, delta: -1) }
     }
 
-    /// Also returns the file, if it holds exactly this state and a later change to it can be recognized.
-    func loadState() throws -> (store: PersistedReviewStore, file: DocumentFileStat?) {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: stateFileURL.path) else {
-            return (PersistedReviewStore(), nil)
-        }
+    func put(_ document: PersistedDocumentRecord) {
+        if let old = documents.updateValue(document, forKey: document.id.relativePath) { account(old, delta: -1) }
+        account(document, delta: 1)
+    }
 
-        let data: Data
-        do {
-            data = try Data(contentsOf: stateFileURL)
-        } catch {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "read state",
-                path: stateFileURL.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
+    func saw(_ path: String, at date: Date) {
+        documents[path]?.lastSeenAt = date
+    }
 
-        let decoder = JSONDecoder()
-        if let probe = try? decoder.decode(SchemaVersionProbe.self, from: data),
-           probe.schemaVersion > PersistedReviewStore.currentSchemaVersion || probe.schemaVersion < 1 {
-            throw ReviewStoreError.unsupportedSchemaVersion(
-                found: probe.schemaVersion,
-                supported: PersistedReviewStore.currentSchemaVersion
-            )
+    private func account(_ document: PersistedDocumentRecord, delta: Int) {
+        let path = document.id.relativePath
+        if let source = document.retainedSource {
+            if delta > 0 { retained.insert(path) } else { retained.remove(path) }
+            retainedBytes += delta * source.byteCount
         }
-
-        var decoded: PersistedReviewStore
-        do {
-            decoded = try decoder.decode(PersistedReviewStore.self, from: data)
-        } catch {
-            throw ReviewStoreError.corruptedStateFile(
-                path: stateFileURL.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
-
-        // Verify referenced snapshots exist on disk and prune orphaned snapshot files.
-        var referencedFiles = Set<String>()
-        var repaired = decoded.schemaVersion != PersistedReviewStore.currentSchemaVersion
-        decoded.schemaVersion = PersistedReviewStore.currentSchemaVersion
-        for (libKey, var library) in decoded.libraries {
-            var changed = false
-            for (relPath, var doc) in library.documents {
-                if let retained = doc.retainedSource {
-                    if let url = snapshotURL(for: retained.fileName), fm.fileExists(atPath: url.path) {
-                        referencedFiles.insert(retained.fileName)
-                    } else {
-                        doc.retainedSource = nil
-                        doc.retainedSourceUnavailableReason = .missingFromStorage
-                        library.documents[relPath] = doc
-                        changed = true
-                    }
-                }
+        switch document.presence {
+        case .present:
+            present += delta
+            if document.hasSubmission || document.lastReadRevision != nil {
+                if delta > 0 { candidates.insert(path) } else { candidates.remove(path) }
             }
-            if changed {
-                repaired = true
-                decoded.libraries[libKey] = library
+            switch document.status {
+            case .unread: unread += delta
+            case .readPendingReview: readPending += delta
+            case .reviewed: reviewed += delta
+            case .baseline: break
             }
-        }
-
-        pruneOrphanSnapshots(keeping: referencedFiles)
-        return (decoded, repaired ? nil : DocumentFileStat.verifiable(at: stateFileURL, holding: data))
-    }
-
-    func saveState(_ store: PersistedReviewStore) throws -> DocumentFileStat? {
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: storageDirectoryURL, withIntermediateDirectories: true)
-        } catch {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "create storage directory",
-                path: storageDirectoryURL.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-
-        let data: Data
-        do {
-            data = try encoder.encode(store)
-        } catch {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "encode state",
-                path: stateFileURL.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
-
-        do {
-            try data.write(to: stateFileURL, options: .atomic)
-        } catch {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "write state",
-                path: stateFileURL.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
-        return DocumentFileStat.verifiable(at: stateFileURL, holding: data)
-    }
-
-    func writeSnapshotText(_ text: String) throws -> (fileName: String, byteCount: Int) {
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: snapshotsDirectoryURL, withIntermediateDirectories: true)
-        } catch {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "create snapshots directory",
-                path: snapshotsDirectoryURL.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
-
-        let fileName = "\(UUID().uuidString).utf8"
-        let url = snapshotsDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
-
-        let data = Data(text.utf8)
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            throw ReviewStoreError.storageIOFailure(
-                operation: "write snapshot",
-                path: url.path,
-                underlyingDescription: error.localizedDescription
-            )
-        }
-        return (fileName, data.count)
-    }
-
-    func readSnapshotText(fileName: String) -> String? {
-        guard let url = snapshotURL(for: fileName),
-              let data = try? Data(contentsOf: url) else {
-            return nil
-        }
-        return String(data: data, encoding: .utf8)
-    }
-
-    func deleteSnapshotFiles(_ fileNames: [String]) {
-        let fm = FileManager.default
-        for fileName in fileNames {
-            guard let url = snapshotURL(for: fileName) else { continue }
-            try? fm.removeItem(at: url)
+        case .disconnected: disconnected += delta
+        case .deleted, .excluded: break
         }
     }
 
-    func pruneOrphanSnapshots(keeping referencedFileNames: Set<String>) {
-        let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(atPath: snapshotsDirectoryURL.path) else {
-            return
-        }
-        for name in contents where !referencedFileNames.contains(name) {
-            guard let url = snapshotURL(for: name) else { continue }
-            try? fm.removeItem(at: url)
-        }
+    var publicState: ReviewLibraryState {
+        ReviewLibraryState(
+            libraryID: record.libraryID,
+            isBaselined: record.isBaselined,
+            connectionState: record.connectionState,
+            baselineEstablishedAt: record.baselineEstablishedAt,
+            lastReconciledAt: record.lastReconciledAt,
+            trackedDocumentCount: documents.count,
+            presentDocumentCount: present,
+            pendingInboxCount: unread + readPending,
+            unreadCount: unread,
+            readPendingReviewCount: readPending,
+            retainedSourceCount: retained.count,
+            retainedSourceBytes: retainedBytes
+        )
     }
+}
 
-    private func snapshotURL(for fileName: String) -> URL? {
-        guard !fileName.isEmpty,
-              fileName != ".",
-              fileName != "..",
-              !fileName.contains("/"),
-              !fileName.contains("\\") else {
-            return nil
-        }
-        return snapshotsDirectoryURL.appendingPathComponent(fileName, isDirectory: false)
+/// Only the records touched by one operation. A move can both vacate and refill a path.
+struct ReviewChanges {
+    var library: PersistedLibraryRecord?
+    var documents: [DocumentID: PersistedDocumentRecord] = [:]
+    var removed: Set<DocumentID> = []
+    var history: [ReviewHistoryEvent] = []
+    var enqueue: ReviewReconcileSummary?
+    var dequeue: (libraryID: UUID, operationID: UUID)?
+    var stagedSource: (fileName: String, data: Data)?
+
+    var isEmpty: Bool {
+        library == nil && documents.isEmpty && removed.isEmpty && history.isEmpty && enqueue == nil && dequeue == nil
     }
+}
+
+/// Deterministic work counts for the most recent action. Never record titles, paths or content.
+struct ReviewPersistenceWork: Equatable, Sendable {
+    var documentsVisited = 0
+    var documentsWritten = 0
+    var historyInserted = 0
+    var historyRemoved = 0
+    var retentionCandidates = 0
+    var snapshotsStaged = 0
+    var commits = 0
+    var fullScanSteps = 0
+    var sorts = 0
 }

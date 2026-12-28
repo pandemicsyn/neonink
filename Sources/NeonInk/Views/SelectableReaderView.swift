@@ -313,6 +313,7 @@ struct SelectableReaderView: NSViewRepresentable {
     /// The library a tag searches. Leave it out where tags don't lead anywhere.
     let tagLibrary: String?
     let onContentWidthChange: (CGFloat) -> Void
+    let onReadingInteraction: () -> Void
     let onReadingPositionChange: (Int, Double) -> Void
     /// A jump the reader made itself: its offset in the whole document, and where its line sits.
     let onJump: (Int, CGFloat) -> Void
@@ -340,6 +341,7 @@ struct SelectableReaderView: NSViewRepresentable {
         diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)? = nil,
         tagLibrary: String? = nil,
         onContentWidthChange: @escaping (CGFloat) -> Void,
+        onReadingInteraction: @escaping () -> Void = {},
         onReadingPositionChange: @escaping (Int, Double) -> Void,
         onJump: @escaping (Int, CGFloat) -> Void = { _, _ in },
         onLinkTap: @escaping (String) -> Void
@@ -365,6 +367,7 @@ struct SelectableReaderView: NSViewRepresentable {
         self.diagramViewer = diagramViewer
         self.tagLibrary = tagLibrary
         self.onContentWidthChange = onContentWidthChange
+        self.onReadingInteraction = onReadingInteraction
         self.onReadingPositionChange = onReadingPositionChange
         self.onJump = onJump
         self.onLinkTap = onLinkTap
@@ -873,7 +876,9 @@ struct SelectableReaderView: NSViewRepresentable {
             guard let scrollView else { return }
             liveScrollObserver = NotificationCenter.default.addObserver(forName: NSScrollView.didLiveScrollNotification, object: scrollView, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, self.awaitingFolds else { return }
+                    guard let self else { return }
+                    self.parent.onReadingInteraction()
+                    guard self.awaitingFolds else { return }
                     self.earlyScrollRevision = self.parent.scrollRequestRevision
                     self.schedulePositionReport()
                 }
@@ -1438,9 +1443,10 @@ struct SelectableReaderView: NSViewRepresentable {
             // AppKit can snap a fractional origin to a pixel after layout.
             // Compare to the placed line so small real scrolls still add up.
             if let placement, abs(bounds.minY - placement.y) < 1 { return }
-            if awaitingFolds, let event = NSApp.currentEvent, event.window === textView?.window,
+            if let event = NSApp.currentEvent, event.window === textView?.window,
                [.keyDown, .scrollWheel, .leftMouseDragged].contains(event.type) {
-                earlyScrollRevision = parent.scrollRequestRevision
+                parent.onReadingInteraction()
+                if awaitingFolds { earlyScrollRevision = parent.scrollRequestRevision }
             }
             lastToggle = nil
             placement = nil

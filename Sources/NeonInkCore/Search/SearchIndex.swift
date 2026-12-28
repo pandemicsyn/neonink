@@ -102,6 +102,10 @@ public actor SearchIndex {
 
     let database: SearchDatabase
     private var pendingRecoveryID: UUID?
+    var lastMembership: Membership?
+    /// Only a successful inventory sync establishes the scope and size for subsequent replacements.
+    /// A newly opened connection always verifies the library before accepting patches.
+    var synchronizedLibraries: [UUID: SearchLibraryCoverage] = [:]
 
     enum SyncActivity: Equatable, Sendable {
         case read(String)
@@ -109,9 +113,18 @@ public actor SearchIndex {
     }
 
     private(set) var onSyncActivity: (@Sendable (SyncActivity) -> Void)?
+    private(set) var onSyncMetadataRead: (@Sendable (Int) -> Void)?
 
     func observeSyncForTesting(_ observer: @escaping @Sendable (SyncActivity) -> Void) {
         onSyncActivity = observer
+    }
+
+    func observeStatementsForTesting(_ observer: (@Sendable (String) -> Void)?) {
+        database.onStatementForTesting = observer
+    }
+
+    func observeSyncMetadataForTesting(_ observer: @escaping @Sendable (Int) -> Void) {
+        onSyncMetadataRead = observer
     }
 
     public static func deleteDatabase(at databaseURL: URL) throws {
@@ -152,6 +165,7 @@ public actor SearchIndex {
         try database.transaction {
             try replace(record)
         }
+        synchronizedLibraries[record.libraryID] = nil
     }
 
     public func upsert(_ records: [SearchRecord]) throws {
@@ -161,18 +175,21 @@ public actor SearchIndex {
                 try replace(record)
             }
         }
+        for record in records { synchronizedLibraries[record.libraryID] = nil }
     }
 
     public func delete(libraryID: UUID, relativePath: String) throws {
         try database.transaction {
             try erase(libraryID, relativePath)
         }
+        synchronizedLibraries[libraryID] = nil
     }
 
     public func removeLibrary(_ libraryID: UUID) throws {
         try database.transaction {
             try database.run("DELETE FROM documents WHERE library = ?", [libraryID.uuidString])
         }
+        synchronizedLibraries[libraryID] = nil
     }
 
     /// Atomically replaces all indexed documents for a single library without affecting other libraries.
@@ -183,6 +200,7 @@ public actor SearchIndex {
                 try replace(record)
             }
         }
+        synchronizedLibraries[libraryID] = nil
     }
 
     /// Removes indexed documents belonging to libraries outside `allowedLibraryIDs`.
@@ -199,6 +217,7 @@ public actor SearchIndex {
                 sortedIDs
             )
         }
+        synchronizedLibraries = synchronizedLibraries.filter { allowedLibraryIDs.contains($0.key) }
     }
 
     /// Clears all indexed documents, FTS entries, and backlinks.
@@ -206,6 +225,7 @@ public actor SearchIndex {
         try database.transaction {
             try database.run("DELETE FROM documents")
         }
+        synchronizedLibraries.removeAll()
     }
 
     /// Replaces the entire index across all libraries. Last duplicate wins.
@@ -484,19 +504,37 @@ public actor SearchIndex {
 
     /// Whether any note in a connected library is still at one of the given revisions.
     /// One actor call. A large set reads each library's revisions once.
-    func stillHolds(_ revisions: [DocumentID: Set<String>], in libraries: [LibraryRecord]) throws -> Bool {
+    func stillHolds(_ revisions: [DocumentID: Set<String>], in scope: MatchScope) throws -> Bool {
         try Task.checkCancellation()
-        let connected = Set(libraries.map(\.id))
-        let current = revisions.filter { connected.contains($0.key.libraryID) }
-        if current.count <= 32 {
-            return try current.contains { note, old in
-                try indexedRevision(libraryID: note.libraryID, relativePath: note.relativePath).map(old.contains) ?? false
-            }
-        }
-        for (library, notes) in Dictionary(grouping: current, by: \.key.libraryID) {
+        let current = try revisions.filter { id, _ in
             try Task.checkCancellation()
-            let indexed = try indexedRevisions(for: library)
-            if notes.contains(where: { note, old in indexed[note.relativePath].map(old.contains) ?? false }) { return true }
+            return scope.document(library: id.libraryID.uuidString, path: id.relativePath) != nil
+        }
+        var scan = Set<UUID>()
+        if current.count <= 32 {
+            for (note, old) in current {
+                try Task.checkCancellation()
+                if let revision = try indexedRevision(libraryID: note.libraryID, relativePath: note.relativePath) {
+                    if old.contains(revision) { return true }
+                } else if !note.relativePath.utf8.allSatisfy({ $0 < 128 }) {
+                    // SQLite compares path bytes. Fall back to DocumentID
+                    // equality for different Unicode spellings of a path.
+                    scan.insert(note.libraryID)
+                }
+            }
+        } else {
+            scan = Set(current.keys.map(\.libraryID))
+        }
+        // Stream just the two needed columns. A large rename shouldn't build
+        // a second copy of the entire library's revision inventory.
+        for library in scan {
+            var waiting = false
+            try database.readCancellable("SELECT path, revision FROM documents WHERE library = ?", bindings: [.text(library.uuidString)]) { row in
+                guard !waiting else { return }
+                let id = DocumentID(libraryID: library, relativePath: SearchDatabase.text(row, 0))
+                waiting = current[id]?.contains(SearchDatabase.text(row, 1)) == true
+            }
+            if waiting { return true }
         }
         return false
     }
@@ -519,13 +557,13 @@ public actor SearchIndex {
         }
     }
 
-    func indexedDocuments(for libraryID: UUID) throws -> [String: IndexedDocument] {
+    func indexedDocuments(for libraryID: UUID, paths: [String]? = nil,
+                          including include: @escaping (String) -> Bool = { _ in true }) throws -> [String: IndexedDocument] {
         var revisions: [String: IndexedDocument] = [:]
-        try database.run(
-            "SELECT path, revision, excerpt_source_revision, modified FROM documents WHERE library = ?",
-            [libraryID.uuidString]
-        ) { statement in
+        let sql = "SELECT path, revision, excerpt_source_revision, modified FROM documents WHERE library = ?"
+        func collect(_ statement: OpaquePointer) {
             let path = SearchDatabase.text(statement, 0)
+            guard include(path) else { return }
             let source = SearchDatabase.text(statement, 2)
             revisions[path] = IndexedDocument(
                 revision: SearchDatabase.text(statement, 1),
@@ -533,12 +571,23 @@ public actor SearchIndex {
                 modified: sqlite3_column_type(statement, 3) == SQLITE_NULL ? nil : SearchDatabase.int64(statement, 3)
             )
         }
+        if let paths {
+            // Keep each lookup within SQLite's parameter limit, even for a large checkout.
+            for start in stride(from: 0, to: paths.count, by: 500) {
+                if Task.isCancelled { throw LibraryScanError.cancelled }
+                let chunk = paths[start...].prefix(500)
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                try database.run(sql + " AND path IN (\(placeholders))", [libraryID.uuidString] + chunk, row: collect)
+            }
+        } else {
+            try database.run(sql, [libraryID.uuidString], row: collect)
+        }
         return revisions
     }
 
-    func updateModification(_ item: DocumentItem) throws {
+    func updateModification(_ document: DocumentID, to modified: Date?) throws {
         try database.run("UPDATE documents SET modified = ? WHERE library = ? AND path = ?",
-                         bindings: [.timestamp(item.modifiedAt), .text(item.id.libraryID.uuidString), .text(item.relativePath)])
+                         bindings: [.timestamp(modified), .text(document.libraryID.uuidString), .text(document.relativePath)])
     }
 
     func setExcerptSourceRevision(_ revision: String, for id: DocumentID) throws {
@@ -606,6 +655,8 @@ public actor SearchIndex {
             try database.run("DELETE FROM documents")
             try populate()
         }
+        // A rollback leaves both the previous rows and their coverage valid.
+        synchronizedLibraries.removeAll()
         // Only a committed, full rebuild makes the replacement safe to reuse on launch.
         if let pendingRecoveryID {
             self.pendingRecoveryID = try SearchDatabase.pendingRecovery(at: databaseURL, completing: pendingRecoveryID)
@@ -631,27 +682,26 @@ public actor SearchIndex {
         guard !changedTargetPaths.isEmpty else { return }
 
         let sortedTargets = changedTargetPaths.sorted()
-        let chunkSize = 500
+        let chunkSize = 499
         var affectedSources: [Int64: String] = [:]
 
         var startIndex = 0
         while startIndex < sortedTargets.count {
+            if Task.isCancelled { throw LibraryScanError.cancelled }
             let endIndex = min(startIndex + chunkSize, sortedTargets.count)
             let chunk = Array(sortedTargets[startIndex..<endIndex])
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-            let bindings: [SQLiteBinding] = [.text(library.id.uuidString)]
-                + chunk.map(SQLiteBinding.text)
-                + chunk.map(SQLiteBinding.text)
+            let bindings = chunk.map(SQLiteBinding.text) + chunk.map(SQLiteBinding.text) + [.text(library.id.uuidString)]
 
             try database.run(
                 """
-                SELECT DISTINCT d.id, d.path
-                FROM documents d
+                SELECT d.id, d.path
+                FROM (
+                    SELECT source FROM link_candidates WHERE candidate_target IN (\(placeholders))
+                    UNION
+                    SELECT source FROM links WHERE target IN (\(placeholders))
+                ) affected JOIN documents d ON d.id = affected.source
                 WHERE d.library = ?
-                  AND (
-                      d.id IN (SELECT source FROM link_candidates WHERE candidate_target IN (\(placeholders)))
-                      OR d.id IN (SELECT source FROM links WHERE target IN (\(placeholders)))
-                  )
                 """,
                 bindings: bindings
             ) { statement in
@@ -666,6 +716,7 @@ public actor SearchIndex {
         }
 
         for rowID in affectedSources.keys.sorted() {
+            if Task.isCancelled { throw LibraryScanError.cancelled }
             guard let sourcePath = affectedSources[rowID] else { continue }
             var rawHrefs: [String] = []
             try database.run(

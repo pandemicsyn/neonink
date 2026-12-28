@@ -3,16 +3,22 @@ import NeonInkCore
 import NeonInkKit
 
 extension AppStore {
-    private func favoriteIdentity(_ id: DocumentID) -> DocumentFavorite? {
+    private func favoriteIdentity(_ id: DocumentID, among eligible: Set<DocumentID>? = nil) -> DocumentFavorite? {
         guard let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
               blockedMismatchedRootByLibrary[id.libraryID] == nil,
-              !LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions),
+              eligible?.contains(id) ?? !LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions),
               let snapshot = latestSnapshotsByLibrary[id.libraryID] else { return nil }
         return DocumentFavorite(id, library: library, snapshot: snapshot)
     }
 
     func isFavorite(_ id: DocumentID) -> Bool {
-        guard let favorite = favorites[id], let identity = favoriteIdentity(id) else { return false }
+        isFavorite(id, among: nil)
+    }
+
+    /// A collection has already applied exclusions to its eligible documents.
+    /// A star must still refer to the same file in the current snapshot.
+    func isFavorite(_ id: DocumentID, among eligible: Set<DocumentID>?) -> Bool {
+        guard let favorite = favorites[id], let identity = favoriteIdentity(id, among: eligible) else { return false }
         return favorite.matches(identity)
     }
 
@@ -38,33 +44,44 @@ extension AppStore {
 
     /// A copy can have identical bytes. A new file ID requires either a
     /// confirmed save or an iCloud placeholder transition at the same path.
-    func reconcileFavorites(_ snapshot: LibrarySnapshot, library: LibraryRecord, renamed: [DocumentID: DocumentID]) {
-        guard !favorites.isEmpty else { return }
+    @discardableResult
+    func reconcileFavorites(_ snapshot: LibrarySnapshot, library: LibraryRecord, renamed: [DocumentID: DocumentID],
+                            replacementIDs: Set<DocumentID>? = nil) -> Bool {
+        guard !favorites.isEmpty else { return false }
+        func updated(_ favorite: DocumentFavorite, at id: DocumentID) -> (DocumentID, DocumentFavorite)? {
+            guard library.rootIdentity?.matches(favorite.root) == true else { return nil }
+            if let moved = favorite.movedAt, moved > snapshot.scanStartedAt { return (id, favorite) }
+            if LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions) { return (id, favorite) }
+            let target = renamed[id] ?? id
+            guard var identity = DocumentFavorite(target, library: library, snapshot: snapshot) else {
+                return snapshot.isAwaitingContent(target) || snapshot.isInsideUnlistedFolder(target) ? (target, favorite) : nil
+            }
+            guard favorite.matches(identity) || (target == id && favorite.isCloudTransition(to: identity)) ||
+                favorite.afterSaves(in: library.id).matches(identity.afterSaves(in: library.id)) else { return nil }
+            identity.movedAt = favorite.movedAt
+            return (target, identity)
+        }
+        if let replacementIDs {
+            var changed = false
+            for id in replacementIDs {
+                guard let favorite = favorites[id] else { continue }
+                let next = updated(favorite, at: id)?.1
+                if next != favorite {
+                    favorites[id] = next
+                    changed = true
+                }
+            }
+            return changed
+        }
         // Build from the old keys so a swap or an overwritten destination
         // cannot remove a marker already moved during this pass.
         var next = favorites.filter { $0.key.libraryID != library.id }
         for (id, favorite) in favorites where id.libraryID == library.id {
-            guard library.rootIdentity?.matches(favorite.root) == true else { continue }
-            if let moved = favorite.movedAt, moved > snapshot.scanStartedAt {
-                next[id] = favorite
-                continue
-            }
-            if LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions) {
-                next[id] = favorite
-                continue
-            }
-            let target = renamed[id] ?? id
-            guard var identity = DocumentFavorite(target, library: library, snapshot: snapshot) else {
-                if snapshot.isAwaitingContent(target) || snapshot.isInsideUnlistedFolder(target) { next[target] = favorite }
-                continue
-            }
-            if favorite.matches(identity) || (target == id && favorite.isCloudTransition(to: identity)) ||
-                favorite.afterSaves(in: library.id).matches(identity.afterSaves(in: library.id)) {
-                identity.movedAt = favorite.movedAt
-                next[target] = identity
-            }
+            if let (target, identity) = updated(favorite, at: id) { next[target] = identity }
         }
-        if next != favorites { favorites = next }
+        guard next != favorites else { return false }
+        favorites = next
+        return true
     }
 
     func remapFavorites(_ plan: LibraryItemPlan, recovery: TrashRecovery?) {

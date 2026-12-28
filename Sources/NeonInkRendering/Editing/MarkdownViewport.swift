@@ -4,7 +4,12 @@ import AppKit
 /// clip origin. The insertion point can be hundreds of paragraphs away.
 public struct MarkdownViewport: Equatable {
     public var offset: Int
-    private let y: CGFloat
+    package let y: CGFloat
+
+    package init(offset: Int, y: CGFloat) {
+        self.offset = offset
+        self.y = y
+    }
 
     @MainActor
     public static func capture(in view: NSTextView) -> Self? {

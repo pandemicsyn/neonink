@@ -20,7 +20,7 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         let state = base.appendingPathComponent("state.json")
         let library = LibraryRecord(displayName: "Northlight", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let persistence = PersistenceStore(fileURL: state)
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .allLibraries, currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let copy = try LibraryItemPlan(library: library, source: "Journal/Archive", action: .copy, destination: "River/Archive")
@@ -102,7 +102,7 @@ final class ItemReceiptAnnouncementTests: XCTestCase {
         let state = base.appendingPathComponent("state.json")
         let library = LibraryRecord(displayName: "Northlight", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let persistence = PersistenceStore(fileURL: state)
-        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default, libraryBaselines: [:]))
+        try persistence.save(AppStateSnapshot(libraries: [library], selectedSidebar: .library(library.id), currentDocument: nil, appearance: .default))
         let store = AppStore(persistence: persistence, autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
 
