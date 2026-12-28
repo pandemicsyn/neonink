@@ -318,7 +318,7 @@ public actor SearchIndex {
         let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker)] + plan.bindings
 
         var matches: [SearchSnippetResult] = []
-        try database.run(
+        try database.readCancellable(
             """
             SELECT d.library, d.path, d.revision, d.title,
                    snippet(content_fts, 1, ?1, ?2, '…', 12),
@@ -864,7 +864,7 @@ public actor SearchIndex {
 
     func results(_ sql: String, bindings: [SQLiteBinding]) throws -> [SearchResult] {
         var matches: [SearchResult] = []
-        try database.run(sql, bindings: bindings) { statement in
+        try database.readCancellable(sql, bindings: bindings) { statement in
             guard let library = UUID(uuidString: SearchDatabase.text(statement, 0)) else { return }
             matches.append(
                 SearchResult(

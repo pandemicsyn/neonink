@@ -539,10 +539,14 @@ extension SearchFilterTests {
         }
         try await index.upsert(records)
         await index.observeStatementsForTesting { sql in
-            if sql.contains("content_fts MATCH") { withUnsafeCurrentTask { $0?.cancel() } }
+            if sql.contains("content_fts MATCH") || sql.contains("ORDER BY d.library") { withUnsafeCurrentTask { $0?.cancel() } }
         }
         let cancelled = Task { try await coordinator.collectionMatches("blue", in: [library]) }
         await #expect(throws: CancellationError.self) { try await cancelled.value }
+        for query in ["blue", "is:untagged"] {
+            let page = Task { try await coordinator.searchWithSnippets(query, in: [library]) }
+            await #expect(throws: CancellationError.self) { try await page.value }
+        }
         await index.observeStatementsForTesting(nil)
         #expect(try await coordinator.collectionMatches("blue", in: [library])?.count == records.count)
         #expect(try await index.searchWithSnippets("blue", in: [library], limit: 1).first?.highlights.isEmpty == false)

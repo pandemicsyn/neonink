@@ -260,6 +260,7 @@ extension SearchIndex {
         var offset = 0
         var size = min(limit, 1024)
         while let plan = Self.selection(query, scope: scope, limit: size, offset: offset, time: time) {
+            try Task.checkCancellation()
             let page = try fetch(plan)
             for row in page {
                 let item = result(row)
@@ -356,7 +357,7 @@ extension SearchIndex {
         let required = Set(plan.query.requiredTags.map(MarkdownMetadata.key))
         let tagColumn = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
         var rows: [SearchSnippetResult] = []
-        try database.run("SELECT d.library, d.path, d.revision, d.title, " + tagColumn + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
+        try database.readCancellable("SELECT d.library, d.path, d.revision, d.title, " + tagColumn + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
             guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return }
             let result = SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
                                       revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))

@@ -126,7 +126,10 @@ final class SQLiteConnection {
         sqlite3_progress_handler(handle, 1000, { _ in Task.isCancelled ? 1 : 0 }, nil)
         defer { sqlite3_progress_handler(handle, 0, nil, nil) }
         do {
-            try run(sql, bindings: bindings, row: row)
+            try run(sql, bindings: bindings) { statement in
+                try Task.checkCancellation()
+                row(statement)
+            }
         } catch let error as SearchDatabaseError where error.code == SQLITE_INTERRUPT && Task.isCancelled {
             throw CancellationError()
         }
