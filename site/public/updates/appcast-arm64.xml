@@ -5,26 +5,32 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.12</title>
-      <pubDate>Sun, 27 Dec 2026 19:34:55 GMT</pubDate>
-      <description sparkle:format="markdown">### Edit without the crash
+      <title>Neon Ink 1.0.0-beta.13</title>
+      <pubDate>Mon, 28 Dec 2026 15:52:33 GMT</pubDate>
+      <description sparkle:format="markdown">### Before you update, save your work
 
-In beta 11, moving the pointer over a note in Live Preview or Source could crash Neon Ink. We fixed it.
+**Beta 13 starts with an empty workspace.** If you’re on beta 12 or earlier, save any unfinished edits, [export your custom themes](https://neonink.app/themes/#settings--appearance) and back up your Mac before installing.
 
-### Find your way through setup
+Your Markdown, HTML and attachments stay where they are. [Add your folders again](https://neonink.app/install/#open-a-folder) to open them. Your old workspace stays on your Mac, but its recovery drafts, comments, approvals, favorites, collections and reading history won’t carry over. Agent access starts off. You can [reconnect your agents](https://neonink.app/mcp/#set-up-access) when you’re ready.
 
-Setup buttons now respond when you point at them, and the northern lights keep moving while you choose a folder. Choose **Pause motion** to stop them. We removed the sample note because opening it could end setup early.
+### Find your place again
 
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.12</description>
-      <sparkle:version>1100.0.12</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.12</sparkle:shortVersionString>
+Long folder names are easier to read in a narrow sidebar. When you reopen a long note, the editor brings the same passage back into view. If the file changes while you’re editing, Neon Ink keeps your unsaved changes available to compare with the saved file.
+
+### Keep up with changes across a library
+
+When another app edits several notes at once, Neon Ink can update search, tags and smart collections together. Links to repeated headings and embedded files now take you to the right place more reliably.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.13</description>
+      <sparkle:version>1100.0.13</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.13</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.12/NeonInk-1.0.0-beta.12-arm64.dmg" type="application/octet-stream" length="43558837" sparkle:edSignature="h5Rwzj/ocNdogS7XU4ahSVJ5Aos+vQrYPsgAQ0Kr4mfXDUJJ8QAhuFjtElJuZ9I5INsIJ0TGKb9OkqgueygCAA=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.13/NeonInk-1.0.0-beta.13-arm64.dmg" type="application/octet-stream" length="44363528" sparkle:edSignature="80cAfZTL8osNwMDjgS3qpaGFQJ0u1Q6LW6i8DWGAZWUEn8YH6DUw5+Gz/2i/SLFv/VA76ObdKk9CvhyDZYfGAw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: EtQ+ZlPi+pJQAsHJ+s9ys+p+hzzTBKjCOLvzPxz+uqd/w076sEWyWLT3PJE/6aUNTPZsZKRSgvD7uSyporhWCg==
-length: 1842
+edSignature: EIT8Z/tVDL7I8uSX3f4iZcSZHKYlmV1IVvXa+f4mhibw2/fjfuJCpuc+Em7EywOzT9OBQQ3iv4ONcHA8rd5IBg==
+length: 2661
 -->
