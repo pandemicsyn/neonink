@@ -51,7 +51,8 @@ final class LibraryItemLifecycleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("Library")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("Field/Day"), withIntermediateDirectories: true)
-        let data = Data("Trail".utf8)
+        let source = "Trail\n\n# A\nbody"
+        let data = Data(source.utf8)
         try data.write(to: root.appendingPathComponent("Field/Day/A.md"))
         let position = ReadingAnchor(snippet: "Trail", characterOffset: 3)
         let library = LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
@@ -67,11 +68,12 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let scanner = LibrarySnapshotScanner()
         let initial = try await scanner.scanSnapshot(for: library).get()
         await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
-        let closed = await Set(try MarkdownFolds.parse("# A\nbody").regions.map(\.id))
+        let closed = await Set(try MarkdownFolds.parse(source).regions.map(\.id))
+        XCTAssertEqual(closed.count, 1)
         store.saveClosedFolds(closed, for: old)
         store.toggleFavorite(old)
         store.documentsCursor = old
-        let draft = EditorDraft(documentID: old, baseRawData: data, editedText: "Trail map")
+        let draft = EditorDraft(documentID: old, baseRawData: data, editedText: source + " map")
         _ = try await store.editorDraftStore.save(draft)
         let anchor = TextQuoteAnchor(quote: "Trail", prefix: "", suffix: "", anchoredRevision: draft.baseRevision, surface: .markdownSource, utf16Range: NSRange(location: 0, length: 5))
         let note = try await store.privateNoteStore.createNote(documentID: old, anchor: anchor)
@@ -114,6 +116,11 @@ final class LibraryItemLifecycleTests: XCTestCase {
         XCTAssertEqual(store.documentsCursor, moved)
         XCTAssertTrue(store.isFavorite(moved))
         XCTAssertFalse(store.isFavorite(copied))
+        // A disk parse prunes saved IDs that no longer refer to a section.
+        await store.loadTask?.value
+        await store.folds.pending?.value
+        XCTAssertEqual(store.folds.documentID, moved)
+        XCTAssertEqual(store.folds.closed, closed)
         XCTAssertEqual(store.closedFolds(for: moved), closed)
         XCTAssertTrue(store.closedFolds(for: old).isEmpty)
         XCTAssertTrue(store.closedFolds(for: copied).isEmpty)
