@@ -91,6 +91,14 @@ class FeedTests(unittest.TestCase):
                     self.assertEqual(appcast.extract_release_notes("1.0.0", notes), "Stable.")
                     self.assertIsNone(appcast.parse_version_key(heading))
 
+    def test_annotations_can_start_with_stage_names(self):
+        for heading, version in (("1.0 beta 1 - beta fixes", "1.0.0-beta.1"),
+                                 ("1.0 - alpha-sorted notes", "1.0.0"),
+                                 ("1.0 - rc feedback", "1.0.0"),
+                                 ("1.0 alphabetically", "1.0.0")):
+            with self.subTest(heading=heading):
+                self.assertEqual(appcast.parse_version_key(heading), appcast.parse_version_key(version))
+
     def test_fenced_headings_do_not_start_or_end_release_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
             notes = Path(tmp) / "notes.md"

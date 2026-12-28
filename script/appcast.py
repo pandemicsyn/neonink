@@ -36,7 +36,7 @@ DOC_ROUTES = {
 
 _VERSION_RE = re.compile(
     r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-\s]+(alpha|beta|rc)[\s.-]*(\d+))?"
-    r"(?![\w.]|[-\s]+(?:alpha|beta|rc))",
+    r"(?![\w.])",
     re.IGNORECASE,
 )
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -56,10 +56,19 @@ def release_channel(version):
 
 def parse_version_key(text):
     """Normalize semver and prose headings (e.g. '1.0.0-beta.1' and '1.0 beta 1')."""
-    match = _VERSION_RE.match(text.strip())
+    text = text.strip()
+    match = _VERSION_RE.match(text)
     if not match:
         return None
     major, minor, patch, stage, number = match.groups()
+    if stage is None:
+        # An incomplete prerelease must not fall back to stable. A spaced
+        # dash can also introduce prose, as in "1.0 - rc feedback".
+        tail = text[match.end():]
+        if re.match(r"[-\s]+(?:alpha|beta|rc)(?:\b|\d)", tail, re.I) and not re.match(
+            r"\s+-\s+(?:alpha|beta|rc)[\s-]+[a-z]", tail, re.I
+        ):
+            return None
     return (
         int(major),
         int(minor),
