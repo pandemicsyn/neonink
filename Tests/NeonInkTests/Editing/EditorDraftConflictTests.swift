@@ -129,8 +129,10 @@ final class EditorDraftConflictTests: XCTestCase {
         let fd = Darwin.open(dir.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return XCTFail("Could not open test directory") }
         defer { Darwin.close(fd) }
-        // Hold the same directory lock as a cycle publisher without relying on timing.
+        // Hold the publisher lock before staging. A pure reader needs no mutation lock.
         XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        let read = await EditorDraftStore(stateURL: state).loadDraft(for: original.documentID)
+        XCTAssertEqual(read, original)
         let next = draft("A.md", version: 2)
         do {
             try await store.save(next)

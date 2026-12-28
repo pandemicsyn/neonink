@@ -193,6 +193,13 @@ extension EditorDraftStore {
             return
         }
         defer { _ = Darwin.close(dirFD) }
+        // A cold reader must not contend with an autosave for the exclusive
+        // writer lock. If recovery might mutate files, rescan under the lock.
+        let entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
+        guard entries.contains(where: { Self.isSafeCycleJournalFileName($0) || Self.isOwnedTempFileName($0) }) else {
+            hasCompletedStartupRecovery = true
+            return
+        }
         recoverPendingCycleJournals(inDirectoryFD: dirFD, sweepStaleTemps: true)
         guard hasCompletedStartupRecovery else {
             throw EditorDraftStoreError.persistenceFailed(
