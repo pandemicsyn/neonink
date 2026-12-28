@@ -51,6 +51,7 @@ enum MCPHTMLTextExtractor {
         var templateDepth = 0
         var svgDepth = 0
         var activeHeadingLevel: Int?
+        var headingStartLine = 1
         var activeHeadingBuffer = ""
         var currentLineBuffer = ""
         var currentLineStart = 1
@@ -59,12 +60,17 @@ enum MCPHTMLTextExtractor {
             headDepth == 0 && templateDepth == 0
         }
 
+        func countLineBreak(at position: String.Index) {
+            let scalar = scalars[position]
+            if scalar == "\n" || (scalar == "\r" && scalars[scalars.index(after: position)...].first != "\n") {
+                currentLine += 1
+            }
+        }
+
         func advanceIndex(_ from: String.UnicodeScalarView.Index, to target: String.UnicodeScalarView.Index) {
             var cursor = from
             while cursor < target {
-                if scalars[cursor] == "\n" {
-                    currentLine += 1
-                }
+                countLineBreak(at: cursor)
                 cursor = scalars.index(after: cursor)
             }
             index = target
@@ -100,7 +106,7 @@ enum MCPHTMLTextExtractor {
             guard isVisible() else { return }
             func content(until end: String.Index) -> String {
                 let raw = String(scalars[range.lowerBound..<end])
-                return decode ? decodeHTMLEntities(raw) : raw
+                return decode ? HTMLEntityDecoder.decode(raw) : raw
             }
             let text = content(until: range.upperBound)
             if let anchor, range.lowerBound < anchor.end {
@@ -118,7 +124,7 @@ enum MCPHTMLTextExtractor {
                 if level == 1 && firstH1 == nil {
                     firstH1 = heading
                 }
-                visibleLines.append((lineNumber: currentLine, text: heading))
+                visibleLines.append((lineNumber: headingStartLine, text: heading))
             }
             activeHeadingLevel = nil
             activeHeadingBuffer.removeAll(keepingCapacity: true)
@@ -131,10 +137,11 @@ enum MCPHTMLTextExtractor {
                 let textStart = index
                 let chunkStartLine = currentLine
                 while index < end && scalars[index] != "<" {
-                    if scalars[index] == "\n" {
-                        currentLine += 1
-                    }
+                    countLineBreak(at: index)
                     index = scalars.index(after: index)
+                }
+                if headDepth > 0, templateDepth == 0, HTMLHeadContent.startsBody(scalars[textStart..<index]) {
+                    headDepth = 0
                 }
                 appendSourceText(textStart..<index, lineNumber: chunkStartLine)
                 continue
@@ -202,7 +209,7 @@ enum MCPHTMLTextExtractor {
                     svgDepth = max(0, svgDepth - 1)
                 default:
                     guard isVisible() else { continue }
-                    if tagName == "a", isTagBoundary(afterName, in: scalars) {
+                    if tagName == "a" {
                         finishAnchor()
                     } else if headingTags[tagName] != nil {
                         flushHeading()
@@ -222,7 +229,18 @@ enum MCPHTMLTextExtractor {
                 let (hrefValue, isSelfClosing, afterTag) = parseTagAttributes(from: afterName, in: scalars)
                 advanceIndex(index, to: afterTag)
 
-                if tagName == "script" || tagName == "style" {
+                if headDepth > 0, templateDepth == 0, !HTMLHeadContent.tags.contains(tagName) {
+                    headDepth = 0
+                }
+
+                if tagName == "textarea" {
+                    let (content, afterClose) = scanRawTextUntilClosingTag(tagName, from: index, in: scalars)
+                    appendSourceText(content, lineNumber: currentLine)
+                    advanceIndex(index, to: afterClose)
+                    continue
+                }
+
+                if tagName == "script" || tagName == "style" || (headDepth > 0 && (tagName == "noscript" || tagName == "noframes")) {
                     if !isSelfClosing {
                         let (_, afterClose) = scanRawTextUntilClosingTag(tagName, from: index, in: scalars)
                         advanceIndex(index, to: afterClose)
@@ -235,7 +253,7 @@ enum MCPHTMLTextExtractor {
                         let (rawTitle, afterClose) = scanRawTextUntilClosingTag("title", from: index, in: scalars)
                         advanceIndex(index, to: afterClose)
                         if templateDepth == 0 && svgDepth == 0 && documentTitle == nil {
-                            let decoded = collapseInlineWhitespace(decodeHTMLEntities(rawTitle))
+                            let decoded = collapseInlineWhitespace(HTMLEntityDecoder.decode(String(scalars[rawTitle])))
                             if !decoded.isEmpty {
                                 documentTitle = decoded
                             }
@@ -247,19 +265,20 @@ enum MCPHTMLTextExtractor {
                 switch tagName {
                 case "head":
                     if !isSelfClosing { headDepth += 1 }
-                case "body":
-                    headDepth = 0
                 case "template":
                     if !isSelfClosing { templateDepth += 1 }
                 case "svg":
                     if !isSelfClosing { svgDepth += 1 }
                 case "br":
-                    if isVisible() { flushLineBuffer() }
+                    if isVisible() {
+                        flushLineBuffer()
+                        if activeHeadingLevel != nil { activeHeadingBuffer.append(" ") }
+                    }
                 case "a", "area":
-                    guard isVisible(), isTagBoundary(afterName, in: scalars) else { continue }
+                    guard isVisible() else { continue }
                     if tagName == "a" { finishAnchor() }
                     if let hrefValue {
-                        let decodedHref = decodeHTMLEntities(hrefValue).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let decodedHref = HTMLEntityDecoder.decode(hrefValue).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !decodedHref.isEmpty {
                             links.append(.init(rawHref: decodedHref, line: tagLine, context: decodedHref))
                             if tagName == "a", !isSelfClosing {
@@ -275,6 +294,7 @@ enum MCPHTMLTextExtractor {
                             flushLineBuffer()
                             flushHeading()
                             activeHeadingLevel = level
+                            headingStartLine = tagLine
                         }
                     } else if blockBreakTags.contains(tagName) {
                         flushLineBuffer()
@@ -318,13 +338,6 @@ enum MCPHTMLTextExtractor {
         (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
     }
 
-    private static func isTagNameScalar(_ scalar: UnicodeScalar) -> Bool {
-        isASCIILetter(scalar)
-            || (scalar.value >= 48 && scalar.value <= 57)
-            || scalar == "-"
-            || scalar == ":"
-    }
-
     private static func isASCIIWhitespace(_ scalar: UnicodeScalar) -> Bool {
         scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{0C}"
     }
@@ -341,7 +354,7 @@ enum MCPHTMLTextExtractor {
         in scalars: String.UnicodeScalarView
     ) -> (String, String.UnicodeScalarView.Index) {
         var cursor = start
-        while cursor < scalars.endIndex && isTagNameScalar(scalars[cursor]) {
+        while !isTagBoundary(cursor, in: scalars) {
             cursor = scalars.index(after: cursor)
         }
         return (String(scalars[start..<cursor]).lowercased(), cursor)
@@ -452,7 +465,7 @@ enum MCPHTMLTextExtractor {
         _ tagName: String,
         from start: String.UnicodeScalarView.Index,
         in scalars: String.UnicodeScalarView
-    ) -> (content: String, nextIndex: String.UnicodeScalarView.Index) {
+    ) -> (content: Range<String.Index>, nextIndex: String.UnicodeScalarView.Index) {
         let end = scalars.endIndex
         let needle = "</" + tagName
         var cursor = start
@@ -461,7 +474,7 @@ enum MCPHTMLTextExtractor {
             if scalars[cursor] == "<", matchesCaseInsensitive(needle, at: cursor, in: scalars) {
                 let afterName = scalars.index(cursor, offsetBy: needle.unicodeScalars.count)
                 if isTagBoundary(afterName, in: scalars) {
-                    let content = String(scalars[start..<cursor])
+                    let content = start..<cursor
                     let afterClose = advancePastTagEnd(from: afterName, in: scalars)
                     return (content, afterClose)
                 }
@@ -469,7 +482,7 @@ enum MCPHTMLTextExtractor {
             cursor = scalars.index(after: cursor)
         }
 
-        return (String(scalars[start..<end]), end)
+        return (start..<end, end)
     }
 
     private static func matchesLiteral(
@@ -533,64 +546,5 @@ enum MCPHTMLTextExtractor {
             }
         }
         return result
-    }
-
-    static func decodeHTMLEntities(_ text: String) -> String {
-        guard text.contains("&") else { return text }
-        let scalars = text.unicodeScalars
-        var result = ""
-        result.reserveCapacity(text.count)
-        var index = scalars.startIndex
-
-        while index < scalars.endIndex {
-            if scalars[index] == "&" {
-                var semi = scalars.index(after: index)
-                var count = 0
-                while semi < scalars.endIndex && scalars[semi] != ";" && scalars[semi] != "&" && count < 12 {
-                    semi = scalars.index(after: semi)
-                    count += 1
-                }
-                if semi < scalars.endIndex && scalars[semi] == ";" {
-                    let entity = String(scalars[scalars.index(after: index)..<semi])
-                    if let decoded = decodeSingleEntity(entity) {
-                        result.append(decoded)
-                        index = scalars.index(after: semi)
-                        continue
-                    }
-                }
-            }
-            result.unicodeScalars.append(scalars[index])
-            index = scalars.index(after: index)
-        }
-        return result
-    }
-
-    private static func decodeSingleEntity(_ entity: String) -> String? {
-        if entity.hasPrefix("#x") || entity.hasPrefix("#X") {
-            let hex = String(entity.dropFirst(2))
-            if let codePoint = UInt32(hex, radix: 16), let scalar = UnicodeScalar(codePoint) {
-                return String(scalar)
-            }
-            return nil
-        }
-        if entity.hasPrefix("#") {
-            let dec = String(entity.dropFirst())
-            if let codePoint = UInt32(dec, radix: 10), let scalar = UnicodeScalar(codePoint) {
-                return String(scalar)
-            }
-            return nil
-        }
-        switch entity.lowercased() {
-        case "amp": return "&"
-        case "lt": return "<"
-        case "gt": return ">"
-        case "quot": return "\""
-        case "apos": return "'"
-        case "nbsp": return " "
-        case "mdash": return "—"
-        case "ndash": return "–"
-        case "hellip": return "…"
-        default: return nil
-        }
     }
 }

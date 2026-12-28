@@ -37,4 +37,18 @@ final class MCPHTMLTextExtractorTests: XCTestCase {
         XCTAssertEqual(result.headings, ["Title Suffix"])
         XCTAssertEqual(result.visibleLines.map(\.text), ["Title Suffix", "Before after"])
     }
+
+    func testHeadingAndLinkLinesUseOpeningTagsAcrossLineEndings() {
+        for newline in ["\n", "\r\n", "\r"] {
+            let source = [
+                "<h1>", "Latency", "</h1>", "<a", "href=Plan.md>Plan</a>",
+                "<!--", "hidden -->", "<a href=Next.md>Next</a>", "<h2", "class=x>Unclosed", "heading"
+            ].joined(separator: newline)
+            let result = MCPHTMLTextExtractor.extract(from: source, fallbackTitle: "")
+            XCTAssertEqual(result.links.map(\.line), [4, 8])
+            XCTAssertEqual(result.headings, ["Latency", "Unclosed heading"])
+            XCTAssertEqual(result.visibleLines.first?.lineNumber, 1)
+            XCTAssertEqual(result.visibleLines.last?.lineNumber, 9)
+        }
+    }
 }
