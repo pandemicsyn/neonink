@@ -302,7 +302,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
                 }
             }
         }
-        let sources = pendingRenames(from: prior).reduce(into: [DocumentID: DocumentID]()) { $0[$1.value] = $1.key }
+        let sources = pendingRenames(from: prior).moves.reduce(into: [DocumentID: DocumentID]()) { $0[$1.value] = $1.key }
         for path in pendingPaths.keys {
             let id = DocumentID(libraryID: libraryID, relativePath: path)
             let source = sources[id] ?? id
@@ -330,7 +330,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
         return moves
     }
 
-    func pendingRenames(from prior: LibraryBaseline) -> [DocumentID: DocumentID] {
+    func pendingRenames(from prior: LibraryBaseline) -> (moves: [DocumentID: DocumentID], identityTargets: Set<DocumentID>) {
         // Re-derive moves from this particular predecessor. A stored move into an
         // unlisted folder could name the wrong source after a delivery gap.
         var renames: [DocumentID: DocumentID] = [:]
@@ -351,7 +351,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
             }
         }
         guard prior.pendingPaths.keys.contains(where: { pendingPaths[$0] == nil }) ||
-            pendingPaths.keys.contains(where: { prior.pendingPaths[$0] == nil }) else { return renames }
+            pendingPaths.keys.contains(where: { prior.pendingPaths[$0] == nil }) else { return (renames, []) }
         // Match across a move and a simultaneous download or eviction. Require unique
         // identity on both sides, and matching creation dates when both are offloaded.
         var old = prior.documents.compactMapValues(\.filesystemIdentity)
@@ -364,6 +364,7 @@ public struct LibrarySnapshot: Equatable, Sendable {
         }
         let sources = Dictionary(grouping: old, by: \.value)
         let destinations = Dictionary(grouping: new, by: \.value)
+        var identityTargets: Set<DocumentID> = []
         for (identity, ids) in sources where ids.count == 1 {
             guard let source = ids.first?.key, let targets = destinations[identity], targets.count == 1,
                   let target = targets.first?.key, source.format == target.format,
@@ -380,8 +381,9 @@ public struct LibrarySnapshot: Equatable, Sendable {
                 guard sameRevision || moves.contains(where: { destination(of: source.relativePath, from: $0.key, to: $0.value) == target }) else { continue }
             }
             renames[source] = target
+            identityTargets.insert(target)
         }
-        return renames
+        return (renames, identityTargets)
     }
 
     public init(
@@ -615,13 +617,23 @@ public extension DocumentRevisionHasher {
     }
 
     /// Bound work even when a file grows during a read. The caller retains the descriptor.
-    internal static func sha256Hex(fileDescriptor: Int32, chunkSize: Int = defaultChunkSize, maxBytes: Int) throws -> String {
+    internal static func sha256Hex(
+        fileDescriptor: Int32,
+        chunkSize: Int = defaultChunkSize,
+        maxBytes: Int,
+        afterReadChunk: () -> Void = {}
+    ) throws -> String {
         try LocalFileAccess.withContents(of: fileDescriptor, or: POSIXError(.EIO)) {
-            try hashLocalFile(fileDescriptor, chunkSize: chunkSize, maxBytes: maxBytes)
+            try hashLocalFile(fileDescriptor, chunkSize: chunkSize, maxBytes: maxBytes, afterReadChunk: afterReadChunk)
         }
     }
 
-    private static func hashLocalFile(_ fileDescriptor: Int32, chunkSize: Int, maxBytes: Int) throws -> String {
+    private static func hashLocalFile(
+        _ fileDescriptor: Int32,
+        chunkSize: Int,
+        maxBytes: Int,
+        afterReadChunk: () -> Void
+    ) throws -> String {
         var remaining = maxBytes
         if Task.isCancelled {
             throw LibraryScanError.cancelled
@@ -635,33 +647,21 @@ public extension DocumentRevisionHasher {
             if Task.isCancelled {
                 throw LibraryScanError.cancelled
             }
-            let readOutcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, errorCode: Int32) in
-                guard let baseAddress = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let result = Darwin.read(fileDescriptor, baseAddress, rawBuffer.count)
-                    if result < 0 {
-                        let err = errno
-                        if err == EINTR {
-                            continue
-                        }
-                        return (-1, err)
-                    }
-                    return (result, 0)
-                }
+            let readOutcome = AppStateFileStorage.readChunk(from: fileDescriptor, into: &buffer)
+            if readOutcome.count < 0 {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(readOutcome.err))
             }
-            if readOutcome.bytesRead < 0 {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(readOutcome.errorCode))
-            }
-            if readOutcome.bytesRead == 0 {
+            if readOutcome.count == 0 {
                 break
             }
-            guard readOutcome.bytesRead <= remaining else { throw POSIXError(.EFBIG) }
-            remaining -= readOutcome.bytesRead
+            guard readOutcome.count <= remaining else { throw POSIXError(.EFBIG) }
+            remaining -= readOutcome.count
             buffer.withUnsafeBytes { rawBuffer in
                 hasher.update(
-                    bufferPointer: UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(readOutcome.bytesRead))
+                    bufferPointer: UnsafeRawBufferPointer(rebasing: rawBuffer.prefix(readOutcome.count))
                 )
             }
+            afterReadChunk()
         }
 
         if Task.isCancelled {

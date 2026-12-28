@@ -76,6 +76,25 @@ public struct ReadingAnchor: Codable, Equatable, Hashable, Sendable {
     public var characterOffset: Int
     public var scrollFraction: Double
 
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            headingPath: values.decode([String].self, forKey: .headingPath),
+            snippet: values.decode(String.self, forKey: .snippet),
+            characterOffset: values.decode(Int.self, forKey: .characterOffset),
+            scrollFraction: values.decode(Double.self, forKey: .scrollFraction)
+        )
+        viewport = try values.decodeIfPresent(Viewport.self, forKey: .viewport)
+        coordinateSpace = try values.decodeIfPresent(CoordinateSpace.self, forKey: .coordinateSpace)
+    }
+
+    package func projectedOffset(utf16Length: Int) -> Int {
+        guard utf16Length > 1, scrollFraction > 0 else { return 0 }
+        let last = utf16Length - 1
+        guard scrollFraction < 1 else { return last }
+        return Int(exactly: (Double(last) * scrollFraction).rounded()) ?? last
+    }
+
     public init(
         headingPath: [String] = [],
         snippet: String = "",

@@ -48,8 +48,11 @@ final class ReviewInboxDatabaseTests: XCTestCase {
             _ = try await store.markRead(documentID: plan.id, expectedRevision: "one", sourceText: "text")
             XCTFail("A moved database must not accept a write on its previous handle.")
         } catch ReviewStoreError.storageIOFailure {}
-        let record = await store.documentState(for: plan.id)
-        XCTAssertNil(record?.lastReadRevision)
+        let committed = await store.documentState(for: plan.id)
+        let record = try XCTUnwrap(committed)
+        XCTAssertEqual(record.presence, .present)
+        XCTAssertEqual(record.currentRevision, "one")
+        XCTAssertNil(record.lastReadRevision)
         XCTAssertThrowsError(try ReviewInboxStore(storageDirectoryURL: folder))
         XCTAssertEqual(try Data(contentsOf: databaseURL), damaged)
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.snapshotsDirectoryURL.path))
@@ -243,10 +246,13 @@ final class ReviewInboxDatabaseTests: XCTestCase {
         XCTAssertEqual(try observer.totals().bytes, 3)
         for current in [store, try ReviewInboxStore(storageDirectoryURL: root, retentionPolicy: policy)] {
             let old = await current.retainedLastReadSource(for: a.id)
-            let unread = await current.documentState(for: b.id)
+            let target = await current.documentState(for: b.id)
+            let unread = try XCTUnwrap(target)
             let history = await current.history()
             XCTAssertEqual(old?.text, "old")
-            XCTAssertNil(unread?.lastReadRevision)
+            XCTAssertEqual(unread.presence, .present)
+            XCTAssertEqual(unread.currentRevision, "one")
+            XCTAssertNil(unread.lastReadRevision)
             XCTAssertEqual(history, beforeHistory)
         }
         try observer.run("DROP TRIGGER interrupt_history")
@@ -521,7 +527,8 @@ extension ReviewInboxDatabaseTests {
         try await store.reconcile(.init(libraryID: library, documents: [a, b], capturedAt: start))
         for doc in [a, b] {
             _ = try await store.markRead(documentID: doc.id, expectedRevision: doc.contentRevision, sourceText: doc.contentRevision)
-            _ = try await store.applyReviewRequest(documentID: doc.id, expectedRevision: doc.contentRevision)
+            let request = try await store.applyReviewRequest(documentID: doc.id, expectedRevision: doc.contentRevision)
+            guard case .requested = request else { return XCTFail("Expected a new request, got \(request)") }
         }
         let oldFiles = try files(store)
         let moved = ReviewLibrarySnapshot(
@@ -539,9 +546,15 @@ extension ReviewInboxDatabaseTests {
         } catch ReviewStoreError.storageIOFailure {}
         for current in [store, try ReviewInboxStore(storageDirectoryURL: root)] {
             let original = await current.documentState(for: a.id)
+            let other = await current.documentState(for: b.id)
             let source = await current.retainedLastReadSource(for: a.id)
             let pending = await current.pendingRename(for: library)
             XCTAssertEqual(original?.currentRevision, "A1")
+            XCTAssertEqual(other?.currentRevision, "B1")
+            XCTAssertEqual(original?.lastReviewRequestedRevision, "A1")
+            XCTAssertEqual(other?.lastReviewRequestedRevision, "B1")
+            XCTAssertEqual(original?.isModifiedSinceSubmission, false)
+            XCTAssertEqual(other?.isModifiedSinceSubmission, false)
             XCTAssertEqual(source?.text, "A1")
             XCTAssertNil(pending)
         }
@@ -559,6 +572,13 @@ extension ReviewInboxDatabaseTests {
         XCTAssertEqual(readA?.text, "B1")
         XCTAssertEqual(readB?.text, "A1")
         XCTAssertEqual(readB?.matchesCurrentRevision, false)
+        let movedToA = await resumed.documentState(for: a.id)
+        let movedToB = await resumed.documentState(for: b.id)
+        XCTAssertEqual(movedToA?.lastReviewRequestedRevision, "B1")
+        XCTAssertEqual(movedToA?.isModifiedSinceSubmission, false)
+        XCTAssertEqual(movedToB?.lastReviewRequestedRevision, "A1")
+        XCTAssertEqual(movedToB?.currentRevision, "A2")
+        XCTAssertEqual(movedToB?.isModifiedSinceSubmission, true)
         XCTAssertEqual(pending?.stagedAuthorities?["B.md"]?.revisionGeneration, 1)
         XCTAssertEqual(pending?.stagedPreviousRevisions?["B.md"], "A1")
 

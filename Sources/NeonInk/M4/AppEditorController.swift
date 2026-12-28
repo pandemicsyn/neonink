@@ -245,20 +245,17 @@ public final class AppEditorController {
         private(set) var token: UInt64 = 0
         private(set) var task: Task<Success, Never>?
         private(set) var documentID: DocumentID?
-        private(set) var libraryID: UUID?
 
         var isRunning: Bool {
             task != nil
         }
 
         func targets(libraryID: UUID) -> Bool {
-            guard task != nil else { return false }
-            return self.libraryID == libraryID || documentID?.libraryID == libraryID
+            task != nil && documentID?.libraryID == libraryID
         }
 
         mutating func advanceToken(
             documentID: DocumentID? = nil,
-            libraryID: UUID? = nil,
             cancelExisting: Bool = false
         ) -> UInt64 {
             if cancelExisting {
@@ -267,7 +264,6 @@ public final class AppEditorController {
             }
             token &+= 1
             self.documentID = documentID
-            self.libraryID = libraryID ?? documentID?.libraryID
             return token
         }
 
@@ -280,7 +276,6 @@ public final class AppEditorController {
             guard self.token == token else { return false }
             task = nil
             documentID = nil
-            libraryID = nil
             return true
         }
 
@@ -289,7 +284,6 @@ public final class AppEditorController {
             task?.cancel()
             task = nil
             documentID = nil
-            libraryID = nil
         }
     }
 
@@ -716,7 +710,6 @@ public final class AppEditorController {
         startTrackedTask(
             .open,
             documentID: loadedDocument.id,
-            libraryID: library.id,
             cancelExisting: true
         ) { controller, _ in
             if let priorReturn {
@@ -1348,6 +1341,10 @@ public final class AppEditorController {
         }
     }
 
+    private func canRefresh(_ documentID: DocumentID, generation: UInt64) -> Bool {
+        !Task.isCancelled && controllerGeneration == generation && isEditing && session.documentID == documentID
+    }
+
     private func scheduleExternalRefresh(for documentID: DocumentID, currentRevision: String?) {
         let myGeneration = controllerGeneration
         startTrackedTask(
@@ -1355,20 +1352,9 @@ public final class AppEditorController {
             documentID: documentID,
             cancelExisting: true
         ) { controller, _ in
-            guard !Task.isCancelled,
-                  controller.controllerGeneration == myGeneration,
-                  controller.isEditing,
-                  controller.session.documentID == documentID else {
-                return
-            }
-            let wasDegraded: Bool
-            if !controller.session.isEditable && !controller.session.hasRecoverableDraft {
-                wasDegraded = true
-            } else if case .failed = controller.session.saveState {
-                wasDegraded = true
-            } else {
-                wasDegraded = false
-            }
+            guard controller.canRefresh(documentID, generation: myGeneration) else { return }
+            let session = controller.session
+            let wasDegraded = (!session.isEditable && !session.hasRecoverableDraft) || session.saveState.failureMessage != nil
 
             let outcome = await controller.session.handleExternalChange(
                 for: documentID,
@@ -1386,14 +1372,8 @@ public final class AppEditorController {
                     controller.refreshActiveDocumentFilesystemIdentity(for: documentID, in: library)
                 }
             case .unchanged:
-                let isStillFailed: Bool
-                if case .failed = controller.session.saveState {
-                    isStillFailed = true
-                } else {
-                    isStillFailed = false
-                }
                 if wasDegraded,
-                   !isStillFailed,
+                   controller.session.saveState.failureMessage == nil,
                    let library = controller.store?.library(for: documentID.libraryID) {
                     controller.refreshActiveDocumentFilesystemIdentity(for: documentID, in: library)
                 }
@@ -1410,19 +1390,9 @@ public final class AppEditorController {
             documentID: documentID,
             cancelExisting: true
         ) { controller, _ in
-            guard !Task.isCancelled,
-                  controller.controllerGeneration == myGeneration,
-                  controller.isEditing,
-                  controller.session.documentID == documentID else {
-                return
-            }
+            guard controller.canRefresh(documentID, generation: myGeneration) else { return }
             _ = await controller.session.flushDraft()
-            guard !Task.isCancelled,
-                  controller.controllerGeneration == myGeneration,
-                  controller.isEditing,
-                  controller.session.documentID == documentID else {
-                return
-            }
+            guard controller.canRefresh(documentID, generation: myGeneration) else { return }
             _ = await controller.session.handleExternalChange(
                 for: documentID,
                 currentRevision: nil
@@ -1682,14 +1652,8 @@ public final class AppEditorController {
             exclusions: library.exclusions,
             isDirectory: false
         )
-        let isValidDestinationPath: Bool
-        if case .success = MarkdownEditorDiskIO.validateRelativeMarkdownPath(newDocumentID.relativePath) {
-            isValidDestinationPath = true
-        } else {
-            isValidDestinationPath = false
-        }
-
-        guard !isExcludedDestination, isValidDestinationPath else {
+        guard !isExcludedDestination,
+              case .success = MarkdownEditorDiskIO.validateRelativeMarkdownPath(newDocumentID.relativePath) else {
             closeEditorPreservingDraft(cancelReturnTask: true)
             return
         }
@@ -1702,7 +1666,6 @@ public final class AppEditorController {
         startTrackedTask(
             .rename,
             documentID: newDocumentID,
-            libraryID: library.id,
             cancelExisting: true
         ) { controller, _ in
             defer {
@@ -1866,13 +1829,12 @@ public final class AppEditorController {
     private func startTrackedTask(
         _ slot: VoidTaskSlot,
         documentID: DocumentID? = nil,
-        libraryID: UUID? = nil,
         cancelExisting: Bool = false,
         onFinish: (@MainActor (AppEditorController) -> Void)? = nil,
         operation: @escaping @MainActor (AppEditorController, UInt64) async -> Void
     ) {
         let myToken = withTrackedTask(slot) {
-            $0.advanceToken(documentID: documentID, libraryID: libraryID, cancelExisting: cancelExisting)
+            $0.advanceToken(documentID: documentID, cancelExisting: cancelExisting)
         }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1919,20 +1881,7 @@ public final class AppEditorController {
             let tracked = trackedTask(for: slot)
             guard tracked.isRunning else { return false }
             guard let libraryID else { return true }
-            if tracked.targets(libraryID: libraryID) {
-                return true
-            }
-            switch slot {
-            case .open:
-                return openingDocumentID?.libraryID == libraryID
-            case .rename:
-                return pendingRenameTargetID?.libraryID == libraryID
-                    || session.documentID?.libraryID == libraryID
-            case .refresh:
-                return session.documentID?.libraryID == libraryID
-            case .save, .returnToReader, .draftAction, .draftProbe, .identityRefresh:
-                return false
-            }
+            return tracked.targets(libraryID: libraryID)
         }
 
         let voidSlots: [VoidTaskSlot] = includeRefresh

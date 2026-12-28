@@ -33,6 +33,7 @@ extension ReviewDatabase {
     }
 
     func loadDocuments(into libraries: [UUID: ReviewLibrary]) throws {
+        var legacySubmissions: [DocumentID] = []
         try run(Self.selectDocuments) { row in
             let id = try self.documentID(row)
             guard let library = libraries[id.libraryID], library.documents[id.relativePath] == nil,
@@ -79,7 +80,20 @@ extension ReviewDatabase {
                   (record.submission?.generation ?? 0) <= generation else {
                 throw self.corrupt("Invalid reading or review receipt.")
             }
+            if record.hasSubmission, record.submission?.id == nil {
+                record.submission?.id = UUID()
+                legacySubmissions.append(id)
+            }
             library.put(record)
+        }
+        // Finish the cursor before writing. The load transaction holds the
+        // write lock so concurrent stores see the same IDs, even after a swap.
+        for id in legacySubmissions {
+            guard let submission = libraries[id.libraryID]?.documents[id.relativePath]?.submission else {
+                throw corrupt("Missing review submission.")
+            }
+            try run("UPDATE documents SET submission = ? WHERE library = ? AND path = ?",
+                    [try encoded(submission), .text(id.libraryID.uuidString), .text(id.relativePath)])
         }
     }
 

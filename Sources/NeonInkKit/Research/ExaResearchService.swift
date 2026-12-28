@@ -283,7 +283,11 @@ public final class ExaResearchService: WorkspaceResearch {
             catch is CancellationError { throw CancellationError() }
             catch { throw ExaError.unavailable }
         }
-        guard let key = try? await keys.load(), Self.valid(key) else { throw ExaError.key }
+        let key: String?
+        do { key = try await keys.load() }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ExaError.key }
+        guard let key, Self.valid(key) else { throw ExaError.key }
         try reauthorize()
         let request = try operation.request(key: key, requester: requester)
         let period = month

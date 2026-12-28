@@ -22,6 +22,23 @@ final class LibraryItemOperationTests: XCTestCase {
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: base) }
 
+    func testExistingFinderNamesAllowOperationsButNewNamesRejectColons() throws {
+        let folder = root.appendingPathComponent("A:B")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let bytes = Data("June".utf8)
+        try bytes.write(to: folder.appendingPathComponent("Plan:June.md"))
+        let path = "A:B/Plan:June.md"
+        XCTAssertNoThrow(try LibraryItemPlan(library: library, source: path, action: .trash))
+        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: path, action: .move, destination: "A:B/New:Name.md")) {
+            guard case ItemOperationError.invalid(.forbiddenCharacters) = $0 else { return XCTFail(String(describing: $0)) }
+        }
+        _ = try LibraryItemPlan(library: library, source: "A:B", action: .copy, destination: "Trips").execute(stateURL: state)
+        _ = try LibraryItemPlan(library: library, source: path, action: .move, destination: "A:B/Plan June.md").execute(stateURL: state)
+        for result in ["Trips/Plan:June.md", "A:B/Plan June.md"] {
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(result)), bytes)
+        }
+    }
+
     func testCopyThenMoveCarriesOnlyOriginalIDs() async throws {
         let scanner = LibrarySnapshotScanner()
         let record = library
@@ -148,13 +165,20 @@ final class LibraryItemOperationTests: XCTestCase {
         XCTAssertThrowsError(try LibraryMutationLock.acquire(root: identity, stateURL: state, exclusive: true, timeout: 0))
     }
 
-    func testVolumeUUIDSurvivesDeviceNumberChange() throws {
+    func testVolumeUUIDSurvivesDeviceNumberChange() async throws {
         var record = library
         let actual = try XCTUnwrap(record.rootIdentity)
         let uuid = try XCTUnwrap(actual.volumeUUID)
         record.rootIdentity = LibraryRootIdentity(systemNumber: actual.systemNumber + 1, fileNumber: actual.fileNumber, volumeUUID: uuid)
         let plan = try LibraryItemPlan(library: record, source: "Field", action: .move, destination: "Trip")
+        // The app reviews a move against a fresh scan, which records the device number in use now.
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: record).get()
+        XCTAssertEqual(snapshot.scannedRootIdentity, actual.filesystemIdentity)
+        XCTAssertNotEqual(snapshot.scannedRootIdentity, record.rootIdentity?.filesystemIdentity)
+        XCTAssertTrue(plan.matchesSnapshot(snapshot))
         _ = try plan.execute(stateURL: state)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Trip/Day/A.md")), Data("same".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Field").path))
     }
 
     func testFolderOnlyMoveAndCopy() async throws {

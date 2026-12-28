@@ -39,7 +39,7 @@ public struct MarkdownViewport: Equatable {
         guard let scroll = view.enclosingScrollView, let storage = view.textStorage else { return }
         let clip = scroll.contentView
         let target = min(offset, storage.length)
-        if target == 0 {
+        if target == 0, y == 0 || storage.length == 0 {
             if clip.bounds.minY != 0 { view.scroll(.zero) }
             return
         }

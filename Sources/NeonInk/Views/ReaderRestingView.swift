@@ -76,6 +76,7 @@ extension AppStore {
                 query: searchQuery, scope: searchScope, libraries: searchLibraryOptions, state: searchState
             )
             if case .noMatches(let broaden) = state {
+                if offlineSearchLibraries != nil { return .listGuidance(.search) }
                 if TagInput(searchQuery)?.isHash == false { return .listGuidance(.search) }
                 let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
                 if indexingProgress(for: scope.libraryID) != nil { return .listGuidance(.search) }

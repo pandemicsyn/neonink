@@ -38,12 +38,33 @@ package struct MarkdownContainerFence {
         return count >= 3
     }
 
+    /// Track list content columns across blank lines, excluding fence bodies.
+    package struct ListContext {
+        private var indents: [Int] = []
+        package init() {}
+
+        @discardableResult
+        package mutating func consume(_ line: String) -> (content: Substring, column: Int, indent: Int)? {
+            var content = line.last?.isNewline == true ? line.dropLast() : line[...]
+            let column = MarkdownContainerFence.skipIndent(&content)
+            guard !content.isEmpty, content.first?.isNewline != true else { return nil }
+            while let indent = indents.last, column < indent { indents.removeLast() }
+            let indent = indents.last ?? 0
+            guard column - indent <= 3 else { return (content, column, indent) }
+            if let item = MarkdownContainerFence.listContent(content, at: column),
+               !MarkdownContainerFence.isThematicBreak(content) {
+                indents.append(item.column)
+            }
+            return (content, column, indent)
+        }
+    }
+
     package init?(_ line: String) {
         self.init(line, continuationIndent: nil)
     }
 
     /// A non-nil indent also permits a bare fence at the current block level.
-    init?(_ line: String, continuationIndent: Int?) {
+    package init?(_ line: String, continuationIndent: Int?) {
         var width = continuationIndent ?? 0
         var rest = line[...]
         var depth = 0
@@ -74,14 +95,19 @@ package struct MarkdownContainerFence {
         count = run
     }
 
-    package func classify(_ line: String) -> Line {
+    package func contentAfterQuotes(_ line: String) -> Substring? {
         var rest = line[...]
         for _ in 0..<quotes {
             rest = rest.drop(while: { $0 == " " })
-            guard rest.first == ">" else { return .outside }
+            guard rest.first == ">" else { return nil }
             rest = rest.dropFirst()
             if rest.first == " " { rest = rest.dropFirst() }
         }
+        return rest
+    }
+
+    package func classify(_ line: String) -> Line {
+        guard var rest = contentAfterQuotes(line) else { return .outside }
         let columns = Self.skipIndent(&rest)
         if rest.isEmpty || rest.first?.isNewline == true { return .body }
         guard columns >= indent else { return .outside }

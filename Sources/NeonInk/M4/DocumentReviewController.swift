@@ -94,7 +94,6 @@ public final class DocumentReviewController {
     @ObservationIgnored private var lastAppliedHighlightPassageGeneration: UInt64?
 
     @ObservationIgnored private var inFlightOperationIDs: Set<UUID> = []
-    @ObservationIgnored private var pendingAnnotationWrites: Set<UUID> = []
     @ObservationIgnored private var completedOperationOrder: [UUID] = []
     @ObservationIgnored private var completedOperationIDs: Set<UUID> = []
     @ObservationIgnored private var commentBaselineWarning: String?
@@ -122,6 +121,7 @@ public final class DocumentReviewController {
         let surface: PassageSurfaceKind
         let utf16Range: NSRange?
         let previewText: String
+        let htmlRangeVersion: Int?
     }
 
     private struct VerifiedContext {
@@ -231,17 +231,17 @@ public final class DocumentReviewController {
                                              expectedRevision: revision)
             }
 
-        case .markInboxReviewed(let operationID, let documentID, let revision, let submittedGeneration):
+        case .markInboxReviewed(let operationID, let documentID, let revision, let submittedGeneration, let submissionID):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.review(submittedGeneration),
+                await self?.runVersionAction(.review(submittedGeneration, submissionID),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
             }
 
-        case .reopenInboxReview(let operationID, let documentID, let revision, let submittedGeneration):
+        case .reopenInboxReview(let operationID, let documentID, let revision, let submittedGeneration, let submissionID):
             launchOperation(operationID) { [weak self] in
-                await self?.runVersionAction(.reopen(submittedGeneration),
+                await self?.runVersionAction(.reopen(submittedGeneration, submissionID),
                                              operationID: operationID,
                                              documentKey: documentID,
                                              expectedRevision: revision)
@@ -265,12 +265,8 @@ public final class DocumentReviewController {
 
         case .setThreadResolved(let operationID, let documentID, let threadID, let isResolved):
             launchOperation(operationID) { [weak self] in
-                await self?.performSetThreadResolved(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    threadID: threadID,
-                    isResolved: isResolved
-                )
+                await self?.applyAnnotationChange(.setResolved(threadID, isResolved), operationID: operationID,
+                                                  documentKey: documentID, scope: .sharedThread(threadID))
             }
 
         case .navigateToAnnotation(let documentID, let target):
@@ -290,11 +286,9 @@ public final class DocumentReviewController {
         case .deleteAnnotation(let operationID, let documentID, let target):
             if target == undoableHighlight { undoableHighlight = nil }
             launchOperation(operationID) { [weak self] in
-                await self?.performDeleteAnnotation(
-                    operationID: operationID,
-                    documentKey: documentID,
-                    target: target
-                )
+                guard let self else { return }
+                await applyAnnotationChange(.delete(target), operationID: operationID,
+                                            documentKey: documentID, scope: scope(for: target))
             }
         }
     }
@@ -384,35 +378,21 @@ public final class DocumentReviewController {
             activeDocumentID = docID
             activeDocumentKey = DocumentReviewFormatting.documentKey(for: docID)
             refreshGeneration &+= 1
-            activeRevisionToken = nil
-            draftAnchor = nil
+            clearRevisionState()
             invalidateHighlightSync()
-            lastVerifiedDiskRevision = nil
-            resolutionSurface = nil
-            resolvedInputs = [:]
-            resolvedAnchors = [:]
-            awaitingRenderedMarkdownRefresh = false
             clearTrackedSelections()
             selectedAnnotation = nil
-            publishedSurfacePending = false
             publish { $0 = ReviewInspectorState(isLoading: store.isLoadingDocument) }
             return
         }
 
         let previousRevision = activeRevisionToken?.revision
         if previousRevision != nil && previousRevision != loaded.contentRevision {
-            activeRevisionToken = nil
-            draftAnchor = nil
-            publishedSurfacePending = false
-            awaitingRenderedMarkdownRefresh = false
+            clearRevisionState()
             invalidateHighlightSync()
             clearTrackedSelections()
-            resolutionSurface = nil
-            resolvedInputs = [:]
-            resolvedAnchors = [:]
             lastAppliedHighlights = []
             lastAppliedHighlightPassageGeneration = nil
-            lastVerifiedDiskRevision = nil
         }
 
         activeDocumentID = docID
@@ -722,7 +702,7 @@ public final class DocumentReviewController {
             case .unavailable(let detail):
                 cacheable = false
                 for input in inputs {
-                    resolutions[input.target] = ResolvedAnnotationAnchor(resolution: .missing, status: .missing(detail: detail), navigableRange: nil)
+                    resolutions[input.target] = ResolvedAnnotationAnchor(resolution: .missing, status: .unavailable(detail: detail), navigableRange: nil)
                 }
             }
             guard stillCurrent() else { return nil }
@@ -827,9 +807,20 @@ public final class DocumentReviewController {
         resetSessionState(cancelActiveRefreshTask: true)
     }
 
+    /// Everything derived from the loaded revision. Callers decide what else ends with it.
+    private func clearRevisionState() {
+        activeRevisionToken = nil
+        draftAnchor = nil
+        lastVerifiedDiskRevision = nil
+        resolutionSurface = nil
+        resolvedInputs = [:]
+        resolvedAnchors = [:]
+        awaitingRenderedMarkdownRefresh = false
+        publishedSurfacePending = false
+    }
+
     private func resetSessionState(cancelActiveRefreshTask: Bool) {
         undoableHighlight = nil
-        draftAnchor = nil
         sessionGeneration &+= 1
         refreshGeneration &+= 1
         highlightGeneration &+= 1
@@ -837,25 +828,18 @@ public final class DocumentReviewController {
 
         commentBaselineWarning = nil
         wasReviewVisible = false
-        publishedSurfacePending = false
         activeDocumentID = nil
         activeDocumentKey = nil
-        activeRevisionToken = nil
-        lastVerifiedDiskRevision = nil
-        awaitingRenderedMarkdownRefresh = false
+        clearRevisionState()
 
         selectedAnnotation = nil
-        resolutionSurface = nil
-        resolvedInputs = [:]
-        resolvedAnchors = [:]
         cachedPrivateNotes = []
         cachedSharedThreads = []
         lastAppliedHighlights = []
         lastAppliedHighlightPassageGeneration = nil
 
-        // An annotation write may already have committed. Keep its composer locked
-        // until the write reports success or unwinds after cancellation.
-        inFlightOperationIDs.formIntersection(pendingAnnotationWrites)
+        // A cancelled task may already have committed. Keep its ID in flight
+        // until it reports completion or unwinds in launchOperation.
         activeFailure = nil
         clearTrackedSelections()
 
@@ -1021,6 +1005,7 @@ public final class DocumentReviewController {
                 && $0.passageGeneration == summary.documentGeneration
                 && $0.surface == summarySurface
                 && $0.utf16Range == summary.utf16Range
+                && $0.htmlRangeVersion == summary.htmlRangeVersion
                 && $0.previewText == summary.previewText
         }) {
             selectionID = existing.selectionID
@@ -1034,7 +1019,8 @@ public final class DocumentReviewController {
                     passageGeneration: summary.documentGeneration,
                     surface: summarySurface,
                     utf16Range: summary.utf16Range,
-                    previewText: summary.previewText
+                    previewText: summary.previewText,
+                    htmlRangeVersion: summary.htmlRangeVersion
                 )
             )
         }
@@ -1200,7 +1186,7 @@ public final class DocumentReviewController {
 
     private enum VersionAction: Equatable {
         case revision(HumanRevisionDecision)
-        case read, review(UInt64?), reopen(UInt64?)
+        case read, review(UInt64?, UUID?), reopen(UInt64?, UUID?)
 
         var description: String {
             switch self {
@@ -1253,23 +1239,23 @@ public final class DocumentReviewController {
             switch action {
             case .revision(let decision):
                 guard let revisions = store.revisionReviewStore else {
-                    fail("Revision review storage is unavailable.")
+                    fail(DocumentReviewFormatting.reviewUnavailable)
                     return
                 }
                 rejection = try await revisions.apply(decision, to: context.loaded, state: reviewState, expected: authority)
             case .read, .review, .reopen:
                 guard let inbox = store.reviewInboxStore else {
-                    fail("Review store is unavailable.")
+                    fail(DocumentReviewFormatting.reviewUnavailable)
                     return
                 }
                 let result: ReviewActionResult
                 switch action {
                 case .read:
                     result = try await inbox.markRead(documentID: context.documentID, expectedRevision: context.liveRevision, sourceText: source)
-                case .review(let generation), .reopen(let generation):
+                case .review(let generation, let submissionID), .reopen(let generation, let submissionID):
                     let target = ReviewInboxTarget(revision: expectedRevision.revision,
                                                    revisionGeneration: expectedRevision.revisionGeneration,
-                                                   submittedGeneration: generation)
+                                                   submittedGeneration: generation, submissionID: submissionID)
                     if case .review = action {
                         result = try await inbox.markReviewed(documentID: context.documentID, expected: target)
                     } else {
@@ -1287,10 +1273,7 @@ public final class DocumentReviewController {
                 fail(DocumentReviewFormatting.rejectionMessage(rejection))
             } else {
                 await afterCommitBeforeSessionCheckForTesting?(operationID)
-                guard session == sessionGeneration else {
-                    reconcileCommittedOperationAcrossReset(operationID, for: context.documentID)
-                    return
-                }
+                guard continues(session, afterCommitting: operationID, for: context.documentID) else { return }
                 completeOperation(operationID)
             }
             await refresh()
@@ -1309,11 +1292,8 @@ public final class DocumentReviewController {
     ) async {
         switch result {
         case .applied:
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(operationID)
-            }
-            guard sessionGeneration == expectedSession else {
-                reconcileCommittedOperationAcrossReset(operationID, for: documentID)
+            await afterCommitBeforeSessionCheckForTesting?(operationID)
+            guard continues(expectedSession, afterCommitting: operationID, for: documentID) else {
                 if let store {
                     Task { @MainActor [weak store] in
                         await store?.refreshReviewInboxFromStore(affected: [documentID])
@@ -1323,10 +1303,7 @@ public final class DocumentReviewController {
             }
             let previousRefresh = refreshGeneration
             await store?.refreshReviewInboxFromStore(affected: [documentID])
-            guard sessionGeneration == expectedSession else {
-                reconcileCommittedOperationAcrossReset(operationID, for: documentID)
-                return
-            }
+            guard continues(expectedSession, afterCommitting: operationID, for: documentID) else { return }
             completeOperation(operationID)
             if refreshGeneration == previousRefresh { await refresh() }
         case .rejected(let rejection):
@@ -1437,23 +1414,13 @@ public final class DocumentReviewController {
             await refresh(forceLiveDiskVerification: true)
             return
         }
-        pendingAnnotationWrites.insert(request.operationID)
-        defer {
-            pendingAnnotationWrites.remove(request.operationID)
-            if inFlightOperationIDs.remove(request.operationID) != nil { publish() }
-        }
         do {
             let createdTarget = try await store.annotations.create(
                 in: context.documentID, audience: request.audience, anchor: anchor, body: trimmedBody
             )
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(request.operationID)
-            }
+            await afterCommitBeforeSessionCheckForTesting?(request.operationID)
 
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(request.operationID, for: context.documentID)
-                return
-            }
+            guard continues(session, afterCommitting: request.operationID, for: context.documentID) else { return }
 
             // Pin baseline on first comment without overwriting any existing baseline.
             if let revisionReviewStore = store.revisionReviewStore,
@@ -1471,10 +1438,7 @@ public final class DocumentReviewController {
                 if session == sessionGeneration { commentBaselineWarning = warning }
             }
 
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(request.operationID, for: context.documentID)
-                return
-            }
+            guard continues(session, afterCommitting: request.operationID, for: context.documentID) else { return }
             selectedAnnotation = createdTarget
             completeOperation(request.operationID)
             await refresh()
@@ -1494,38 +1458,37 @@ public final class DocumentReviewController {
     }
 
     private func performEditPrivateNote(_ request: ReviewEditPrivateNoteRequest) async {
-        let session = sessionGeneration
-        let scope = ReviewInspectorErrorScope.privateNote(request.noteID)
+        await applyAnnotationChange(.editPrivateNote(request.noteID, body: request.body), operationID: request.operationID,
+                                    documentKey: request.documentID, scope: .privateNote(request.noteID))
+    }
 
+    /// Edits, replies, resolves or deletes one existing annotation. A write that commits before a
+    /// session reset still completes its operation.
+    private func applyAnnotationChange(
+        _ change: WorkspaceAnnotations.Change, operationID: UUID, documentKey: String, scope: ReviewInspectorErrorScope
+    ) async {
+        let session = sessionGeneration
         guard let store,
-              let docID = await verifyMutableDocument(documentKey: request.documentID, operationID: request.operationID, scope: scope) else {
+              let docID = await verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: scope) else {
             return
         }
 
         do {
-            try await store.annotations.apply(.editPrivateNote(request.noteID, body: request.body), in: docID)
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(request.operationID)
+            try await store.annotations.apply(change, in: docID)
+            await afterCommitBeforeSessionCheckForTesting?(operationID)
+            guard continues(session, afterCommitting: operationID, for: docID) else { return }
+            if case .delete(let target) = change, selectedAnnotation == target {
+                selectedAnnotation = nil
             }
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(request.operationID, for: docID)
-                return
-            }
-            completeOperation(request.operationID)
+            completeOperation(operationID)
             await refresh()
         } catch {
             guard session == sessionGeneration else { return }
-            failOperation(
-                request.operationID,
-                documentKey: request.documentID,
-                scope: scope,
-                message: error.localizedDescription
-            )
+            failOperation(operationID, documentKey: documentKey, scope: scope, message: error.localizedDescription)
         }
     }
 
     private func performReplyToThread(_ request: ReviewReplyRequest) async {
-        let session = sessionGeneration
         let scope = ReviewInspectorErrorScope.sharedThread(request.threadID)
 
         let trimmed = request.body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1539,67 +1502,8 @@ public final class DocumentReviewController {
             return
         }
 
-        guard let store,
-              let docID = await verifyMutableDocument(documentKey: request.documentID, operationID: request.operationID, scope: scope) else {
-            return
-        }
-
-        do {
-            try await store.annotations.apply(.reply(request.threadID, body: trimmed), in: docID)
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(request.operationID)
-            }
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(request.operationID, for: docID)
-                return
-            }
-            completeOperation(request.operationID)
-            await refresh()
-        } catch {
-            guard session == sessionGeneration else { return }
-            failOperation(
-                request.operationID,
-                documentKey: request.documentID,
-                scope: scope,
-                message: error.localizedDescription
-            )
-        }
-    }
-
-    private func performSetThreadResolved(
-        operationID: UUID,
-        documentKey: String,
-        threadID: UUID,
-        isResolved: Bool
-    ) async {
-        let session = sessionGeneration
-        let scope = ReviewInspectorErrorScope.sharedThread(threadID)
-
-        guard let store,
-              let docID = await verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: scope) else {
-            return
-        }
-
-        do {
-            try await store.annotations.apply(.setResolved(threadID, isResolved), in: docID)
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(operationID)
-            }
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(operationID, for: docID)
-                return
-            }
-            completeOperation(operationID)
-            await refresh()
-        } catch {
-            guard session == sessionGeneration else { return }
-            failOperation(
-                operationID,
-                documentKey: documentKey,
-                scope: scope,
-                message: error.localizedDescription
-            )
-        }
+        await applyAnnotationChange(.reply(request.threadID, body: trimmed), operationID: request.operationID,
+                                    documentKey: request.documentID, scope: scope)
     }
 
     private func performNavigateToAnnotation(
@@ -1734,13 +1638,8 @@ public final class DocumentReviewController {
 
         do {
             try await store.annotations.apply(.reattach(request.target, anchor), in: context.documentID)
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(request.operationID)
-            }
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(request.operationID, for: context.documentID)
-                return
-            }
+            await afterCommitBeforeSessionCheckForTesting?(request.operationID)
+            guard continues(session, afterCommitting: request.operationID, for: context.documentID) else { return }
             selectedAnnotation = request.target
             completeOperation(request.operationID)
             await refresh()
@@ -1749,44 +1648,6 @@ public final class DocumentReviewController {
             failOperation(
                 request.operationID,
                 documentKey: request.documentID,
-                scope: targetScope,
-                message: error.localizedDescription
-            )
-        }
-    }
-
-    private func performDeleteAnnotation(
-        operationID: UUID,
-        documentKey: String,
-        target: ReviewAnnotationTarget
-    ) async {
-        let session = sessionGeneration
-        let targetScope = scope(for: target)
-
-        guard let store,
-              let docID = await verifyMutableDocument(documentKey: documentKey, operationID: operationID, scope: targetScope) else {
-            return
-        }
-
-        do {
-            try await store.annotations.apply(.delete(target), in: docID)
-            if let hook = afterCommitBeforeSessionCheckForTesting {
-                await hook(operationID)
-            }
-            guard session == sessionGeneration else {
-                reconcileCommittedOperationAcrossReset(operationID, for: docID)
-                return
-            }
-            if selectedAnnotation == target {
-                selectedAnnotation = nil
-            }
-            completeOperation(operationID)
-            await refresh()
-        } catch {
-            guard session == sessionGeneration else { return }
-            failOperation(
-                operationID,
-                documentKey: documentKey,
                 scope: targetScope,
                 message: error.localizedDescription
             )
@@ -1875,18 +1736,18 @@ public final class DocumentReviewController {
 
         if requireReviewAuthority {
             guard store.reviewInboxStore != nil else {
-                return .failure("The durable review store is unavailable.")
+                return .failure(DocumentReviewFormatting.reviewUnavailable)
             }
             guard let reviewState else {
                 scheduleLibraryRescan(libraryID: docID.libraryID)
-                return .failure("Waiting for the review store to index this document’s revision.")
+                return .failure(DocumentReviewFormatting.checkingVersion)
             }
             guard reviewState.currentRevision == liveRevision else {
                 scheduleLibraryRescan(libraryID: docID.libraryID)
-                return .failure("The review store has not finished syncing the latest revision on disk yet.")
+                return .failure(DocumentReviewFormatting.checkingVersion)
             }
             guard reviewState.revisionGeneration == expectedRevision.revisionGeneration else {
-                return .failure("This revision is outdated (now gen \(reviewState.revisionGeneration)). Review the current version and try again.")
+                return .failure(DocumentReviewFormatting.versionChanged)
             }
         }
 
@@ -2049,6 +1910,10 @@ public final class DocumentReviewController {
             return .failure("No visible text is currently selected. Select a passage and try again.")
         }
 
+        if let version = tracked.htmlRangeVersion,
+           version != snapshot.htmlRangeVersion || version != store.passageSelection.selectionSummary.htmlRangeVersion {
+            return .failure("The selection changed before saving. Confirm your selection and try again.")
+        }
         if let expectedRange = tracked.utf16Range {
             guard selectionRange == expectedRange else {
                 return .failure("The selection changed before saving. Confirm your selection and try again.")
@@ -2189,6 +2054,12 @@ public final class DocumentReviewController {
             highlights.append(PassageHighlight(id: "draft-original", utf16Range: anchor.utf16Range, role: .activeSelection, isEmphasized: true))
         }
 
+        func appendCandidates(_ ranges: [NSRange], prefix: String) {
+            for (index, range) in ranges.prefix(Self.maxAmbiguousCandidateHighlights).enumerated() {
+                highlights.append(PassageHighlight(id: "\(prefix):\(index)", utf16Range: range, role: .reattachCandidate, isEmphasized: false))
+            }
+        }
+
         for note in cachedPrivateNotes {
             let target = ReviewAnnotationTarget(id: note.id, kind: .privateNote)
             guard let resolved = resolvedAnchors[target] else { continue }
@@ -2203,16 +2074,7 @@ public final class DocumentReviewController {
                     )
                 )
             case .ambiguous(let ranges) where selectedAnnotation == target:
-                for (index, range) in ranges.prefix(Self.maxAmbiguousCandidateHighlights).enumerated() {
-                    highlights.append(
-                        PassageHighlight(
-                            id: "private-ambig:\(note.id.uuidString):\(index)",
-                            utf16Range: range,
-                            role: .reattachCandidate,
-                            isEmphasized: false
-                        )
-                    )
-                }
+                appendCandidates(ranges, prefix: "private-ambig:\(note.id.uuidString)")
             case .ambiguous, .missing:
                 break
             }
@@ -2236,16 +2098,7 @@ public final class DocumentReviewController {
                     )
                 }
             case .ambiguous(let ranges) where isSelected:
-                for (index, range) in ranges.prefix(Self.maxAmbiguousCandidateHighlights).enumerated() {
-                    highlights.append(
-                        PassageHighlight(
-                            id: "shared-ambig:\(thread.id.uuidString):\(index)",
-                            utf16Range: range,
-                            role: .reattachCandidate,
-                            isEmphasized: false
-                        )
-                    )
-                }
+                appendCandidates(ranges, prefix: "shared-ambig:\(thread.id.uuidString)")
             case .ambiguous, .missing:
                 break
             }
@@ -2413,7 +2266,7 @@ public final class DocumentReviewController {
             defer {
                 if let self {
                     self.actionTasks.removeValue(forKey: taskKey)
-                    if self.sessionGeneration == session, self.inFlightOperationIDs.remove(operationID) != nil {
+                    if self.inFlightOperationIDs.remove(operationID) != nil {
                         self.publish()
                     }
                 }
@@ -2463,14 +2316,14 @@ public final class DocumentReviewController {
         }
     }
 
-    private func reconcileCommittedOperationAcrossReset(
-        _ operationID: UUID,
-        for documentID: DocumentID
-    ) {
+    /// A reset can happen after a write commits. Its operation still completes, but the caller must stop.
+    private func continues(_ session: UInt64, afterCommitting operationID: UUID, for documentID: DocumentID) -> Bool {
+        guard session != sessionGeneration else { return true }
         completeOperation(operationID)
         if store?.currentDocumentID == documentID {
             scheduleCoalescedRefresh()
         }
+        return false
     }
 
     private func completeOperation(_ operationID: UUID) {

@@ -19,14 +19,7 @@ final class CollectionTests: XCTestCase {
     }
 
     private func scan(_ library: LibraryRecord, in store: AppStore) async throws {
-        let scanner = LibrarySnapshotScanner()
-        if let previous = store.latestSnapshotsByLibrary[library.id] {
-            let result = try await scanner.scanAndReconcile(library, against: previous).get()
-            await store.applySuccessfulSnapshot(result.snapshot, reconciliation: result.reconciliation, isInitialBaseline: false)
-        } else {
-            let snapshot = try await scanner.scanSnapshot(for: library).get()
-            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
-        }
+        try await scan(store, library)
         await store.lastSearchSyncTask?.value
         await store.collectionResults.task?.value
     }
@@ -222,7 +215,7 @@ final class CollectionTests: XCTestCase {
         XCTAssertEqual(store.activeCollection, original)
         try store.removeCollection(search.id)
         XCTAssertEqual(store.selectedSidebar, .allLibraries)
-        XCTAssertEqual(persistence.load().selectedSidebar, .allLibraries)
+        XCTAssertEqual(try savedRegistry(persistence).selectedSidebar, .allLibraries)
     }
 
     func testTagRenameRelaunchAndAgentPrivacy() async throws {
@@ -263,6 +256,15 @@ final class CollectionTests: XCTestCase {
         XCTAssertTrue(restored.visibleDocuments.isEmpty)
         XCTAssertTrue(restored.isFavorite(moved))
         try restored.removeCollection(search.id)
+        XCTAssertTrue(restored.savedSearches.isEmpty)
+        XCTAssertTrue(restored.isFavorite(moved))
+        restored.saveImmediately()
+        let relaunched = AppStore(persistence: persistence, autoLaunchRestore: false)
+        defer { relaunched.shutdownMonitoring() }
+        XCTAssertTrue(relaunched.savedSearches.isEmpty)
+        // A star counts only once a scan has found the same file again.
+        try await scan(lib, in: relaunched)
+        XCTAssertTrue(relaunched.isFavorite(moved))
         XCTAssertEqual(try Data(contentsOf: newURL), Data("# No tag".utf8))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: lib.rootPath), ["Aurora.md"])
     }
@@ -331,6 +333,24 @@ final class CollectionTests: XCTestCase {
         XCTAssertTrue(results.calendarChanged(now: today.addingTimeInterval(86400), calendar: calendar))
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 7200))
         XCTAssertTrue(results.calendarChanged(now: today.addingTimeInterval(86400), calendar: calendar))
+    }
+
+    func testChangingTimeZoneRefreshesDatesEvenWhenTheDayStartsAtTheSameMoment() throws {
+        // London keeps GMT in winter, but its saved summer dates start an hour earlier.
+        let noon = try Date("2026-01-15T12:00:00Z", strategy: .iso8601)
+        var gmt = Calendar(identifier: .gregorian)
+        gmt.timeZone = .gmt
+        var london = gmt
+        london.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/London"))
+        XCTAssertEqual(gmt.startOfDay(for: noon), london.startOfDay(for: noon))
+        XCTAssertNotEqual(gmt.timeZone, london.timeZone)
+
+        let results = CollectionResults()
+        XCTAssertFalse(results.calendarChanged(now: noon, calendar: gmt))
+        let revision = results.calendarRevision
+        XCTAssertTrue(results.calendarChanged(now: noon, calendar: london))
+        XCTAssertGreaterThan(results.calendarRevision, revision)
+        XCTAssertFalse(results.calendarChanged(now: noon, calendar: london))
     }
 
     func testMembershipReuseAndReadingHistoryReadiness() async throws {
@@ -477,10 +497,11 @@ extension CollectionTests: BoolWaitUntilTestSupport {
         return store
     }
 
-    private func replaceFolder(_ library: LibraryRecord, in store: AppStore) async throws -> LibraryRecord {
+    private func replaceFolder(_ library: LibraryRecord, in store: AppStore,
+                               note: String = "0.md", text: String = "# Sunset\n#coast") async throws -> LibraryRecord {
         try FileManager.default.moveItem(at: library.rootURL, to: base.appending(path: "Original"))
         try FileManager.default.createDirectory(at: library.rootURL, withIntermediateDirectories: false)
-        try Data("# Sunset\n#coast".utf8).write(to: library.rootURL.appending(path: "0.md"))
+        try Data(text.utf8).write(to: library.rootURL.appending(path: note))
         var replacement = library
         replacement.rootIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: library.rootURL))
         XCTAssertNotEqual(library.rootIdentity, replacement.rootIdentity)
@@ -734,9 +755,27 @@ extension CollectionTests: BoolWaitUntilTestSupport {
         store.middlePane = .documents
         // The next refresh is debounced. Do not draw the old row in the meantime.
         XCTAssertTrue(store.collectionRows.isEmpty)
-        await store.collectionResults.task?.value
+        let refresh = try XCTUnwrap(store.collectionResults.task)
+        await refresh.value
+        XCTAssertEqual(store.collectionResults.phase, .ready)
         XCTAssertTrue(store.collectionRows.isEmpty)
         await assertCount(.ready(0), for: search, in: store)
+    }
+
+    func testReplacementWhileCollectionIsHiddenListsItsOwnMatches() async throws {
+        defer { try? FileManager.default.removeItem(at: base) }
+        let original = try library()
+        let search = SavedSearch(name: "Trips", query: "blue")
+        let store = try await openCollection(search, in: [original])
+        defer { store.shutdownMonitoring() }
+        XCTAssertEqual(store.collectionRows.map(\.id.relativePath), ["0.md"])
+        store.middlePane = .search
+        _ = try await replaceFolder(original, in: store, note: "Harbor.md", text: "# Blue harbor")
+        store.middlePane = .documents
+        let refresh = try XCTUnwrap(store.collectionResults.task)
+        await refresh.value
+        XCTAssertEqual(store.collectionResults.phase, .ready)
+        XCTAssertEqual(store.collectionRows.map(\.id.relativePath), ["Harbor.md"])
     }
 
     func testRemovingAQueuedReplacementDoesNotBlockOtherLibraries() async throws {

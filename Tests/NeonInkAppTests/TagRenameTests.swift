@@ -5,14 +5,17 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class TagRenameTests: XCTestCase {
+final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
     typealias Fixture = LinkImpactTests.Fixture
     let rename = TagRename(from: "travel", to: "trips")!
 
     private func check(_ input: String, _ expected: String, from: String = "travel", to: String = "trips") throws {
         let operation = try XCTUnwrap(TagRename(from: from, to: to))
         let result = try operation.rewrite(input, metadata: .extract(from: input))
-        XCTAssertEqual(result?.data ?? Data(input.utf8), Data(expected.utf8), input)
+        let data = Data(expected.utf8)
+        // A change with the same bytes would still list the note and save it.
+        guard data != Data(input.utf8) else { return XCTAssertNil(result, input) }
+        XCTAssertEqual(try XCTUnwrap(result, input).data, data, input)
     }
 
     func testYAMLAndMixedEndings() throws {
@@ -189,7 +192,9 @@ final class TagRenameTests: XCTestCase {
         }
         // Nothing on the line is left out here, so there's nothing to mark.
         for text in ["#travel", "Above\nBefore #travel after  \n\nBelow", "%% #travel %%"] {
-            XCTAssertFalse(try pairs(text).contains { ($0.before.text + ($0.after?.text ?? "")).contains("…") }, text)
+            let edits = try pairs(text)
+            XCTAssertEqual(edits.count, 1, text)
+            XCTAssertFalse(edits.contains { ($0.before.text + ($0.after?.text ?? "")).contains("…") }, text)
         }
         // Without a space to cut at, keep the text instead of dropping it all.
         let solid = try XCTUnwrap(pairs(String(repeating: "旅", count: 100) + " #travel " + String(repeating: "海", count: 200)).first)
@@ -200,17 +205,23 @@ final class TagRenameTests: XCTestCase {
         let merge = try XCTUnwrap(TagRename(from: "a", to: "b"))
         let long = "very-long-subtag-name-that-is-over-sixty-bytes-long-1234567890"
         // Merging removes whole list lines, which can touch each other.
-        for lines in ["  - b/\(long)\n  - b\n  - a/\(long)\n  - a\n", "  - a\n  - a\n  - b\n", "  - b\r\n  - a\r\n  - a\r\n", "  - 海\n  - b\n  - a\n"] {
+        for (lines, removed) in [
+            ("  - b/\(long)\n  - b\n  - a/\(long)\n  - a\n", ["- a/\(long)", "- a"]), ("  - a\n  - a\n  - b\n", ["- a", "- a"]),
+            ("  - b\r\n  - a\r\n  - a\r\n", ["- a", "- a"]), ("  - 海\n  - b\n  - a\n", ["- a"])
+        ] {
             for shift in 0..<40 {
                 let body = String(repeating: "x", count: 30 + shift) + " %% #a %% end"
                 let edits = try pairs("---\ntags:\n\(lines)---\n" + body, merge)
                 let last = try XCTUnwrap(edits.last)
-                XCTAssertTrue(edits.dropLast().allSatisfy { $0.after == nil && $0.before.text.hasPrefix("- a") }, lines)
+                XCTAssertEqual(edits.dropLast().map(\.before.text), removed, lines)
+                XCTAssertTrue(edits.dropLast().allSatisfy { $0.after == nil }, lines)
                 XCTAssertTrue(last.hidden && last.before.text.hasSuffix(" %% #a %% end") && last.after?.text.hasSuffix(" %% #b %% end") == true, lines)
             }
         }
         for tags in ["[\"\u{3000}a\"]", "[b, 海, a]"] {
-            for edit in try pairs("---\ntags: \(tags)\n---\nEnd #a", merge) {
+            let edits = try pairs("---\ntags: \(tags)\n---\nEnd #a", merge)
+            XCTAssertEqual(edits.count, 2, tags)
+            for edit in edits {
                 XCTAssertFalse((edit.before.text + (edit.after?.text ?? "")).contains("\u{fffd}"), tags)
             }
         }
@@ -262,6 +273,8 @@ final class TagRenameTests: XCTestCase {
         let store = try await workspace(f, searches: searches)
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
+        let notes = (0..<4).map { "Note \($0).md" }
+        XCTAssertEqual(plan.rows.map(\.id), notes)
         func check(_ result: TagRenameResult?, scrollers: Int) async throws {
             let sheet = TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
                                        selected: plan.rows.first?.id, result: result)
@@ -274,19 +287,21 @@ final class TagRenameTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }
-            func scrollViews(_ view: NSView) -> [NSScrollView] {
-                (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
-            }
-            let found = scrollViews(host)
+            let found = find(NSScrollView.self, in: host)
             XCTAssertEqual(found.count, scrollers)
             for scroll in found {
                 let content = try XCTUnwrap(scroll.documentView).frame.height
                 XCTAssertGreaterThan(content, 0)
                 XCTAssertLessThanOrEqual(content, scroll.contentView.bounds.height + 1)
             }
+            guard result == nil else { return }
+            let table = try XCTUnwrap(find(NSTableView.self, in: host).first)
+            XCTAssertEqual(table.numberOfRows, notes.count)
+            XCTAssertEqual(table.rows(in: table.visibleRect), NSRange(location: 0, length: notes.count))
         }
         try await check(nil, scrollers: 3)
         let result = try await store.applyTagRename(plan)
+        XCTAssertEqual(result.updated, notes)
         try await check(result, scrollers: 1)
     }
 
@@ -314,19 +329,6 @@ final class TagRenameTests: XCTestCase {
         }
     }
 
-    private func keyWindow(_ content: some View, size: CGSize) -> NSWindow {
-        _ = NSApplication.shared
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.alphaValue = 0
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        window.contentView = host
-        window.orderBack(nil)
-        host.layoutSubtreeIfNeeded()
-        return window
-    }
-
     private func hold(_ key: String, _ code: UInt16, in window: NSWindow) throws {
         for _ in 0..<3 {
             try window.sendEvent(XCTUnwrap(NSEvent.keyEvent(
@@ -345,8 +347,8 @@ final class TagRenameTests: XCTestCase {
         let store = try await workspace(f, searches: [SavedSearch(name: "Local", query: "tag:travel", scope: .library(f.library.id))])
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
-                                              selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
+                                                 selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
         func titles() throws -> [String] { try find(KeyboardButton.self, in: XCTUnwrap(window.contentView)).map(\.title) }
@@ -415,8 +417,8 @@ final class TagRenameTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.rows.isEmpty)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
-                               size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
+                                  size: CGSize(width: 580, height: 560))
         defer { window.close() }
         func focused() -> String? { (window.firstResponder as? KeyboardButton)?.title }
         for _ in 0..<100 where focused() == nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -440,8 +442,8 @@ final class TagRenameTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.rows.isEmpty)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
-                               size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan),
+                                  size: CGSize(width: 580, height: 560))
         defer { window.close() }
         for _ in 0..<200 where (window.firstResponder as? KeyboardButton)?.title != "Back" { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual((window.firstResponder as? KeyboardButton)?.title, "Back")
@@ -460,8 +462,8 @@ final class TagRenameTests: XCTestCase {
         let store = try await workspace(f, searches: [])
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
-                                              selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id, name: "trips", preview: plan,
+                                                 selected: plan.rows.first?.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(100))
         for _ in 0..<12 where (window.firstResponder as? KeyboardButton)?.title != "Back" {
@@ -481,7 +483,7 @@ final class TagRenameTests: XCTestCase {
         for index in 10..<13 { try f.write("Roll \(index).md", "#travel") }
         let store = try await workspace(f, searches: [])
         defer { store.shutdownMonitoring() }
-        let window = keyWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id), size: CGSize(width: 580, height: 560))
+        let window = hiddenWindow(TagRenameSheet(store: store, tag: "travel", scope: f.library.id), size: CGSize(width: 580, height: 560))
         defer { window.close() }
         func focused() -> String? {
             (window.firstResponder as? KeyboardButton)?.title ?? (window.firstResponder as? NSTextView).map { "Name: " + $0.string }
@@ -544,7 +546,7 @@ final class TagRenameTests: XCTestCase {
 
     func testReturnAndEscapeWorkFromAnywhereInTheSheet() async throws {
         var pressed = [String]()
-        let window = keyWindow(VStack {
+        let window = hiddenWindow(VStack {
             TextField("Name", text: .constant("trips"))
             List(["A", "B"], id: \.self, selection: .constant("A")) { Text($0) }
             KeyboardActionButton(title: "Cancel", key: .escape) { pressed.append("Cancel") }
@@ -558,7 +560,9 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(buttons.map(\.keyEquivalent), ["\u{1b}", "\r", ""])
         let field = try XCTUnwrap(find(NSTextField.self, in: content).first(where: \.isEditable))
         let list = try XCTUnwrap(find(NSTableView.self, in: content).first)
-        for place in [field, list, buttons[0], buttons[2]] as [NSView] {
+        let cancel = try XCTUnwrap(buttons.first { $0.title == "Cancel" })
+        let merge = try XCTUnwrap(buttons.first { $0.title == "Merge Tags" })
+        for place in [field, list, cancel, merge] as [NSView] {
             // The sheet uses a SwiftUI default button beside its text field.
             for (key, code, expected) in [("\r", UInt16(36), "Preview"), ("\u{1b}", UInt16(53), "Cancel")] where place !== field || expected == "Cancel" {
                 pressed = []
@@ -599,9 +603,12 @@ final class TagRenameTests: XCTestCase {
         let before = TagRenamePresentation(plan: plan, tag: "travel")
         XCTAssertEqual(before.summary, "2 notes · 1 collection · Includes nested tags")
         XCTAssertEqual(before.warning, "There’s no automatic undo. Updated notes lose their approval.")
-        XCTAssertEqual(before.collection(plan.collections[0]), .init(state: .changes, name: "Local", scope: local.scope, rule: "tag:trips has:task", previous: "tag:travel has:task"))
+        XCTAssertEqual(plan.collections.map(\.id), [local.id, all.id])
+        let planLocal = try XCTUnwrap(plan.collections.first { $0.id == local.id })
+        XCTAssertEqual(before.collection(planLocal), .init(state: .changes, name: "Local", scope: local.scope, rule: "tag:trips has:task", previous: "tag:travel has:task"))
         let reason = "It searches every library. Other libraries may still use #travel."
-        XCTAssertEqual(before.collection(plan.collections[1]), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Stays tag:travel", detail: reason))
+        let planAll = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertEqual(before.collection(planAll), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Stays tag:travel", detail: reason))
 
         // One note fails, so neither filter moves yet.
         let partial = try await store.applyTagRename(plan) { if $0 == "B.md" { throw ItemOperationError.changed } }
@@ -609,7 +616,7 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(waiting.title, "This rename isn’t finished")
         XCTAssertEqual(waiting.summary, "1 of 2 notes updated")
         XCTAssertEqual(waiting.problems, [.init(id: "B.md", reason: "Changed on disk")])
-        XCTAssertEqual(waiting.collection(plan.collections[0]).rule, "Still uses tag:travel has:task")
+        XCTAssertEqual(waiting.collection(planLocal).rule, "Still uses tag:travel has:task")
         XCTAssertNil(waiting.followUp)
         try await settle(store, f)
 
@@ -622,8 +629,11 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(result.updated, ["A.md", "B.md"])
         XCTAssertNil(done.problemSummary)
         XCTAssertNil(done.followUp)
-        XCTAssertEqual(done.collection(retry.collections[0]), .init(state: .updated, name: "Local", scope: local.scope, rule: "Now uses tag:trips has:task", previous: "tag:travel has:task"))
-        XCTAssertEqual(done.collection(retry.collections[1]), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Still uses tag:travel", detail: reason))
+        XCTAssertEqual(retry.collections.map(\.id), [local.id, all.id])
+        let retryLocal = try XCTUnwrap(retry.collections.first { $0.id == local.id })
+        XCTAssertEqual(done.collection(retryLocal), .init(state: .updated, name: "Local", scope: local.scope, rule: "Now uses tag:trips has:task", previous: "tag:travel has:task"))
+        let retryAll = try XCTUnwrap(retry.collections.first { $0.id == all.id })
+        XCTAssertEqual(done.collection(retryAll), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Still uses tag:travel", detail: reason))
         // What it says is what a relaunch reads.
         XCTAssertEqual(PersistenceStore(fileURL: f.state).load().savedSearches.map(\.query), ["tag:trips has:task", "tag:travel"])
     }
@@ -647,7 +657,8 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(words.finished)
         XCTAssertEqual(plan.collections.map { words.collection($0).rule }, ["Still uses tag:travel", "Removed", "Uses tag:beach"])
         XCTAssertEqual(plan.collections.map { words.collection($0).name }, ["One", "Two", "Beaches"])
-        XCTAssertEqual(words.collection(plan.collections[2]).scope, .allLibraries)
+        let planEdited = try XCTUnwrap(plan.collections.first { $0.id == searches[2].id })
+        XCTAssertEqual(words.collection(planEdited).scope, .allLibraries)
         XCTAssertEqual(words.scopeTitle(.allLibraries) { _ in nil }, "All Libraries")
         XCTAssertEqual(words.scopeTitle(.library(f.library.id)) { _ in nil }, "This library")
         XCTAssertEqual(words.scopeTitle(.library(UUID())) { _ in "Second" }, "Second")
@@ -669,8 +680,9 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(quiet.uncheckedNotes)
         // The All Libraries filter still needs complete coverage to follow the tag.
         XCTAssertTrue(quiet.incompleteCoverage)
-        XCTAssertNil(quiet.collections[0].change)
-        XCTAssertEqual(quiet.collections[0].reason, "It searches every library. Excluded items may still use #travel.")
+        let quietRow = try XCTUnwrap(quiet.collections.first { $0.id == all.id })
+        XCTAssertNil(quietRow.change)
+        XCTAssertEqual(quietRow.reason, "It searches every library. Excluded items may still use #travel.")
         let words = TagRenamePresentation(plan: quiet, tag: "travel")
         XCTAssertNil(words.problemSummary)
         XCTAssertEqual(words.exclusionTitle, "1 excluded folder · .obsidian")
@@ -678,7 +690,8 @@ final class TagRenameTests: XCTestCase {
         try f.write("Broken.md", "---\ntags: [travel")
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.uncheckedNotes)
-        XCTAssertEqual(plan.collections[0].reason, "It searches every library. Notes that weren’t checked may still use #travel.")
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertEqual(planRow.reason, "It searches every library. Notes that weren’t checked may still use #travel.")
         let result = try await store.applyTagRename(plan)
         let done = TagRenamePresentation(plan: plan, tag: "travel", result: result)
         XCTAssertTrue(done.finished)
@@ -703,9 +716,18 @@ final class TagRenameTests: XCTestCase {
         try f.write("Hidden.md", "%% #travel %%")
         let plan = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
         XCTAssertEqual(plan.rows.map(\.hiddenCount), [0])
+        let inode = try fileNumber(f.file("Hidden.md"))
         try FileManager.default.createDirectory(at: f.file(".obsidian"), withIntermediateDirectories: false)
-        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+        // The new excluded folder alone would leave the path out.
+        XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil)) {
+            XCTAssertEqual(($0 as? TagRenamePreview.Stale)?.path, "Hidden.md")
+        }
         XCTAssertEqual(try f.read("Hidden.md"), "%% #travel %%")
+        XCTAssertEqual(try fileNumber(f.file("Hidden.md")), inode)
+    }
+
+    private func fileNumber(_ url: URL) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? Int)
     }
 
     func testPreviewMarksHiddenTextOnlyInVaults() throws {
@@ -725,9 +747,13 @@ final class TagRenameTests: XCTestCase {
             XCTAssertEqual(plan.rows.map(\.hiddenCount), vault ? [1, 0] : [0, 0])
             if vault {
                 // The warning belongs to this preview. Check again if it no longer applies.
+                let inode = try fileNumber(f.file("Hidden.md"))
                 try FileManager.default.moveItem(at: f.file(".obsidian"), to: f.file("Old"))
-                XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil))
+                XCTAssertThrowsError(try plan.apply(stateURL: f.state, openNote: nil)) {
+                    XCTAssertEqual(($0 as? TagRenamePreview.Stale)?.path, "Hidden.md")
+                }
                 XCTAssertEqual(try f.read("Hidden.md"), hidden)
+                XCTAssertEqual(try fileNumber(f.file("Hidden.md")), inode)
                 try FileManager.default.moveItem(at: f.file("Old"), to: f.file(".obsidian"))
             }
             XCTAssertTrue(try plan.apply(stateURL: f.state, openNote: nil).remaining.isEmpty)
@@ -797,9 +823,11 @@ final class TagRenameTests: XCTestCase {
         }
         XCTAssertTrue(plan.rows.isEmpty)
         XCTAssertEqual(plan.excluded, [.init(id: "East", isFolder: true)])
-        XCTAssertNil(plan.skipped["East"])
-        for path in ["Draft.md", "Lock.md", "Cloud.md", "Sky.md", "Invalid.md", "Huge.md"] { XCTAssertNotNil(plan.skipped[path], path) }
-        XCTAssertNil(plan.skipped["Page.html"])
+        XCTAssertEqual(plan.skipped, [
+            "Draft.md": "Unsaved changes", "Lock.md": "Read-only file or folder",
+            "Cloud.md": "Not downloaded from iCloud", "Sky.md": "Not downloaded from iCloud",
+            "Invalid.md": "Couldn’t read a complete UTF-8 note safely", "Huge.md": "Too large to edit safely"
+        ])
     }
 
     func testOpenEditorAndCancellation() async throws {
@@ -828,13 +856,16 @@ final class TagRenameTests: XCTestCase {
         do {
             _ = try await store.applyTagRename(reverse)
             XCTFail("Unsaved text should block the write")
-        } catch {}
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("Finish editing"), error.localizedDescription)
+        }
+        XCTAssertEqual(try f.read("Note.md"), "#trips")
         XCTAssertEqual(store.sourceEditor.text, "Keep this")
         let blocked = try await store.previewTagRename(reverse.rename, in: f.library)
         XCTAssertNotNil(blocked.skipped["Note.md"])
         let task = Task { try await store.previewTagRename(rename, in: f.library) }
         task.cancel()
-        do { _ = try await task.value; XCTFail("Expected cancellation") } catch {}
+        do { _ = try await task.value; XCTFail("Expected cancellation") } catch is CancellationError {}
     }
 
     func testBreaksHeadersAndExcerpts() throws {
@@ -870,7 +901,7 @@ final class TagRenameTests: XCTestCase {
         }
         XCTAssertEqual(attempts, ["A.md", "B.md"])
         XCTAssertEqual(result.remaining, ["B.md", "C.md"])
-        XCTAssertEqual(Set(result.failureReasons.values), ["Cancelled before saving"])
+        XCTAssertEqual(result.failureReasons, ["B.md": "Cancelled before saving", "C.md": "Cancelled before saving"])
         XCTAssertEqual(try f.read("A.md"), "#trips")
         try f.write("New.md", "#travel")
         let retry = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state, retry: plan.retry(result))
@@ -1020,10 +1051,13 @@ final class TagRenameTests: XCTestCase {
         XCTAssertTrue(plan.rows.isEmpty)
         store.offlineLibraryIDs.insert(other.id)
         let offline = try await store.previewTagRename(rename, in: f.library)
-        XCTAssertNil(offline.collections[1].change)
+        let offlineAll = try XCTUnwrap(offline.collections.first { $0.id == all.id })
+        XCTAssertNil(offlineAll.change)
         XCTAssertEqual(plan.collections.map(\.id), [local.id, all.id])
-        XCTAssertTrue(plan.collections[0].contradiction)
-        XCTAssertNotNil(plan.collections[1].reason)
+        let planLocal = try XCTUnwrap(plan.collections.first { $0.id == local.id })
+        XCTAssertTrue(planLocal.contradiction)
+        let planAll = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertNotNil(planAll.reason)
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
         XCTAssertEqual(store.savedSearches.map(\.query), [" TAG:trips/x\t-tag:trips \"tag:travel\" has:task ", all.query, elsewhere.query])
@@ -1040,13 +1074,16 @@ final class TagRenameTests: XCTestCase {
         try f.write("Broken.md", "---\ntags: [travel")
         let skipped = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(skipped.incompleteCoverage)
-        XCTAssertNil(skipped.collections[0].change)
-        XCTAssertNotNil(skipped.collections[1].change)
+        let skippedAll = try XCTUnwrap(skipped.collections.first { $0.id == all.id })
+        XCTAssertNil(skippedAll.change)
+        let skippedLocal = try XCTUnwrap(skipped.collections.first { $0.id == local.id })
+        XCTAssertNotNil(skippedLocal.change)
         try f.write("Broken.md", "Plain text")
         store.selectSidebar(.collection(all.id))
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertFalse(plan.incompleteCoverage)
-        XCTAssertEqual(plan.collections[0].change?.newQuery, "tag:trips ")
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertEqual(planRow.change?.newQuery, "tag:trips ")
         let token = store.collectionResults.token
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
@@ -1218,6 +1255,8 @@ final class TagRenameTests: XCTestCase {
                 try await syncIndex(store, f)
                 XCTAssertTrue(store.collectionResults.rewritten.isEmpty)
                 XCTAssertEqual(store.visibleDocuments.map(\.relativePath), ["A.md", "B.md"])
+                for _ in 0..<200 where log.rows().last != ["A.md", "B.md"] { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertEqual(log.rows().last, ["A.md", "B.md"], "The recorder stopped before the index sync")
                 XCTAssertTrue(log.rows().allSatisfy { $0.contains("A.md") }, "\(log.rows())")
                 XCTAssertEqual(store.currentDocumentID, open)
                 XCTAssertEqual(DocumentListView.selection(in: store.visibleDocuments, preferred: store.documentsCursor), open)
@@ -1368,7 +1407,8 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(result.collections, .saveFailed)
         let words = TagRenamePresentation(plan: plan, tag: "travel", result: result)
         XCTAssertFalse(words.finished)
-        XCTAssertEqual(words.collection(plan.collections[0]).rule, "Still uses tag:travel")
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == search.id })
+        XCTAssertEqual(words.collection(planRow).rule, "Still uses tag:travel")
         XCTAssertEqual(result.collections.message(savedNotes: false), "Couldn’t save the collection changes. No collections were updated.")
         XCTAssertEqual(result.collections.message(savedNotes: true), "Couldn’t save the collection changes. No collections were updated. Saved notes keep their changes.")
         XCTAssertEqual(store.savedSearches, [search])
@@ -1388,7 +1428,8 @@ final class TagRenameTests: XCTestCase {
         let plan = try await store.previewTagRename(nested, in: f.library)
         XCTAssertEqual(plan.rows.map(\.id), ["Plan.md"])
         XCTAssertEqual(plan.collections.map { $0.change == nil }, [true, true, false])
-        XCTAssertNotNil(plan.collections[0].reason)
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == searches[0].id })
+        XCTAssertNotNil(planRow.reason)
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
         XCTAssertEqual(store.savedSearches.map(\.query), [deep, long, "tag:trips/summer"])
@@ -1436,14 +1477,28 @@ final class TagRenameTests: XCTestCase {
         let store = try await workspace(f, searches: [search])
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
-        let first = Task { try await store.applyTagRename(plan) }
-        // The main actor runs the first call up to its disk check.
-        await Task.yield()
-        XCTAssertTrue(store.organizingItem)
+        XCTAssertTrue(plan.rows.isEmpty)
+        let barrier = ScanBarrier()
+        barrier.arm()
+        let first = Task {
+            try await store.applyTagRename(plan, beforeCollectionValidation: { barrier.onBeforeOpenRoot() })
+        }
         do {
-            _ = try await store.applyTagRename(plan)
-            XCTFail("A second change started")
-        } catch {}
+            defer { barrier.releasePausedScan() }
+            if await waitUntil(condition: { barrier.scansSinceArm > 0 }) {
+                XCTAssertTrue(store.organizingItem)
+                do {
+                    _ = try await store.applyTagRename(plan)
+                    XCTFail("A second change started")
+                } catch ItemOperationError.changed {
+                    // The first rename still owns the operation.
+                } catch {
+                    XCTFail("Unexpected second rename error: \(error)")
+                }
+            } else {
+                XCTFail("The first rename never reached collection validation")
+            }
+        }
         let result = try await first.value
         XCTAssertEqual(result.collections, .updated)
         XCTAssertFalse(store.organizingItem)
@@ -1467,13 +1522,14 @@ final class TagRenameTests: XCTestCase {
         let before = TagRenamePresentation(plan: retry, tag: "travel")
         XCTAssertTrue(before.changesNothing)
         XCTAssertEqual(before.problems, [.init(id: "B.md", reason: "No longer available")])
-        XCTAssertEqual(before.collection(retry.collections[0]).rule, "Stays tag:travel")
+        let retryRow = try XCTUnwrap(retry.collections.first { $0.id == search.id })
+        XCTAssertEqual(before.collection(retryRow).rule, "Stays tag:travel")
         let result = try await store.applyTagRename(retry)
         XCTAssertEqual(result.collections, .pendingNotes)
         let words = TagRenamePresentation(plan: retry, tag: "travel", result: result)
         XCTAssertFalse(words.finished)
         XCTAssertEqual(words.summary, "1 of 2 notes updated")
-        XCTAssertEqual(words.collection(retry.collections[0]).rule, "Still uses tag:travel")
+        XCTAssertEqual(words.collection(retryRow).rule, "Still uses tag:travel")
         XCTAssertEqual(store.savedSearches, [search])
     }
 

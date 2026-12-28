@@ -1,4 +1,3 @@
-# Weekly update pull requests for CI actions, Swift packages and the site.
 version: 2
 updates:
   - package-ecosystem: github-actions

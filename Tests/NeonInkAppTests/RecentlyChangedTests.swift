@@ -3,28 +3,21 @@ import Foundation
 @testable import NeonInkCore
 import XCTest
 
-private actor RecentlyChangedAsyncBuildGate {
+private actor RecentlyChangedAsyncBuildGate: TestRequestGate {
     struct Request: Sendable {
         let inputs: [RecentlyChangedLibraryInput]
     }
 
     private var requests: [Request] = []
     private var continuations: [Int: CheckedContinuation<RecentlyChangedSnapshot?, Never>] = [:]
-    private var waiters: [(expectedCount: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    private var closed = false
 
     func enqueue(inputs: [RecentlyChangedLibraryInput]) async -> RecentlyChangedSnapshot? {
+        guard !closed else { return nil }
         let requestIndex = requests.count
         requests.append(Request(inputs: inputs))
-        notifyWaiters()
         return await withCheckedContinuation { continuation in
             continuations[requestIndex] = continuation
-        }
-    }
-
-    func waitForRequestCount(_ count: Int) async {
-        if requests.count >= count { return }
-        await withCheckedContinuation { continuation in
-            waiters.append((count, continuation))
         }
     }
 
@@ -46,22 +39,15 @@ private actor RecentlyChangedAsyncBuildGate {
         finish(index: index, with: built)
     }
 
-    private func notifyWaiters() {
-        let currentCount = requests.count
-        var remaining: [(expectedCount: Int, continuation: CheckedContinuation<Void, Never>)] = []
-        for waiter in waiters {
-            if currentCount >= waiter.expectedCount {
-                waiter.continuation.resume()
-            } else {
-                remaining.append(waiter)
-            }
-        }
-        waiters = remaining
+    func close() {
+        closed = true
+        for continuation in continuations.values { continuation.resume(returning: nil) }
+        continuations.removeAll()
     }
 }
 
 @MainActor
-final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
+final class RecentlyChangedTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     @discardableResult
@@ -76,29 +62,37 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         return url
     }
 
-    private func makeStore(
-        appSupportDir: URL,
-        libraries: [LibraryRecord] = []
-    ) throws -> (store: AppStore, persistence: PersistenceStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: appSupportDir.appendingPathComponent("state.json"))
-        if !libraries.isEmpty {
-            try persistence.save(
-                AppStateSnapshot(
-                    libraries: libraries,
-                    selectedSidebar: .allLibraries,
-                    currentDocument: nil,
-                    appearance: .default
-                )
-            )
-        }
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
+    /// Creates empty Notes and Project folders. Their dates run oldest first.
+    private func makeNotesAndProject(in workspace: URL) throws -> (
+        rootA: URL, rootB: URL, appSupport: URL, libA: LibraryRecord, libB: LibraryRecord, t1: Date, t2: Date, t3: Date
+    ) {
+        let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
+        let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+        return (
+            rootA, rootB, workspace.appendingPathComponent("AppSupport", isDirectory: true),
+            LibraryRecord(displayName: "Notes", rootPath: rootA.path), LibraryRecord(displayName: "Project", rootPath: rootB.path),
+            Date(timeIntervalSince1970: 1_760_000_100), Date(timeIntervalSince1970: 1_760_000_200), Date(timeIntervalSince1970: 1_760_000_300)
         )
-        return (store, persistence, reviewStore)
+    }
+
+    /// Installs the gate before publishing A then B, so no build can start without it.
+    private func publishGated(
+        _ libA: LibraryRecord, _ libB: LibraryRecord, in store: AppStore, coalescing: Duration
+    ) async throws -> (gate: RecentlyChangedAsyncBuildGate, snapA: LibrarySnapshot) {
+        let gate = RecentlyChangedAsyncBuildGate()
+        addTeardownBlock { await gate.close() }
+        store.recentChanges.syncBuildThreshold = 0
+        store.recentChanges.burstCoalesceDuration = coalescing
+        store.recentChanges.asyncBuilder = { inputs in
+            await gate.enqueue(inputs: inputs)
+        }
+        let snapA = try await scanSnapshot(for: libA)
+        let snapB = try await scanSnapshot(for: libB)
+        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
+        await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
+        return (gate, snapA)
     }
 
     func testActivityRefreshWithoutNotificationGroupsByAgentAndSessionAcrossLibraries() async throws {
@@ -110,11 +104,10 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
             try Data(name.utf8).write(to: folder.appendingPathComponent("note.md"))
             return LibraryRecord(displayName: name, rootPath: folder.path)
         }
-        let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries)
+        let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries, selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
         for library in libraries {
-            let snapshot = try await scanSnapshot(for: library)
-            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+            _ = try await reconcileLibrary(library, into: store)
         }
         store.selectRecentlyChanged()
         XCTAssertEqual(store.recentFeed.count, 2)
@@ -149,6 +142,31 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let removed = await waitUntil { store.recentFeed.first { $0.agentName == "A" && !$0.files.isEmpty }?.files.count == 1 }
         XCTAssertTrue(removed)
         XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
+    }
+
+    func testEqualKeyEditsKeepInputOrder() {
+        var first = RecentlyChangedRowItem(documentID: .init(libraryID: UUID(), relativePath: "Plan.md"),
+                                           title: "Plan", libraryName: "Notes", modifiedAt: Date(timeIntervalSince1970: 1))
+        first.editID = UUID()
+        var second = first
+        second.editID = UUID()
+        for edits in [[first, second], [second, first]] {
+            XCTAssertEqual(RecentlyChangedPresentation.buildSnapshot(from: [], agentRows: edits).allItems, edits)
+        }
+    }
+
+    func testOfflineSessionsAreHiddenFromKeyboardAndVoiceOver() {
+        let library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
+        let rows = sessionRows([(library, "Plan.md", "a", "Check dates", .update)],
+                               libraries: [library], offline: [library.id]).allItems
+        XCTAssertEqual(rows.first?.sessionTitle(library: { $0.libraryName }), "Check dates")
+        let state = RecentlyChangedPresentation.emptyState(
+            libraries: [.init(id: library.id, displayName: "Notes", isOffline: true)],
+            scope: .allLibraries, visibleItems: rows, scanningLibraryIDs: []
+        )
+        XCTAssertEqual(state, .allLibrariesOffline)
+        XCTAssertTrue(RecentlyChangedView.visibleRows(rows, emptyState: state).isEmpty)
+        XCTAssertEqual(RecentlyChangedView.visibleRows(rows, emptyState: nil), rows)
     }
 
     // MARK: - Telling sessions apart
@@ -248,12 +266,11 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
             _ = try writeUTF8("# \(name)\n", to: "note.md", in: folder, modifiedAt: Date())
             return LibraryRecord(displayName: name, rootPath: folder.path)
         }
-        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries)
+        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries, selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
         var edits: [AgentEdit] = []
         for library in libraries {
-            let snapshot = try await scanSnapshot(for: library)
-            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+            let snapshot = try await reconcileLibrary(library, into: store)
             let document = try XCTUnwrap(snapshot.documents[DocumentID(libraryID: library.id, relativePath: "note.md")])
             edits.append(AgentEdit(id: UUID(), libraryID: library.id, path: "note.md", operation: .update, previousRevision: nil,
                                    resultingRevision: document.revision, timestamp: Date(),
@@ -297,10 +314,9 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let folder = root.appendingPathComponent("Rolls", isDirectory: true)
         _ = try writeUTF8("# Roll\n", to: "Roll 100.md", in: folder, modifiedAt: Date())
         let library = LibraryRecord(displayName: "Rolls", rootPath: folder.path)
-        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: [library])
+        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: [library], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
-        let snapshot = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let snapshot = try await reconcileLibrary(library, into: store)
         let id = DocumentID(libraryID: library.id, relativePath: "Roll 100.md")
         let revision = try XCTUnwrap(snapshot.documents[id]?.revision)
         let edits = [("older", "earlier"), ("newer", revision)].enumerated().map { index, edit in
@@ -316,8 +332,11 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(store.canCompareChange(older))
         store.openRecentlyChangedItem(older)
         XCTAssertEqual(store.recentFeed.count, 3, "Only the newer version’s session expands")
-        let selected = try XCTUnwrap(store.recentCursor.rows.indices.contains(store.recentCursor.index)
-            ? store.recentCursor.rows[store.recentCursor.index] : nil)
+        func selectedRow(line: UInt = #line) throws -> RecentlyChangedRowItem {
+            let cursor = store.recentCursor
+            return try XCTUnwrap(cursor.rows.indices.contains(cursor.index) ? cursor.rows[cursor.index] : nil, line: line)
+        }
+        let selected = try selectedRow()
         XCTAssertEqual(selected.editID, edits[1].id)
         XCTAssertTrue(selected.available)
         await store.loadTask?.value
@@ -332,7 +351,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(store.canCompareChange(selected), "A row built before the save never compares the newer version")
         store.recentCursor.index = 0
         store.openRecentlyChangedItem(try XCTUnwrap(store.recentFeed.first { $0.files.isEmpty && $0.editID == edits[1].id }))
-        let current = store.recentCursor.rows[store.recentCursor.index]
+        let current = try selectedRow()
         XCTAssertEqual(current.documentID, id)
         XCTAssertNil(current.editID)
         XCTAssertNil(current.agentName)
@@ -346,7 +365,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let file = folder.appendingPathComponent("report.html")
         try Data("Start".utf8).write(to: file)
         let library = LibraryRecord(displayName: "Notes", rootPath: folder.path)
-        let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: [library])
+        let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: [library], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         let activity = AgentEditStore(stateURL: persistence.fileURL)
@@ -386,54 +405,64 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         // Metadata changes and moves aren't new saves.
         try agentSave("Agent")
         try await assertAgentRowIsCurrent("after saving")
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: file.path)
-        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("moved.html"))
-        try FileManager.default.moveItem(at: folder.appendingPathComponent("moved.html"), to: file)
-        try await assertAgentRowIsCurrent("after a touch and a move")
+        let recorded = try XCTUnwrap(activity.records().last)
+        // Only usable write counters can distinguish identical bytes with restored dates.
+        if DocumentFileStat.verifiable(at: file) != nil {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: file.path)
+            try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("moved.html"))
+            try FileManager.default.moveItem(at: folder.appendingPathComponent("moved.html"), to: file)
+            try await assertAgentRowIsCurrent("after a touch and a move")
 
-        // Edit in place, then restore the same bytes and date.
-        let saved = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
-        for text in ["Reader", "Agent"] {
-            let handle = try FileHandle(forWritingTo: file)
-            try handle.truncate(atOffset: 0)
-            try handle.write(contentsOf: Data(text.utf8))
-            try handle.close()
+            // Edit in place, then restore the same bytes and date.
+            let saved = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+            for text in ["Reader", "Agent"] {
+                let handle = try FileHandle(forWritingTo: file)
+                try handle.truncate(atOffset: 0)
+                try handle.write(contentsOf: Data(text.utf8))
+                try handle.close()
+            }
+            try FileManager.default.setAttributes([.modificationDate: saved], ofItemAtPath: file.path)
+            try await assertDirectRow("after an in-place restore")
+
+            // Most editors replace the file.
+            try Data("Reader".utf8).write(to: file, options: .atomic)
+            try agentSave("Agent")
+            try Data("Agent".utf8).write(to: file, options: .atomic)
+            let replaced = try await rows()
+            XCTAssertEqual(replaced.filter { $0.agentName == nil }.count, 1)
+            XCTAssertFalse(replaced.contains { $0.agentName != nil && $0.available })
+            let agentRows = replaced.filter { $0.agentName != nil }
+            XCTAssertEqual(agentRows.count, 2, "Both agent saves stay in the history")
+            XCTAssertEqual(Set(agentRows.compactMap(\.editID)), try Set(activity.records().map(\.id)))
+            XCTAssertTrue(agentRows.allSatisfy(\.superseded))
         }
-        try FileManager.default.setAttributes([.modificationDate: saved], ofItemAtPath: file.path)
-        try await assertDirectRow("after an in-place restore")
 
-        // Most editors replace the file.
-        try Data("Reader".utf8).write(to: file, options: .atomic)
-        try agentSave("Agent")
-        try Data("Agent".utf8).write(to: file, options: .atomic)
-        let replaced = try await rows()
-        XCTAssertEqual(replaced.filter { $0.agentName == nil }.count, 1)
-        XCTAssertFalse(replaced.contains { $0.agentName != nil && $0.available })
-
-        // Downloading an iCloud file again changes its counters but keeps its date.
         let snapshot = try await scanSnapshot(for: library)
-        var downloaded = try XCTUnwrap(snapshot.documents[id])
-        let version = try XCTUnwrap(downloaded.fileVersion)
-        var remote = try XCTUnwrap(activity.records().last)
-        remote.savedFile = .init(fileNumber: 0, version: version)
-        XCTAssertTrue(remote.wasSavedOver(by: downloaded))
-        downloaded.isUbiquitous = true
-        XCTAssertFalse(remote.wasSavedOver(by: downloaded))
-
-        // Volumes without a write counter fall back to the date, allowing for rounding.
         var document = try XCTUnwrap(snapshot.documents[id])
-        let current = try XCTUnwrap(document.fileVersion)
-        document.fileVersion = .init(modifiedSeconds: current.modifiedSeconds, modifiedNanoseconds: 0,
-                                     inodeGeneration: 0, writeGeneration: nil)
-        for (seconds, savedOver) in [(0, false), (-1, false), (-10, true)] {
-            var edit = try XCTUnwrap(activity.records().last)
-            edit.savedFile = .init(fileNumber: 0, version: .init(
-                modifiedSeconds: current.modifiedSeconds + seconds, modifiedNanoseconds: 0, inodeGeneration: 0, writeGeneration: nil
-            ))
-            XCTAssertEqual(edit.wasSavedOver(by: document), savedOver, "\(seconds)")
+        let number = try XCTUnwrap(document.filesystemIdentity).fileNumber
+        func version(_ generation: UInt32?, seconds: Int = 0) -> DocumentFileVersion {
+            .init(modifiedSeconds: 1_700_000_000 + seconds, modifiedNanoseconds: 0, inodeGeneration: 0, writeGeneration: generation)
+        }
+        var edit = recorded
+        document.isUbiquitous = false
+        document.fileVersion = version(1)
+        edit.savedFile = .init(fileNumber: number, version: version(1))
+        XCTAssertFalse(edit.wasSavedOver(by: document))
+        edit.savedFile = .init(fileNumber: number ^ 1, version: version(1))
+        XCTAssertTrue(edit.wasSavedOver(by: document))
+        // Downloading an iCloud file again can change its identity but keep its date.
+        document.isUbiquitous = true
+        XCTAssertFalse(edit.wasSavedOver(by: document))
+
+        document.isUbiquitous = false
+        for generation in [nil, UInt32(0)] {
+            document.fileVersion = version(generation)
+            for (seconds, savedOver) in [(0, false), (-1, false), (-10, true)] {
+                edit.savedFile = .init(fileNumber: number ^ 1, version: version(generation, seconds: seconds))
+                XCTAssertEqual(edit.wasSavedOver(by: document), savedOver, "\(seconds)")
+            }
         }
 
-        // History saved by earlier versions has no evidence, so matching bytes still count.
         let old = try XCTUnwrap(activity.records().last)
         let earlier = AgentEdit(id: old.id, libraryID: old.libraryID, path: old.path, operation: old.operation,
                                 previousRevision: old.previousRevision, resultingRevision: old.resultingRevision,
@@ -451,12 +480,11 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
             try Data(name.utf8).write(to: folder.appendingPathComponent("note.md"))
             return LibraryRecord(displayName: name, rootPath: folder.path)
         }
-        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries)
+        let (store, _, _) = try makeStore(appSupportDir: root.appendingPathComponent("State"), libraries: libraries, selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
         var old: [AgentEdit] = []
         for library in libraries {
-            let snapshot = try await scanSnapshot(for: library)
-            await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+            let snapshot = try await reconcileLibrary(library, into: store)
             let id = DocumentID(libraryID: library.id, relativePath: "note.md")
             try old.append(AgentEdit(id: UUID(), libraryID: library.id, path: id.relativePath, operation: .update, previousRevision: nil,
                                      resultingRevision: XCTUnwrap(snapshot.documents[id]?.revision), timestamp: Date(), metadata: .init(agent: "A")))
@@ -469,27 +497,36 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(loaded)
 
         // Hold a read that already has the old edits, clear them, then let it finish.
-        let (started, start) = AsyncStream<Void>.makeStream()
+        // The task is private, so read it by name. A rename fails the unwrap.
+        func historyTask() throws -> Task<Void, Never> {
+            try XCTUnwrap(Mirror(reflecting: changes).descendant("historyTask") as? Task<Void, Never>)
+        }
+        let started = expectation(description: "The held read started")
         let (gate, release) = AsyncStream<Void>.makeStream()
-        let (finished, finish) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
         changes.readHistory = { [old] _ in
-            start.yield()
+            started.fulfill()
             await Task.detached { for await _ in gate { break } }.value
-            finish.yield()
             return old
         }
         changes.reloadHistory()
-        for await _ in started { break }
+        let heldRead = try historyTask()
+        await fulfillment(of: [started], timeout: 5)
         changes.readHistory = { [old] _ in [old[1]] }
         changes.forgetEdits(in: libraries[0].id)
+        let replacementRead = try historyTask()
+        guard replacementRead != heldRead else { return XCTFail("Clearing the edits must start another read") }
         let forgotten = await waitUntil { store.recentFeed.count == 2 && labeled() == [libraries[1].id] }
         XCTAssertTrue(forgotten)
+        guard await finishes(replacementRead) else { return XCTFail("The replacement read must not wait for the held one") }
+        await changes.refreshTask?.value
+        let rebuilds = changes.rebuildCount
         release.yield()
-        for await _ in finished { break }
-        for _ in 0..<20 {
-            try await Task.sleep(for: .milliseconds(5))
-            XCTAssertEqual(labeled(), [libraries[1].id])
-        }
+        await heldRead.value
+        // An accepted stale read would have started a build by now.
+        await changes.refreshTask?.value
+        XCTAssertEqual(labeled(), [libraries[1].id])
+        XCTAssertEqual(changes.rebuildCount, rebuilds)
     }
 
     // MARK: - 1. Pure Sorting, Deterministic Ties & Duplicate Filenames
@@ -589,7 +626,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let snapshot = RecentlyChangedPresentation.buildSnapshot(
             libraries: [libBeta, libOffline, libAlpha],
             documentsByLibrary: [
-                libAlpha.id: [docOld, docTieAlphaB, docTieAlphaA],
+                libAlpha.id: [docOld, docTieAlphaA, docTieAlphaB],
                 libBeta.id: [docNilDate, docTieBeta, docNewHTML],
                 libOffline.id: [docOfflineNewest]
             ],
@@ -830,15 +867,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let workspace = try makeTempDirectory(prefix: "RecentlyChangedStore")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
-        let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
-        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
-
-        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
-        let t3 = Date(timeIntervalSince1970: 1_760_000_300)
+        let (rootA, rootB, appSupport, libA, libB, t1, t2, t3) = try makeNotesAndProject(in: workspace)
 
         _ = try writeUTF8("# Old Note\n\nEarlier note.\n", to: "README.md", in: rootA, modifiedAt: t1)
         _ = try writeUTF8("<!doctype html><html><body><h1>Benchmark</h1></body></html>", to: "reports/bench.html", in: rootB, modifiedAt: t2)
@@ -847,13 +876,11 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let beforeA = try directorySnapshot(at: rootA)
         let beforeB = try directorySnapshot(at: rootB)
 
-        let libA = LibraryRecord(displayName: "Notes", rootPath: rootA.path)
-        let libB = LibraryRecord(displayName: "Project", rootPath: rootB.path)
         let docA = DocumentID(libraryID: libA.id, relativePath: "README.md")
         let docBReport = DocumentID(libraryID: libB.id, relativePath: "reports/bench.html")
         let docBLatest = DocumentID(libraryID: libB.id, relativePath: "README.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
 
         let snapA = try await scanSnapshot(for: libA)
@@ -933,25 +960,15 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let workspace = try makeTempDirectory(prefix: "RecentlyChangedInactive")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
-        let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
-        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
-
-        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
-        let t3 = Date(timeIntervalSince1970: 1_760_000_300)
+        let (rootA, rootB, appSupport, libA, libB, t1, t2, t3) = try makeNotesAndProject(in: workspace)
 
         _ = try writeUTF8("# Note A\n", to: "a.md", in: rootA, modifiedAt: t1)
         _ = try writeUTF8("# Note B\n", to: "b.md", in: rootB, modifiedAt: t2)
 
-        let libA = LibraryRecord(displayName: "Notes", rootPath: rootA.path)
-        let libB = LibraryRecord(displayName: "Project", rootPath: rootB.path)
         let docA = DocumentID(libraryID: libA.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: libB.id, relativePath: "b.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
 
         let snapA = try await scanSnapshot(for: libA)
@@ -1002,40 +1019,20 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let workspace = try makeTempDirectory(prefix: "RecentlyChangedAsyncRefresh")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
-        let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
-        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
-
-        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
-        let t3 = Date(timeIntervalSince1970: 1_760_000_300)
+        let (rootA, rootB, appSupport, libA, libB, t1, t2, t3) = try makeNotesAndProject(in: workspace)
 
         _ = try writeUTF8("# Alpha\n", to: "README.md", in: rootA, modifiedAt: t1)
         _ = try writeUTF8("# Beta 1\n", to: "guide.md", in: rootB, modifiedAt: t2)
         _ = try writeUTF8("# Beta 2\n", to: "README.md", in: rootB, modifiedAt: t3)
 
-        let libA = LibraryRecord(displayName: "Notes", rootPath: rootA.path)
-        let libB = LibraryRecord(displayName: "Project", rootPath: rootB.path)
         let docA = DocumentID(libraryID: libA.id, relativePath: "README.md")
         let docBGuide = DocumentID(libraryID: libB.id, relativePath: "guide.md")
         let docBReadme = DocumentID(libraryID: libB.id, relativePath: "README.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
 
-        let gate = RecentlyChangedAsyncBuildGate()
-        store.recentChanges.syncBuildThreshold = 0
-        store.recentChanges.burstCoalesceDuration = .zero
-        store.recentChanges.asyncBuilder = { inputs in
-            await gate.enqueue(inputs: inputs)
-        }
-
-        let snapA = try await scanSnapshot(for: libA)
-        let snapB = try await scanSnapshot(for: libB)
-        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
-        await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
+        let (gate, _) = try await publishGated(libA, libB, in: store, coalescing: .zero)
 
         let initialRequests = await gate.requestCount()
         XCTAssertEqual(initialRequests, 0)
@@ -1056,7 +1053,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
             .loading
         )
 
-        await gate.waitForRequestCount(1)
+        try await waitForRequest(1, on: gate)
 
         // User narrows scope while the initial off-main sort is still running.
         store.recentChanges.scope = .library(libB.id)
@@ -1080,7 +1077,22 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         store.recentChanges.asyncBuilder = nil
         store.renameLibrary(id: libA.id, to: "Field Notes")
         XCTAssertTrue(store.recentChanges.isLoading)
+        // The build reads the catalog just before it sorts. Work queued then runs before the
+        // result appears only if the build gives up the main actor. This doesn't show which
+        // thread sorts. That needs a hook where the default builder starts.
+        let mainActorYielded = expectation(description: "The build let other main actor work run")
+        let changes = store.recentChanges
+        let catalog = changes.currentCatalog
+        // The replacement refers back to the object that stores it.
+        defer { changes.currentCatalog = catalog }
+        changes.currentCatalog = {
+            Task { @MainActor in
+                if changes.isLoading, changes.rebuildCount == 1 { mainActorYielded.fulfill() }
+            }
+            return catalog()
+        }
         await store.recentChanges.refreshTask?.value
+        await fulfillment(of: [mainActorYielded], timeout: 5)
         XCTAssertFalse(store.recentChanges.isLoading)
         XCTAssertEqual(store.recentChanges.rebuildCount, 2)
         XCTAssertEqual(
@@ -1093,42 +1105,22 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let workspace = try makeTempDirectory(prefix: "RecentlyChangedBurstAndLate")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
-        let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
-        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
-
-        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
-        let t3 = Date(timeIntervalSince1970: 1_760_000_300)
+        let (rootA, rootB, appSupport, libA, libB, t1, t2, t3) = try makeNotesAndProject(in: workspace)
 
         _ = try writeUTF8("# Note A\n", to: "a.md", in: rootA, modifiedAt: t1)
         _ = try writeUTF8("# Note B\n", to: "b.md", in: rootB, modifiedAt: t2)
 
-        let libA = LibraryRecord(displayName: "Notes", rootPath: rootA.path)
-        let libB = LibraryRecord(displayName: "Project", rootPath: rootB.path)
         let docA = DocumentID(libraryID: libA.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: libB.id, relativePath: "b.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
 
-        let gate = RecentlyChangedAsyncBuildGate()
-        store.recentChanges.syncBuildThreshold = 0
-        store.recentChanges.burstCoalesceDuration = .milliseconds(20)
-        store.recentChanges.asyncBuilder = { inputs in
-            await gate.enqueue(inputs: inputs)
-        }
-
-        let snapA = try await scanSnapshot(for: libA)
-        let snapB = try await scanSnapshot(for: libB)
-        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
-        await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
+        let (gate, _) = try await publishGated(libA, libB, in: store, coalescing: .milliseconds(20))
 
         // Initial load (request 0).
         store.selectRecentlyChanged()
-        await gate.waitForRequestCount(1)
+        try await waitForRequest(1, on: gate)
         await gate.finishBuilt(index: 0)
         await store.recentChanges.refreshTask?.value
         XCTAssertEqual(store.recentChanges.visibleItems.map(\.documentID), [docB, docA])
@@ -1137,7 +1129,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         store.renameLibrary(id: libA.id, to: "Notes v1")
         store.renameLibrary(id: libA.id, to: "Notes v2")
         store.renameLibrary(id: libA.id, to: "Notes v3")
-        await gate.waitForRequestCount(2)
+        try await waitForRequest(2, on: gate)
 
         let countAfterBurst = await gate.requestCount()
         XCTAssertEqual(countAfterBurst, 2, "Burst mutations must coalesce into one refresh instead of building intermediate states.")
@@ -1150,7 +1142,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         _ = try writeUTF8("# Note A Latest\n", to: "a.md", in: rootA, modifiedAt: t3)
         let snapALatest = try await scanSnapshot(for: libA)
         await store.applySuccessfulSnapshot(snapALatest, reconciliation: nil, isInitialBaseline: false)
-        await gate.waitForRequestCount(3)
+        try await waitForRequest(3, on: gate)
 
         store.recentChanges.scope = .library(libA.id)
 
@@ -1178,47 +1170,28 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         let workspace = try makeTempDirectory(prefix: "RecentlyChangedRemoveOfflineHidden")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
-        let rootA = workspace.appendingPathComponent("Notes", isDirectory: true)
-        let rootB = workspace.appendingPathComponent("Project", isDirectory: true)
-        let appSupport = workspace.appendingPathComponent("AppSupport", isDirectory: true)
-        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
-
-        let t1 = Date(timeIntervalSince1970: 1_760_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_760_000_200)
+        let (rootA, rootB, appSupport, libA, libB, t1, t2, _) = try makeNotesAndProject(in: workspace)
 
         _ = try writeUTF8("# Note A\n", to: "a.md", in: rootA, modifiedAt: t1)
         _ = try writeUTF8("# Note B\n", to: "b.md", in: rootB, modifiedAt: t2)
 
-        let libA = LibraryRecord(displayName: "Notes", rootPath: rootA.path)
-        let libB = LibraryRecord(displayName: "Project", rootPath: rootB.path)
         let docA = DocumentID(libraryID: libA.id, relativePath: "a.md")
 
-        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
+        let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB], selectedSidebar: .allLibraries)
         defer { store.shutdownMonitoring() }
 
-        let gate = RecentlyChangedAsyncBuildGate()
-        store.recentChanges.syncBuildThreshold = 0
-        store.recentChanges.burstCoalesceDuration = .zero
-        store.recentChanges.asyncBuilder = { inputs in
-            await gate.enqueue(inputs: inputs)
-        }
-
-        let snapA = try await scanSnapshot(for: libA)
-        let snapB = try await scanSnapshot(for: libB)
-        await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: true)
-        await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
+        let (gate, snapA) = try await publishGated(libA, libB, in: store, coalescing: .zero)
 
         // Initial load (request 0).
         store.selectRecentlyChanged()
-        await gate.waitForRequestCount(1)
+        try await waitForRequest(1, on: gate)
         await gate.finishBuilt(index: 0)
         await store.recentChanges.refreshTask?.value
 
         // A. Remove scoped library while an async refresh containing it (request 1) is in flight.
         store.recentChanges.scope = .library(libB.id)
         store.renameLibrary(id: libB.id, to: "Project Renamed")
-        await gate.waitForRequestCount(2)
+        try await waitForRequest(2, on: gate)
         let staleRemoveTask = store.recentChanges.refreshTask
 
         store.removeLibrary(id: libB.id)
@@ -1227,7 +1200,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertTrue(store.recentChanges.isLoading)
 
         // Replacement refresh for remaining libA starts (request 2).
-        await gate.waitForRequestCount(3)
+        try await waitForRequest(3, on: gate)
 
         // Late delivery of request 1 (containing removed libB) must not surface libB or clear loading.
         await gate.finishBuilt(index: 1)
@@ -1244,7 +1217,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // B. Library goes offline while an async refresh (request 3) is in flight.
         store.renameLibrary(id: libA.id, to: "Notes Online")
-        await gate.waitForRequestCount(4)
+        try await waitForRequest(4, on: gate)
         let staleOfflineTask = store.recentChanges.refreshTask
 
         store.offlineLibraryIDs.insert(libA.id)
@@ -1270,7 +1243,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // C. Pane hidden while an async refresh (request 4) is in flight cancels and preserves dirty state.
         await store.applySuccessfulSnapshot(snapA, reconciliation: nil, isInitialBaseline: false)
-        await gate.waitForRequestCount(5)
+        try await waitForRequest(5, on: gate)
         let hiddenTask = store.recentChanges.refreshTask
         let rebuildCountBeforeHide = store.recentChanges.rebuildCount
 
@@ -1285,7 +1258,7 @@ final class RecentlyChangedTests: XCTestCase, BoolWaitUntilTestSupport {
         // Reopening Recently Changed schedules a fresh build (request 5) because dirty state was preserved.
         store.selectRecentlyChanged()
         XCTAssertTrue(store.recentChanges.isLoading)
-        await gate.waitForRequestCount(6)
+        try await waitForRequest(6, on: gate)
         await gate.finishBuilt(index: 5)
         await store.recentChanges.refreshTask?.value
 

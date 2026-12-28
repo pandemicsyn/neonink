@@ -36,7 +36,11 @@ import XCTest
     func testHostedBrowserRefreshScopeAndOpen() async throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
+        // Only this test's own scans and rebuild may change the tags.
+        let store = AppStore(
+            persistence: PersistenceStore(fileURL: root.appendingPathComponent("Profile/state.json")),
+            changeMonitor: LibraryChangeMonitor(scanner: LibrarySnapshotScanner(), deliverLiveEvents: false), autoLaunchRestore: false
+        )
         defer { store.shutdownMonitoring() }
         func add(_ name: String, notes: [String: String]) async throws -> LibraryRecord {
             let folder = root.appendingPathComponent(name)
@@ -91,6 +95,7 @@ import XCTest
         XCTAssertNil(model.document)
         window.alphaValue = 0
         window.orderFront(nil)
+        publishAccessibility()
         let rows = model.rows
         func press(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in target: NSWindow? = nil) throws {
             let target = target ?? window
@@ -104,7 +109,18 @@ import XCTest
             let document = model.document
             try press("\r", 36, .option)
             try await wait { window.attachedSheet != nil }
-            try press("\u{1b}", 53, in: XCTUnwrap(window.attachedSheet))
+            let sheet = try XCTUnwrap(window.attachedSheet)
+            let content = try XCTUnwrap(sheet.contentView)
+            var texts: [String] = []
+            for _ in 0..<100 {
+                content.layoutSubtreeIfNeeded()
+                texts = accessibilityStaticText(under: content)
+                if texts.contains("Rename Tag") { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertTrue(texts.contains("Rename Tag"), "\(place): \(texts)")
+            XCTAssertEqual(texts.filter { $0.hasPrefix("#") }, ["#travel/iceland"], place)
+            try press("\u{1b}", 53, in: sheet)
             try await wait { window.attachedSheet == nil }
             XCTAssertEqual(model.document, document, place)
             XCTAssertEqual(model.selected, "travel/iceland", place)
@@ -140,6 +156,12 @@ import XCTest
         XCTAssertEqual(model.document, model.matches.first)
         try await wait { window.firstResponder is NSTableView }
         try await renameThenEscape("notes")
+        // The notes list gets the keyboard back: the arrows move between notes, not tags.
+        try await wait { window.firstResponder is NSTableView }
+        let next = try XCTUnwrap(model.matches.dropFirst().first)
+        try press("\u{f701}", 125, [.function, .numericPad])
+        try await wait { model.document == next }
+        XCTAssertEqual(model.selected, "travel/iceland")
         model.document = nil
         XCTAssertEqual(model.filter, "")
         XCTAssertTrue(store.showsTagBrowser)
@@ -150,9 +172,14 @@ import XCTest
         XCTAssertEqual(untouched, "#travel/iceland #photography")
         XCTAssertEqual(target.fileName, "Blue hour.md")
         model.document = target
-        store.rebuildSearchIndex()
+        // Only a rebuild that read the folder again can find this tag.
+        XCTAssertNil(model.tree.documents["dawn"])
+        try "#travel/norway #planning #dawn".write(to: root.appendingPathComponent("Studio/Route map.md"), atomically: true, encoding: .utf8)
         let revision = store.tagInventoryRevision
+        store.rebuildSearchIndex()
         try await wait { store.tagInventoryRevision > revision && model.loaded == model.key(store) && !store.isRebuildingSearchIndex }
+        XCTAssertEqual(store.searchState, .idle)
+        XCTAssertEqual(model.tree.documents["dawn"], [DocumentID(libraryID: second.id, relativePath: "Route map.md")])
         XCTAssertEqual(model.selected, "travel/iceland")
         XCTAssertEqual(model.document, target)
         XCTAssertEqual(store.currentDocumentID, original)

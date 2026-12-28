@@ -96,7 +96,8 @@ package struct WorkspaceMoveReceipt: Equatable, Codable, Sendable {
 
         let changed = Set(modified)
         let pairs = byTarget.map { target, source in
-            ReviewRenamedDocument(from: source, to: target, matchedByFilesystemIdentity: true, contentChanged: changed.contains(target))
+            ReviewRenamedDocument(from: source, to: target, matchedByFilesystemIdentity: delta.identityRenameTargets.contains(target),
+                                  contentChanged: changed.contains(target))
         }.sorted { $0.to.relativePath < $1.to.relativePath }
         var observed: [String: DocumentRevisionAuthority] = [:]
         var former: [String: String] = [:]

@@ -1,14 +1,15 @@
 // Adapted from Beachside with a static review tool check.
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   createCredentialBroker,
   CredentialBrokerError,
   githubActionsOidc,
 } from "@beachside/credential-client";
 import {
+  Beachside,
   BeachsideError,
   NonzeroExitError,
   SandboxCleanupError,
@@ -25,7 +26,7 @@ import {
 } from "./review";
 import {
   checkout,
-  connectOptions,
+  connect,
   draft,
   fxSettings,
   GuestCommandError,
@@ -78,7 +79,7 @@ const entry = {
   id: 751,
   user: { login: env.REVIEW_LOGIN },
   state: "COMMENTED",
-  submitted_at: "2026-01-01T00:00:00Z",
+  submitted_at: "2026-01-01T00:00:00Z" as string | null,
   commit_id: head,
   body: `${body}\n\n<!-- beachside:pr-review:27:${head} -->`,
 };
@@ -102,9 +103,13 @@ function github(options: { loseReply?: boolean; invisible?: boolean; wrongId?: b
       return Response.json(options.wrongId ? { ...entry, id: 752 } : entry);
     }
 
-    const page = Number(new URL(route, url).searchParams.get("page"));
+    const { pathname, searchParams } = new URL(route, url);
+    expect(pathname).toBe(`${path}/reviews`);
+    expect(init.method ?? "GET").toBe("GET");
+    const page = Number(searchParams.get("page"));
+    const size = Number(searchParams.get("per_page"));
 
-    return Response.json(reviews.slice((page - 1) * 100, page * 100));
+    return Response.json(reviews.slice((page - 1) * size, page * size));
   }
 
   return {
@@ -121,7 +126,19 @@ const signal = new AbortController().signal;
 
 test("only same-repository, ready PRs by trusted authors against the default branch qualify", () => {
   for (const action of ["opened", "ready_for_review", "synchronize"])
-    expect(targetFor(payload(action), env)).toEqual(target);
+    expect(targetFor(payload(action), env)).toEqual({
+      repository: "acme/web",
+      number: 27,
+      lines: 10_001,
+      base,
+      branch: "trunk",
+      head,
+      github: "github-42",
+      openrouter: "reviews-router",
+      login: "review[bot]",
+      model: "fixture/model",
+      recoverOutputLimit: false,
+    });
 
   for (const change of [
     { draft: true },
@@ -199,7 +216,13 @@ test("superseded heads and redelivered events cannot displace a verified final r
   );
 
   expect((await final.run(async () => output)).status).toBe("verified");
-  expect((await older.run(async () => output)).status).toBe("superseded");
+  expect(
+    (
+      await older.run(async () => {
+        throw new Error("No stale sandbox");
+      })
+    ).status,
+  ).toBe("superseded");
   expect((await final.run(async () => output)).status).toBe("existing");
   expect(api.posts).toHaveLength(1);
   expect(JSON.parse(api.posts[0]!).commit_id).toBe(newer);
@@ -208,24 +231,28 @@ test("superseded heads and redelivered events cannot displace a verified final r
 test("accept only an attributed, submitted review on this head, including later pages and racing publications", async () => {
   const api = github();
 
-  api.reviews.push(...Array.from({ length: 100 }, () => ({ ...entry, user: { login: "other" } })));
   api.reviews.push(
-    { ...entry, state: "PENDING" },
-    { ...entry, commit_id: newer },
-    { ...entry, body: "Someone else's review" },
+    ...Array.from({ length: 100 }, () => ({ ...entry, id: 1, user: { login: "other" } })),
   );
+  api.reviews.push(
+    { ...entry, id: 2, state: "PENDING" },
+    { ...entry, id: 3, commit_id: newer },
+    { ...entry, id: 4, body: "Someone else's review" },
+    { ...entry, id: 5, submitted_at: null },
+  );
+  let produced = 0;
 
   const review = reviewer(target, api.request, signal);
 
   expect(
-    (
-      await review.run(async () => {
-        api.reviews.push(entry);
+    await review.run(async () => {
+      produced++;
+      api.reviews.push(entry);
 
-        return output;
-      })
-    ).status,
-  ).toBe("existing");
+      return output;
+    }),
+  ).toMatchObject({ status: "existing", id: entry.id });
+  expect(produced).toBe(1);
 
   expect(api.posts).toHaveLength(0);
 });
@@ -262,6 +289,7 @@ test("an empty or unsafe draft and an unverified POST never succeed", async () =
 function brokerFixture(revokeFails = false) {
   const events: string[] = [];
   const tokens: string[] = [];
+  const grants = new Map<string, string>();
 
   const broker = createCredentialBroker({
     url,
@@ -281,7 +309,12 @@ function brokerFixture(revokeFails = false) {
       expect(request.headers.get("authorization")).toBe("Bearer fixture.jwt.signature");
 
       if (request.method === "DELETE") {
-        events.push("revoke");
+        const grant = new URL(request.url).pathname.split("/").at(-1)!;
+        const name = grants.get(grant);
+        // Each grant must be known and revoked at most once.
+        expect(name).toBeDefined();
+        grants.delete(grant);
+        events.push(`revoke ${name}`);
 
         if (revokeFails) throw new Error("private failure");
 
@@ -291,14 +324,16 @@ function brokerFixture(revokeFails = false) {
       const { integrations } = await request.json();
       const id = integrations[0];
       const token = `bsg_${String(tokens.length + 1).repeat(64)}`;
-      events.push(`grant ${id}`);
+      const grant = crypto.randomUUID();
       tokens.push(token);
+      grants.set(grant, `${id} #${tokens.length}`);
+      events.push(`grant ${id} #${tokens.length}`);
 
       expect(integrations).toHaveLength(1);
 
       return Response.json(
         {
-          id: crypto.randomUUID(),
+          id: grant,
           token,
           integrations,
           expiresAt: "2030-01-01T00:00:00Z",
@@ -331,6 +366,10 @@ test("a retry keeps the normal effort unless the workflow selected this attempt"
   expect(targetFor(event, { ...env, REVIEW_OUTPUT_LIMIT_RETRY: "true" })?.recoverOutputLimit).toBe(
     false,
   );
+  expect(
+    targetFor(event, { ...env, GITHUB_RUN_ATTEMPT: "2", REVIEW_OUTPUT_LIMIT_RETRY: "true" })
+      ?.recoverOutputLimit,
+  ).toBe(true);
 });
 
 test("fx uses the broker and preserves DeepSeek limits and recovery settings", () => {
@@ -365,6 +404,7 @@ test("separate checkout, model and runner grants and revoke all three in order",
           BASE_SHA: base,
           GH_ENTERPRISE_TOKEN: tokens[1],
         });
+        expect(args).toEqual(["/bin/sh", "-c", checkout]);
         events.push("checkout");
 
         return result(head);
@@ -372,8 +412,14 @@ test("separate checkout, model and runner grants and revoke all three in order",
 
       if (input.env?.OPENROUTER_API_KEY) {
         expect(input.env.OPENROUTER_API_KEY).toBe(tokens[2]);
-        expect(args).toContain(runFx);
-        expect(args.at(-1)).toBe(reviewPrompt(10_001));
+        expect(args).toEqual([
+          "/bin/sh",
+          "-c",
+          runFx,
+          "review",
+          "fixture/model",
+          reviewPrompt(10_001),
+        ]);
         const settings = JSON.parse(input.env.FX_SETTINGS);
         expect(settings.providers.review.base_url).toBe(`${url}/gateway/reviews-router/v1`);
         expect(settings.permission.subagent).toBe("allow");
@@ -381,6 +427,9 @@ test("separate checkout, model and runner grants and revoke all three in order",
 
         return result(output);
       }
+
+      expect(args).toEqual(["/bin/sh", "-c", install]);
+      events.push("prepare");
 
       return result("");
     },
@@ -414,15 +463,16 @@ test("separate checkout, model and runner grants and revoke all three in order",
 
   expect(completed.status).toBe("verified");
   expect(events).toEqual([
-    "grant github-42",
-    "grant github-42",
+    "grant github-42 #1",
+    "prepare",
+    "grant github-42 #2",
     "checkout",
-    "revoke",
-    "grant reviews-router",
+    "revoke github-42 #2",
+    "grant reviews-router #3",
     "fx",
-    "revoke",
+    "revoke reviews-router #3",
     "publish",
-    "revoke",
+    "revoke github-42 #1",
   ]);
 });
 
@@ -446,7 +496,7 @@ test("cancellation before publication still revokes the runner's grant", async (
 
   await expect(pending).rejects.toThrow();
   expect(api.posts).toHaveLength(0);
-  expect(events).toEqual(["grant github-42", "revoke"]);
+  expect(events).toEqual(["grant github-42 #1", "revoke github-42 #1"]);
 });
 
 test("a failed grant cleanup preserves a verified or uncertain POST, even at the deadline", async () => {
@@ -476,7 +526,7 @@ test("a failed grant cleanup preserves a verified or uncertain POST, even at the
     if (invisible) await expect(result).rejects.toThrow(UnknownPublication);
     else expect((await result).status).toBe("verified");
     expect(api.posts).toHaveLength(1);
-    expect(events).toEqual(["grant github-42", "revoke"]);
+    expect(events).toEqual(["grant github-42 #1", "revoke github-42 #1"]);
   }
 });
 
@@ -493,7 +543,7 @@ test("a failed checkout revocation preserves a primary error and stops before mo
     await expect(draft(box, broker, target, signal)).rejects.toThrow(
       valid ? "Checkout grant is still unconfirmed" : "Checkout did not match",
     );
-    expect(events).toEqual(["grant github-42", "revoke"]);
+    expect(events).toEqual(["grant github-42 #1", "revoke github-42 #1"]);
   }
 });
 
@@ -547,7 +597,7 @@ test("a transient poll failure recovers and finishing work cancels an in-flight 
   expect(api.posts).toHaveLength(1);
 });
 
-test("a new head cancels work immediately, two consecutive poll failures stop it safely", async () => {
+test("a new head cancels work immediately, two consecutive poll failures stop it safely and report their cause", async () => {
   for (const stale of [false, true]) {
     const { broker } = brokerFixture();
     const api = github();
@@ -578,7 +628,14 @@ test("a new head cancels work immediately, two consecutive poll failures stop it
     );
 
     if (stale) expect((await result).status).toBe("superseded");
-    else await expect(result).rejects.toThrow();
+    else {
+      const pollFailed = await result.catch((error: unknown) => error);
+      expect(pollFailed).toBeInstanceOf(PollFailureError);
+      expect(describeFailure(pollFailed)).toEqual({
+        failure: "poll_failed",
+        cause: { failure: "github_api_error", action: "get_pull", status: 502 },
+      });
+    }
     expect(checks).toBe(stale ? 2 : 3);
     expect(api.posts).toHaveLength(0);
   }
@@ -613,6 +670,7 @@ test("oversized PRs skip before provider access and explain why", async () => {
         env: { ...env, GITHUB_EVENT_PATH: file, GITHUB_STEP_SUMMARY: summary },
       });
       if (deletions === 1000) {
+        expect(child.exitCode).toBe(1);
         expect(child.stderr.toString()).toContain("FREESTYLE_API_KEY is missing");
         expect(child.stderr.toString()).toContain('"failure":"missing_provider_access"');
       } else {
@@ -642,11 +700,68 @@ test("checkout retries transient git fetch, checkout and diff failures with dist
   expect(checkout).toContain("retry 13 sh -c 'git diff");
 });
 
+test("checkout recovers on the third attempt and keeps each failure's exit code", async () => {
+  const root = await mkdtemp(join(tmpdir(), "review-checkout-"));
+  try {
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    // Count attempts for the chosen command. Everything else succeeds offline.
+    const git = `#!/bin/sh
+[ "$1" = -c ] && shift 2
+case "$1" in
+  rev-parse) echo "$HEAD_SHA" ;;
+  "$FAIL")
+    echo x >> "$ATTEMPTS"
+    [ "$(wc -l < "$ATTEMPTS")" -gt "$FAILURES" ] ;;
+esac
+`;
+    for (const [name, script] of [
+      ["git", git],
+      ["sleep", "#!/bin/sh\n"],
+    ] as const) {
+      await writeFile(join(bin, name), script);
+      await chmod(join(bin, name), 0o755);
+    }
+    for (const [command, code] of [
+      ["fetch", 11],
+      ["checkout", 12],
+      ["diff", 13],
+    ] as const) {
+      for (const failures of [2, 9]) {
+        const cwd = join(root, `${command}-${failures}`);
+        // Git is stubbed, so provide the directory that git init would create.
+        await mkdir(join(cwd, "work/repo"), { recursive: true });
+        const child = Bun.spawnSync(["/bin/sh", "-c", checkout], {
+          cwd,
+          env: {
+            PATH: `${bin}:/usr/bin:/bin`,
+            REPOSITORY: repo.full_name,
+            BASE_SHA: base,
+            HEAD_SHA: head,
+            FAIL: command,
+            FAILURES: String(failures),
+            ATTEMPTS: join(cwd, "attempts"),
+          },
+        });
+        expect([command, child.exitCode]).toEqual([command, failures === 2 ? 0 : code]);
+        expect(await readFile(join(cwd, "attempts"), "utf8")).toBe("x\n".repeat(3));
+        if (failures === 2) expect(child.stdout.toString().trim()).toBe(head);
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("connect enables Beachside Cloud tracking via GitHub Actions OIDC", () => {
-  expect(connectOptions(signal)).toEqual({
-    signal,
-    cloud: { githubActionsOidc: true },
-  });
+  const spy = spyOn(Beachside, "connect").mockReturnValue(undefined as never);
+  try {
+    connect("fixture-key", signal);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]![1]).toEqual({ signal, cloud: { githubActionsOidc: true } });
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test("sandbox failures report the stage, exit code and truncation without leaking guest output", async () => {
@@ -714,7 +829,7 @@ test("sandbox failures report the stage, exit code and truncation without leakin
   expect(JSON.stringify(summary)).not.toContain(secret);
 });
 
-test("describeFailure classifies draft, GitHub, broker, sandbox and poll errors without leaking secrets", async () => {
+test("describeFailure classifies draft, GitHub, broker and sandbox errors without leaking secrets", async () => {
   const api = github();
   const review = reviewer(target, api.request, signal);
   const secretKey = `secret_key_${"z".repeat(16)}`;
@@ -750,31 +865,6 @@ test("describeFailure classifies draft, GitHub, broker, sandbox and poll errors 
     failure: "github_api_error",
     action: "post_review",
     status: 422,
-  });
-
-  const { broker } = brokerFixture();
-  let checks = 0;
-  const pollFailed = await run(
-    target,
-    broker,
-    url,
-    signal,
-    async (work) => {
-      await new Promise<void>((resolve) =>
-        work.addEventListener("abort", () => resolve(), { once: true }),
-      );
-      return output;
-    },
-    async (endpoint, init) => {
-      if (endpoint.pathname === path && ++checks > 1) return new Response(null, { status: 502 });
-      return api.request(endpoint.pathname + endpoint.search, init);
-    },
-    1,
-  ).catch((error: unknown) => error);
-  expect(pollFailed).toBeInstanceOf(PollFailureError);
-  expect(describeFailure(pollFailed)).toEqual({
-    failure: "poll_failed",
-    cause: { failure: "github_api_error", action: "get_pull", status: 502 },
   });
 
   expect(

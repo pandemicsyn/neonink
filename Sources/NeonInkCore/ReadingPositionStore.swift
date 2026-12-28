@@ -58,12 +58,6 @@ package final class ReadingPositionStore: Sendable {
         try await perform { try $0.save(changes.mapValues { ($0, date) }) }
     }
 
-    package func enqueue(_ changes: [DocumentID: ReadingAnchor],
-                         onError: @escaping @MainActor @Sendable (Error) -> Void) {
-        let date = Date()
-        enqueue(samples: changes.mapValues { ($0, date) }, onError: onError)
-    }
-
     /// Use the visit time, not the debounce or quit time, to order a sample
     /// against a move that was observed before its receipt could be written.
     package func enqueue(samples: [DocumentID: Sample], onError: @escaping @MainActor @Sendable (Error) -> Void) {

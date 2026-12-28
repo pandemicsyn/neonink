@@ -191,16 +191,13 @@ final class AnnotationStoreReadTests: XCTestCase {
         XCTAssertTrue(mcpAfterSingleDelete.isEmpty)
         XCTAssertNil(mcpLookupDeleted)
 
-        do {
+        await assertThrowsError(.threadNotFound(threadA.id), "Expected threadNotFound for deleted thread") {
             _ = try await mcpShared.reply(
                 documentID: docA,
                 threadID: threadA.id,
                 body: "Should not attach to deleted thread",
                 author: .agent
             )
-            XCTFail("Expected threadNotFound for deleted thread")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(threadA.id))
         }
 
         _ = try await appShared.applyReconciliation(deletes: [docB])
@@ -504,16 +501,13 @@ final class AnnotationStoreReadTests: XCTestCase {
             XCTAssertFalse(hasOther)
         }
 
-        do {
+        await assertThrowsError(.threadNotFound(thread.id), "Expected threadNotFound for tombstoned thread") {
             _ = try await mcpShared.reply(
                 documentID: docA,
                 threadID: thread.id,
                 body: "Must not attach while tombstoned",
                 author: .agent
             )
-            XCTFail("Expected threadNotFound for tombstoned thread")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread.id))
         }
 
         // Restore exact revision -> MCP actor immediately sees the thread again and can reply.
@@ -529,21 +523,5 @@ final class AnnotationStoreReadTests: XCTestCase {
             author: .agent
         )
         XCTAssertEqual(replied.messages.count, 2)
-    }
-
-    // MARK: - Helper Assertion
-
-    private func assertThrowsError(
-        _ expected: AnnotationStoreError,
-        file: StaticString = #filePath,
-        line: UInt = #line,
-        _ operation: () async throws -> Void
-    ) async {
-        do {
-            try await operation()
-            XCTFail("Expected \(expected)", file: file, line: line)
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, expected, file: file, line: line)
-        }
     }
 }

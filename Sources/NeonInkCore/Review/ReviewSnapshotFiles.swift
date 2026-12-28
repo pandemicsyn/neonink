@@ -13,7 +13,7 @@ struct ReviewSnapshotFiles {
         name.hasSuffix(".utf8") && AppStateFileStorage.isCanonicalUUIDString(String(name.dropLast(5)))
     }
 
-    private static func isTemporary(_ name: String) -> Bool {
+    static func isTemporary(_ name: String) -> Bool {
         guard name.hasPrefix("."), name.hasSuffix(".tmp") else { return false }
         let parts = name.dropFirst().dropLast(4).split(separator: ".", omittingEmptySubsequences: false)
         return parts.count == 3 && parts[1] == "utf8"

@@ -1285,12 +1285,7 @@ public enum MCPAllowedFormats: Sendable {
 }
 
 public enum MCPArgumentValidator {
-    package static func validateNonEmptyString(
-        _ value: String,
-        key: String,
-        maxBytes: Int,
-        trimCheck: Bool = true
-    ) throws -> String {
+    package static func validateUTF8(_ value: String, key: String, maxBytes: Int) throws {
         if value.utf8.contains(0) {
             throw MCPArgumentValidationError("Argument '\(key)' must not contain NUL bytes.")
         }
@@ -1300,6 +1295,15 @@ public enum MCPArgumentValidator {
                 code: .payloadTooLarge
             )
         }
+    }
+
+    package static func validateNonEmptyString(
+        _ value: String,
+        key: String,
+        maxBytes: Int,
+        trimCheck: Bool = true
+    ) throws -> String {
+        try validateUTF8(value, key: key, maxBytes: maxBytes)
         let check = trimCheck ? value.trimmingCharacters(in: .whitespacesAndNewlines) : value
         guard !check.isEmpty else {
             throw MCPArgumentValidationError("Argument '\(key)' must not be empty.")
@@ -1385,7 +1389,7 @@ public enum MCPArgumentValidator {
                 trimmed.removeLast()
             }
         }
-        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        let segments = LibraryFileSystem.pathComponents(trimmed)
         for segment in segments {
             if segment.isEmpty || segment == "." || segment == ".." {
                 throw MCPArgumentValidationError(

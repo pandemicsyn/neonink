@@ -15,6 +15,38 @@ final class LibraryCreationTests: XCTestCase {
         return LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
     }
 
+    func testFolderCreationRejectsReplacedParent() throws {
+        let library = try fixture()
+        let trips = root.appendingPathComponent("Trips")
+        let fm = FileManager.default
+        try fm.createDirectory(at: trips, withIntermediateDirectories: false)
+        let identity = try LibraryCreation.existingNames(in: "Trips", library: library).identity
+        try fm.moveItem(at: trips, to: base.appendingPathComponent("Original"))
+        try fm.createDirectory(at: trips, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try LibraryCreation.folder.create(name: "June", in: "Trips", library: library, stateURL: state, expectedParent: identity) { library }) {
+            XCTAssertEqual($0 as? DocumentWriteError, .ioFailure(operation: "parent_identity", errno: ESTALE))
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: trips.path), [])
+    }
+
+    func testFailedDirectoryReadDoesNotReturnPartialNames() throws {
+        _ = try fixture()
+        let fd = open(root.path, O_RDONLY | O_DIRECTORY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        let stream = try XCTUnwrap(fdopendir(fd))
+        defer { closedir(stream) }
+        var calls = 0
+        XCTAssertThrowsError(try LibraryCreation.readNames(parentFD: fd) {
+            calls += 1
+            if calls == 1 { return readdir(stream) }
+            errno = EIO
+            return nil
+        }) {
+            XCTAssertEqual($0 as? DocumentWriteError, .ioFailure(operation: "readdir", errno: EIO))
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
     func testNewNotePreservesMarkdownExtensionsAndAppendsMDToOtherTitles() throws {
         let library = try fixture()
         let cases = [
@@ -86,6 +118,22 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.appendingPathComponent(existing).path), ["Entry.md"])
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["Trips"])
+    }
+
+    func testNamesWithASlashAreRefusedEvenWhenTheFolderExists() throws {
+        let library = try fixture()
+        let fm = FileManager.default
+        let folder = root.appendingPathComponent("a")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        for kind in [LibraryCreation.folder, .note] {
+            for name in ["a/b", "a/\u{0301}Escape"] {
+                XCTAssertThrowsError(try kind.create(name: name, in: "", library: library, stateURL: state) { library }, name) { error in
+                    guard case .invalidPath? = error as? DocumentWriteError else { return XCTFail("Unexpected error for \(name): \(error)") }
+                }
+            }
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["a"])
     }
 
     func testSidebarKeepsCombiningMarkFolderUnderItsParent() async throws {
@@ -403,6 +451,9 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(store.searchScope, .library(studio.id))
         store.selectSidebar(.library(library.id))
         store.resumeTestDraft(at: .library(studio.id))
+        // The last search looked somewhere else. The draft still decides.
+        store.updateSearchScope(.library(library.id))
+        XCTAssertNotEqual(store.searchScope, .library(studio.id))
         store.listFilterQuery = "camera"
         store.searchFilteredText()
         XCTAssertEqual(store.searchScope, .library(studio.id))
@@ -475,6 +526,7 @@ final class LibraryCreationTests: XCTestCase {
         await store.saveNote(note)
         XCTAssertEqual(note.buffer.text, "Location")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: second.appendingPathComponent("Prints").path), [])
         store.offlineLibraryIDs = []
         await note.probe?.value
         XCTAssertNil(note.accessError)
@@ -517,11 +569,12 @@ final class LibraryCreationTests: XCTestCase {
         await store.saveNote(note)
         XCTAssertNotNil(note.warningMessage())
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
-        note.buffer.text = "```swift\nprint(1)\n```"
+        let body = "```swift\nprint(1)\n```"
+        note.buffer.text = body
         XCTAssertEqual(note.filename, "Untitled.md")
         note.buffer.name = "version.2"
         await store.saveNote(note)
-        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("version.2.md")), Data(note.buffer.text.utf8))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("version.2.md")), Data(body.utf8))
     }
 
     func testInferredDuplicateAndLateCollision() async throws {
@@ -698,7 +751,8 @@ final class LibraryCreationTests: XCTestCase {
         try FileManager.default.removeItem(at: parent)
         store.refreshAllLibraries()
         try await waitUntil { store.missingFolderParent?.name == "Negatives" }
-        store.creation = nil
+        store.cancelFolderCreation()
+        XCTAssertNil(store.creation)
         store.beginCreation(.folder, at: .library(library.id))
         store.libraries = []
         XCTAssertNotNil(store.missingFolderParent)
@@ -720,6 +774,65 @@ final class LibraryCreationTests: XCTestCase {
         try await waitUntil { names == [] }
     }
 
+    func testCancellationDuringInitialFolderListingDoesNotPublishUnavailable() async throws {
+        let library = try fixture()
+        try Data().write(to: root.appendingPathComponent("first.csv"))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: ""))
+        let drive = ICloudDrive { url in
+            if url.lastPathComponent == "first.csv" {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            return ICloudMetadata(isUbiquitous: false, availability: .local)
+        }
+        var published = false
+        let observer = Task {
+            await ICloudDrive.$current.withValue(drive) {
+                await context.observeFolder { _ in published = true }
+            }
+        }
+        defer { observer.cancel() }
+        try await waitUntil { observer.isCancelled || published }
+        guard observer.isCancelled else { return XCTFail("The listing never reached the attachment") }
+        await observer.value
+        XCTAssertFalse(published)
+    }
+
+    func testAttachmentInventoryFollowsReplacementAndRejectsSymlink() async throws {
+        let library = try fixture()
+        let media = root.appendingPathComponent("Media")
+        let old = base.appendingPathComponent("Old")
+        let replacement = base.appendingPathComponent("Replacement")
+        let fm = FileManager.default
+        for directory in [media, replacement] {
+            try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        try Data().write(to: replacement.appendingPathComponent("first.csv"))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Media"))
+        var names: [String]?
+        let observer = Task {
+            await context.observeFolder { names = $0?.names }
+        }
+        defer { observer.cancel() }
+        try await waitUntil { names == [] }
+        try fm.moveItem(at: media, to: old)
+        try fm.moveItem(at: replacement, to: media)
+        try await waitUntil { names == ["first.csv"] }
+        let second = media.appendingPathComponent("second.csv")
+        try Data().write(to: second)
+        try await waitUntil { names == ["first.csv", "second.csv"] }
+        try fm.removeItem(at: second)
+        try await waitUntil { names == ["first.csv"] }
+        try fm.moveItem(at: media, to: replacement)
+        try fm.createSymbolicLink(at: media, withDestinationURL: replacement)
+        try await waitUntil { names == nil }
+        XCTAssertNil(context.folderInventory())
+        try fm.removeItem(at: media)
+        try fm.moveItem(at: old, to: media)
+        try await waitUntil { names == [] }
+        observer.cancel()
+        await observer.value
+    }
+
     private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         for _ in 0..<200 {
             if condition() { return }
@@ -738,13 +851,10 @@ final class LibraryCreationTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         store.libraries = [first, second]
-        let scanner = LibrarySnapshotScanner()
 
         func scan(_ library: LibraryRecord, hasTrips: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
             let previous = store.latestSnapshotsByLibrary[library.id]
-            let scanned = try await scanner.scanSnapshot(for: library).get()
-            let change = previous.map { LibraryReconciler.reconcile(previous: $0, current: scanned) }
-            await store.applySuccessfulSnapshot(scanned, reconciliation: change, isInitialBaseline: previous == nil)
+            _ = try await reconcileLibrary(library, into: store, previousSnapshot: previous)
             let applied = try XCTUnwrap(store.latestSnapshotsByLibrary[library.id], file: file, line: line)
             XCTAssertEqual(applied.folders.contains("Trips"), hasTrips, file: file, line: line)
         }
@@ -758,7 +868,7 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(store.selectedSidebar, selection)
         try files.createDirectory(at: other, withIntermediateDirectories: false)
         try await scan(second, hasTrips: true)
-        store.selectedSidebar = selection
+        XCTAssertEqual(store.selectedSidebar, selection)
         try files.removeItem(at: other)
         try await scan(second, hasTrips: false)
         XCTAssertEqual(store.selectedSidebar, selection)
@@ -862,8 +972,11 @@ final class LibraryCreationTests: XCTestCase {
             XCTAssertTrue(draft.isNameBlocked)
             XCTAssertEqual(draft.displayTitle, "Choose a file name")
             XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
+            draft.editingPath = false
+            let focus = draft.focusNameRequest
             await store.saveNote(draft)
             XCTAssertTrue(draft.editingPath)
+            XCTAssertGreaterThan(draft.focusNameRequest, focus)
             XCTAssertEqual(draft.nameWarning(folderName: folderName), "Type a name or choose Use First Line.")
         }
 
@@ -871,8 +984,11 @@ final class LibraryCreationTests: XCTestCase {
             draft.buffer.name = invalid
             XCTAssertTrue(draft.isNameBlocked)
             XCTAssertNotNil(draft.nameWarning())
+            draft.editingPath = false
+            let focus = draft.focusNameRequest
             await store.saveNote(draft)
-            XCTAssertTrue(draft.editingPath)
+            XCTAssertTrue(draft.editingPath, invalid)
+            XCTAssertGreaterThan(draft.focusNameRequest, focus, invalid)
             XCTAssertEqual(draft.buffer.name, invalid)
             XCTAssertTrue(store.noteDrafts.active === draft)
         }

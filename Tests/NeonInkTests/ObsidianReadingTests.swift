@@ -70,6 +70,53 @@ final class ObsidianReadingTests: XCTestCase {
         XCTAssertTrue(MarkdownReadingRanges(in: runs + String(repeating: "[ $ %%\n\n", count: 8000)).comments.isEmpty)
     }
 
+    func testCommentsAfterStandaloneBreaks() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for newline in ["\n", "\r\n"] {
+            for prefix in ["", "> "] {
+                let source = ["<br>", "%%hidden%%", "**visible**"].map { prefix + $0 }.joined(separator: newline)
+                let ast = try XCTUnwrap(fixture.load(source).parsedDocument)
+                let text = DocumentLoader.flattenPlainText(ast)
+                XCTAssertTrue(text.contains("visible"))
+                XCTAssertFalse(text.contains("hidden"))
+            }
+        }
+        let html = "<br>\n<div>\n%%literal%%\n</div>"
+        XCTAssertTrue(MarkdownReadingRanges(in: html).comments.isEmpty)
+    }
+
+    func testReferenceDestinationsKeepLiteralPercentPairs() {
+        let dialect = MarkdownDialect(hidesComments: true)
+        for destination in ["images/a%%b%%.png", "<images/a a%%b%%.png>"] {
+            for link in ["[photo](\(destination) \"tip %%hidden%%\")",
+                         "[photo][p]\n\n[p]: \(destination) \"tip %%hidden%%\""] {
+                XCTAssertEqual(dialect.projection(of: link).text, link.replacingOccurrences(of: "%%hidden%%", with: ""))
+            }
+        }
+        for newline in ["\n", "\r", "\r\n"] {
+            for prefix in ["", "- ", "1. ", ">   "] {
+                let text = ["[photo][p]", "", prefix + "[p]: images/a%%b%%.png", ""].joined(separator: newline)
+                XCTAssertEqual(dialect.projection(of: text).text, text)
+            }
+        }
+        for prose in ["[p]: a)%%hidden%%b", "[ ]: a%%hidden%%b", #"[p]: <a%%hidden%%b\>"#] {
+            XCTAssertEqual(dialect.projection(of: prose).text, prose.replacingOccurrences(of: "%%hidden%%", with: ""))
+        }
+        // The pinned cmark parser consumes an unmatched opening parenthesis
+        // in a bare reference destination. Preserve that resolved filename.
+        let reference = "[photo][p]\n\n[p]: a(%%literal%%b"
+        guard case .parsed(let document, _) = MarkdownSource.parser().parseOutcome(reference) else { return XCTFail(reference) }
+        XCTAssertEqual((document.children.first?.children.first as? LinkNode)?.destination, "a(%%literal%%b")
+        XCTAssertEqual(dialect.projection(of: reference).text, reference)
+        for title in ["(note) extra", "\"unfinished", "'unfinished", "(unfinished"] {
+            XCTAssertEqual(dialect.projection(of: "[p]: a%%hidden%%b " + title).text, "[p]: ab " + title)
+        }
+        for prefix in ["text ", "text\n"] {
+            XCTAssertEqual(dialect.projection(of: prefix + "[p]: a%%hidden%%b").text, prefix + "[p]: ab")
+        }
+    }
+
     func testBreakIdentityAndSpacing() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -122,8 +169,7 @@ final class ObsidianReadingTests: XCTestCase {
                     for tail in ["%%" + newline + prefix + after, "%% " + after] {
                         let source = prefix + before + " %%" + newline + prefix + "note" + newline + prefix + tail
                         let result = dialect.projection(of: source).text
-                        XCTAssertTrue(result.hasPrefix(prefix + before + newline), result.debugDescription)
-                        XCTAssertTrue(result.hasSuffix(after))
+                        XCTAssertEqual(result, prefix + before + newline + prefix + after, source.debugDescription)
                     }
                 }
             }
@@ -174,7 +220,12 @@ final class ObsidianReadingTests: XCTestCase {
             }
         }
         let adjacent = try XCTUnwrap(fixture.load("> <br>\n> **bold**\n<br>\n**also bold**").parsedDocument)
-        XCTAssertFalse(DocumentLoader.flattenPlainText(adjacent).contains("*"))
+        func strongCount(_ node: MarkdownNode) -> Int { (node is StrongNode ? 1 : 0) + node.children.map(strongCount).reduce(0, +) }
+        let adjacentText = DocumentLoader.flattenPlainText(adjacent)
+        XCTAssertFalse(adjacentText.contains("*"))
+        let firstBold = try XCTUnwrap(adjacentText.range(of: "bold"))
+        XCTAssertNotNil(adjacentText.range(of: "also bold", range: firstBold.upperBound..<adjacentText.endIndex))
+        XCTAssertEqual(strongCount(adjacent), 2)
         XCTAssertTrue(try fixture.load("> %%\n> only\n> %%").onlyHiddenComments)
         let original = "before\u{2028}line\u{85}next\n\n<br>\n**bold**"
         let doc = try XCTUnwrap(fixture.load(original).parsedDocument)
@@ -222,13 +273,23 @@ final class ObsidianReadingTests: XCTestCase {
         layout.ensureLayout(for: container)
         let text = storage.string as NSString
         func left(_ index: Int) -> CGFloat { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: NSRange(location: index, length: 1), actualCharacterRange: nil), in: container).minX }
-        XCTAssertEqual(left(text.range(of: "Shelter").location), left(text.range(of: "Keep").location), accuracy: 0.5)
+        func location(_ phrase: String) throws -> Int {
+            let index = text.range(of: phrase).location
+            return try XCTUnwrap(index == NSNotFound ? nil : index, "Missing rendered text: \(phrase)")
+        }
+        let shelter = try location("Shelter")
+        let keep = try location("Keep")
+        let start = try location("Wait")
+        let ashore = try location("Ashore")
+        XCTAssertEqual(left(shelter), left(keep), accuracy: 0.5)
 
-        let start = text.range(of: "Wait").location
         var line = NSRange()
         layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: start), effectiveRange: &line)
+        guard NSMaxRange(line) < layout.numberOfGlyphs else {
+            return XCTFail("Expected another line after the first Wait line")
+        }
         let next = layout.characterIndexForGlyph(at: NSMaxRange(line))
-        XCTAssertLessThan(next, text.range(of: "Ashore").location)
+        XCTAssertLessThan(next, ashore)
         XCTAssertEqual(left(start), left(next), accuracy: 0.5)
     }
 
@@ -298,6 +359,10 @@ final class ObsidianReadingTests: XCTestCase {
             }
             for range in ranges.comments {
                 if (ranges.code + ranges.math).contains(where: { $0.overlaps(range) }) { return XCTFail(source.debugDescription) }
+                // Line endings, indentation and quote markers may stay. The comment text may not.
+                if range.contains(where: { bytes[$0] > 32 && bytes[$0] != 62 && !removed.contains($0) }) {
+                    return XCTFail("Visible comment: " + source.debugDescription)
+                }
                 removed.subtract(range)
             }
             // A quote-only comment row also loses its structural quote prefix.

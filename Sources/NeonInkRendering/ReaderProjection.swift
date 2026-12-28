@@ -75,7 +75,7 @@ package struct ReaderProjection: Sendable {
             return mapped.length == 0 ? nil : mapped
         }
         return RenderedMarkdownDocument(
-            attributedString: NSAttributedString(attributedString: text),
+            attributedString: text,
             blocks: full.blocks.compactMap { block in
                 guard let range = visible(block.range) else { return nil }
                 return RenderedBlock(index: block.index, range: range, kind: block.kind, plainTextSnippet: block.plainTextSnippet)

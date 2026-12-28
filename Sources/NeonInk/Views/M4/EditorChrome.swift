@@ -26,13 +26,7 @@ enum EditorTextComparison {
     /// Exact UTF-8 byte equality with O(1) buffer-identity and byte-length fast paths.
     /// Preserves canonical-equivalent NFC/NFD distinctions.
     static func isExactUTF8Equal(_ lhs: String, _ rhs: String) -> Bool {
-        if isFastSameString(lhs, rhs) {
-            return true
-        }
-        guard lhs.utf8.count == rhs.utf8.count else {
-            return false
-        }
-        return SourceTextCodec.utf8BytesEqual(lhs, rhs)
+        SourceTextCodec.utf8BytesEqual(lhs, rhs)
     }
 }
 

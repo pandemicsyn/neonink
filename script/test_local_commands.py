@@ -60,6 +60,11 @@ case "$t:$1:$*" in
     exit "${{STUB_LIST_RC:-0}}" ;;
   xcrun:*)
     wait_for_runners
+    if [ -n "$STUB_EXCLUSIVE" ]; then
+      mkdir "$STUB_EXCLUSIVE" || {{ echo "XCTest runners overlapped" >&2; exit 1; }}
+      sleep 0.2
+      rmdir "$STUB_EXCLUSIVE"
+    fi
     count=$(printf '%s' "$STUB_LIST" | awk -F/ -v suites=",$3," 'index(suites, "," $1 ",") {{ n++ }} END {{ print n+0 }}')
     case "$*" in
       *NeonInkAppTests.xctest*)
@@ -189,7 +194,7 @@ class LocalCommandsTests(unittest.TestCase):
         path = (
             f"{self.bin}:{self.xbin}:{real_py_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}"
             if with_xcrun
-            else f"{self.bin}:{real_py_dir}:/bin"
+            else str(self.bin)  # The interpreter's directory could hold a real xcrun.
         )
         env = {
             **os.environ,
@@ -200,6 +205,7 @@ class LocalCommandsTests(unittest.TestCase):
             "STUB_BARRIER": "",
             "STUB_BARRIER_COUNT": "0",
             "STUB_READY": "",
+            "STUB_EXCLUSIVE": "",
             "STUB_LIST": self.listing,
             "STUB_LIST_RC": "0",
             "STUB_BUILD_READY": "",
@@ -550,6 +556,21 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertNotIn("PASS NeonInkTests", res.stdout)
         self.assertIn("PASS NeonInkAppTests", res.stdout)
 
+    def test_empty_or_missing_swift_testing_run_fails(self):
+        self.make_bundles()
+        self.make_test_sources()
+        for output, message in (
+            ("Testing started", "missing Swift Testing summary"),
+            ("Test run with 0 tests in 0 suites passed after 0.001 seconds.", "ran no tests"),
+        ):
+            with self.subTest(output=output):
+                res = self.run_cmd("test", "--skip-build", STUB_ST_OUT=output)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn(message, res.stderr)
+                self.assertIn(output, res.stderr)
+                self.assertIn("PASS NeonInkTests", res.stdout)
+                self.assertNotIn("All tests passed.", res.stdout)
+
     def test_short_bundles_do_not_reserve_a_worker_for_the_whole_run(self):
         weights = [("App", 55.0), ("Kit", 1.5), ("Core", 31.0)]
         self.assertEqual(TEST_MOD.allocate_shards(weights, 6), {"App": 4, "Kit": 1, "Core": 2})
@@ -579,7 +600,8 @@ class LocalCommandsTests(unittest.TestCase):
     def test_workers_one_caps_active_xctest_concurrency(self):
         self.make_bundles()
         self.make_test_sources()
-        res = self.run_cmd("test", "--skip-build", "--workers", "1")
+        # Each runner holds this directory while it is active. A second one cannot create it.
+        res = self.run_cmd("test", "--skip-build", "--workers", "1", STUB_EXCLUSIVE=self.repo.parent / "active")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("max 1 active", res.stdout)
         xctest_calls = [args for _, tool, args in self.invs() if tool == "xcrun"]
@@ -631,6 +653,8 @@ class LocalCommandsTests(unittest.TestCase):
             self.setUp()
             if "--skip-build" in args:
                 self.make_bundles()
+                # These sources and bundles would shard if xcrun were available.
+                self.make_test_sources()
             res = self.run_cmd("test", *args, **kw)
             self.assertEqual(
                 (res.returncode, "falling back" in res.stderr, self.invs()),
@@ -646,6 +670,8 @@ class LocalCommandsTests(unittest.TestCase):
         (extra_dir / "Extra.swift").write_text("final class Extra: XCTestCase {}\n", encoding="utf-8")
         res = self.run_cmd("test", "--skip-build")
         self.assertEqual((res.returncode, "falling back" in res.stderr, self.invs()), (0, True, [serial]))
+        for args in (("--serial",), ()):
+            self.assertEqual(self.run_cmd("test", "--skip-build", *args, STUB_SERIAL_RC=7).returncode, 7)
 
     def test_nested_signal_preserves_first_exit_code(self):
         # Interrupt the first handler just before it returns.
@@ -712,7 +738,6 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
         self.assertEqual(self.invs()[-1], (str(self.repo), "swift", "build -Xswiftc -warnings-as-errors"))
 
     def test_verify_order_single_build_and_fail_fast(self):
-        # Verify runs script/test (which calls swift build + concurrent runners) using real python3 for script/test.
         # Stub script/test directly here so verify's own ordering and fail-fast contract stays isolated.
         test_link = self.repo / "script" / "test"
         test_link.unlink()

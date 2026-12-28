@@ -16,6 +16,12 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
     private let viewport = NSRect(x: 0, y: 0, width: 780, height: 700)
     private let stepPoints: CGFloat = 240
 
+    func testDisplayIntervalMedian() {
+        let split = Array(repeating: 20.0, count: 30) + Array(repeating: 10.0, count: 30)
+        XCTAssertEqual(ReaderDisplayProbe.summary(split, budget: 1000 / 60)["median_ms"], 15)
+        XCTAssertEqual(ReaderDisplayProbe.summary([20, 10, 12], budget: 16)["median_ms"], 12)
+    }
+
     private struct Scroll: Encodable {
         let stepPoints: CGFloat
         let stepTimesMs: [Double]
@@ -247,9 +253,11 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
         for fraction in [0.0, 0.50, 0.85] {
             let offset = Int(Double(text.string.utf16.count) * fraction)
             text.scrollRangeToVisible(NSRange(location: offset, length: 1))
-            if offset != 0 {
-                let visible = layout.glyphRange(forBoundingRect: text.visibleRect, in: container)
-                XCTAssertGreaterThan(visible.location, 0)
+            let area = text.visibleRect.offsetBy(dx: -text.textContainerOrigin.x, dy: -text.textContainerOrigin.y)
+            let glyphs = layout.glyphRange(forBoundingRect: area, in: container)
+            guard NSLocationInRange(offset, layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)) else {
+                XCTFail("The seek to \(Int(fraction * 100))% stopped before its text.")
+                throw CancellationError()
             }
             for _ in 0..<10 {
                 let before = clip.bounds.minY

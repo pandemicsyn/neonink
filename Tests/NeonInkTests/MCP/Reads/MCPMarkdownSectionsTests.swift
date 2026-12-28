@@ -3,6 +3,10 @@ import NeonInkCore
 import XCTest
 
 final class MCPMarkdownSectionsTests: XCTestCase {
+    private func sectionText(_ sectionID: String, in data: Data) throws -> String {
+        String(decoding: data[try MCPReadService.sectionRange(in: data, sectionID: sectionID)], as: UTF8.self)
+    }
+
     func testNumberedTitlesAndRepeatedHeadingsHaveDistinctSlugs() throws {
         for (titles, expected) in [(["Foo", "Foo", "Foo-1"], ["foo", "foo-1", "foo-1-1"]),
                                    (["Foo", "Foo-1", "Foo"], ["foo", "foo-1", "foo-2"])] {
@@ -11,7 +15,10 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             XCTAssertEqual(outline.sections.map(\.slug), expected)
             let third = try XCTUnwrap(outline.sections.last)
             let range = try MCPReadService.sectionRange(in: data, sectionID: third.sectionID)
-            XCTAssertEqual(String(decoding: data[range], as: UTF8.self), "# \(titles[2])\n")
+            // The first and third headings can share the same text, so check where the range points too.
+            let thirdHeading = "# \(titles[2])\n"
+            XCTAssertEqual(range, (data.endIndex - thirdHeading.utf8.count)..<data.endIndex)
+            XCTAssertEqual(String(decoding: data[range], as: UTF8.self), thirdHeading)
         }
     }
 
@@ -133,13 +140,9 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         XCTAssertEqual(rollbacks[2].parentSectionID, outline.sections[3].sectionID)
 
         // Verify each resolves to its exact own bytes
-        let firstSlice = String(decoding: data[try MCPReadService.sectionRange(in: data, sectionID: rollbacks[0].sectionID)], as: UTF8.self)
-        let secondSlice = String(decoding: data[try MCPReadService.sectionRange(in: data, sectionID: rollbacks[1].sectionID)], as: UTF8.self)
-        let thirdSlice = String(decoding: data[try MCPReadService.sectionRange(in: data, sectionID: rollbacks[2].sectionID)], as: UTF8.self)
-
-        XCTAssertTrue(firstSlice.contains("First rollback checklist.") && !firstSlice.contains("Second rollback"))
-        XCTAssertTrue(secondSlice.contains("Second rollback checklist.") && !secondSlice.contains("Canary"))
-        XCTAssertTrue(thirdSlice.contains("Canary-specific rollback checklist."))
+        XCTAssertEqual(try sectionText(rollbacks[0].sectionID, in: data), "## Rollback\nFirst rollback checklist.\n\n")
+        XCTAssertEqual(try sectionText(rollbacks[1].sectionID, in: data), "## Rollback\nSecond rollback checklist.\n\n")
+        XCTAssertEqual(try sectionText(rollbacks[2].sectionID, in: data), "### Rollback\nCanary-specific rollback checklist.")
     }
 
     // MARK: - Revision Binding & Tampering Rejection
@@ -511,6 +514,18 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         XCTAssertFalse(orderedContent.contains("## Lazy Continuation"))
     }
 
+    func testOutlineUsesMetadataBoundaryForPunctuatedKeys() throws {
+        for key in ["cost", "cost (usd)"] {
+            let header = "---\r\n\(key): 12\r\n---\r\n"
+            let text = header + "# Rollout\n"
+            XCTAssertEqual(MarkdownMetadata.body(from: text), "# Rollout\n")
+            let outline = try MCPReadService.outline(in: Data(text.utf8), libraryID: UUID(), path: "plan.md")
+            XCTAssertEqual(outline.sections.map(\.title), ["Rollout"])
+            XCTAssertEqual(outline.sections.first?.byteStart, header.utf8.count)
+            XCTAssertEqual(outline.sections.first?.line, 4)
+        }
+    }
+
     func testYAMLFrontmatterWithDottedQuotedSlashedAndSpacedKeysIsSkippedCleanly() throws {
         let source = """
         ---
@@ -521,6 +536,7 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         k8s.io/component: neonink-mcp
         "escaped \\"quote\\"": true
         'it''s ok': yes
+        # Hidden YAML comment
         nested.tags:
           - mcp
           - parser
@@ -545,7 +561,7 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         )
 
         let rolloutSection = outline.sections[0]
-        XCTAssertEqual(rolloutSection.line, 14)
+        XCTAssertEqual(rolloutSection.line, 15)
         let prefix = String(decoding: data[0..<rolloutSection.byteStart], as: UTF8.self)
         XCTAssertTrue(prefix.hasPrefix("---\nauthor.name: Alice\n"))
         XCTAssertTrue(prefix.hasSuffix("---\n\n"))
@@ -718,6 +734,7 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         ---
         - first item
         - second item
+        # Between Breaks
         ---
 
         # Visible Heading
@@ -727,8 +744,8 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             libraryID: UUID(),
             path: "list-breaks.md"
         )
-        XCTAssertEqual(listOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Visible Heading"])
-        XCTAssertEqual(listOutline.sections[0].line, 6)
+        XCTAssertEqual(listOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Between Breaks", "1:Visible Heading"])
+        XCTAssertEqual(listOutline.sections.map(\.line), [4, 7])
     }
 
     func testHTMLRawBlocksPreScriptStyleDoNotFabricateHeadings() throws {
@@ -878,47 +895,32 @@ final class MCPMarkdownSectionsTests: XCTestCase {
 
         // Previous section owns the reference definition that sits before the next sibling Setext heading.
         let previousSection = outline.sections[1]
-        let previousSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: previousSection.sectionID)],
-            as: UTF8.self
-        )
+        let previousSlice = try sectionText(previousSection.sectionID, in: data)
         XCTAssertTrue(previousSlice.hasPrefix("## Previous\nPrevious body.\n\n[dest-next]:\nhttps://example.com/guide\n"))
         XCTAssertFalse(previousSlice.contains("Setext After Next-Line Destination"))
 
         let destNextSection = outline.sections[2]
         XCTAssertEqual(destNextSection.line, 9)
-        let destNextSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: destNextSection.sectionID)],
-            as: UTF8.self
-        )
+        let destNextSlice = try sectionText(destNextSection.sectionID, in: data)
         XCTAssertTrue(destNextSlice.hasPrefix("Setext After Next-Line Destination\n----------------------------------\nDestination body."))
         XCTAssertTrue(destNextSlice.hasSuffix("[title-next]: https://example.com/spec\n\"Spec Title\"\n"))
 
         let titleNextSection = outline.sections[3]
         XCTAssertEqual(titleNextSection.line, 15)
-        let titleNextSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: titleNextSection.sectionID)],
-            as: UTF8.self
-        )
+        let titleNextSlice = try sectionText(titleNextSection.sectionID, in: data)
         XCTAssertTrue(titleNextSlice.hasPrefix("Setext After Next-Line Title\n----------------------------\nTitle body."))
         XCTAssertFalse(titleNextSlice.contains("\"Spec Title\""))
 
         let chainedSection = outline.sections[4]
         XCTAssertEqual(chainedSection.line, 24)
-        let chainedSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: chainedSection.sectionID)],
-            as: UTF8.self
-        )
+        let chainedSlice = try sectionText(chainedSection.sectionID, in: data)
         XCTAssertTrue(chainedSlice.hasPrefix("Setext After Chained Definitions\n================================\nChained body."))
         XCTAssertFalse(chainedSlice.contains("[both-next]:"))
         XCTAssertFalse(chainedSlice.contains("(Parenthesized Title)"))
 
         let multiAllSection = outline.sections[5]
         XCTAssertEqual(multiAllSection.line, 33)
-        let multiAllSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: multiAllSection.sectionID)],
-            as: UTF8.self
-        )
+        let multiAllSlice = try sectionText(multiAllSection.sectionID, in: data)
         XCTAssertEqual(
             multiAllSlice,
             """
@@ -969,36 +971,24 @@ final class MCPMarkdownSectionsTests: XCTestCase {
 
         // 1. Standalone multiline Setext heading starts at line 1.
         XCTAssertEqual(outline.sections[0].line, 1)
-        let standaloneSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[0].sectionID)],
-            as: UTF8.self
-        )
+        let standaloneSlice = try sectionText(outline.sections[0].sectionID, in: data)
         XCTAssertTrue(standaloneSlice.hasPrefix("First Line Of Heading\nSecond Line Of Heading\n======================\nStandalone multiline body."))
 
         // 2. Multiline Setext heading after valid multi-line link ref definition starts at line 9 and keeps both heading lines.
         XCTAssertEqual(outline.sections[1].line, 9)
-        let afterValidSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[1].sectionID)],
-            as: UTF8.self
-        )
+        let afterValidSlice = try sectionText(outline.sections[1].sectionID, in: data)
         XCTAssertTrue(afterValidSlice.hasPrefix("Multiline Heading Line 1\nMultiline Heading Line 2\n------------------------\nBody after valid ref."))
         XCTAssertFalse(afterValidSlice.contains("\"Valid Title\""))
 
         // 3. Rewound invalid title line stays as the Setext heading text while [rewind] is excluded.
         XCTAssertEqual(outline.sections[2].line, 15)
-        let rewoundSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[2].sectionID)],
-            as: UTF8.self
-        )
+        let rewoundSlice = try sectionText(outline.sections[2].sectionID, in: data)
         XCTAssertTrue(rewoundSlice.hasPrefix("\"Not A Valid Title\" trailing text\n---------------------------------\nRewound title becomes heading."))
         XCTAssertFalse(rewoundSlice.contains("[rewind]:"))
 
         // 4. Malformed reference line with trailing garbage is part of the Setext heading and must not be stripped.
         XCTAssertEqual(outline.sections[3].line, 19)
-        let invalidRefSlice = String(
-            decoding: data[try MCPReadService.sectionRange(in: data, sectionID: outline.sections[3].sectionID)],
-            as: UTF8.self
-        )
+        let invalidRefSlice = try sectionText(outline.sections[3].sectionID, in: data)
         XCTAssertEqual(
             invalidRefSlice,
             """
@@ -1008,6 +998,20 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             Invalid ref line stays in heading.
             """
         )
+    }
+
+    /// This file imports NeonInkCore without `@testable`, so an internal overload would not compile here.
+    func testEightArgumentWriteOverloadIsVisibleOutsideTheModule() {
+        let _: (
+            LibraryRecord,
+            String,
+            String?,
+            String,
+            String?,
+            Bool,
+            @Sendable (Data, String) throws -> Range<Int>,
+            @Sendable () throws -> LibraryRecord
+        ) throws -> MCPWriteResult = MCPWriteService.apply
     }
 
     func testRevisionCheckedSectionReplacementPreservesMultilineReferenceBytesBeforeSetextHeading() throws {
@@ -1076,9 +1080,7 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             sectionID: verificationSection.sectionID,
             preview: false,
             stateURL: stateURL,
-            resolveSection: { data, sectionID in
-                try MCPReadService.sectionRange(in: data, sectionID: sectionID)
-            },
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
             reauthorize: { library }
         )
         XCTAssertTrue(writeResult.applied)
@@ -1086,19 +1088,10 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         XCTAssertNotEqual(writeResult.revision, outline.revision)
 
         let updatedAfterFirstWrite = try Data(contentsOf: fileURL)
-        let expectedAfterFirstWrite = "# Plan\r\n"
-            + "See [runbook][rb] and [metrics][m].\r\n\r\n"
-            + "[rb]:\r\n"
-            + "https://example.com/runbook\r\n"
-            + "\"Runbook Title\"\r\n"
-            + "Rollout Steps\r\n"
-            + "-------------\r\n"
-            + "Old rollout instructions.\r\n\r\n"
-            + "[m]: https://example.com/metrics\r\n"
-            + "'Metrics Title'\r\n"
-            + "Verification\r\n"
-            + "------------\r\n"
-            + "Updated verification checks.\r\n"
+        let expectedAfterFirstWrite = original.replacingOccurrences(
+            of: "Old verification.",
+            with: "Updated verification checks."
+        )
         XCTAssertEqual(updatedAfterFirstWrite, Data(expectedAfterFirstWrite.utf8))
 
         // Reusing stale revision/sectionID fails cleanly without clobbering.
@@ -1111,9 +1104,7 @@ final class MCPMarkdownSectionsTests: XCTestCase {
                 sectionID: verificationSection.sectionID,
                 preview: false,
                 stateURL: stateURL,
-                resolveSection: { data, sectionID in
-                    try MCPReadService.sectionRange(in: data, sectionID: sectionID)
-                },
+                resolveSection: MCPReadService.sectionRange(in:sectionID:),
                 reauthorize: { library }
             )
         ) { error in
@@ -1137,27 +1128,16 @@ final class MCPMarkdownSectionsTests: XCTestCase {
             sectionID: rolloutV2.sectionID,
             preview: false,
             stateURL: stateURL,
-            resolveSection: { data, sectionID in
-                try MCPReadService.sectionRange(in: data, sectionID: sectionID)
-            },
+            resolveSection: MCPReadService.sectionRange(in:sectionID:),
             reauthorize: { library }
         )
         XCTAssertTrue(rolloutWrite.applied)
 
         let finalData = try Data(contentsOf: fileURL)
-        let expectedFinal = "# Plan\r\n"
-            + "See [runbook][rb] and [metrics][m].\r\n\r\n"
-            + "[rb]:\r\n"
-            + "https://example.com/runbook\r\n"
-            + "\"Runbook Title\"\r\n"
-            + "Rollout Steps\r\n"
-            + "-------------\r\n"
-            + "New rollout instructions.\r\n\r\n"
-            + "[m]: https://example.com/metrics\r\n"
-            + "'Metrics Title'\r\n"
-            + "Verification\r\n"
-            + "------------\r\n"
-            + "Updated verification checks.\r\n"
+        let expectedFinal = expectedAfterFirstWrite.replacingOccurrences(
+            of: "Old rollout instructions.",
+            with: "New rollout instructions."
+        )
         XCTAssertEqual(finalData, Data(expectedFinal.utf8))
     }
 }

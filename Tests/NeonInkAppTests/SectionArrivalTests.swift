@@ -11,38 +11,60 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
         let state: MarkdownFoldState
         let window: NSWindow
         let text: NeonInkTextView
-        let document: RenderedMarkdownDocument
+        private(set) var document: RenderedMarkdownDocument
         let controller = PassageSelectionController()
-        let make: (AppStore.ScrollTarget?, Int, PassageSelectionController) -> SelectableReaderView
+        let render: @MainActor (CGFloat) async throws -> RenderedMarkdownDocument
+        let make: (RenderedMarkdownDocument, AppStore.ScrollTarget?, Int, PassageSelectionController) -> SelectableReaderView
         private var revision = 0
 
-        init(_ make: @escaping (AppStore.ScrollTarget?, Int, PassageSelectionController) -> SelectableReaderView,
+        init(_ make: @escaping (RenderedMarkdownDocument, AppStore.ScrollTarget?, Int, PassageSelectionController) -> SelectableReaderView,
+             render: @escaping @MainActor (CGFloat) async throws -> RenderedMarkdownDocument,
              state: MarkdownFoldState, document: RenderedMarkdownDocument, width: CGFloat, height: CGFloat) throws {
             self.make = make
+            self.render = render
             self.state = state
             self.document = document
-            coordinator = make(nil, 0, controller).makeCoordinator()
+            coordinator = make(document, nil, 0, controller).makeCoordinator()
             let scroll = coordinator.makeScrollView()
             scroll.frame = NSRect(x: 0, y: 0, width: width, height: height)
             window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = scroll
             scroll.layoutSubtreeIfNeeded()
-            coordinator.applyViewUpdate(make(nil, 0, controller))
+            coordinator.applyViewUpdate(make(document, nil, 0, controller))
             text = try XCTUnwrap(coordinator.textView)
         }
 
         func go(_ target: AppStore.ScrollTarget) async {
             revision += 1
-            coordinator.applyViewUpdate(make(target, revision, controller))
-            await SectionArrivalTests.turn()
+            coordinator.applyViewUpdate(make(document, target, revision, controller))
+            await mainQueueTurn()
+        }
+
+        /// A new width renders the same note again and restores its anchor.
+        func resize(to width: CGFloat, restoring anchor: ReadingAnchor) async throws {
+            window.setContentSize(NSSize(width: width, height: window.frame.height))
+            window.contentView?.layoutSubtreeIfNeeded()
+            let next = try await render(width - 56)
+            XCTAssertFalse(next.attributedString === document.attributedString)
+            document = next
+            await go(.anchor(anchor))
         }
 
         var button: ShowSectionButton? { text.subviews.lazy.compactMap { $0 as? ShowSectionButton }.first }
     }
 
-    private static func turn() async {
-        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+    private func makeLiveFolding(_ view: MarkdownSourceTextView, source: String) async -> (folding: LiveFolding, state: MarkdownFoldState) {
+        let root = FileManager.default.temporaryDirectory
+        view.setPresentation(.init(fileURL: root.appendingPathComponent("Note.md"), libraryRoot: root), theme: AppearancePreferences.default.snapshot(for: .light))
+        let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
+        let state = MarkdownFoldState()
+        state.update(id, source: source, dialect: .init(), editing: true)
+        await state.pending?.value
+        let folding = LiveFolding(view: view, state: state, documentID: id) { _ in }
+        view.folding = folding
+        folding.sync()
+        return (folding, state)
     }
 
     private let body = String(repeating: "A paragraph in this section.\n\n", count: 30)
@@ -56,8 +78,11 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
         let state = MarkdownFoldState()
         state.refresh(loaded)
         await state.pending?.value
-        let reader = try Reader({ target, revision, controller in
-            SelectableReaderView(documentID: loaded.id, renderedDocument: doc, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme, foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: target, scrollRequestRevision: revision, passageSelectionController: controller, onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
+        let parsed = try XCTUnwrap(loaded.parsedDocument)
+        let reader = try Reader({ document, target, revision, controller in
+            SelectableReaderView(documentID: loaded.id, renderedDocument: document, sourceText: source, sourceRevision: loaded.contentRevision, documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme, foldState: state, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: target, scrollRequestRevision: revision, passageSelectionController: controller, onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
+        }, render: { width in
+            await MarkdownDocumentRenderer.render(document: parsed, outline: loaded.outline, snapshot: theme, contentWidth: width)
         }, state: state, document: doc, width: width, height: height)
         defer { reader.window.contentView = nil }
         try await check(reader)
@@ -92,15 +117,56 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
         }
     }
 
+    func testFoldingParentRemovesHiddenChildOfferAndFocus() async throws {
+        try await withReader("# Parent\n\nIntro\n\n## Child\n\nSecret\n\n# Next\n\nMore") { reader in
+            let child = try XCTUnwrap(reader.state.model?.regions.first { $0.kind == .heading(level: 2) })
+            reader.state.close([child.id])
+            reader.window.makeFirstResponder(reader.text)
+            await reader.go(.headingSlug("child"))
+            let button = try XCTUnwrap(reader.button)
+            let cue = try XCTUnwrap(reader.coordinator.arrival?.cue)
+            XCTAssertTrue(reader.window.firstResponder === button)
+            reader.coordinator.performFold(.all)
+            await mainQueueTurn()
+            XCTAssertFalse(reader.text.string.contains("Child"))
+            XCTAssertTrue(reader.state.closed.contains(child.id))
+            XCTAssertNil(reader.coordinator.arrival)
+            XCTAssertFalse(cue.isHighlighted)
+            XCTAssertNil(reader.button)
+            XCTAssertTrue(reader.window.firstResponder === reader.text)
+        }
+    }
+
+    func testFoldingBeforePlacementCancelsUnseenChildOffer() async throws {
+        try await withReader("# Parent\n\n" + body + "## Child\n\nSecret\n\n# Next\n\nMore") { reader in
+            let regions = try XCTUnwrap(reader.state.model?.regions)
+            let child = try XCTUnwrap(regions.first { $0.kind == .heading(level: 2) })
+            let parent = try XCTUnwrap(regions.first { $0.kind == .heading(level: 1) })
+            reader.state.close([child.id])
+            let request = reader.make(reader.document, .headingSlug("child"), 1, reader.controller)
+            reader.coordinator.applyViewUpdate(request)
+            XCTAssertEqual(reader.coordinator.arrival?.seen, false)
+            // Fold before the queued placement gets a turn on the main queue.
+            reader.coordinator.performFold(.all)
+            await mainQueueTurn()
+            XCTAssertNil(reader.coordinator.arrival)
+            reader.state.open([parent.id])
+            reader.coordinator.applyViewUpdate(request)
+            XCTAssertTrue(reader.text.string.contains("Child"))
+            XCTAssertTrue(reader.state.closed.contains(child.id))
+            XCTAssertNil(reader.coordinator.arrival)
+            XCTAssertNil(reader.button)
+        }
+    }
+
     func testOtherNavigationRemovesTheOffer() async throws {
         try await withReader("# Start\n\nlink\n\n# Car notes\n\nsecret\n\n# End\n\nlast") { reader in
             reader.state.foldAll()
             let start = reader.document.makeReadingAnchor(atCharacterOffset: 0, scrollFraction: 0)
             await reader.go(.headingSlug("car-notes"))
             XCTAssertNotNil(reader.button)
-            // A new width renders the note again and restores its anchor.
-            await reader.go(.anchor(start))
-            XCTAssertNotNil(reader.button)
+            try await reader.resize(to: 500, restoring: start)
+            XCTAssertNotNil(reader.button, "The heading is still on screen after the new render.")
             let documentID = try XCTUnwrap(reader.coordinator.parent.documentID)
             reader.controller.returningSelection = NavigationEntry(documentID: documentID, anchor: start, mode: .read, revision: reader.coordinator.parent.sourceRevision, selection: NSRange(location: 0, length: 0))
             await reader.go(.anchor(start))
@@ -116,10 +182,14 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
     func testFocusStaysWithAnotherControl() async throws {
         try await withReader("# Start\n\ntext\n\n# Car notes\n\nsecret") { reader in
             reader.state.foldAll()
-            reader.window.makeFirstResponder(nil)
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 22))
+            reader.window.contentView?.addSubview(field)
+            XCTAssertTrue(reader.window.makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor())
+            XCTAssertTrue(reader.window.firstResponder === editor)
             await reader.go(.headingSlug("car-notes"))
             XCTAssertNotNil(reader.button)
-            XCTAssertFalse(reader.window.firstResponder === reader.button)
+            XCTAssertTrue(reader.window.firstResponder === editor)
         }
     }
 
@@ -141,6 +211,9 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
                         XCTAssertFalse(text.insetBy(dx: 0, dy: 6).intersects(button.frame), "\(title): \(needle) \(text) \(button.frame)")
                     }
                 }
+                let destination = try XCTUnwrap(reader.document.headings.first { $0.id == id }).range
+                let control = try XCTUnwrap(reader.coordinator.projection.controls.first { NSIntersectionRange($0.fold.label, destination).length > 0 })
+                XCTAssertNotNil(reader.text.foldButtons[control.id], title)
                 for fold in reader.text.foldButtons.values { XCTAssertFalse(fold.frame.intersects(button.frame), title) }
                 let before = reader.text.string
                 button.performClick(nil)
@@ -154,7 +227,7 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
     func testEscapeReturnsTheReservedSpaceInRead() async throws {
         try await withReader("# Start\n\ntext\n\n# A much longer destination heading for a narrow window\n\nsecret\n\n# End\n\nlast", width: 300, height: 700) { reader in
             reader.state.foldAll()
-            reader.coordinator.applyViewUpdate(reader.make(nil, 0, reader.controller))
+            reader.coordinator.applyViewUpdate(reader.make(reader.document, nil, 0, reader.controller))
             let end = (reader.document.attributedString.string as NSString).range(of: "End").location
             let normal = try XCTUnwrap(reader.coordinator.lineY(end))
             await reader.go(.headingID(reader.document.headings[1].id))
@@ -176,22 +249,14 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
             view.frame = CGRect(x: 0, y: 0, width: 300, height: 900)
             view.textContainerInset = NSSize(width: 28, height: 20)
             view.replaceDocumentTextWithoutUndo(source, selection: .init(), clearUndoStack: true)
-            let root = FileManager.default.temporaryDirectory
-            view.setPresentation(.init(fileURL: root.appendingPathComponent("Note.md"), libraryRoot: root), theme: AppearancePreferences.default.snapshot(for: .light))
-            let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
-            let state = MarkdownFoldState()
-            state.update(id, source: source, dialect: .init(), editing: true)
-            await state.pending?.value
-            let folding = LiveFolding(view: view, state: state, documentID: id) { _ in }
-            view.folding = folding
-            folding.sync()
+            let (folding, _) = await makeLiveFolding(view, source: source)
             let heading = (source as NSString).range(of: title).location
             func settle() async throws {
                 for _ in 0..<5 {
                     let layout = try XCTUnwrap(view.textLayoutManager)
                     layout.ensureLayout(for: layout.documentRange)
                     folding.updateButtons()
-                    await Self.turn()
+                    await mainQueueTurn()
                 }
             }
             func spacing() throws -> CGFloat {
@@ -229,15 +294,7 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
             let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = view
             defer { window.contentView = nil }
-            let root = FileManager.default.temporaryDirectory
-            view.setPresentation(.init(fileURL: root.appendingPathComponent("Note.md"), libraryRoot: root), theme: AppearancePreferences.default.snapshot(for: .light))
-            let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
-            let state = MarkdownFoldState()
-            state.update(id, source: source, dialect: .init(), editing: true)
-            await state.pending?.value
-            let folding = LiveFolding(view: view, state: state, documentID: id) { _ in }
-            view.folding = folding
-            folding.sync()
+            let (folding, state) = await makeLiveFolding(view, source: source)
             folding.performFold(.all)
             let folds = state.closed
             window.makeFirstResponder(view)
@@ -248,7 +305,7 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
                     let layout = try XCTUnwrap(view.textLayoutManager)
                     layout.ensureLayout(for: layout.documentRange)
                     folding.updateButtons()
-                    await Self.turn()
+                    await mainQueueTurn()
                 }
             }
             folding.arrive(at: heading)

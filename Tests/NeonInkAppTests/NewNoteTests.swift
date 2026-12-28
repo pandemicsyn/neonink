@@ -36,7 +36,7 @@ final class NewNoteTests: XCTestCase {
             model.repairs = [try XCTUnwrap(impact.rows.first).id]
             model.confirm { XCTFail("Repairs must still wait for unsaved edits") }
             await model.task?.value
-            XCTAssertNotNil(model.error)
+            XCTAssertEqual(model.error?.contains("Finish editing and wait for saves"), true, model.error ?? "No error")
             model.repairs.removeAll()
             model.confirm { sheet.finish(true) }
             await model.task?.value
@@ -45,6 +45,34 @@ final class NewNoteTests: XCTestCase {
             try await waitFor { (try? String(contentsOf: renamed, encoding: .utf8)) == "Written before the scan finished." }
             XCTAssertEqual(try String(contentsOf: link, encoding: .utf8), text)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["Second name.md"])
+        }
+    }
+
+    func testLinkRepairsCanBeConfirmedWhenTheNewNoteHasNoUnsavedText() async throws {
+        let link = root.appendingPathComponent("Index.md")
+        try await withNewNoteWindow(prepare: { store in
+            try "[Open](Journal/Untitled.md)".write(to: link, atomically: true, encoding: .utf8)
+            let library = try XCTUnwrap(store.libraries.first)
+            store.scanLibrary(id: library.id)
+            let id = DocumentID(libraryID: library.id, relativePath: "Index.md")
+            try await waitFor { store.latestSnapshotsByLibrary[library.id]?.documents[id] != nil }
+        }) { _, window, field, _ in
+            field.insertText("First name", replacementRange: field.selectedRange())
+            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try await waitFor { window.attachedSheet != nil }
+            defer {
+                if let panel = window.attachedSheet { window.endSheet(panel, returnCode: .cancel) }
+            }
+            let host = try XCTUnwrap(window.attachedSheet?.contentView as? NSHostingView<LinkImpactSheet>)
+            let model = host.rootView.model
+            await model.task?.value
+            let impact = try XCTUnwrap(model.impact, model.error ?? "")
+            model.repairs = [try XCTUnwrap(impact.rows.first).id]
+            var confirmed = false
+            model.confirm { confirmed = true }
+            await model.task?.value
+            XCTAssertNil(model.error)
+            XCTAssertTrue(confirmed)
         }
     }
 
@@ -131,6 +159,15 @@ final class NewNoteTests: XCTestCase {
         XCTAssertNil(store.pendingItemScans[library.id])
         store.trackNewNoteScan(.success(outcome))
         XCTAssertNil(store.pendingItemScans[library.id])
+        // A later scan of the same file has nothing left for the title to wait on.
+        let later = LibrarySnapshot(
+            libraryID: created.libraryID, rootPath: created.rootPath, capturedAt: created.capturedAt.addingTimeInterval(1),
+            documents: created.documents, scannedRootIdentity: created.scannedRootIdentity
+        )
+        store.trackNewNoteScan(.success(LibraryScanOutcome(
+            snapshot: later, reconciliation: LibraryReconciler.reconcile(previous: created, current: later)
+        )))
+        XCTAssertNil(store.pendingItemScans[library.id])
     }
 
     func testAutosavesBodyInBothModesAndFlushesOnNavigation() async throws {
@@ -140,14 +177,21 @@ final class NewNoteTests: XCTestCase {
         let url = folder.appendingPathComponent(first.id.fileName)
         let editor = store.sourceEditor
         editor.text = "# New title\n\nA quiet cove."
-        try await waitFor { (try? String(contentsOf: url, encoding: .utf8)) == editor.text }
+        try await waitFor { (try? String(contentsOf: url, encoding: .utf8)) == "# New title\n\nA quiet cove." }
         XCTAssertEqual(store.currentDocumentID, first.id)
         XCTAssertEqual(editor.mode, .live)
         editor.selectMode(.source)
+        XCTAssertEqual(editor.mode, .source)
         editor.text += "\n#coast"
-        let latest = editor.text
+        try await waitFor { (try? String(contentsOf: url, encoding: .utf8)) == "# New title\n\nA quiet cove.\n#coast" }
+
+        // With no save due soon, only leaving the note can write this edit.
+        await editor.session.flushAutosave()
+        editor.session.startAutosaving(after: .seconds(60))
+        editor.text += "\nLow tide."
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "# New title\n\nA quiet cove.\n#coast")
         let second = try await openNewNote(store)
-        try await waitFor { (try? String(contentsOf: url, encoding: .utf8)) == latest }
+        try await waitFor { (try? String(contentsOf: url, encoding: .utf8)) == "# New title\n\nA quiet cove.\n#coast\nLow tide." }
         XCTAssertEqual(second.id.fileName, "Untitled 1.md")
         XCTAssertEqual(editor.text, "")
         XCTAssertEqual(editor.mode, .live)
@@ -163,6 +207,9 @@ final class NewNoteTests: XCTestCase {
         _ = try await store.editorDraftStore.save(EditorDraft(documentID: old, baseRawData: Data(), editedText: "Unpublished"))
         let title = try await openNewNote(store)
         XCTAssertEqual(title.name, "Untitled 2")
+        let earlier = await store.editorDraftStore.loadDraft(for: old)
+        XCTAssertEqual(earlier?.documentID, old)
+        XCTAssertEqual(earlier?.editedText, "Unpublished")
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "Original")
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(old.fileName).path))
         XCTAssertFalse(store.sourceEditor.hasRecoverableDraft)
@@ -213,10 +260,14 @@ final class NewNoteTests: XCTestCase {
         XCTAssertEqual(store.choosingLibraryFor, .note)
         store.choosingLibraryFor = nil
         store.beginCreation(.note, at: .library(library.id))
+        let permit = try XCTUnwrap(store.newNotePermit)
+        let request = try XCTUnwrap(store.newNoteTask)
         store.selectSidebar(.allLibraries)
-        await store.newNoteTask?.value
+        XCTAssertTrue(permit.isRevoked)
+        await request.value
         XCTAssertNil(store.newNoteTitle)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["Journal"])
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: second.path).isEmpty)
     }
 
@@ -228,16 +279,8 @@ final class NewNoteTests: XCTestCase {
         defer { store.shutdownMonitoring() }
         try await prepare(store)
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Journal"))
-        let host = NSHostingView(rootView: MainContentView(
-            store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
-            reviewDraftSession: ReviewInspectorDraftSession(), onEnsureDelegateConfigured: {}
-        ))
-        let bounds = NSRect(x: 0, y: 0, width: 1120, height: 720)
-        let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let (host, window) = mountMainWindow(store)
         defer { window.close() }
-        host.frame = bounds
-        window.contentView = host
         store.beginCreation(.note)
         try await waitFor {
             host.layoutSubtreeIfNeeded()
@@ -337,6 +380,7 @@ final class NewNoteTests: XCTestCase {
             var expected = ""
             for mode in [MarkdownWorkspaceMode.live, .source] {
                 store.sourceEditor.selectMode(mode)
+                XCTAssertEqual(store.sourceEditor.mode, mode)
                 for character in "Black sand on the north shore. 1234567890" {
                     expected.append(character)
                     body.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))

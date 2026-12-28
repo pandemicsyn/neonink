@@ -8,8 +8,7 @@ import XCTest
 @MainActor
 final class ReaderNoteLinkTests: XCTestCase {
     private func render(_ source: String) async throws -> (DocumentNode, NSAttributedString) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let library = LibraryRecord(displayName: "Field notes", rootPath: root.path)
         let id = DocumentID(libraryID: library.id, relativePath: "Source.md")
@@ -25,7 +24,10 @@ final class ReaderNoteLinkTests: XCTestCase {
     private func links(_ text: NSAttributedString) -> [String: URL] {
         var result: [String: URL] = [:]
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            if let url = value as? URL { result[(text.string as NSString).substring(with: range)] = url }
+            guard let value else { return }
+            // AppKit also makes a plain string clickable.
+            guard let url = value as? URL else { return XCTFail("Unexpected link value \(value)") }
+            result[(text.string as NSString).substring(with: range)] = url
         }
         return result
     }
@@ -78,7 +80,9 @@ final class ReaderNoteLinkTests: XCTestCase {
         let (_, text) = try await render(source)
         var hrefs: [String] = []
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
-            if let url = value as? URL { hrefs.append(url.absoluteString) }
+            guard let value else { return }
+            guard let url = value as? URL else { return XCTFail("Unexpected link value \(value)") }
+            hrefs.append(url.absoluteString)
         }
         XCTAssertEqual(hrefs, [first, first, second])
     }

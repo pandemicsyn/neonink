@@ -304,14 +304,18 @@ final class M2IntegrationTests: XCTestCase {
         let planV3 = planV2 + "\n## Post-Migration Checks\n\nConfirm metrics stay green.\n"
         _ = try writeUTF8(planV3, to: "plans/migration.md", in: libraryRoot)
 
-        let externalOutcome = try await monitor2.rescan(libraryID: library.id, forceFullHash: true).get()
-        _ = try await reviewStore2.reconcile(
-            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
-                from: externalOutcome.snapshot,
-                reconciliation: externalOutcome.reconciliation,
-                activeExclusions: library.exclusions
+        func rescanAndReconcileInbox() async throws -> LibraryScanOutcome {
+            let outcome = try await monitor2.rescan(libraryID: library.id, forceFullHash: true).get()
+            _ = try await reviewStore2.reconcile(
+                ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
+                    from: outcome.snapshot,
+                    reconciliation: outcome.reconciliation,
+                    activeExclusions: library.exclusions
+                )
             )
-        )
+            return outcome
+        }
+        let externalOutcome = try await rescanAndReconcileInbox()
 
         let planV3Rev = try XCTUnwrap(externalOutcome.snapshot.documents[planID]?.revision)
         let planStateV3Raw = await reviewStore2.documentState(for: planID)
@@ -358,14 +362,7 @@ final class M2IntegrationTests: XCTestCase {
         let newReportV2 = "<html><body><h1>New Report v2</h1><p>Updated metrics</p></body></html>"
         _ = try writeUTF8(newReportV2, to: "reports/new-report.html", in: libraryRoot)
 
-        let passiveReviewedEditOutcome = try await monitor2.rescan(libraryID: library.id, forceFullHash: true).get()
-        _ = try await reviewStore2.reconcile(
-            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
-                from: passiveReviewedEditOutcome.snapshot,
-                reconciliation: passiveReviewedEditOutcome.reconciliation,
-                activeExclusions: library.exclusions
-            )
-        )
+        let passiveReviewedEditOutcome = try await rescanAndReconcileInbox()
 
         let newReportV2Rev = try XCTUnwrap(passiveReviewedEditOutcome.snapshot.documents[newReportID]?.revision)
         let reviewedThenEditedRaw = await reviewStore2.documentState(for: newReportID)
@@ -403,14 +400,7 @@ final class M2IntegrationTests: XCTestCase {
         let newReportV3 = "<html><body><h1>New Report v3</h1><p>Personal annotation</p></body></html>"
         _ = try writeUTF8(newReportV3, to: "reports/new-report.html", in: libraryRoot)
 
-        let personalEditAfterSubmitOutcome = try await monitor2.rescan(libraryID: library.id, forceFullHash: true).get()
-        _ = try await reviewStore2.reconcile(
-            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(
-                from: personalEditAfterSubmitOutcome.snapshot,
-                reconciliation: personalEditAfterSubmitOutcome.reconciliation,
-                activeExclusions: library.exclusions
-            )
-        )
+        let personalEditAfterSubmitOutcome = try await rescanAndReconcileInbox()
 
         let newReportV3Rev = try XCTUnwrap(personalEditAfterSubmitOutcome.snapshot.documents[newReportID]?.revision)
         let personalEditedPendingRaw = await reviewStore2.documentState(for: newReportID)

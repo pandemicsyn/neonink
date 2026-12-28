@@ -343,18 +343,6 @@ private struct ThemeImportPreviewSheet: View {
         themeName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var previewDisplayTheme: ThemeDefinition {
-        ThemeDefinition(
-            id: preview.theme.id,
-            name: trimmedName.isEmpty ? preview.theme.name : trimmedName,
-            appearance: preview.theme.appearance,
-            group: .custom,
-            basePaletteID: preview.theme.basePaletteID,
-            overrides: preview.theme.overrides,
-            landscape: preview.theme.landscape
-        )
-    }
-
     var body: some View {
         let baseName = ThemeCatalog.builtInTheme(id: preview.theme.basePaletteID)?.name ?? preview.theme.basePaletteID
 
@@ -363,18 +351,7 @@ private struct ThemeImportPreviewSheet: View {
                 Text("Import Theme")
                     .font(.title3.weight(.semibold))
 
-                Label(
-                    preview.theme.appearance.displayName,
-                    systemImage: preview.theme.appearance == .light ? "sun.max.fill" : "moon.stars.fill"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.07))
-                )
+                ThemeAppearanceBadge(appearance: preview.theme.appearance)
 
                 Spacer()
 
@@ -384,21 +361,17 @@ private struct ThemeImportPreviewSheet: View {
             }
 
             HStack(alignment: .top, spacing: 18) {
-                ThemePreviewCard(
-                    theme: previewDisplayTheme,
-                    colors: preview.resolvedColors,
-                    useExtendedPalette: inspectExtendedPalette,
-                    isSelected: true,
-                    isPreviewing: false,
-                    onSelect: {},
-                    onPreview: {},
-                    onEdit: {},
-                    onDuplicate: {},
-                    onExport: {},
-                    onDelete: nil
-                )
+                VStack(alignment: .leading, spacing: 3) {
+                    ThemeMiniaturePage(colors: preview.resolvedColors, useExtendedPalette: inspectExtendedPalette, isPreviewing: false)
+                        .frame(height: 74)
+                        .clipShape(.rect(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(preview.resolvedColors.border.swiftUIColor))
+                        .accessibilityHidden(true)
+                    Text(trimmedName.isEmpty ? preview.theme.name : trimmedName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
                 .frame(width: 180)
-                .allowsHitTesting(false)
 
                 VStack(alignment: .leading, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -408,6 +381,9 @@ private struct ThemeImportPreviewSheet: View {
                             .textFieldStyle(.roundedBorder)
                     }
 
+                    if let problem = ThemeJSONCodec.nameProblem(trimmedName) {
+                        Text(problem).font(.caption).foregroundStyle(.secondary)
+                    }
                     switch ThemeImportNameNotice.notice(name: trimmedName, existing: existingThemeNames, wasDuplicate: preview.hasDuplicateName) {
                     case .collision:
                         HStack(alignment: .top, spacing: 6) {
@@ -450,8 +426,9 @@ private struct ThemeImportPreviewSheet: View {
                     .clipShape(.rect(cornerRadius: 10))
             }
 
-            if preview.contrastReport.hasWarnings {
-                ThemeLowContrastWarningCard(report: preview.contrastReport)
+            let report = preview.resolvedColors.contrastReport(useExtendedPalette: inspectExtendedPalette)
+            if report.hasWarnings {
+                ThemeLowContrastWarningCard(report: report)
             }
 
             Divider()
@@ -471,7 +448,7 @@ private struct ThemeImportPreviewSheet: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(trimmedName.isEmpty)
+                .disabled(ThemeJSONCodec.nameProblem(trimmedName) != nil)
             }
         }
         .padding(20)

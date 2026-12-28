@@ -49,11 +49,6 @@ final class DocumentPipeline {
         inboxReads.task?.cancel()
     }
 
-    private func cancelLoad() {
-        task?.cancel()
-        isLoading = false
-    }
-
     func reset() {
         invalidate()
         revision = nil
@@ -63,7 +58,8 @@ final class DocumentPipeline {
 
     private func invalidate() {
         token &+= 1
-        cancelLoad()
+        task?.cancel()
+        isLoading = false
         rendering.cancel()
         receipt = nil
         inboxReads.deferred = nil
@@ -89,7 +85,7 @@ final class DocumentPipeline {
         }
         isLoading = document == nil
         let previous = document.flatMap { loaded in
-            revision.map { (revision: $0, text: loaded.sourceText) }
+            revision.map { (revision: $0, text: loaded.isTruncatedExcerpt ? nil : loaded.sourceText) }
         }
         let generation = token
         task = Task { [weak self] in

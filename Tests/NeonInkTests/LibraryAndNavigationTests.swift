@@ -296,40 +296,17 @@ final class LibraryAndNavigationTests: XCTestCase {
         XCTAssertNil(LibraryFileSystem.resolveLocalAssetURL(source: "data:image/png;base64,AAAA", relativeTo: indexURL, in: libraryRoot))
 
         // resolveLink: traversal, symlink escape, and unsafe schemes are blocked
-        if case .blocked = LibraryFileSystem.resolveLink(href: "../Outside/secret.md", from: indexID, in: library) {
-            // expected
-        } else {
-            XCTFail("Expected traversal link from root to be blocked.")
-        }
-
-        if case .blocked = LibraryFileSystem.resolveLink(href: "../../Outside/secret.md", from: guideID, in: library) {
-            // expected
-        } else {
-            XCTFail("Expected traversal link from subdirectory to be blocked.")
-        }
-
-        if case .blocked = LibraryFileSystem.resolveLink(href: "escape.md", from: indexID, in: library) {
-            // expected
-        } else {
-            XCTFail("Expected symlink escape link to be blocked.")
-        }
-
-        if case .blocked = LibraryFileSystem.resolveLink(href: "dir-escape/secret.md", from: indexID, in: library) {
-            // expected
-        } else {
-            XCTFail("Expected directory symlink escape link to be blocked.")
-        }
-
-        if case .blocked = LibraryFileSystem.resolveLink(href: "javascript:alert(1)", from: indexID, in: library) {
-            // expected
-        } else {
-            XCTFail("Expected javascript: link to be blocked.")
-        }
-
-        if case .blocked = LibraryFileSystem.resolveLink(href: "file:///etc/passwd", from: indexID, in: library) {
-            // expected
-        } else {
-            XCTFail("Expected file: link to be blocked.")
+        for (href, source, link) in [
+            ("../Outside/secret.md", indexID, "traversal link from root"),
+            ("../../Outside/secret.md", guideID, "traversal link from subdirectory"),
+            ("escape.md", indexID, "symlink escape link"),
+            ("dir-escape/secret.md", indexID, "directory symlink escape link"),
+            ("javascript:alert(1)", indexID, "javascript: link"),
+            ("file:///etc/passwd", indexID, "file: link")
+        ] {
+            if case .blocked = LibraryFileSystem.resolveLink(href: href, from: source, in: library) {} else {
+                XCTFail("Expected \(link) to be blocked.")
+            }
         }
     }
 

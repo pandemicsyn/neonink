@@ -16,6 +16,26 @@ struct SearchReplacementBatchTests {
         return LibraryRecord(displayName: "Notes", rootPath: root.path)
     }
 
+    /// The coordinator shares this connection, so observers installed on the index see its work.
+    private func syncedIndex(for library: LibraryRecord, in workspace: URL) async throws
+        -> (scanner: LibrarySnapshotScanner, index: SearchIndex, coordinator: SearchIndexCoordinator, snapshot: LibrarySnapshot) {
+        let scanner = LibrarySnapshotScanner()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: snapshot)
+        return (scanner, index, coordinator, snapshot)
+    }
+
+    /// Syncs thirty notes without a scanner snapshot, before any observer is installed.
+    private func seedSynced(_ workspace: URL) async throws -> (library: LibraryRecord, index: SearchIndex, coordinator: SearchIndexCoordinator) {
+        let library = try seed(workspace)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        _ = try await index.syncLibrary(library)
+        return (library, index, coordinator)
+    }
+
     private func checkAgainstRebuild(_ index: SearchIndex, library: LibraryRecord, targets: [String]) async throws {
         let database = index.databaseURL.deletingLastPathComponent().appendingPathComponent("rebuild.sqlite")
         let reference = try SearchIndex(databaseURL: database)
@@ -62,11 +82,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace, count: 120)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let previous = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: previous)
+        let (scanner, index, coordinator, previous) = try await syncedIndex(for: library, in: workspace)
         let paths = Set((0..<21).map { "\($0).md" })
         for path in paths {
             try writeUTF8("Revised \(path) #after [B](B.md)", to: path, in: library.rootURL)
@@ -128,11 +144,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let before = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: before)
+        let (scanner, index, coordinator, before) = try await syncedIndex(for: library, in: workspace)
         let rows = Mutex<[Int]>([])
         let reads = Mutex<[String]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
@@ -192,11 +204,8 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        var previous = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: previous)
+        let (scanner, index, coordinator, initial) = try await syncedIndex(for: library, in: workspace)
+        var previous = initial
         let rows = Mutex<[Int]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
         for path in ["0.md", "1.md", "2.md"] {
@@ -217,11 +226,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let original = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: original)
+        let (scanner, index, coordinator, original) = try await syncedIndex(for: library, in: workspace)
         try writeUTF8("Independent addition #after [link](B.md)", to: "X.md", in: library.rootURL)
         _ = try await coordinator.rebuild(libraries: [library])
         try writeUTF8("Revised A [new](X.md)", to: "A.md", in: library.rootURL)
@@ -230,6 +235,9 @@ struct SearchReplacementBatchTests {
         try #require(diff.isReplacement && current.documents.count == 30)
         try await coordinator.enqueueSync(for: library, reconciliation: diff, forceFullSync: false, snapshot: current)
         #expect(try await index.documentCount() == 31)
+        // The full sync below rediscovers every file, so check that the request itself applied the edit.
+        #expect(try await index.indexedRevision(libraryID: library.id, relativePath: "A.md") == sha256("Revised A [new](X.md)"))
+        #expect(try await index.backlinks(libraryID: library.id, relativePath: "X.md", in: [library]).map(\.relativePath) == ["A.md"])
         // A direct full sync with the same stale membership must be safe too.
         _ = try await index.syncLibrary(library, snapshot: current)
         try await checkAgainstRebuild(index, library: library, targets: ["A.md", "B.md", "X.md"])
@@ -240,11 +248,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let before = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: before)
+        let (scanner, index, coordinator, before) = try await syncedIndex(for: library, in: workspace)
         let original = library.rootURL.appendingPathComponent("0.md")
         let temporary = library.rootURL.appendingPathComponent("Temporary.md")
         try FileManager.default.moveItem(at: original, to: temporary)
@@ -281,11 +285,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let before = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: before)
+        let (scanner, index, coordinator, before) = try await syncedIndex(for: library, in: workspace)
         let rows = Mutex<[Int]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
         var previous = before
@@ -341,11 +341,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let before = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: before)
+        let (scanner, index, coordinator, before) = try await syncedIndex(for: library, in: workspace)
         let rows = Mutex<[Int]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
         let current = try await scanner.scanSnapshot(for: library).get()
@@ -385,11 +381,8 @@ struct SearchReplacementBatchTests {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
         try writeUTF8("[New](New.md) [Moved](Moved) [[Current]]", to: "Referrer.md", in: library.rootURL)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        var previous = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: previous)
+        let (scanner, index, coordinator, initial) = try await syncedIndex(for: library, in: workspace)
+        var previous = initial
         let rows = Mutex<[Int]>([])
         let reads = Mutex<[String]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
@@ -419,11 +412,7 @@ struct SearchReplacementBatchTests {
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
         try writeUTF8("[Future](New.md)", to: "Referrer.md", in: library.rootURL)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let baseline = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: baseline)
+        let (scanner, index, coordinator, baseline) = try await syncedIndex(for: library, in: workspace)
         let tags = try await index.tagDocuments(in: [library])
         let db = try SearchDatabase(url: index.databaseURL)
         try db.run("""
@@ -449,11 +438,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let before = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: before)
+        let (scanner, index, coordinator, before) = try await syncedIndex(for: library, in: workspace)
         try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent("0.md"), to: library.rootURL.appendingPathComponent("Moved.md"))
         let current = try await scanner.scanSnapshot(for: library).get()
         let rows = Mutex<[Int]>([])
@@ -500,11 +485,8 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        var previous = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: previous)
+        let (scanner, index, coordinator, initial) = try await syncedIndex(for: library, in: workspace)
+        var previous = initial
         let rows = Mutex<[Int]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
         for path in ["0.md", "1.md", "2.md"] {
@@ -524,11 +506,7 @@ struct SearchReplacementBatchTests {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = try seed(workspace, count: 120)
-        let scanner = LibrarySnapshotScanner()
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        let before = try await scanner.scanSnapshot(for: library).get()
-        _ = try await index.syncLibrary(library, snapshot: before)
+        let (scanner, index, coordinator, before) = try await syncedIndex(for: library, in: workspace)
         let rows = Mutex<[Int]>([])
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
         for number in 0..<21 {
@@ -586,10 +564,7 @@ struct SearchReplacementBatchTests {
         for cancel in [false, true] {
             let workspace = try makeTempDirectory()
             defer { try? FileManager.default.removeItem(at: workspace) }
-            let library = try seed(workspace)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-            let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-            _ = try await index.syncLibrary(library)
+            let (library, index, coordinator) = try await seedSynced(workspace)
             let before = try await index.indexedRevisions(for: library.id)
             let tags = try await index.tagDocuments(in: [library])
             let links = try await index.backlinks(libraryID: library.id, relativePath: "A.md", in: [library])
@@ -642,10 +617,7 @@ struct SearchReplacementBatchTests {
     @Test func `a file replaced while preparing a different document is rechecked before committing`() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
-        let library = try seed(workspace)
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        _ = try await index.syncLibrary(library)
+        let (library, index, coordinator) = try await seedSynced(workspace)
         let rows = Mutex<[Int]>([])
         let injected = Mutex(false)
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
@@ -668,10 +640,7 @@ struct SearchReplacementBatchTests {
     func `a second race or a move from another name requires discovery`(move: Bool) async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
-        let library = try seed(workspace)
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        _ = try await index.syncLibrary(library)
+        let (library, index, coordinator) = try await seedSynced(workspace)
         let rows = Mutex<[Int]>([])
         let attempt = Mutex(0)
         await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
@@ -730,10 +699,7 @@ struct SearchReplacementBatchTests {
     @Test func `a replaced root during a batch cannot take over the old library`() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
-        let library = try seed(workspace)
-        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-        _ = try await index.syncLibrary(library)
+        let (library, index, coordinator) = try await seedSynced(workspace)
         let before = try await index.indexedRevisions(for: library.id)
         let ids = ["0.md", "1.md"].map { DocumentID(libraryID: library.id, relativePath: $0) }
         for id in ids { try writeUTF8("Middle revision", to: id.relativePath, in: library.rootURL) }
@@ -863,10 +829,7 @@ struct SearchReplacementBatchTests {
         for full in [false, true] {
             let workspace = try makeTempDirectory()
             defer { try? FileManager.default.removeItem(at: workspace) }
-            let library = try seed(workspace)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
-            let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
-            _ = try await index.syncLibrary(library)
+            let (library, index, coordinator) = try await seedSynced(workspace)
             let ids = ["0.md", "1.md"].map { DocumentID(libraryID: library.id, relativePath: $0) }
             for id in ids { try writeUTF8("Scanned", to: id.relativePath, in: library.rootURL) }
             let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
@@ -1002,13 +965,23 @@ struct SearchReplacementBatchTests {
         #expect(documents[name]?.modified == SQLiteBinding.seconds(date))
         try await checkAgainstRebuild(index, library: library, targets: [name])
 
-        try db.run("UPDATE documents SET path = ? WHERE path = ?", [alternate, name])
+        // A direct sync stores the path it resolves on disk. Swift compares both spellings
+        // as equal, so find that path's bytes before querying SQLite.
+        let resolved = try #require(LibraryFileSystem.resolveDocumentURL(relativePath: name, in: library.rootURL))
+        let canonical = try #require(LibraryFileSystem.relativePath(from: library.rootURL, to: resolved))
+        let obsolete = canonical.utf8.elementsEqual(name.utf8) ? alternate : name
+        try db.run("UPDATE documents SET path = ? WHERE path = ?", [obsolete, name])
         try writeUTF8("Another edit", to: name, in: library.rootURL)
         _ = try await index.syncDocument(relativePath: name, in: library)
         #expect(try await index.documentCount() == 31)
+        #expect(try await index.indexedRevision(libraryID: library.id, relativePath: canonical) == sha256("Another edit"))
+        #expect(try await index.indexedRevision(libraryID: library.id, relativePath: obsolete) == nil)
         try FileManager.default.removeItem(at: file)
         _ = try await index.syncDocument(relativePath: alternate, in: library)
         #expect(try await index.documentCount() == 30)
+        for path in [canonical, obsolete] {
+            #expect(try await index.indexedRevision(libraryID: library.id, relativePath: path) == nil)
+        }
     }
 
     @Test func `unknown membership or an untrusted path returns to discovery`() async throws {

@@ -69,11 +69,10 @@ final class HumanSaveRescanTests: XCTestCase {
     private func makeHarness(
         prefix: String,
         initialFiles: [String: String],
-        useControlledCacheFixture: Bool = false
+        useControlledCacheFixture: Bool = false,
+        deliverLiveEvents: Bool = true
     ) throws -> Harness {
-        let rawDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: rawDir, withIntermediateDirectories: true)
+        let rawDir = try makeTempDirectory(prefix: prefix)
         let workspaceDir = LibraryFileSystem.canonicalDirectoryURL(for: rawDir)
         let appSupportDir = workspaceDir.appendingPathComponent("AppSupport", isDirectory: true)
         let rawLibraryRoot = workspaceDir.appendingPathComponent("Library", isDirectory: true)
@@ -130,7 +129,7 @@ final class HumanSaveRescanTests: XCTestCase {
             scanner: scanner,
             // Hard-link writes can still generate events. Cache tests supply their own dirty
             // paths and raw events, while keeping the watcher active for targeted rescans.
-            deliverLiveEvents: !useControlledCacheFixture
+            deliverLiveEvents: deliverLiveEvents && !useControlledCacheFixture
         )
         let store = AppStore(
             persistence: persistence,
@@ -326,15 +325,19 @@ final class HumanSaveRescanTests: XCTestCase {
         try overwriteViaAliasPreservingStat(bV2, relativePath: "b.md", in: harness)
         try overwriteViaAliasPreservingStat(untouchedV2, relativePath: "untouched.md", in: harness)
 
+        let scansBeforeOverlap = harness.barrier.scanCount
         harness.barrier.armForNextScan()
         harness.store.reloadAfterHumanSave(docA)
 
         var entered = harness.barrier.enteredStream.makeAsyncIterator()
         _ = await entered.next()
 
+        // Hard links are always hashed, so check that the second save asks for its own scan.
         harness.store.reloadAfterHumanSave(docB)
+        XCTAssertEqual(harness.store.humanSavePendingDirtyPaths[harness.library.id], ["b.md"])
         harness.barrier.release()
         await harness.store.humanSaveRescanTasks[harness.library.id]?.value
+        XCTAssertEqual(harness.barrier.scanCount - scansBeforeOverlap, 2)
 
         let monitoredAfterMidFlight = await harness.monitor.isMonitoring(libraryID: harness.library.id)
         XCTAssertTrue(monitoredAfterMidFlight)
@@ -358,6 +361,7 @@ final class HumanSaveRescanTests: XCTestCase {
         let scansBeforeBurst = harness.barrier.scanCount
         harness.store.reloadAfterHumanSave(docA)
         harness.store.reloadAfterHumanSave(docB)
+        XCTAssertEqual(harness.store.humanSavePendingDirtyPaths[harness.library.id], ["a.md", "b.md"])
         await harness.store.humanSaveRescanTasks[harness.library.id]?.value
 
         let monitoredAfterBurst = await harness.monitor.isMonitoring(libraryID: harness.library.id)
@@ -453,6 +457,45 @@ final class HumanSaveRescanTests: XCTestCase {
         )
     }
 
+    func testRescanAfterASaveHashesReportedFilesThenEveryFileAfterAHistoryGap() async throws {
+        // Unlinked files can reuse their cached hash, so these scans show which paths were requested.
+        let harness = try makeHarness(
+            prefix: "HumanSaveReportedPaths",
+            initialFiles: ["a.md": "Version 1\n", "reported.md": "Unchanged\n", "untouched.md": "Unchanged\n"],
+            deliverLiveEvents: false
+        )
+        defer {
+            harness.barrier.release()
+            harness.store.shutdownMonitoring()
+        }
+        _ = try await harness.monitor.startMonitoring(harness.library).get()
+        let docA = DocumentID(libraryID: harness.library.id, relativePath: "a.md")
+
+        harness.barrier.hashes.withLock { $0.removeAll() }
+        try writeUTF8("Version 2\n", to: "a.md", in: harness.libraryRoot)
+        await harness.monitor.ingestRawFSEventsForTesting(
+            [
+                RawFileSystemEvent(
+                    path: harness.libraryRoot.appendingPathComponent("reported.md", isDirectory: false).path,
+                    flags: UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
+                )
+            ],
+            libraryID: harness.library.id
+        )
+        harness.store.reloadAfterHumanSave(docA)
+        await harness.store.humanSaveRescanTasks[harness.library.id]?.value
+        XCTAssertEqual(harness.barrier.hashes.withLock { $0 }, ["a.md", "reported.md"])
+
+        harness.barrier.hashes.withLock { $0.removeAll() }
+        await harness.monitor.ingestRawFSEventsForTesting(
+            [RawFileSystemEvent(path: harness.libraryRoot.path, flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs))],
+            libraryID: harness.library.id
+        )
+        harness.store.reloadAfterHumanSave(docA)
+        await harness.store.humanSaveRescanTasks[harness.library.id]?.value
+        XCTAssertEqual(harness.barrier.hashes.withLock { $0 }, ["a.md", "reported.md", "untouched.md"])
+    }
+
     // MARK: - Unmonitored Cold Start Overlap
 
     func testOverlappingHumanSavesBeforeMonitoringStartsKeepLibraryMonitoredAndObserveLatestBytes() async throws {
@@ -470,6 +513,7 @@ final class HumanSaveRescanTests: XCTestCase {
 
         let initiallyMonitored = await harness.monitor.isMonitoring(libraryID: harness.library.id)
         XCTAssertFalse(initiallyMonitored)
+        let scansBeforeStart = harness.barrier.scanCount
 
         let docA = DocumentID(libraryID: harness.library.id, relativePath: "a.md")
         let docB = DocumentID(libraryID: harness.library.id, relativePath: "b.md")
@@ -495,6 +539,8 @@ final class HumanSaveRescanTests: XCTestCase {
         let snapshot = await harness.monitor.snapshot(for: harness.library.id)
         XCTAssertEqual(snapshot?.documents[docA]?.revision, sha256(aV2))
         XCTAssertEqual(snapshot?.documents[docB]?.revision, sha256(bV2))
+        XCTAssertEqual(harness.barrier.scanCount - scansBeforeStart, 2, "Saves during the first scan need a follow-up")
+        XCTAssertTrue(harness.store.humanSavePendingDirtyPaths[harness.library.id]?.isEmpty ?? true)
     }
 
     // MARK: - Removal & Shutdown Guards Remain Enforced

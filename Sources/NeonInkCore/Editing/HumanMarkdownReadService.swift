@@ -260,9 +260,7 @@ public enum HumanMarkdownReadService {
             caseInsensitive: caseInsensitive
         )
 
-        let canonicalComponents = verified.canonicalRelativePath.unicodeScalars
-            .split(separator: "/", omittingEmptySubsequences: false)
-            .map(String.init)
+        let canonicalComponents = LibraryFileSystem.pathComponents(verified.canonicalRelativePath)
         try DocumentWritePathGuard.enforceExclusions(
             relativePath: verified.canonicalRelativePath,
             components: canonicalComponents,
@@ -383,25 +381,14 @@ public enum HumanMarkdownReadService {
         }
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let outcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, err: Int32) in
-                guard let base = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let count = Darwin.read(fd, base, rawBuffer.count)
-                    if count < 0 {
-                        let err = errno
-                        if err == EINTR { continue }
-                        return (-1, err)
-                    }
-                    return (count, 0)
-                }
-            }
-            if outcome.bytesRead < 0 {
+            let outcome = AppStateFileStorage.readChunk(from: fd, into: &buffer)
+            if outcome.count < 0 {
                 return nil
             }
-            if outcome.bytesRead == 0 {
+            if outcome.count == 0 {
                 return result
             }
-            result.append(buffer, count: outcome.bytesRead)
+            result.append(buffer, count: outcome.count)
         }
     }
 

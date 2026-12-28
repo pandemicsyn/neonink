@@ -132,9 +132,7 @@ public struct MCPFeedbackService: Sendable {
         try verifyActiveGrantAndScope(
             libraryID: request.libraryID,
             write: false,
-            expectedLibrary: verifiedDocument.library,
-            expectedRootIdentity: verifiedDocument.rootIdentity,
-            canonicalPath: verifiedDocument.canonicalPath
+            expected: verifiedDocument
         )
 
         // 4. Query only explicitly shared threads scoped to the exact canonical DocumentID.
@@ -144,9 +142,7 @@ public struct MCPFeedbackService: Sendable {
         )
         let rawThreads = try await loadStoredThreads(
             for: documentID,
-            expectedLibrary: verifiedDocument.library,
-            expectedRootIdentity: verifiedDocument.rootIdentity,
-            canonicalPath: verifiedDocument.canonicalPath
+            expected: verifiedDocument
         )
 
         // 5. Post-read re-authorization before returning any shared feedback content.
@@ -154,9 +150,7 @@ public struct MCPFeedbackService: Sendable {
         try verifyActiveGrantAndScope(
             libraryID: request.libraryID,
             write: false,
-            expectedLibrary: verifiedDocument.library,
-            expectedRootIdentity: verifiedDocument.rootIdentity,
-            canonicalPath: verifiedDocument.canonicalPath
+            expected: verifiedDocument
         )
 
         // 6. Defensively enforce exact DocumentID scope, apply resolution filter, precompute
@@ -245,9 +239,7 @@ public struct MCPFeedbackService: Sendable {
             try verifyActiveGrantAndScope(
                 libraryID: request.libraryID,
                 write: true,
-                expectedLibrary: initialDocument.library,
-                expectedRootIdentity: initialDocument.rootIdentity,
-                canonicalPath: initialDocument.canonicalPath
+                expected: initialDocument
             )
             throw MCPFeedbackError.staleRevision(
                 expectedRevision: request.expectedRevision,
@@ -283,9 +275,7 @@ public struct MCPFeedbackService: Sendable {
         try verifyActiveGrantAndScope(
             libraryID: request.libraryID,
             write: false,
-            expectedLibrary: initialDocument.library,
-            expectedRootIdentity: initialDocument.rootIdentity,
-            canonicalPath: initialDocument.canonicalPath
+            expected: initialDocument
         )
 
         guard let appendedRawMessage = updatedThread.messages.last,
@@ -508,29 +498,30 @@ public struct MCPFeedbackService: Sendable {
     ) throws -> PinnedFileAccess.PinnedRoot {
         do {
             return try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity, hooks: hooks.fileAccess)
-        } catch let readError as MCPReadError {
-            try checkActive()
-            _ = try authorize(libraryID: library.id, write: requireWrite)
-            throw Self.mapReadError(readError)
         } catch {
-            try checkActive()
-            _ = try authorize(libraryID: library.id, write: requireWrite)
-            throw MCPFeedbackError.accessDenied
+            throw try authorizedReadError(error, libraryID: library.id, write: requireWrite, fallback: .accessDenied)
         }
+    }
+
+    /// Endpoint and access changes take precedence, so a revoked caller never learns why a read failed.
+    private func authorizedReadError(
+        _ error: any Error, libraryID: UUID, write: Bool, fallback: MCPFeedbackError
+    ) throws -> MCPFeedbackError {
+        try checkActive()
+        _ = try authorize(libraryID: libraryID, write: write)
+        return (error as? MCPReadError).map(Self.mapReadError) ?? fallback
     }
 
     private func verifyActiveGrantAndScope(
         libraryID: UUID,
         write: Bool,
-        expectedLibrary: LibraryRecord,
-        expectedRootIdentity: FilesystemIdentity,
-        canonicalPath: String
+        expected document: VerifiedLiveDocument
     ) throws {
         try checkActive()
 
         let activeLibrary = try authorize(libraryID: libraryID, write: write)
-        guard activeLibrary.id == expectedLibrary.id,
-              activeLibrary.rootPath == expectedLibrary.rootPath else {
+        guard activeLibrary.id == document.library.id,
+              activeLibrary.rootPath == document.library.rootPath else {
             throw MCPFeedbackError.accessDenied
         }
 
@@ -543,21 +534,21 @@ public struct MCPFeedbackService: Sendable {
         defer { pinnedRoot.close() }
 
         guard let liveRootIdentity = DocumentWritePathGuard.directoryIdentity(of: pinnedRoot.fd),
-              liveRootIdentity == expectedRootIdentity else {
+              liveRootIdentity == document.rootIdentity else {
             throw MCPFeedbackError.accessDenied
         }
 
         if PinnedFileAccess.isPathExcluded(
-            relativePath: canonicalPath,
+            relativePath: document.canonicalPath,
             exclusions: activeLibrary.exclusions,
             isCaseSensitiveVolume: pinnedRoot.isCaseSensitiveVolume,
             isDirectory: false
         ) || DocumentPathUtilities.hasPackageAncestorOnDisk(
-            realRelativePath: canonicalPath,
+            realRelativePath: document.canonicalPath,
             pinnedRootRealPath: pinnedRoot.realPath,
             includeLeaf: false
         ) {
-            throw MCPFeedbackError.excludedPath(path: canonicalPath)
+            throw MCPFeedbackError.excludedPath(path: document.canonicalPath)
         }
     }
 
@@ -589,14 +580,8 @@ public struct MCPFeedbackService: Sendable {
             fileFD = try PinnedFileAccess.openDocument(
                 pinnedRoot: pinnedRoot, library: commitLibrary, path: initialDocument.canonicalPath, hooks: hooks.fileAccess
             ).fd
-        } catch let readError as MCPReadError {
-            try checkActive()
-            _ = try authorize(libraryID: commitLibrary.id, write: true)
-            throw Self.mapReadError(readError)
         } catch {
-            try checkActive()
-            _ = try authorize(libraryID: commitLibrary.id, write: true)
-            throw MCPFeedbackError.documentUnreadable
+            throw try authorizedReadError(error, libraryID: commitLibrary.id, write: true, fallback: .documentUnreadable)
         }
         defer { _ = Darwin.close(fileFD) }
 
@@ -613,23 +598,15 @@ public struct MCPFeedbackService: Sendable {
                 forFD: fileFD,
                 path: initialDocument.canonicalPath
             )
-        } catch let readError as MCPReadError {
-            try checkActive()
-            _ = try authorize(libraryID: commitLibrary.id, write: true)
-            throw Self.mapReadError(readError)
         } catch {
-            try checkActive()
-            _ = try authorize(libraryID: commitLibrary.id, write: true)
-            throw MCPFeedbackError.documentUnreadable
+            throw try authorizedReadError(error, libraryID: commitLibrary.id, write: true, fallback: .documentUnreadable)
         }
 
         guard canonicalPathBeforeCheck == initialDocument.canonicalPath else {
             try verifyActiveGrantAndScope(
                 libraryID: initialDocument.library.id,
                 write: true,
-                expectedLibrary: commitLibrary,
-                expectedRootIdentity: initialDocument.rootIdentity,
-                canonicalPath: initialDocument.canonicalPath
+                expected: initialDocument
             )
             throw MCPFeedbackError.documentNotFound(path: initialDocument.canonicalPath)
         }
@@ -663,23 +640,15 @@ public struct MCPFeedbackService: Sendable {
                 exclusions: commitLibrary.exclusions,
                 hooks: hooks.fileAccess
             )
-        } catch let readError as MCPReadError {
-            try checkActive()
-            _ = try authorize(libraryID: commitLibrary.id, write: true)
-            throw Self.mapReadError(readError)
         } catch {
-            try checkActive()
-            _ = try authorize(libraryID: commitLibrary.id, write: true)
-            throw MCPFeedbackError.documentUnreadable
+            throw try authorizedReadError(error, libraryID: commitLibrary.id, write: true, fallback: .documentUnreadable)
         }
 
         guard canonicalPathAfterRead == initialDocument.canonicalPath else {
             try verifyActiveGrantAndScope(
                 libraryID: initialDocument.library.id,
                 write: true,
-                expectedLibrary: commitLibrary,
-                expectedRootIdentity: initialDocument.rootIdentity,
-                canonicalPath: initialDocument.canonicalPath
+                expected: initialDocument
             )
             throw MCPFeedbackError.documentNotFound(path: initialDocument.canonicalPath)
         }
@@ -687,9 +656,7 @@ public struct MCPFeedbackService: Sendable {
             try verifyActiveGrantAndScope(
                 libraryID: initialDocument.library.id,
                 write: true,
-                expectedLibrary: commitLibrary,
-                expectedRootIdentity: initialDocument.rootIdentity,
-                canonicalPath: initialDocument.canonicalPath
+                expected: initialDocument
             )
             throw MCPFeedbackError.staleRevision(
                 expectedRevision: expectedRevision,
@@ -742,9 +709,7 @@ public struct MCPFeedbackService: Sendable {
 
     private func loadStoredThreads(
         for documentID: DocumentID,
-        expectedLibrary: LibraryRecord,
-        expectedRootIdentity: FilesystemIdentity,
-        canonicalPath: String
+        expected document: VerifiedLiveDocument
     ) async throws -> [SharedCommentThread] {
         do {
             return try await commentStore.threads(for: documentID)
@@ -753,9 +718,7 @@ public struct MCPFeedbackService: Sendable {
             try verifyActiveGrantAndScope(
                 libraryID: documentID.libraryID,
                 write: false,
-                expectedLibrary: expectedLibrary,
-                expectedRootIdentity: expectedRootIdentity,
-                canonicalPath: canonicalPath
+                expected: document
             )
             throw MCPFeedbackError.storageUnavailable
         }
@@ -794,9 +757,7 @@ public struct MCPFeedbackService: Sendable {
             try verifyActiveGrantAndScope(
                 libraryID: documentID.libraryID,
                 write: true,
-                expectedLibrary: initialDocument.library,
-                expectedRootIdentity: initialDocument.rootIdentity,
-                canonicalPath: initialDocument.canonicalPath
+                expected: initialDocument
             )
             switch storeError {
             case .threadNotFound:
@@ -820,9 +781,7 @@ public struct MCPFeedbackService: Sendable {
             try verifyActiveGrantAndScope(
                 libraryID: documentID.libraryID,
                 write: true,
-                expectedLibrary: initialDocument.library,
-                expectedRootIdentity: initialDocument.rootIdentity,
-                canonicalPath: initialDocument.canonicalPath
+                expected: initialDocument
             )
             throw MCPFeedbackError.storageUnavailable
         }
@@ -887,17 +846,7 @@ public struct MCPFeedbackService: Sendable {
     }
 
     private static func earliestMessageDate(in thread: SharedCommentThread) -> Date {
-        var earliest: Date?
-        for message in thread.messages {
-            if let current = earliest {
-                if message.createdAt < current {
-                    earliest = message.createdAt
-                }
-            } else {
-                earliest = message.createdAt
-            }
-        }
-        return earliest ?? thread.createdAt
+        thread.messages.lazy.map(\.createdAt).min() ?? thread.createdAt
     }
 
     private static func feedbackAuthor(from author: SharedCommentAuthor) -> MCPFeedbackAuthor {

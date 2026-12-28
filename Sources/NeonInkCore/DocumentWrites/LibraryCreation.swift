@@ -60,6 +60,9 @@ public enum LibraryCreation: Sendable {
                 createMissing: false, stopOnMissingForPreview: false
             ) else { throw DocumentWriteError.fileNotFound(path: directory) }
             defer { parent.close() }
+            if let expectedParent, parent.identity != expectedParent {
+                throw DocumentWriteError.ioFailure(operation: "parent_identity", errno: ESTALE)
+            }
 
             let final = try reauthorize()
             let fresh = try DocumentWritePathGuard.reopenAndVerifyRoot(
@@ -120,18 +123,26 @@ public enum LibraryCreation: Sendable {
             throw DocumentWriteError.ioFailure(operation: "fdopendir", errno: code)
         }
         defer { closedir(stream) }
+        return (parent.identity, try readNames(parentFD: parent.fd) { readdir(stream) })
+    }
+
+    static func readNames(parentFD: Int32, next: () -> UnsafeMutablePointer<dirent>?) throws -> Set<String> {
         var names = Set<String>()
-        while let entry = readdir(stream) {
+        while true {
+            errno = 0
+            guard let entry = next() else {
+                guard errno == 0 else { throw DocumentWriteError.ioFailure(operation: "readdir", errno: errno) }
+                return names
+            }
             let name = withUnsafeBytes(of: &entry.pointee.d_name) { raw in
                 String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
             }
             names.insert(name.lowercased())
             if let logical = ICloudDrive.logicalName(forPlaceholder: name),
-               LocalFileAccess.hasPlaceholder(in: parent.fd, named: logical) {
+               LocalFileAccess.hasPlaceholder(in: parentFD, named: logical) {
                 names.insert(logical.lowercased())
             }
         }
-        return (parent.identity, names)
     }
 
     static func verify(_ original: LibraryRecord, _ current: LibraryRecord, _ fd: Int32) throws {

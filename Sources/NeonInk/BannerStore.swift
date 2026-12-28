@@ -22,11 +22,7 @@ public struct StatusBanner: Identifiable, Equatable {
     public let detail: String?
     let action: Action?
 
-    public init(kind: Kind, message: String, detail: String? = nil) {
-        self.init(kind: kind, message: message, detail: detail, action: nil)
-    }
-
-    init(kind: Kind, message: String, detail: String? = nil, action: Action?) {
+    init(kind: Kind, message: String, detail: String? = nil, action: Action? = nil) {
         self.kind = kind
         self.message = message
         self.detail = detail

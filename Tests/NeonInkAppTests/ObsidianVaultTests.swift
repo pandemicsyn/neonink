@@ -10,6 +10,14 @@ struct ObsidianVaultTests {
         return root.resolvingSymlinksInPath()
     }
 
+    /// Treats only `.icloud` placeholders as files still in iCloud.
+    private var placeholderDrive: ICloudDrive {
+        ICloudDrive { url in
+            let remote = url.pathExtension == "icloud"
+            return ICloudMetadata(isUbiquitous: remote, availability: remote ? .cloudOnly : .local)
+        }
+    }
+
     @Test func `unavailable vault keeps the selected location for Finder and retry`() throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -115,12 +123,26 @@ struct ObsidianVaultTests {
         try FileManager.default.moveItem(at: root.appending(path: "Original"), to: folder)
         #expect(preview.open(in: store))
         await store.lastMonitoringTask?.value
+        // The first scan can still be filling an empty Inbox here.
+        let library = try #require(store.libraries.first)
+        let inbox = try #require(store.reviewInboxStore)
+        let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
+        var settled = false
+        for _ in 0..<400 where !settled {
+            settled = await inbox.documentState(for: noteID) != nil
+                && store.reviewBaselineEstablished && !store.isPublishingSnapshot(for: library.id)
+            if !settled { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        #expect(settled, "The first scan never reached the Inbox")
         let existing = VaultPreview.inspectFolder(folder, libraries: store.libraries)
         #expect(existing.open(in: store))
         #expect(store.libraries.map(\.rootPath) == [folder.path])
         #expect(store.reviewInboxEntries.isEmpty)
         let granted = store.mcpAccessLevelsByLibrary.values.contains(where: \.allowsRead)
         #expect(!granted)
+        store.refreshMCPAccessState()
+        #expect(store.mcpGrantStatus(for: library.id) == .off)
+        #expect(store.mcpAccessStoreError == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Note.md"])
         #expect(try Data(contentsOf: note) == Data("# Original".utf8))
     }
@@ -203,6 +225,9 @@ struct ObsidianVaultTests {
         #expect(store.visibleDocuments.count == 5)
         #expect(store.libraries.count == 1)
         #expect(store.mcpAccessLevelsByLibrary.values.allSatisfy { !$0.allowsRead })
+        store.refreshMCPAccessState()
+        #expect(store.mcpGrantStatus(for: library.id) == .off)
+        #expect(store.mcpAccessStoreError == nil)
         var excluded = library
         excluded.exclusions = ["Trips"]
         let skipped = VaultPreview.inspectFolder(alias, libraries: [excluded])
@@ -220,7 +245,8 @@ struct ObsidianVaultTests {
         #expect(store.libraries.first?.exclusions == ["Trips"])
         try fm.moveItem(at: root, to: base.appending(path: "Previous"))
         try fm.createDirectory(at: child, withIntermediateDirectories: true)
-        #expect(!nested.open(in: store))
+        // This preview matches the library's exclusions, so only the replaced folder can stop it.
+        #expect(!skipped.open(in: store))
         let moved = VaultPreview.inspectFolder(child, libraries: [library])
         #expect(moved.destination == nil)
         #expect(VaultPreview.assurance(for: moved).contains("turns off agent access"))
@@ -271,11 +297,7 @@ struct ObsidianVaultTests {
         try Data().write(to: root.appending(path: ".Harbour.jpg.icloud"))
         try Data("img".utf8).write(to: root.appending(path: "Locked.png"))
 
-        let drive = ICloudDrive { url in
-            let remote = url.pathExtension == "icloud"
-            return ICloudMetadata(isUbiquitous: remote, availability: remote ? .cloudOnly : .local)
-        }
-        let preview = ICloudDrive.$current.withValue(drive) {
+        let preview = ICloudDrive.$current.withValue(placeholderDrive) {
             VaultPreview.inspectFolder(root, libraries: []) { $0.lastPathComponent != "Locked.png" }
         }
         #expect(preview.destination != nil)
@@ -306,11 +328,7 @@ struct ObsidianVaultTests {
         #expect(blocked.recovery?.additionalPaths == ["Restricted"])
 
         // An ordinary cloud-only note does not block adding a new vault.
-        let drive = ICloudDrive { url in
-            let remote = url.pathExtension == "icloud"
-            return ICloudMetadata(isUbiquitous: remote, availability: remote ? .cloudOnly : .local)
-        }
-        let cloudOnly = ICloudDrive.$current.withValue(drive) {
+        let cloudOnly = ICloudDrive.$current.withValue(placeholderDrive) {
             VaultPreview.inspectFolder(root, libraries: [])
         }
         #expect(cloudOnly.destination != nil)

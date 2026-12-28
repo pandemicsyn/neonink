@@ -28,7 +28,7 @@ Opening Research sends nothing. Check the search text before pressing **⌘Retur
 
 ## Organize files
 
-Press **⌘N** to create a Markdown file in the selected folder. The title is selected. Type a name and press Return to write in Live Preview, or press Escape to keep the current name. Use **⌥⌘U** to switch between Live and Source. Both save automatically. Press **⌘S** to save immediately. Use **⌘[** to go back. To finish a private note from an earlier version, choose **Resume Note**.
+Press **⌘N** to create a Markdown file in the selected folder. The title is selected. Type a name and press Return to write in Live Preview, or press Escape to keep the current name. Use **⌥⌘U** to switch between Live and Source. Both save automatically. Press **⌘S** to save immediately. Use **⌘[** to go back. If this workspace has other unfinished notes, choose **Resume Note** above the document list. [Save unfinished notes before updating from beta 12 or earlier](install.md#install-the-beta).
 
 For a new folder, press **⇧⌘N** or choose **New Folder** from a library or folder’s VoiceOver actions. Type the name in the sidebar and press Return to create it or Escape to cancel.
 

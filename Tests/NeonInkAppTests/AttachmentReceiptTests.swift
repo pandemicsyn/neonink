@@ -55,10 +55,7 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
     }
 
     private func outside(_ name: String, _ data: Data = model, in space: Workspace) throws -> URL {
-        let url = space.base.appendingPathComponent("Desktop/" + name)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: url)
-        return url
+        try writeData(data, to: "Desktop/" + name, in: space.base)
     }
 
     /// The representations Finder puts beside a dragged file, including its
@@ -204,6 +201,13 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             space.store.sourceEditor.selectMode(.source)
             XCTAssertEqual(space.receipts.receipt(for: id), batch)
             XCTAssertNil(space.receipts.receipt(for: DocumentID(libraryID: id.libraryID, relativePath: "Trips/Other.md")))
+            for mode in [MarkdownWorkspaceMode.read, .live] {
+                space.store.sourceEditor.selectMode(mode)
+                let switched = await waitUntil { space.layout(); return space.store.sourceEditor.mode == mode }
+                XCTAssertTrue(switched, "\(mode)")
+                await flushDocumentWork(space.store)
+                XCTAssertEqual(space.receipts.receipt(for: id), batch, "\(mode)")
+            }
         }
     }
 
@@ -212,12 +216,16 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             try await paste([outside("Ridge.stl", in: space), outside("Peak.stl", Data([7]), in: space)], in: space)
             let receipt = try XCTUnwrap(space.receipts.latest)
             var shown: [[String]] = []
+            @MainActor func copies(_ names: String...) -> [String] {
+                names.map { space.attachments.appendingPathComponent($0).resolvingSymlinksInPath().path }
+            }
+            let both = copies("Ridge.stl", "Peak.stl")
             @MainActor func show() async {
                 space.store.banners.dismissBanner()
-                await space.store.showInFinder(receipt) { shown.append($0.map(\.lastPathComponent)) }
+                await space.store.showInFinder(receipt) { shown.append($0.map { $0.resolvingSymlinksInPath().path }) }
             }
             await show()
-            XCTAssertEqual(shown, [["Ridge.stl", "Peak.stl"]])
+            XCTAssertEqual(shown, [both])
             XCTAssertNil(space.store.statusBanner)
 
             // Never follow a link that replaced the copy.
@@ -225,7 +233,7 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             try FileManager.default.removeItem(at: ridge)
             try FileManager.default.createSymbolicLink(at: ridge, withDestinationURL: space.base.appendingPathComponent("Desktop/Ridge.stl"))
             await show()
-            XCTAssertEqual(shown.last, ["Peak.stl"])
+            XCTAssertEqual(shown.last, copies("Peak.stl"))
             XCTAssertEqual(space.store.statusBanner?.kind, .warning)
             XCTAssertTrue(space.store.statusBanner?.message.contains("1 of 2 files") == true)
 
@@ -248,6 +256,31 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             XCTAssertEqual(space.store.statusBanner?.kind, .warning)
             space.store.offlineLibraryIDs.remove(space.library.id)
         }
+    }
+
+    func testReplacementReceiptWaitsForPointerExitAndCountsInterruptedLinks() async throws {
+        let library = LibraryRecord(displayName: "Notes", rootPath: "/private/tmp/none")
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md"))
+        let receipts = AttachmentReceipts(delay: .zero)
+        let result = AttachmentResult(markdown: "[A](A) [B](B)", copies: ["attachments/B"])
+        let request = EditorAttachmentController.Request(copy: { _ in result }, current: { true }, context: context)
+        let mixed = try XCTUnwrap(request.record(result, of: 2, linked: false))
+        XCTAssertEqual(mixed.detail, "The note changed before we could add the links. The file is still in the folder.")
+        receipts.record(AttachmentReceipt(context: context, copies: ["attachments/A"]), voiceOverEnabled: false)
+        let first = try XCTUnwrap(receipts.dismissal)
+        receipts.pointer(inside: true)
+        receipts.record(mixed, voiceOverEnabled: false)
+        XCTAssertNil(receipts.dismissal)
+        await first.value
+        XCTAssertTrue(receipts.isExpanded)
+        XCTAssertEqual(receipts.latest, mixed)
+        receipts.pointer(inside: false)
+        let closing = try XCTUnwrap(receipts.dismissal)
+        await closing.value
+        XCTAssertFalse(receipts.isExpanded)
+        receipts.record(mixed, voiceOverEnabled: true)
+        XCTAssertNil(receipts.dismissal)
+        XCTAssertTrue(receipts.isExpanded)
     }
 
     func testReceiptClosesAfterADelayAndStaysWithinReach() async throws {
@@ -360,11 +393,21 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             host.layoutSubtreeIfNeeded()
             XCTAssertLessThan(host.fittingSize.height, 200)
         }
+        func height(at width: CGFloat) -> CGFloat {
+            NSHostingView(rootView: AttachmentReceiptCard(receipt: receipt, receipts: receipts, colors: colors) {}.frame(width: width)).fittingSize.height
+        }
+        // The 24-point button row has 8 points of padding above and below it.
+        let wide = height(at: 700)
+        XCTAssertGreaterThanOrEqual(wide, 40)
+        // A narrow card puts that row under the message, 8 points down.
+        XCTAssertGreaterThanOrEqual(height(at: 320), wide + 31)
     }
 
     @MainActor private final class Widths {
         var metrics: CGFloat = 0
         var accessories: CGFloat = 0
+        var metricsFrame = CGRect.zero
+        var accessoriesFrame = CGRect.zero
     }
 
     func testStatusBarKeepsThePositionAndDropsTitlesFirst() async throws {
@@ -382,12 +425,21 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
                 Text("Ln 1234, Col 56 (789 selected)").font(.system(size: 11, design: .monospaced)).lineLimit(1)
             }
             let ideal = NSHostingView(rootView: position()).fittingSize.width
+            let receipt = try XCTUnwrap(receipts.latest)
+            @MainActor func fittingWidth(_ view: some View) -> CGFloat { NSHostingView(rootView: view).fittingSize.width }
+            @MainActor func actions(hintTitle: Bool, receiptTitle: Bool) -> CGFloat {
+                fittingWidth(EditorModelHintView(hint: hint, colors: colors, showsTitle: hintTitle)) + 12
+                    + fittingWidth(AttachmentReceiptButton(receipt: receipt, receipts: receipts, colors: colors, showsTitle: receiptTitle))
+            }
             let host = NSHostingView(rootView: EditorStatusRow {
-                position().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.metrics = $0 }
+                position()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.metrics = $0 }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { widths.metricsFrame = $0 }
             } accessories: {
-                EditorStatusAccessories(hint: hint, receipt: receipts.latest, receipts: receipts, colors: colors)
+                EditorStatusAccessories(hint: hint, receipt: receipt, receipts: receipts, colors: colors)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths.accessories = $0 }
-            })
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("row")) } action: { widths.accessoriesFrame = $0 }
+            }.coordinateSpace(.named("row")))
             let window = NSPanel(contentRect: NSRect(x: -4000, y: -4000, width: 700, height: 30), styleMask: .borderless, backing: .buffered, defer: false)
             window.contentView = host
             defer { window.orderOut(nil); window.contentView = nil }
@@ -404,6 +456,23 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             }
             XCTAssertEqual(shown, shown.sorted(by: >))
             XCTAssertEqual(Set(shown).count, 3, "Each step gives up one title: \(shown)")
+            // Each row has room for exactly these two buttons, so neither can be missing.
+            let compact = actions(hintTitle: false, receiptTitle: false)
+            let expected = [actions(hintTitle: true, receiptTitle: true), actions(hintTitle: true, receiptTitle: false), compact]
+            for (width, both) in zip(shown, expected) { XCTAssertEqual(width, both, accuracy: 2.5) }
+
+            // With just enough room for both icons, nothing overlaps or leaves the row.
+            window.setContentSize(NSSize(width: 700, height: 30))
+            let widened = await waitUntil { host.layoutSubtreeIfNeeded(); return widths.accessories > compact + 10 }
+            XCTAssertTrue(widened)
+            let tight = ceil(ideal + 24 + compact) + 4
+            window.setContentSize(NSSize(width: tight, height: 30))
+            let fits = await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return abs(widths.accessories - compact) <= 2.5 && widths.accessoriesFrame.maxX <= tight + 1
+                    && widths.metricsFrame.minX >= -1 && widths.metricsFrame.maxX <= widths.accessoriesFrame.minX + 1
+            }
+            XCTAssertTrue(fits, "\(tight) \(widths.metricsFrame) \(widths.accessoriesFrame)")
         }
     }
 
@@ -512,13 +581,17 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             space.store.openDocument(DocumentID(libraryID: space.library.id, relativePath: "Trips/Peak.md"))
             await flushDocumentWork(space.store)
             let host = try XCTUnwrap(space.window.contentView)
-            let opened = await waitUntil { space.layout(); return self.editorView(in: host)?.string == "[Peak](Peak.stl)" }
+            let opened = await waitUntil { space.layout(); return self.editorView(in: host)?.string == "[Peak](Peak.stl)" && self.editorView(in: host)?.modelHint != nil }
             XCTAssertTrue(opened)
             let current = try XCTUnwrap(editorView(in: host))
             XCTAssertTrue(space.window.firstResponder !== current)
-            current.modelHint?.update()
+            let currentHint = try XCTUnwrap(current.modelHint)
+            currentHint.update()
             XCTAssertNotNil(current.livePreview?.selectedModel)
-            XCTAssertNil(current.modelHint?.hint)
+            XCTAssertNil(currentHint.hint)
+            XCTAssertTrue(space.window.makeFirstResponder(current))
+            currentHint.update()
+            XCTAssertEqual(currentHint.hint, .caret(name: "Peak.stl"))
         }
     }
 

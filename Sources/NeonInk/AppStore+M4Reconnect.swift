@@ -274,19 +274,18 @@ extension AppStore {
 
     // MARK: - Missing-Root Offline, Blocked-Root, and Clean-Replacement State Transitions
 
-    /// Routes a missing or unmounted root (`ENOENT`/`ENOTDIR`) through regular offline handling
-    /// without clearing cached sidebar listings, baselines, reading positions, or M4 data.
-    func markLibraryOfflineForMissingRootSynchronously(libraryID: UUID, message: String?) {
-        guard library(for: libraryID) != nil else { return }
-        scanningLibraryIDs.remove(libraryID)
-        offlineLibraryIDs.insert(libraryID)
-        resetLoadedDocumentPipelinePreservingSelection(for: libraryID)
+    /// Drops cached state as soon as a library goes offline, before recording the disconnection.
+    func invalidateOfflineLibrary(_ libraryID: UUID) {
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
         inbox.invalidate(libraryID: libraryID)
         if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
             reviewBaselineEstablished = false
         }
+    }
+
+    /// Runs active search and backlinks again so an offline library's results never leak.
+    func refreshAfterLibraryWentOffline(_ libraryID: UUID) {
         if isSearchSelected && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             executeSearchNow()
         }
@@ -294,6 +293,17 @@ extension AppStore {
             refreshBacklinksForCurrentDocument()
         }
         refreshMCPAccessState()
+    }
+
+    /// Routes a missing or unmounted root (`ENOENT`/`ENOTDIR`) through regular offline handling
+    /// without clearing cached sidebar listings, baselines, reading positions, or M4 data.
+    func markLibraryOfflineForMissingRootSynchronously(libraryID: UUID, message: String?) {
+        guard library(for: libraryID) != nil else { return }
+        scanningLibraryIDs.remove(libraryID)
+        offlineLibraryIDs.insert(libraryID)
+        resetLoadedDocumentPipelinePreservingSelection(for: libraryID)
+        invalidateOfflineLibrary(libraryID)
+        refreshAfterLibraryWentOffline(libraryID)
         if let message {
             showBanner(message, kind: .warning)
         }
@@ -306,22 +316,22 @@ extension AppStore {
         let generation = monitoringGeneration
         markLibraryOfflineForMissingRootSynchronously(libraryID: libraryID, message: message)
 
-        if let reviewInboxStore {
-            let reason = message ?? "“\(targetLibrary.displayName)” is offline because its folder is unavailable."
-            do {
-                try await reviewInboxStore.markLibraryDisconnected(
-                    libraryID: libraryID,
-                    reason: reason
-                )
-            } catch {
-                CrashReporting.record(error, operation: "review_store.mark_disconnected")
-                reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(targetLibrary.displayName)” is offline. \(error.localizedDescription)"
-            }
+        await recordOffline(
+            targetLibrary, reason: message ?? "“\(targetLibrary.displayName)” is offline because its folder is unavailable.",
+            generation: generation
+        )
+    }
+
+    /// Saves the disconnection, then refreshes Inbox if the library is still registered in this session.
+    private func recordOffline(_ library: LibraryRecord, reason: String, generation: UInt64) async {
+        do {
+            try await reviewInboxStore?.markLibraryDisconnected(libraryID: library.id, reason: reason)
+        } catch {
+            CrashReporting.record(error, operation: "review_store.mark_disconnected")
+            reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(library.displayName)” is offline. \(error.localizedDescription)"
         }
 
-        guard monitoringGeneration == generation, library(for: libraryID) != nil else {
-            return
-        }
+        guard monitoringGeneration == generation, self.library(for: library.id) != nil else { return }
         await refreshReviewInboxFromStore()
         refreshMCPAccessState()
     }
@@ -349,12 +359,7 @@ extension AppStore {
         if currentDocumentID?.libraryID == libraryID || loadedDocument?.id.libraryID == libraryID {
             clearActiveDocument()
         }
-        libraryStateDidChange(libraryID)
-        invalidateRecentlyChangedItems(purgeStaleCache: true)
-        inbox.invalidate(libraryID: libraryID)
-        if libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }) {
-            reviewBaselineEstablished = false
-        }
+        invalidateOfflineLibrary(libraryID)
         if isSearchSelected && !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             executeSearchNow()
         }
@@ -397,23 +402,7 @@ extension AppStore {
             return
         }
 
-        if let reviewInboxStore {
-            do {
-                try await reviewInboxStore.markLibraryDisconnected(
-                    libraryID: libraryID,
-                    reason: message
-                )
-            } catch {
-                CrashReporting.record(error, operation: "review_store.mark_disconnected")
-                reviewStoreErrorMessage = "Neon Ink couldn’t remember that “\(targetLibrary.displayName)” is offline. \(error.localizedDescription)"
-            }
-        }
-
-        guard monitoringGeneration == generation, library(for: libraryID) != nil else {
-            return
-        }
-        await refreshReviewInboxFromStore()
-        refreshMCPAccessState()
+        await recordOffline(targetLibrary, reason: message, generation: generation)
     }
 
     func clearBlockedMismatchedRootState(for libraryID: UUID) {
@@ -476,6 +465,11 @@ extension AppStore {
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
 
+        scheduleReplacementReset(for: libraryID, restartMonitor: restartMonitor, queueAlreadyReset: queueAlreadyReset)
+    }
+
+    func scheduleReplacementReset(for libraryID: UUID, restartMonitor: Bool, queueAlreadyReset: Bool) {
+        guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
         // One reset per replacement. A snapshot arriving during the reset joins it.
         cleanReplacementResetTasks.removeValue(forKey: libraryID)?.cancel()
         let generation = monitoringGeneration
@@ -518,6 +512,8 @@ extension AppStore {
             } catch {
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
                       let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
+                // Each newer reconnect cancels the preceding reset before taking ownership.
+                self.scanningLibraryIDs.remove(libraryID)
                 CrashReporting.record(error, operation: "review_store.reset_clean_replacement")
                 let message = "Could not reset review state after folder replacement. Reconnect the folder to try again."
                 self.reviewStoreErrorMessage = message

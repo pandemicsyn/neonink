@@ -252,14 +252,14 @@ class PreCommitRunnerTests(unittest.TestCase):
                     "--lint",
                 ),
                 (str(self.root / "script" / "test"),),
-                pre_commit.PORTABILITY_TEST_CMD,
+                ("python3", "-B", "-m", "unittest", "script/test_portability.py"),
             ],
         )
 
     def test_script_only_runs_tests_without_resolving_the_app(self) -> None:
         rc, _, _, calls = self._run_main([entry("script/check")])
         self.assertEqual(rc, 0)
-        self.assertEqual(calls, [pre_commit.SCRIPT_TEST_CMD])
+        self.assertEqual(calls, [("python3", "-B", "-m", "unittest", "discover", "-s", "script")])
 
     def test_non_macos_runs_format_and_skips_macos_tests(self) -> None:
         rc, out, _, calls = self._run_main(
@@ -370,6 +370,7 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
                 'if [ "$1" = "--files" ]; then\n'
                 '  shift\n'
                 '  while [ "$1" != "--lint" ]; do\n'
+                '    [ -f "$1" ] || { echo "missing batch input" >&2; exit 2; }\n'
                 '    if grep -q BAD_FORMAT "$1"; then echo "bad batch" >&2; exit 1; fi\n'
                 '    shift\n'
                 '  done\n'
@@ -428,8 +429,7 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             # 1. Docs-only commit skips format and test
             (repo / "README.md").write_text("updated\n", encoding="utf-8")
             git("add", "README.md")
-            r_doc = git("commit", "-m", "docs")
-            self.assertEqual(r_doc.returncode, 0)
+            git("commit", "-m", "docs")
             self.assertFalse(log.exists())
 
             # 2. Staged bad Swift fails even if working tree was fixed without re-staging
@@ -447,8 +447,7 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             b_swift = repo / "Sources" / "NeonInk" / "B.swift"
             b_swift.write_text("let BAD_FORMAT = 2\n", encoding="utf-8")
             git("add", "Sources/NeonInk/A.swift")
-            r_ok = git("commit", "-m", "good staged")
-            self.assertEqual(r_ok.returncode, 0)
+            git("commit", "-m", "good staged")
             lines = log.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any(l.startswith("fmt:stdin") for l in lines), lines)
             self.assertIn("test:", lines)
@@ -462,10 +461,17 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("bad batch", failed.stderr)
             self.assertIn("formatting check failed", failed.stderr)
-            git("add", str(b_swift))
+            # The path with a space is now the only bad staged file.
+            extra.write_text("let BAD_FORMAT = 3\n")
+            git("add", str(b_swift), str(extra))
+            extra.write_text("let x = 1\n")
+            failed = git("commit", "-m", "bad path with a space", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("bad batch", failed.stderr)
+            git("add", str(extra))
             extra.write_text("let BAD_FORMAT = 3\n")
             git("commit", "-m", "good batch")
-            self.assertEqual(log.read_text().count("fmt:--files"), 2)
+            self.assertEqual(log.read_text().count("fmt:--files"), 3)
 
             cr = repo / "Sources/NeonInk/A\rB.swift"
             lf = repo / "Sources/NeonInk/A\nB.swift"

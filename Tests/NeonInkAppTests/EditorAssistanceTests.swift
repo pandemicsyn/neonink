@@ -19,15 +19,14 @@ final class EditorAssistanceTests: XCTestCase {
         window.isReleasedWhenClosed = false
         let scroll = NSScrollView(frame: window.contentView!.bounds)
         window.contentView = scroll
+        // Attach the way the app does, so Undo reaches the controller's observers.
+        coordinator = EditorTextViewBridge(text: .constant(text), selection: .constant(.init()), documentID: "test", themeSnapshot: theme).makeCoordinator()
+        view = coordinator.undoController.attach(coordinator: coordinator, to: scroll, accessibilityLabel: "Editor", isEditable: true, themeSnapshot: theme)
+        coordinator.textView = view
         view.frame = scroll.bounds
-        scroll.documentView = view
         view.applyThemeSnapshot(theme)
         view.replaceDocumentTextWithoutUndo(text, selection: .init(location: text.utf16.count))
-        coordinator = EditorTextViewBridge(text: .constant(text), selection: .constant(.init()), documentID: "test", themeSnapshot: theme).makeCoordinator()
-        coordinator.textView = view
-        coordinator.undoController.observeTextStorage(of: view)
         coordinator.undoController.recordSynchronizedText(text)
-        view.delegate = coordinator
         XCTAssertTrue(undo === coordinator.undoController.undoManager)
         undo.groupsByEvent = false
         EditorCompletionController.configure(view, source: .buffer, document: "test", theme: theme)
@@ -77,6 +76,10 @@ final class EditorAssistanceTests: XCTestCase {
         XCTAssertEqual(view.string, text + image)
         undo.undo()
         XCTAssertEqual(view.string, text)
+        // The restored caret follows a valid query. A new lookup would leave a request right away.
+        XCTAssertTrue(window.firstResponder === view)
+        XCTAssertEqual(view.selectedRange(), NSRange(location: text.utf16.count, length: 0))
+        XCTAssertNil(completion.request)
         XCTAssertNil(completion.panel)
     }
 
@@ -114,9 +117,14 @@ final class EditorAssistanceTests: XCTestCase {
         defer { close() }
         // AppKit registers marked text outside an explicit undo group.
         undo.groupsByEvent = true
+        let earlier = try XCTUnwrap(completion.request)
         view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        await earlier.value
+        XCTAssertTrue(view.hasMarkedText())
+        XCTAssertNil(completion.panel, "The earlier lookup must not open over a composition")
         XCTAssertFalse(completion.handle(#selector(NSResponder.insertTab(_:))))
         XCTAssertNil(completion.panel)
+        XCTAssertEqual(view.string, text + "か")
         let board = board()
         defer { board.releaseGlobally() }
         view.paste(from: board)

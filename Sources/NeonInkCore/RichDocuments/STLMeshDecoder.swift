@@ -106,7 +106,6 @@ public enum STLMeshDecoder {
     ) throws -> STLMesh {
         let bytes = s.bytes
         var vertices: [STLVertex] = []
-        var reserved = false
         var triCount = 0
         var minV = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
         var maxV = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
@@ -127,8 +126,7 @@ public enum STLMeshDecoder {
                     break
                 }
                 guard s.matches(kw, "facet") else { throw STLMeshError.malformedData("Expected 'facet' or 'endsolid'.") }
-                if !reserved {
-                    reserved = true
+                if triCount == 0 {
                     vertices.reserveCapacity(min(max(16, bytes.count / 220), limits.maxTriangleCount) * 3)
                 }
                 triCount += 1

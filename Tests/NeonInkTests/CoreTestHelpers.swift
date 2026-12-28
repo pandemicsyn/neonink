@@ -36,6 +36,21 @@ extension XCTestCase {
     }
 }
 
+func assertThrowsError(
+    _ expected: AnnotationStoreError,
+    _ message: String? = nil,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ operation: () async throws -> Void
+) async {
+    do {
+        try await operation()
+        XCTFail(message ?? "Expected \(expected)", file: file, line: line)
+    } catch {
+        XCTAssertEqual(error as? AnnotationStoreError, expected, file: file, line: line)
+    }
+}
+
 @discardableResult
 func writeBytes(
     _ data: Data,
@@ -67,11 +82,7 @@ func writeUTF8(
 }
 
 func writeAtomic(_ data: Data, to url: URL) throws {
-    try FileManager.default.createDirectory(
-        at: url.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-    )
-    try data.write(to: url, options: .atomic)
+    try writeBytes(data, to: url.lastPathComponent, in: url.deletingLastPathComponent())
 }
 
 func sha256(_ text: String) -> String {
@@ -100,21 +111,16 @@ func directorySnapshot(at root: URL) throws -> [String: Data] {
 
 func snapshotDirectoryInventory(at root: URL) throws -> [String: DirectoryEntrySnapshot] {
     let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: root)
-    let rootCount = canonicalRoot.pathComponents.count
     var inventory: [String: DirectoryEntrySnapshot] = [:]
 
-    guard let enumerator = FileManager.default.enumerator(
-        at: canonicalRoot,
-        includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-        options: []
-    ) else {
+    // Relative names stay consistent even when a broken link cannot resolve /var to /private/var.
+    guard let enumerator = FileManager.default.enumerator(atPath: canonicalRoot.path) else {
         throw TestHelperError.directoryEnumerationFailed(canonicalRoot.path)
     }
 
-    for case let url as URL in enumerator {
-        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        let relPath = url.standardizedFileURL.pathComponents.dropFirst(rootCount).joined(separator: "/")
-        guard !relPath.isEmpty else { continue }
+    for case let relPath as String in enumerator {
+        let url = canonicalRoot.appendingPathComponent(relPath)
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
 
         if values.isSymbolicLink == true {
             let destination = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
@@ -142,6 +148,28 @@ func snapshotDirectoryInventory(at root: URL) throws -> [String: DirectoryEntryS
     }
 
     return inventory
+}
+
+/// The filters of a WebKit content rule list, in order, with the action each one triggers.
+func contentRules(in json: String) throws -> [(filter: String, action: String)] {
+    struct Rule: Decodable {
+        struct Trigger: Decodable {
+            let filter: String
+            enum CodingKeys: String, CodingKey { case filter = "url-filter" }
+        }
+
+        struct Action: Decodable { let type: String }
+        let trigger: Trigger
+        let action: Action
+    }
+    return try JSONDecoder().decode([Rule].self, from: Data(json.utf8)).map { ($0.trigger.filter, $0.action.type) }
+}
+
+/// True when an exception in the rule list reaches this address.
+func rulesAllow(_ address: String, in rules: [(filter: String, action: String)]) -> Bool {
+    rules.contains {
+        $0.action == "ignore-previous-rules" && address.range(of: $0.filter, options: .regularExpression) != nil
+    }
 }
 
 func allEntries(in root: URL) throws -> [String] {
@@ -192,6 +220,13 @@ func isCaseSensitiveVolume(for library: LibraryRecord) throws -> Bool {
     return pinnedRoot.isCaseSensitiveVolume
 }
 
+/// Reading state with one folded section, for checks that private state stays in the app.
+func sampleDocumentFolds(path: String) -> DocumentFolds {
+    var folds = DocumentFolds()
+    folds[path] = [MarkdownFoldID(Data(repeating: 1, count: 32))]
+    return folds
+}
+
 func saveLibraries(_ libraries: [LibraryRecord], to stateURL: URL) throws {
     let persistence = PersistenceStore(fileURL: stateURL)
     try persistence.save(AppStateSnapshot(libraries: libraries))
@@ -222,4 +257,25 @@ func makeLibrary(
         exclusions: exclusions,
         rootIdentity: LibraryRootIdentity.capture(at: dir)
     )
+}
+
+/// One sender and one waiter. A signal sent before registration stays buffered.
+/// Timeout and task cancellation both end the stream without leaving a suspended waiter.
+struct OneShotTestSignal: Sendable {
+    private let channel = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+
+    func signal() {
+        channel.continuation.yield(())
+        channel.continuation.finish()
+    }
+
+    func wait(timeout: Duration = .seconds(5)) async -> Bool {
+        let timer = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            channel.continuation.finish()
+        }
+        defer { timer.cancel() }
+        var iterator = channel.stream.makeAsyncIterator()
+        return await iterator.next() != nil && !Task.isCancelled
+    }
 }

@@ -114,6 +114,28 @@ final class MCPDocumentMetadataTests: XCTestCase {
         XCTAssertEqual(response.aliases?.count, 64)
         XCTAssertEqual(response.tags?.count, 256)
         XCTAssertEqual(response.title, String(heading.prefix(341)))
+
+        // Each limit must set the flag by itself, and none may set it at the exact boundary.
+        func metadata(title: String = "Tea", tags: Int = 1, aliases: Int = 1) async throws -> MCPGetMetadataResponse {
+            let names = (0..<aliases).map { "name-\($0)" }.joined(separator: ", ")
+            let tagText = (0..<tags).map { "#tag-\($0)" }.joined(separator: " ")
+            try Data("---\naliases: [\(names)]\n---\n# \(title)\n\n\(tagText)".utf8)
+                .write(to: fixture.root.appendingPathComponent("Tags.md"))
+            return try await fixture.handler.getMetadata(.init(libraryID: fixture.library.id, path: "Tags.md"))
+        }
+        let fullTitle = String(repeating: "雨", count: 341) + "a"
+        XCTAssertEqual(fullTitle.utf8.count, 1024)
+        let atLimits = try await metadata(title: fullTitle, tags: 256, aliases: 64)
+        XCTAssertFalse(atLimits.truncated)
+        XCTAssertEqual(atLimits.title, fullTitle)
+        XCTAssertEqual(atLimits.tags?.count, 256)
+        XCTAssertEqual(atLimits.aliases?.count, 64)
+        let longTitle = try await metadata(title: fullTitle + "b")
+        XCTAssertTrue(longTitle.truncated)
+        let manyTags = try await metadata(tags: 257)
+        XCTAssertTrue(manyTags.truncated)
+        let manyAliases = try await metadata(aliases: 65)
+        XCTAssertTrue(manyAliases.truncated)
     }
 
     func testMetadataRejectsExcludedSymlinkedAndUnsupportedPathsAndMidReadRevocation() async throws {

@@ -9,7 +9,7 @@ final class EditorSourcePreservationTests: XCTestCase {
     func testMergeKeepsDraftBytesOnBothSidesOfSavedChange() throws {
         for (context, ending) in [("café", ""), ("cafe\u{301}", "\n"), ("cafe\u{301}", "")] {
             let draft = "\(context)\nLocal\n\(context)"
-            let disk = "café\nDisk\ncafé\(ending)"
+            let disk = "\(context)\nDisk\n\(context)\(ending)"
             let diff = DocumentDiffEngine.diff(
                 prior: draft, current: disk, format: .markdown, limits: DocumentDiffLimits(contextLines: 1)
             )
@@ -17,6 +17,7 @@ final class EditorSourcePreservationTests: XCTestCase {
                 inputPair: .init(draftText: draft, diskText: disk), result: diff
             )
             let hunk = try XCTUnwrap(diff.hunks.first)
+            XCTAssertEqual(hunk.lines.map(\.kind), [.context, .removed, .added, .context])
             let merged = try XCTUnwrap(
                 EditorConflictMerger.applyDiskHunk(hunk, from: snapshot, toDraft: draft, diskText: disk)
             )
@@ -26,14 +27,34 @@ final class EditorSourcePreservationTests: XCTestCase {
 
     func testMergeKeepsInteriorContextAndAdoptsChangedFinalLineEnding() throws {
         let draft = "Top\ncafe\u{301}\nBottom"
-        let disk = "Changed\ncafé\nEnd\n"
+        let disk = "Changed\ncafe\u{301}\nEnd\n"
         let diff = DocumentDiffEngine.diff(prior: draft, current: disk, format: .markdown)
         let snapshot = EditorConflictDiffSnapshot(inputPair: .init(draftText: draft, diskText: disk), result: diff)
         let hunk = try XCTUnwrap(diff.hunks.first)
+        XCTAssertEqual(hunk.lines.map(\.kind), [.removed, .added, .context, .removed, .added])
         let merged = try XCTUnwrap(
             EditorConflictMerger.applyDiskHunk(hunk, from: snapshot, toDraft: draft, diskText: disk)
         )
         XCTAssertEqual(Data(merged.utf8), Data("Changed\ncafe\u{301}\nEnd\n".utf8))
+    }
+
+    func testMergeAdoptsSavedUnicodeSpellingForChangedLines() throws {
+        for (draft, disk) in [
+            ("cafe\u{301}\nLocal\ncafe\u{301}", "café\nDisk\ncafé"),
+            ("cafe\u{301}\nLocal\ncafe\u{301}", "café\nDisk\ncafé\n"),
+            ("Top\ncafe\u{301}\nBottom", "Changed\ncafé\nEnd\n")
+        ] {
+            let diff = DocumentDiffEngine.diff(prior: draft, current: disk, format: .markdown)
+            let snapshot = EditorConflictDiffSnapshot(
+                inputPair: .init(draftText: draft, diskText: disk), result: diff
+            )
+            let hunk = try XCTUnwrap(diff.hunks.first)
+            XCTAssertEqual(hunk.lines.map(\.kind), [.removed, .removed, .removed, .added, .added, .added])
+            let merged = try XCTUnwrap(
+                EditorConflictMerger.applyDiskHunk(hunk, from: snapshot, toDraft: draft, diskText: disk)
+            )
+            XCTAssertEqual(Data(merged.utf8), Data(disk.utf8))
+        }
     }
 
     func testFirstSaveKeepsAdjacentLineBreaksDistinct() throws {

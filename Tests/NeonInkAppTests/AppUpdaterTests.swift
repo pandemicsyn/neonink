@@ -65,11 +65,18 @@ struct BetaUpdateSchedulePolicyTests {
         #expect(maxVal == 5_400)
         #expect(minVal >= BetaUpdateSchedulePolicy.sparkleMinimumInterval)
 
-        for _ in 0..<50 {
-            let sample = BetaUpdateSchedulePolicy.nextInterval()
-            #expect(sample >= 3_600)
-            #expect(sample <= 5_400)
+        // The app uses the default random source, so a constant would give every Mac the same schedule.
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let samples = (0..<50).compactMap { _ in
+            BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+                isSignedBeta: true, automaticChecksEnabled: true, defaults: defaults,
+                applyInterval: { defaults.set($0, forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) }
+            )
         }
+        #expect(samples.count == 50)
+        #expect(samples.allSatisfy { (3_600...5_400).contains($0) })
+        #expect(Set(samples).count > 1)
     }
 
     @Test
@@ -154,8 +161,26 @@ struct BetaUpdateSchedulePolicyTests {
             randomFraction: { 0.5 }
         )
         #expect(nonBeta == nil)
+        #expect(appliedCount == 0)
         #expect(defaults.object(forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) == nil)
         #expect(defaults.object(forKey: BetaUpdateSchedulePolicy.managedIntervalKey) == nil)
+    }
+
+    @Test
+    func `A non-beta build keeps an interval the user chose`() {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        defaults.set(4_500, forKey: BetaUpdateSchedulePolicy.managedIntervalKey)
+        defaults.set(86_400, forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey)
+
+        var appliedCount = 0
+        let result = BetaUpdateSchedulePolicy.applyRandomizedIntervalIfEligible(
+            isSignedBeta: false, automaticChecksEnabled: true, defaults: defaults,
+            applyInterval: { _ in appliedCount += 1 }
+        )
+        #expect(result == nil)
+        #expect(appliedCount == 0)
+        #expect(defaults.double(forKey: BetaUpdateSchedulePolicy.scheduledCheckIntervalKey) == 86_400)
     }
 
     @Test
@@ -219,12 +244,7 @@ struct GentleUpdateReminderTests {
         #expect(delegate.supportsGentleScheduledUpdateReminders)
 
         var sparkleOpenCount = 0
-        delegate.onAvailableUpdateChange = { reminder in
-            store.availableUpdate = reminder
-        }
-        store.onOpenAvailableUpdate = {
-            sparkleOpenCount += 1
-        }
+        delegate.bindUpdates(to: store) { sparkleOpenCount += 1 }
 
         store.availableUpdate = AvailableUpdateReminder(version: "1.0.0-beta.2", build: "310")
         store.openAvailableUpdate()
@@ -248,6 +268,11 @@ struct WhatsNewTests {
         let stable = try #require(ReleaseVersion(parsing: "1.0.0"))
         let patch = try #require(ReleaseVersion(parsing: "1.0.1-beta.1"))
 
+        let beta0 = try #require(ReleaseVersion(parsing: "1.0.0-beta.0"))
+        #expect(beta0 < stable)
+        #expect(ReleaseVersion(parsing: "1.0") == stable)
+        #expect(ReleaseVersion(parsing: "1.0.999999999999999999999999") == nil)
+        #expect(ReleaseVersion(parsing: "1.0.0-beta.999999999999999999999999") == nil)
         #expect(beta1 < beta2)
         #expect(beta2 < rc1)
         #expect(rc1 < stable)
@@ -255,6 +280,24 @@ struct WhatsNewTests {
         #expect(beta1.displayLabel == "1.0 beta 1")
         #expect(stable.displayLabel == "1.0")
         #expect(patch.displayLabel == "1.0.1 beta 1")
+    }
+
+    @Test
+    func `Oversized release notes retain the source and parser limit`() {
+        let limit = DocumentLoader.defaultMaxRenderBytes
+        let source = String(repeating: "a", count: limit + 1)
+        let loaded = WhatsNewReleaseNotes.parseDocument(markdown: source, sourceURL: URL(fileURLWithPath: "/releases.md"))
+        #expect(loaded.sourceText == source)
+        #expect(loaded.fallbackReason == .parserRejected(actualBytes: limit + 1, limitBytes: limit))
+        #expect(loaded.parseDiagnostics == ["Input exceeded parser limit (\(limit + 1) > \(limit) bytes)."])
+    }
+
+    @Test
+    func `Only prose links change in release note examples`() {
+        let link = "[guide](install.md)"
+        let examples = "``\(link) with ` inside`` and `\(link)`\n\n~~~~markdown\n\(link)\n~~~~\n\n```\n\(link)\n```"
+        let source = "Café \(link) and \(examples)"
+        #expect(WhatsNewReleaseNotes.rewriteDocLinks(in: source) == "Café [guide](https://neonink.app/install/) and \(examples)")
     }
 
     @Test
@@ -339,6 +382,29 @@ struct WhatsNewTests {
 
     @Test
     @MainActor
+    func `Opening What's New saves that the upgrade was seen`() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("neonink-whats-new-open-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let persistence = PersistenceStore(fileURL: tmp.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(lastSeenAppVersion: "1.0.0-beta.1"))
+
+        let upgraded = AppStore(persistence: persistence, autoLaunchRestore: false, currentAppVersion: "1.0.0-beta.2")
+        upgraded.saveImmediately()
+        #expect(persistence.load().pendingWhatsNewVersion == "1.0.0-beta.2")
+
+        // Nothing else saves between opening and this check.
+        upgraded.openWhatsNew()
+        let saved = persistence.load()
+        #expect(saved.pendingWhatsNewVersion == nil)
+        #expect(saved.lastSeenAppVersion == "1.0.0-beta.2")
+        let relaunched = AppStore(persistence: persistence, autoLaunchRestore: false, currentAppVersion: "1.0.0-beta.2")
+        #expect(!relaunched.shouldShowWhatsNewSidebarEntry)
+    }
+
+    @Test
+    @MainActor
     func `Opening and closing What's New renders Markdown, preserves reading position, and never writes to user libraries`() async throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("neonink-whats-new-reader-\(UUID().uuidString)", isDirectory: true)
@@ -348,6 +414,7 @@ struct WhatsNewTests {
 
         let noteURL = libraryDir.appendingPathComponent("plan.md")
         try "# Plan\n\nKeep reading this paragraph.\n".write(to: noteURL, atomically: true, encoding: .utf8)
+        let noteBefore = try Data(contentsOf: noteURL)
         let beforeEntries = try FileManager.default.contentsOfDirectory(atPath: libraryDir.path).sorted()
 
         let stateURL = tmp.appendingPathComponent("state.json")
@@ -398,6 +465,7 @@ struct WhatsNewTests {
         // Confirm no files were created or modified in the user library folder.
         let afterEntries = try FileManager.default.contentsOfDirectory(atPath: libraryDir.path).sorted()
         #expect(afterEntries == beforeEntries)
+        #expect(try Data(contentsOf: noteURL) == noteBefore)
     }
 }
 

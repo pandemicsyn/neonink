@@ -6,13 +6,21 @@ import SwiftUI
 import XCTest
 
 private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
-    var paid: [UUID] = []
+    struct PaidRequest: Equatable {
+        let url: URL
+        let library: UUID
+    }
+
+    var paid: [PaidRequest] = []
     var native: [URL] = []
     var fail: Bool
     func recover() { fail = false }
     let canonical: URL?
     let pause: Bool
-    var pending: CheckedContinuation<Void, Never>?
+    nonisolated let entered = XCTestExpectation(description: "Paid preview started")
+    private(set) var paidReplies = 0
+    private var released = false
+    private var pending: CheckedContinuation<Void, Never>?
 
     init(fail: Bool = false, pause: Bool = false, canonical: URL? = nil) {
         self.canonical = canonical
@@ -20,7 +28,9 @@ private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
         self.pause = pause
     }
 
+    /// Also releases a preview that hasn't paused yet.
     func resume() {
+        released = true
         pending?.resume()
         pending = nil
     }
@@ -34,8 +44,10 @@ private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
     func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] { [] }
 
     func preview(url: URL, libraryID: UUID) async throws -> ResearchSource {
-        paid.append(libraryID)
-        if pause { await withCheckedContinuation { pending = $0 } }
+        paid.append(PaidRequest(url: url, library: libraryID))
+        entered.fulfill()
+        if pause, !released { await withCheckedContinuation { pending = $0 } }
+        paidReplies += 1
         if fail { throw URLError(.timedOut) }
         return ResearchSource(url: canonical ?? url, title: "Aurora", excerpts: ["<strong>Preview</strong> only"], markdown: "Restricted")
     }
@@ -105,6 +117,8 @@ final class CollectTests: XCTestCase {
         await draft.request?.value
         XCTAssertEqual(draft.provider, .exa)
         XCTAssertEqual(draft.source?.url, canonical)
+        let paid = await service.paid
+        XCTAssertEqual(paid, [.init(url: link, library: try XCTUnwrap(draft.location?.library.id))])
         XCTAssertTrue(try XCTUnwrap(draft.markdown).contains(canonical.absoluteString))
         draft.selectProvider(.native)
         draft.preview()
@@ -124,11 +138,18 @@ final class CollectTests: XCTestCase {
         draft.preview()
         await draft.request?.value
         let paid = await service.paid
-        XCTAssertEqual(paid, [try XCTUnwrap(draft.location?.library.id)])
+        XCTAssertEqual(paid, [.init(url: link, library: try XCTUnwrap(draft.location?.library.id))])
         XCTAssertEqual(draft.previewText, "Preview only")
-        XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("Aurora"))
         XCTAssertEqual(draft.kind, .bookmark)
-        XCTAssertFalse(try XCTUnwrap(draft.markdown).contains("Preview only"))
+        let bookmark = try XCTUnwrap(draft.markdown)
+        XCTAssertTrue(bookmark.contains(link.absoluteString))
+        for restricted in ["Aurora", "Preview", "Restricted", "<strong>"] {
+            XCTAssertFalse(bookmark.contains(restricted), restricted)
+        }
+        draft.kind = .excerpt
+        draft.excerpt = "Preview"
+        XCTAssertFalse(draft.canSave)
+        XCTAssertNil(draft.markdown)
         draft.kind = .article
         XCTAssertNil(draft.markdown)
         draft.selectProvider(.native)
@@ -153,10 +174,15 @@ final class CollectTests: XCTestCase {
         await draft.request?.value
         XCTAssertEqual(draft.provider, .native)
         XCTAssertNil(draft.source)
-        let native = await service.native
-        XCTAssertTrue(native.isEmpty)
+        XCTAssertEqual(draft.notice, "Exa couldn’t get this page. Preview on your Mac or save a bookmark.")
+        let paid = await service.paid
+        XCTAssertEqual(paid, [.init(url: link, library: try XCTUnwrap(draft.location?.library.id))])
+        let untouched = await service.native
+        XCTAssertTrue(untouched.isEmpty)
         draft.preview()
         await draft.request?.value
+        let native = await service.native
+        XCTAssertEqual(native, [link])
         XCTAssertEqual(draft.kind, .bookmark)
         XCTAssertTrue(try XCTUnwrap(draft.markdown).contains(link.absoluteString))
     }
@@ -169,6 +195,8 @@ final class CollectTests: XCTestCase {
         draft.preview()
         await draft.request?.value
         XCTAssertEqual(draft.provider, .native)
+        let paid = await service.paid
+        XCTAssertEqual(paid, [.init(url: link, library: try XCTUnwrap(draft.location?.library.id))])
         draft.link += "/next"
         XCTAssertEqual(draft.provider, .exa)
         draft.selectProvider(.native)
@@ -181,9 +209,14 @@ final class CollectTests: XCTestCase {
         draft.preview()
         await draft.request?.value
         XCTAssertTrue(draft.canPreview)
+        let failed = await service.native
+        let edited = try XCTUnwrap(URL(string: link.absoluteString + "/next/last"))
+        XCTAssertEqual(failed, [edited])
         await service.recover()
         draft.preview()
         await draft.request?.value
+        let native = await service.native
+        XCTAssertEqual(native, [edited, edited])
         XCTAssertEqual(draft.title, "My title")
         XCTAssertEqual(draft.tags, "summer")
         XCTAssertEqual(draft.kind, .article)
@@ -202,6 +235,13 @@ final class CollectTests: XCTestCase {
         XCTAssertFalse(store.isQuickOpenPresented)
         XCTAssertTrue(store.collectDraft === draft)
         store.collectDraft = nil
+        store.beginCreation(.folder)
+        let creation = try XCTUnwrap(store.creation)
+        store.presentCollect()
+        XCTAssertNil(store.collectDraft)
+        XCTAssertTrue(store.creation === creation)
+        store.cancelFolderCreation()
+        XCTAssertNil(store.creation)
         store.quickOpen()
         store.presentCollect()
         XCTAssertNil(store.collectDraft)
@@ -274,13 +314,15 @@ final class CollectTests: XCTestCase {
         await draft.probe?.value
         draft.preview()
         let request = try XCTUnwrap(draft.request)
-        for _ in 0..<200 {
-            if await service.pending != nil { break }
-            try await Task.sleep(for: .milliseconds(5))
+        addTeardownBlock { await service.resume() }
+        guard await XCTWaiter().fulfillment(of: [service.entered], timeout: 5) == .completed else {
+            return XCTFail("The paid preview never started")
         }
         draft.choose(NoteLocation(library, "Trips"))
         await service.resume()
         await request.value
+        let replies = await service.paidReplies
+        XCTAssertEqual(replies, 1)
         XCTAssertTrue(request.isCancelled)
         XCTAssertNil(draft.source)
         XCTAssertEqual(draft.provider, .native)
@@ -332,6 +374,11 @@ final class CollectTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(draft.error).contains("history"))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
         XCTAssertTrue(store.collectDraft === draft)
+        let loaded = await store.editorDraftStore.loadDraft(for: target)
+        let kept = try XCTUnwrap(loaded)
+        XCTAssertEqual(kept.documentID, target)
+        XCTAssertEqual(kept.baseRawData, Data("Prior".utf8))
+        XCTAssertEqual(kept.editedText, "Unsaved edit")
     }
 
     func testReadOnlyPreviewSelectionInBothAppearances() async throws {

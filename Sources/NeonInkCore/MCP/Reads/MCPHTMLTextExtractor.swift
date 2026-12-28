@@ -10,17 +10,6 @@ enum MCPHTMLTextExtractor {
         let links: [MCPMarkdownSectionParser.ExtractedLink]
     }
 
-    private static let blockBreakTags: Set<String> = [
-        "address", "article", "aside", "blockquote", "caption", "dd", "details",
-        "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
-        "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
-        "summary", "table", "tbody", "tfoot", "thead", "tr", "ul"
-    ]
-
-    private static let headingTags: [String: Int] = [
-        "h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6
-    ]
-
     static func extract(from source: String, fallbackTitle: String) -> ExtractedHTML {
         let scalars = source.unicodeScalars
         let end = scalars.endIndex
@@ -38,7 +27,7 @@ enum MCPHTMLTextExtractor {
         var anchorText = ""
         func finishAnchor() {
             guard let current = anchor else { return }
-            let text = collapseInlineWhitespace(anchorText)
+            let text = WhitespaceNormalizer.inline(anchorText)
             if !text.isEmpty {
                 let link = links[current.linkIndex]
                 links[current.linkIndex] = .init(rawHref: link.rawHref, line: link.line, context: String(text.prefix(160)))
@@ -82,7 +71,7 @@ enum MCPHTMLTextExtractor {
 
         func flushLineBuffer() {
             separateAnchorWords()
-            let cleaned = collapseInlineWhitespace(currentLineBuffer)
+            let cleaned = WhitespaceNormalizer.inline(currentLineBuffer)
             if !cleaned.isEmpty {
                 visibleLines.append((lineNumber: currentLineStart, text: cleaned))
             }
@@ -118,7 +107,7 @@ enum MCPHTMLTextExtractor {
         func flushHeading() {
             guard let level = activeHeadingLevel else { return }
             separateAnchorWords()
-            let heading = collapseInlineWhitespace(activeHeadingBuffer)
+            let heading = WhitespaceNormalizer.inline(activeHeadingBuffer)
             if !heading.isEmpty {
                 headings.append(heading)
                 if level == 1 && firstH1 == nil {
@@ -160,9 +149,9 @@ enum MCPHTMLTextExtractor {
 
             // 1. Comments / CDATA / DOCTYPE
             if nextScalar == "!" {
-                if matchesLiteral("<!--", at: index, in: scalars) {
+                if HTMLRecordExtractor.matchesLiteral("<!--", at: index, in: scalars) {
                     let afterOpen = scalars.index(index, offsetBy: 4)
-                    if let closeStart = findLiteral("-->", from: afterOpen, in: scalars) {
+                    if let closeStart = HTMLRecordExtractor.findLiteral("-->", from: afterOpen, in: scalars) {
                         let target = scalars.index(closeStart, offsetBy: 3)
                         advanceIndex(index, to: target)
                     } else {
@@ -170,9 +159,9 @@ enum MCPHTMLTextExtractor {
                     }
                     continue
                 }
-                if matchesCaseInsensitive("<![cdata[", at: index, in: scalars) {
+                if HTMLRecordExtractor.matchesCaseInsensitive("<![cdata[", at: index, in: scalars) {
                     let contentStart = scalars.index(index, offsetBy: 9)
-                    if let closeStart = findLiteral("]]>", from: contentStart, in: scalars) {
+                    if let closeStart = HTMLRecordExtractor.findLiteral("]]>", from: contentStart, in: scalars) {
                         appendSourceText(contentStart..<closeStart, lineNumber: tagLine, decode: false)
                         let target = scalars.index(closeStart, offsetBy: 3)
                         advanceIndex(index, to: target)
@@ -197,7 +186,7 @@ enum MCPHTMLTextExtractor {
             // 3. Closing tag
             if nextScalar == "/" {
                 let nameStart = scalars.index(after: next)
-                let (tagName, afterName) = readTagName(from: nameStart, in: scalars)
+                let (tagName, afterName) = HTMLRecordExtractor.readTagName(from: nameStart, in: scalars)
                 let target = parseTagAttributes(from: afterName, in: scalars).nextIndex
                 advanceIndex(index, to: target)
 
@@ -212,9 +201,9 @@ enum MCPHTMLTextExtractor {
                     guard isVisible() else { continue }
                     if tagName == "a" {
                         finishAnchor()
-                    } else if headingTags[tagName] != nil {
+                    } else if HTMLRecordExtractor.headingLevels[tagName] != nil {
                         flushHeading()
-                    } else if blockBreakTags.contains(tagName) {
+                    } else if HTMLRecordExtractor.blockBreakTags.contains(tagName) {
                         flushLineBuffer()
                     } else if tagName == "td" || tagName == "th" {
                         separateAnchorWords()
@@ -225,8 +214,8 @@ enum MCPHTMLTextExtractor {
             }
 
             // 4. Opening tag
-            if isASCIILetter(nextScalar) {
-                let (tagName, afterName) = readTagName(from: next, in: scalars)
+            if HTMLRecordExtractor.isASCIILetter(nextScalar) {
+                let (tagName, afterName) = HTMLRecordExtractor.readTagName(from: next, in: scalars)
                 let (hrefValue, isSelfClosing, afterTag) = parseTagAttributes(from: afterName, in: scalars)
                 advanceIndex(index, to: afterTag)
 
@@ -254,7 +243,7 @@ enum MCPHTMLTextExtractor {
                         let (rawTitle, afterClose) = scanRawTextUntilClosingTag("title", from: index, in: scalars)
                         advanceIndex(index, to: afterClose)
                         if templateDepth == 0 && svgDepth == 0 && documentTitle == nil {
-                            let decoded = collapseInlineWhitespace(HTMLEntityDecoder.decode(String(scalars[rawTitle])))
+                            let decoded = WhitespaceNormalizer.inline(HTMLEntityDecoder.decode(String(scalars[rawTitle])))
                             if !decoded.isEmpty {
                                 documentTitle = decoded
                             }
@@ -290,14 +279,14 @@ enum MCPHTMLTextExtractor {
                     }
                 default:
                     guard isVisible() else { continue }
-                    if let level = headingTags[tagName] {
+                    if let level = HTMLRecordExtractor.headingLevels[tagName] {
                         if !isSelfClosing {
                             flushLineBuffer()
                             flushHeading()
                             activeHeadingLevel = level
                             headingStartLine = tagLine
                         }
-                    } else if blockBreakTags.contains(tagName) {
+                    } else if HTMLRecordExtractor.blockBreakTags.contains(tagName) {
                         flushLineBuffer()
                     } else if tagName == "td" || tagName == "th" {
                         separateAnchorWords()
@@ -333,59 +322,35 @@ enum MCPHTMLTextExtractor {
     // MARK: - Linear Scanner Primitives
 
     private static func isTagBoundary(_ index: String.Index, in scalars: String.UnicodeScalarView) -> Bool {
-        index == scalars.endIndex || scalars[index] == ">" || scalars[index] == "/" || isASCIIWhitespace(scalars[index])
+        index == scalars.endIndex || scalars[index] == ">" || scalars[index] == "/" || HTMLRecordExtractor.isASCIIWhitespace(scalars[index])
     }
 
-    private static func isASCIILetter(_ scalar: UnicodeScalar) -> Bool {
-        (scalar.value >= 65 && scalar.value <= 90) || (scalar.value >= 97 && scalar.value <= 122)
-    }
-
-    private static func isASCIIWhitespace(_ scalar: UnicodeScalar) -> Bool {
-        scalar == " " || scalar == "\t" || scalar == "\n" || scalar == "\r" || scalar == "\u{0C}"
-    }
-
-    private static func lowercaseASCII(_ scalar: UnicodeScalar) -> UInt32 {
-        if scalar.value >= 65 && scalar.value <= 90 {
-            return scalar.value + 32
-        }
-        return scalar.value
-    }
-
-    private static func readTagName(
+    /// Shared with search indexing. Returns the first value of `attribute` and the position after the tag.
+    static func parseTagAttributes(
         from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView
-    ) -> (String, String.UnicodeScalarView.Index) {
-        var cursor = start
-        while !isTagBoundary(cursor, in: scalars) {
-            cursor = scalars.index(after: cursor)
-        }
-        return (String(scalars[start..<cursor]).lowercased(), cursor)
-    }
-
-    private static func parseTagAttributes(
-        from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView
-    ) -> (href: String?, isSelfClosing: Bool, nextIndex: String.UnicodeScalarView.Index) {
+        in scalars: String.UnicodeScalarView,
+        attribute: String = "href"
+    ) -> (value: String?, isSelfClosing: Bool, nextIndex: String.UnicodeScalarView.Index) {
         let end = scalars.endIndex
         var cursor = start
-        var hrefValue: String?
+        var value: String?
         var isSelfClosing = false
 
         while cursor < end {
-            while cursor < end && isASCIIWhitespace(scalars[cursor]) {
+            while cursor < end && HTMLRecordExtractor.isASCIIWhitespace(scalars[cursor]) {
                 cursor = scalars.index(after: cursor)
             }
             guard cursor < end else { break }
 
             let scalar = scalars[cursor]
             if scalar == ">" {
-                return (hrefValue, isSelfClosing, scalars.index(after: cursor))
+                return (value, isSelfClosing, scalars.index(after: cursor))
             }
             if scalar == "/" {
                 let afterSlash = scalars.index(after: cursor)
                 if afterSlash < end && scalars[afterSlash] == ">" {
                     isSelfClosing = true
-                    return (hrefValue, true, scalars.index(after: afterSlash))
+                    return (value, true, scalars.index(after: afterSlash))
                 }
                 cursor = afterSlash
                 continue
@@ -393,7 +358,7 @@ enum MCPHTMLTextExtractor {
 
             let nameStart = cursor
             while cursor < end
-                && !isASCIIWhitespace(scalars[cursor])
+                && !HTMLRecordExtractor.isASCIIWhitespace(scalars[cursor])
                 && scalars[cursor] != "="
                 && scalars[cursor] != ">"
                 && scalars[cursor] != "/" {
@@ -401,14 +366,14 @@ enum MCPHTMLTextExtractor {
             }
             let attrName = String(scalars[nameStart..<cursor]).lowercased()
 
-            while cursor < end && isASCIIWhitespace(scalars[cursor]) {
+            while cursor < end && HTMLRecordExtractor.isASCIIWhitespace(scalars[cursor]) {
                 cursor = scalars.index(after: cursor)
             }
 
             var attrValue: String?
             if cursor < end && scalars[cursor] == "=" {
                 cursor = scalars.index(after: cursor)
-                while cursor < end && isASCIIWhitespace(scalars[cursor]) {
+                while cursor < end && HTMLRecordExtractor.isASCIIWhitespace(scalars[cursor]) {
                     cursor = scalars.index(after: cursor)
                 }
                 if cursor < end {
@@ -425,20 +390,21 @@ enum MCPHTMLTextExtractor {
                         }
                     } else {
                         let valStart = cursor
-                        while cursor < end && !isASCIIWhitespace(scalars[cursor]) && scalars[cursor] != ">" {
+                        while cursor < end && !HTMLRecordExtractor.isASCIIWhitespace(scalars[cursor]) && scalars[cursor] != ">" {
                             cursor = scalars.index(after: cursor)
                         }
+                        // A trailing slash belongs to an unquoted value, even immediately before >.
                         attrValue = String(scalars[valStart..<cursor])
                     }
                 }
             }
 
-            if attrName == "href", hrefValue == nil, let attrValue {
-                hrefValue = attrValue
+            if attrName == attribute, value == nil, let attrValue {
+                value = attrValue
             }
         }
 
-        return (hrefValue, isSelfClosing, end)
+        return (value, isSelfClosing, end)
     }
 
     private static func advancePastTagEnd(
@@ -473,7 +439,7 @@ enum MCPHTMLTextExtractor {
         var cursor = start
 
         while cursor < end {
-            if scalars[cursor] == "<", matchesCaseInsensitive(needle, at: cursor, in: scalars) {
+            if scalars[cursor] == "<", HTMLRecordExtractor.matchesCaseInsensitive(needle, at: cursor, in: scalars) {
                 let afterName = scalars.index(cursor, offsetBy: needle.unicodeScalars.count)
                 if isTagBoundary(afterName, in: scalars) {
                     let content = start..<cursor
@@ -485,68 +451,5 @@ enum MCPHTMLTextExtractor {
         }
 
         return (start..<end, end)
-    }
-
-    private static func matchesLiteral(
-        _ literal: String,
-        at start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView
-    ) -> Bool {
-        var cursor = start
-        for expected in literal.unicodeScalars {
-            guard cursor < scalars.endIndex, scalars[cursor] == expected else { return false }
-            cursor = scalars.index(after: cursor)
-        }
-        return true
-    }
-
-    private static func matchesCaseInsensitive(
-        _ lowercaseLiteral: String,
-        at start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView
-    ) -> Bool {
-        var cursor = start
-        for expected in lowercaseLiteral.unicodeScalars {
-            guard cursor < scalars.endIndex, lowercaseASCII(scalars[cursor]) == expected.value else {
-                return false
-            }
-            cursor = scalars.index(after: cursor)
-        }
-        return true
-    }
-
-    private static func findLiteral(
-        _ literal: String,
-        from start: String.UnicodeScalarView.Index,
-        in scalars: String.UnicodeScalarView
-    ) -> String.UnicodeScalarView.Index? {
-        var cursor = start
-        while cursor < scalars.endIndex {
-            if matchesLiteral(literal, at: cursor, in: scalars) {
-                return cursor
-            }
-            cursor = scalars.index(after: cursor)
-        }
-        return nil
-    }
-
-    private static func collapseInlineWhitespace(_ text: String) -> String {
-        var result = ""
-        result.reserveCapacity(text.count)
-        var pendingSpace = false
-        for scalar in text.unicodeScalars {
-            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                if !result.isEmpty {
-                    pendingSpace = true
-                }
-            } else {
-                if pendingSpace {
-                    result.append(" ")
-                    pendingSpace = false
-                }
-                result.unicodeScalars.append(scalar)
-            }
-        }
-        return result
     }
 }

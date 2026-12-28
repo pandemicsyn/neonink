@@ -27,6 +27,17 @@ class MarkdownExtensionCheckTests(unittest.TestCase):
             self.assertIn("DocumentFormat.from(fileExtension:)", found[0])
             self.assertIn("BearImport.swift:2", found[0])
 
+            for text, line in (
+                ('let known = ["md",\n    "markdown"]\n', 1),
+                ('let known = [\n    "md",\n    "markdown",\n]\n', 1),
+                ('import Foundation\nlet note = path.hasSuffix(".md")\n', 2),
+            ):
+                with self.subTest(text=text):
+                    source.write_text(text, encoding="utf-8")
+                    self.assertEqual(check.violations(root), [
+                        f"Sources/NeonInkCore/BearImport.swift:{line}: {check.MESSAGE}",
+                    ])
+
 
 if __name__ == "__main__":
     unittest.main()

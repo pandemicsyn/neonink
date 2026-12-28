@@ -93,6 +93,25 @@ struct M2EmptyStateView<Actions: View>: View {
     }
 }
 
+struct M2ProgressStateView: View {
+    let label: Text
+    let colors: ThemePaletteColors
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            ProgressView()
+                .controlSize(.regular)
+            label
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(colors.mutedText.swiftUIColor)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(20)
+    }
+}
+
 struct M2PrimaryButtonLabel: View {
     let title: String
     let systemImage: String?

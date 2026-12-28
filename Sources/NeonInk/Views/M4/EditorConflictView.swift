@@ -170,6 +170,14 @@ public struct EditorConflictView: View {
         max(11, min(18, CGFloat(themeSnapshot.typography.fontSize) * 0.86))
     }
 
+    static func clippingGuidance(for hunk: DiffHunk) -> String? {
+        hunk.lines.contains(where: \.isClipped) ? "Long lines are clipped. Choose Edit Text to see the full lines." : nil
+    }
+
+    static func canApplySavedChange(isFresh: Bool, isSaving: Bool) -> Bool {
+        isFresh && !isSaving
+    }
+
     private var canSaveReviewedDraft: Bool {
         hasConfirmedReview && !isSaving && onSaveAfterReview != nil &&
             diffScheduler.isSnapshotFresh(draftText: draftText, diskText: conflict.diskText)
@@ -244,7 +252,7 @@ public struct EditorConflictView: View {
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            resolutionFooterBar(layout: layout)
+            resolutionFooterBar(layout: layout, isFresh: isDiffFresh)
         }
         .background(colors.readerBackground.swiftUIColor)
         .onAppear {
@@ -341,8 +349,16 @@ public struct EditorConflictView: View {
         conflict.diskModifiedAt != nil || !(conflict.diskRevisionLabel?.isEmpty ?? true)
     }
 
-    private func hasHeaderMetadata(displayedDiff: EditorConflictDiffSnapshot?) -> Bool {
-        hasVersionBadge || displayedDiff != nil
+    @ViewBuilder
+    private var compactCopiedFeedback: some View {
+        if let copiedFeedbackLabel {
+            Text(copiedFeedbackLabel)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(colors.accent.swiftUIColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .transition(.opacity)
+        }
     }
 
     private func conflictHeaderBar(
@@ -371,7 +387,7 @@ public struct EditorConflictView: View {
                         modePicker(layout: layout)
                     }
 
-                    if hasHeaderMetadata(displayedDiff: displayedDiff) || copiedFeedbackLabel != nil {
+                    if hasVersionBadge || displayedDiff != nil || copiedFeedbackLabel != nil {
                         HStack(alignment: .center, spacing: 6) {
                             if hasVersionBadge {
                                 savedVersionBadge()
@@ -383,14 +399,7 @@ public struct EditorConflictView: View {
 
                             Spacer(minLength: 4)
 
-                            if let copiedFeedbackLabel {
-                                Text(copiedFeedbackLabel)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(colors.accent.swiftUIColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .transition(.opacity)
-                            }
+                            compactCopiedFeedback
                         }
                     }
 
@@ -450,14 +459,7 @@ public struct EditorConflictView: View {
                         VStack(alignment: .trailing, spacing: 4) {
                             modePicker(layout: layout)
 
-                            if let copiedFeedbackLabel {
-                                Text(copiedFeedbackLabel)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(colors.accent.swiftUIColor)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .transition(.opacity)
-                            }
+                            compactCopiedFeedback
                         }
                     }
                 }
@@ -615,6 +617,7 @@ public struct EditorConflictView: View {
                 themeSnapshot: themeSnapshot,
                 centerColumnWidth: false,
                 accessibilityLabel: "Your changes, editable Markdown source",
+                accessibilityHelp: MarkdownSourceTextView.conflictAccessibilityHelp,
                 undoController: undoController,
                 // Never unconditionally overwrite during conflict on Cmd+S.
                 onSaveShortcut: {},
@@ -894,6 +897,20 @@ public struct EditorConflictView: View {
         }
     }
 
+    @ViewBuilder
+    private func incompleteDiffGuidance(_ guidance: String, layout: EditorConflictLayout) -> some View {
+        Image(systemName: "info.circle")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.orange)
+            .accessibilityHidden(true)
+
+        Text(guidance)
+            .font(.system(size: 11.5))
+            .foregroundStyle(colors.text.swiftUIColor)
+            .lineLimit(layout.incompleteDiffBannerLineLimit)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func incompleteDiffBanner(
         guidance: String,
         layout: EditorConflictLayout
@@ -902,16 +919,7 @@ public struct EditorConflictView: View {
             if layout.stacksIncompleteDiffBanner {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "info.circle")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.orange)
-                            .accessibilityHidden(true)
-
-                        Text(guidance)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(colors.text.swiftUIColor)
-                            .lineLimit(layout.incompleteDiffBannerLineLimit)
-                            .fixedSize(horizontal: false, vertical: true)
+                        incompleteDiffGuidance(guidance, layout: layout)
                     }
 
                     HStack {
@@ -925,16 +933,7 @@ public struct EditorConflictView: View {
                 }
             } else {
                 HStack(alignment: .center, spacing: 10) {
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .accessibilityHidden(true)
-
-                    Text(guidance)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(layout.incompleteDiffBannerLineLimit)
-                        .fixedSize(horizontal: false, vertical: true)
+                    incompleteDiffGuidance(guidance, layout: layout)
 
                     Spacer(minLength: 8)
 
@@ -982,6 +981,16 @@ public struct EditorConflictView: View {
             .padding(.horizontal, 10).padding(.vertical, 7)
             .background(colors.tableHeaderBackground.swiftUIColor)
             Divider()
+            if let guidance = Self.clippingGuidance(for: hunk) {
+                HStack {
+                    Text(guidance).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button("Edit Text") { displayMode = .sideBySideMerge }.fixedSize()
+                }
+                .font(.caption).controlSize(.small)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                Divider()
+            }
             ForEach(rows) { row in
                 HStack(alignment: .top, spacing: 0) {
                     diffSplitCell(line: row.left, isDraftSide: true, layout: layout)
@@ -1053,7 +1062,7 @@ public struct EditorConflictView: View {
                     .padding(.vertical, 3)
             }
             .buttonStyle(EditorChromeButtonStyle.tinted(tint: colors.accent.swiftUIColor))
-            .disabled(!isFresh)
+            .disabled(!Self.canApplySavedChange(isFresh: isFresh, isSaving: isSaving))
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
             .help(
@@ -1126,9 +1135,10 @@ public struct EditorConflictView: View {
 
     // MARK: - Explicit Resolution Footer
 
-    private func resolutionFooterBar(layout: EditorConflictLayout) -> some View {
+    private func resolutionFooterBar(layout: EditorConflictLayout, isFresh: Bool) -> some View {
         let save = HStack(spacing: 8) {
             reviewConfirmationToggle(layout: layout)
+                .disabled(!displayMode.canConfirmReview(isFresh: isFresh))
             Spacer(minLength: 0)
             saveReviewedButton(layout: layout)
         }
@@ -1145,7 +1155,9 @@ public struct EditorConflictView: View {
                 }
             }
             Text("Saving replaces the saved file with your changes.").font(.caption).foregroundStyle(.secondary)
-            if !hasConfirmedReview {
+            if !displayMode.canConfirmReview(isFresh: isFresh) {
+                Text("Updating comparison…").font(.caption).foregroundStyle(.secondary)
+            } else if !hasConfirmedReview {
                 Text("Confirm you’ve reviewed the changes to save.").font(.caption).foregroundStyle(.secondary)
             } else if !canSaveReviewedDraft && !isSaving {
                 Text("Waiting for the current comparison…").font(.caption).foregroundStyle(.secondary)
@@ -1244,11 +1256,10 @@ public struct EditorConflictView: View {
             return
         }
 
-        let clampedSelection = selection.clamped(to: merged)
-        guard undoController.mergeDiskChange(
+        guard let mergedSelection = undoController.mergeDiskChange(
             currentText: draftText,
             to: merged,
-            selection: clampedSelection,
+            selection: selection,
             documentID: documentID,
             undoResetRevision: undoResetRevision
         ) else { return }
@@ -1257,7 +1268,7 @@ public struct EditorConflictView: View {
         hasConfirmedReview = false
         diffScheduler.requestImmediateNextDiff()
         draftText = merged
-        selection = clampedSelection
+        selection = mergedSelection
     }
 
     private func copyToPasteboard(_ text: String, label: String) {

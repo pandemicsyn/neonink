@@ -4,9 +4,7 @@ import SwiftUI
 struct AuroraLandscape: View {
     let paused: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pipeline: AuroraPipeline?
-    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
     static let ridge = artwork("ridge")
     private static let still = artwork("aurora")
@@ -28,7 +26,7 @@ struct AuroraLandscape: View {
                 ZStack {
                     Self.still
                     if let pipeline {
-                        AuroraSky(pipeline: pipeline, paused: paused || reduceMotion || lowPower)
+                        AuroraSky(pipeline: pipeline, paused: paused)
                     }
                     Self.ridge
                 }
@@ -42,11 +40,8 @@ struct AuroraLandscape: View {
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
-        .task(id: paused || reduceMotion || lowPower) {
-            guard !paused, !reduceMotion, !lowPower, pipeline == nil else { return }
+        .task(id: paused) {
+            guard !paused, pipeline == nil else { return }
             let prepared = await AuroraPipeline.prepare()
             if !Task.isCancelled { pipeline = prepared }
         }

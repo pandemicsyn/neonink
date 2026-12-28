@@ -30,6 +30,10 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
             let fm = FileManager.default
             try fm.createDirectory(at: rawDir, withIntermediateDirectories: true)
+            var ready = false
+            defer {
+                if !ready { try? fm.removeItem(at: rawDir) }
+            }
 
             let workspaceDir = LibraryFileSystem.canonicalDirectoryURL(for: rawDir)
             let appSupportDir = workspaceDir.appendingPathComponent("AppSupport", isDirectory: true)
@@ -82,6 +86,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 )
             )
 
+            ready = true
             return M4Harness(
                 workspaceDir: workspaceDir,
                 libraryRoot: canonicalLibraryRoot,
@@ -399,6 +404,10 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         XCTAssertGreaterThan(stateV2.revisionGeneration, stateV1.revisionGeneration, file: file, line: line)
         XCTAssertEqual(stateV2.status, .unread, file: file, line: line)
         XCTAssertTrue(stateV2.isPendingInInbox, file: file, line: line)
+        // V1 is still waiting, so pending alone can’t show that the V2 submission arrived.
+        XCTAssertEqual(stateV2.lastReviewRequestedRevision, rev2, file: file, line: line)
+        XCTAssertEqual(stateV2.submittedGeneration, stateV2.revisionGeneration, file: file, line: line)
+        XCTAssertFalse(stateV2.isModifiedSinceSubmission, file: file, line: line)
 
         // 6. markRead advances read state without moving the pinned review baseline or approving.
         let loadedV2 = try await loadSurface(harness, spec.path)
@@ -495,6 +504,8 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let stateV2Reviewed = try await harness.reviewState(for: spec.path, file: file, line: line)
         XCTAssertEqual(stateV2Reviewed.status, .reviewed, file: file, line: line)
         XCTAssertFalse(stateV2Reviewed.isPendingInInbox, file: file, line: line)
+        XCTAssertTrue(stateV2Reviewed.isCurrentRevisionReviewed, file: file, line: line)
+        XCTAssertEqual(stateV2Reviewed.lastReviewedRevision, rev2, file: file, line: line)
 
         // 10. Later personal edit invalidates approval without entering Inbox.
         let rev3 = try applyPersonalEditV3(harness, spec.path, rev2, loadedV2.sourceText)
@@ -536,8 +547,9 @@ final class M4ReviewAcceptanceTests: XCTestCase {
 
         let rowsAfterReentry = await harness.inboxRows()
         XCTAssertEqual(rowsAfterReentry.map(\.documentID), [docID], file: file, line: line)
-        XCTAssertTrue(rowsAfterReentry[0].isUnread, file: file, line: line)
-        XCTAssertTrue(rowsAfterReentry[0].needsReview, file: file, line: line)
+        let reenteredRow = try XCTUnwrap(rowsAfterReentry.first, file: file, line: line)
+        XCTAssertTrue(reenteredRow.isUnread, file: file, line: line)
+        XCTAssertTrue(reenteredRow.needsReview, file: file, line: line)
 
         let statusAtV4 = await harness.revisionReviewStore.currentApprovalStatus(for: stateV4)
         XCTAssertEqual(statusAtV4, .invalidatedByChange(previousApproval: approvalRecord, current: authV4), file: file, line: line)
@@ -631,6 +643,37 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let refreshed = await harness.inboxRows()
         XCTAssertEqual(refreshed.map(\.isModifiedSinceSubmission), [false])
         XCTAssertEqual(try activity.records().count, 5)
+    }
+
+    func testRetirementAfterFinalAuthorizationLeavesTheReportUnchanged() async throws {
+        let harness = try await M4Harness.make(prefix: "RetiredBeforeRename")
+        defer { harness.cleanup() }
+        let file = harness.libraryRoot.appendingPathComponent("report.html")
+        let original = Data("<p>Original</p>".utf8)
+        try original.write(to: file)
+
+        // A save checks access when it starts, once it holds the lock and just before committing.
+        // The fourth check is the one made at the rename.
+        let checks = Mutex(0)
+        let submissions = AgentDocumentSubmissions(
+            accessStore: MCPAccessStore(stateURL: harness.stateURL), reviewQueue: harness.reviewQueue, limits: .default,
+            checkLifetime: {
+                let count = checks.withLock { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count == 4 { throw CancellationError() }
+            }
+        )
+        XCTAssertThrowsError(try submissions.write(
+            libraryID: harness.library.id, path: "report.html",
+            expectedRevision: DocumentRevisionHasher.sha256Hex(data: original),
+            content: "<p>Replacement</p>", sectionID: nil, preview: false, metadata: nil
+        )) { XCTAssertTrue($0 is CancellationError, "Unexpected error: \($0)") }
+        XCTAssertEqual(checks.withLock { $0 }, 4)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertTrue(try harness.reviewQueue.pendingRequests().isEmpty)
+        XCTAssertTrue(try AgentEditStore(stateURL: harness.stateURL).records().isEmpty)
     }
 
     func testSaveBeforeEarlierAutomaticReviewLeavesOnlyTheLatestInInbox() async throws {
@@ -976,7 +1019,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let unmutatedThread = try await harness.commentStore.thread(documentID: mdID, threadID: mdThread.id)
         XCTAssertEqual(unmutatedThread?.anchor, mdAnchorV1)
 
-        let chosenRange = candidates[1]
+        let chosenRange = try XCTUnwrap(candidates.dropFirst().first)
         let reattachedMDAnchor = try XCTUnwrap(
             mdAnchorV1.reattaching(in: mdSurfaceV2.visibleText, range: chosenRange, revision: mdRev2)
         )

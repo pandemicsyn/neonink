@@ -67,6 +67,19 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         )
     }
 
+    /// A refused read must fail without offering the bytes it found for comparison.
+    private func assertDiskVersionRefused(
+        _ session: MarkdownEditorSession, comparing diskText: String,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        let adopted = await session.useDiskVersion()
+        XCTAssertFalse(adopted, file: file, line: line)
+        if case .failed = session.saveState {} else {
+            XCTFail("Expected a failed read, got \(session.saveState)", file: file, line: line)
+        }
+        XCTAssertEqual(session.conflict?.diskText, diskText, file: file, line: line)
+    }
+
     @discardableResult
     private func writeBytes(
         _ data: Data,
@@ -324,8 +337,7 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         )
 
         // useDiskVersion must refuse to read stale LibraryA or silently adopt AlternateLibrary, and keep draft!
-        let adoptedDisk = await session.useDiskVersion()
-        XCTAssertFalse(adoptedDisk)
+        await assertDiskVersionRefused(session, comparing: "# Spec\n\nStale external edit on A.\n")
         XCTAssertTrue(session.hasActiveConflict)
         XCTAssertEqual(session.text, humanDraft)
         let draftAfterFailedAdopt = await workspace.draftStore.loadDraft(for: loadedA.id)
@@ -340,7 +352,7 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         let draftAfterStaleRefresh = await workspace.draftStore.loadDraft(for: loadedA.id)
         XCTAssertEqual(draftAfterStaleRefresh?.editedText, humanDraft)
 
-        // Conflict read inside encodeAndSave with stale library must also fail closed.
+        // A direct disk read with the stale library must also fail closed.
         let diskIO = MarkdownEditorDiskIO(stateURL: workspace.stateURL)
         let staleRead = await diskIO.readRegularMarkdownFile(
             relativePath: "spec.md",
@@ -370,6 +382,56 @@ final class EditorDiskAuthorizationTests: XCTestCase {
             return XCTFail("Expected fresh open with reconnected library to succeed, got \(freshOpen)")
         }
         XCTAssertEqual(staleReopenSession.text, "# Spec\n\nAlternate B.\n")
+    }
+
+    func testConflictReadAfterReconnectDuringSaveDoesNotOfferTheOtherFolder() async throws {
+        let workspace = try makeWorkspace()
+        let original = "# Spec\n\nOriginal A.\n"
+        _ = try writeUTF8(original, to: "spec.md", in: workspace.libraryURL)
+        _ = try writeUTF8("# Spec\n\nAlternate B.\n", to: "spec.md", in: workspace.alternateLibraryURL)
+        let loaded = try DocumentLoader.load(
+            documentID: DocumentID(libraryID: workspace.library.id, relativePath: "spec.md"),
+            in: workspace.library
+        )
+        let reconnected = LibraryRecord(
+            id: workspace.library.id,
+            displayName: workspace.library.displayName,
+            rootPath: workspace.alternateLibraryURL.path,
+            exclusions: workspace.library.exclusions
+        )
+        let session = MarkdownEditorSession(
+            stateURL: workspace.stateURL,
+            draftStore: workspace.draftStore,
+            saveAction: { library, path, expectedRevision, _, stateURL, _ in
+                // Reconnect after authorization, just before the save reports its conflict.
+                try PersistenceStore(fileURL: stateURL).save(
+                    AppStateSnapshot(libraries: [reconnected], selectedSidebar: .library(reconnected.id))
+                )
+                throw DocumentWriteError.conflict(
+                    DocumentWriteConflict(
+                        libraryID: library.id, path: path, reason: .changedBeforeCommit,
+                        expectedRevision: expectedRevision, currentRevision: expectedRevision
+                    )
+                )
+            }
+        )
+        guard case .opened = await session.open(document: loaded, in: workspace.library) else {
+            return XCTFail("Expected initial open to succeed")
+        }
+        let humanDraft = "# Spec\n\nHuman draft on A.\n"
+        session.updateText(humanDraft)
+
+        let outcome = await session.save()
+        XCTAssertEqual(outcome, .conflict(currentDiskRevision: loaded.contentRevision))
+        if case .failed = session.saveState {} else {
+            XCTFail("Expected a failed conflict read, got \(session.saveState)")
+        }
+        XCTAssertNil(session.conflict)
+        XCTAssertEqual(session.text, humanDraft)
+        let flushed = await session.flushDraft()
+        XCTAssertTrue(flushed)
+        let draft = await workspace.draftStore.loadDraft(for: loaded.id)
+        XCTAssertEqual(draft?.editedText, humanDraft)
     }
 
     // MARK: - 3. Missing Root & Symlinked Root
@@ -406,8 +468,7 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         let movedAsideURL = workspace.rootURL.appendingPathComponent("MovedAsideLibrary", isDirectory: true)
         try FileManager.default.moveItem(at: workspace.libraryURL, to: movedAsideURL)
 
-        let adoptedMissingRoot = await session.useDiskVersion()
-        XCTAssertFalse(adoptedMissingRoot)
+        await assertDiskVersionRefused(session, comparing: "# Root Test\n\nExternal v2.\n")
         XCTAssertEqual(session.text, humanDraft)
         let draftAfterMissingRoot = await workspace.draftStore.loadDraft(for: loaded.id)
         XCTAssertEqual(draftAfterMissingRoot?.editedText, humanDraft)
@@ -427,8 +488,7 @@ final class EditorDiskAuthorizationTests: XCTestCase {
             withDestinationURL: workspace.outsideURL
         )
 
-        let adoptedSymlinkRoot = await session.useDiskVersion()
-        XCTAssertFalse(adoptedSymlinkRoot)
+        await assertDiskVersionRefused(session, comparing: "# Root Test\n\nExternal v2.\n")
         XCTAssertEqual(session.text, humanDraft)
         XCTAssertNotEqual(session.text, "# Outside\n\nSecret outside content.\n")
         let draftAfterSymlinkRoot = await workspace.draftStore.loadDraft(for: loaded.id)
@@ -669,8 +729,7 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: normalURL, withDestinationURL: outsideFile)
 
         // useDiskVersion must refuse the symlink and keep the user's draft intact.
-        let adoptedDisk = await session.useDiskVersion()
-        XCTAssertFalse(adoptedDisk)
+        await assertDiskVersionRefused(session, comparing: "# Normal\n\nExternal v2.\n")
         XCTAssertEqual(session.text, humanDraft)
         let draftAfterUseDisk = await workspace.draftStore.loadDraft(for: loaded.id)
         XCTAssertEqual(draftAfterUseDisk?.editedText, humanDraft)

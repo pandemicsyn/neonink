@@ -130,10 +130,7 @@ final class DocumentWriteFileLock {
             }
 
             let maxSleep = UInt32(min(Double(sleepMicroseconds), max(1_000, remaining * 1_000_000)))
-            var ts = timespec(
-                tv_sec: Int(maxSleep / 1_000_000),
-                tv_nsec: Int((maxSleep % 1_000_000) * 1_000)
-            )
+            var ts = timespec(tv_sec: 0, tv_nsec: Int(maxSleep) * 1_000)
             _ = Darwin.nanosleep(&ts, nil)
             sleepMicroseconds = min(sleepMicroseconds * 2, 25_000)
         }

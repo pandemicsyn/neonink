@@ -142,7 +142,7 @@ public struct EditorPane: View {
                     .frame(height: 1)
             }
 
-            if let statusMessage = state.statusMessage, !statusMessage.isEmpty {
+            if let statusMessage = state.statusBannerMessage {
                 statusBanner(message: statusMessage)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -316,10 +316,11 @@ public struct EditorPane: View {
     /// whether or not text is selected. Selecting text must not rearrange the row or push out Save.
     func toolbarRow(width: CGFloat, showsResearch: Bool, undoController: EditorUndoController) -> some View {
         let controlsWidth = width - (standalone ? 80 : 0)
+        let compact = controlsWidth < 220
         let formattingWidth = state.savesAutomatically || controlsWidth >= 480 ? controlsWidth : min(controlsWidth, 444)
         // The progress label takes Research’s place during a manual save.
         let showsResearch = showsResearch && (state.savesAutomatically || !state.saveState.isSaving)
-        return HStack(spacing: 8) {
+        return HStack(spacing: compact ? 4 : 8) {
             if standalone {
                 Button("Read", systemImage: "book") { triggerReturnToReader() }
                     .labelStyle(.titleAndIcon)
@@ -337,12 +338,12 @@ public struct EditorPane: View {
                     .labelStyle(ResearchSelectionButton.style(width: controlsWidth, savesAutomatically: state.savesAutomatically))
             }
             if state.savesAutomatically {
-                let saving = state.saveState.isSaving || state.saveState == .dirty
-                Text(saving ? "Saving…" : "Saved")
+                let status = state.autosaveStatus
+                Text(status.label)
                     .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                     .lineLimit(1).fixedSize()
-                    .help("Changes save automatically. Press ⌘S to save now.")
-                    .accessibilityLabel(saving ? "Saving changes" : "Changes saved")
+                    .help(status.help)
+                    .accessibilityLabel(status.spoken)
             } else {
                 if controlsWidth >= 425 { saveStatePill }
                 primaryActionButtons.labelStyle(.titleAndIcon)
@@ -350,7 +351,7 @@ public struct EditorPane: View {
         }
         .controlSize(.small)
         .labelStyle(.iconOnly)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, compact ? 4 : 12)
     }
 
     private var primaryActionButtons: some View {
@@ -399,19 +400,15 @@ public struct EditorPane: View {
             }
         }()
 
-        let dotFill: Color? = {
-            switch state.saveState {
-            case .dirty: return colors.accent.swiftUIColor
-            case .failed: return .red
-            case .conflict: return .orange
-            case .clean, .saving, .saved: return nil
-            }
-        }()
+        let showsDot = switch state.saveState {
+        case .dirty, .failed, .conflict: true
+        case .clean, .saving, .saved: false
+        }
 
         return HStack(spacing: 4) {
-            if let dotFill {
+            if showsDot {
                 Circle()
-                    .fill(dotFill)
+                    .fill(tint)
                     .frame(width: 6, height: 6)
                     .accessibilityHidden(true)
             }
@@ -450,7 +447,7 @@ struct ResearchSelectionButton: View {
 
     /// Keep the save status visible. The Save button and its label need more room than “Saved”.
     static func style(width: CGFloat, savesAutomatically: Bool) -> Style {
-        Style(showsTitle: width >= (savesAutomatically ? 340 : 600))
+        Style(showsTitle: width >= (savesAutomatically ? 350 : 600))
     }
 
     var body: some View {
@@ -493,18 +490,7 @@ struct MarkdownFormattingControls: View {
 
     private var formattingControlGroup: some View {
         HStack(spacing: 3) {
-            formatButton(
-                systemImage: "bold",
-                command: .bold,
-                label: "Bold",
-                hint: "Wrap or unwrap selection as Markdown bold"
-            )
-            formatButton(
-                systemImage: "italic",
-                command: .italic,
-                label: "Italic",
-                hint: "Wrap or unwrap selection as Markdown italic"
-            )
+            boldAndItalicButtons
             formatButton(
                 systemImage: "chevron.left.forwardslash.chevron.right",
                 command: .inlineCode,
@@ -521,23 +507,14 @@ struct MarkdownFormattingControls: View {
             Menu {
                 headingMenuItems
             } label: {
-                HStack(spacing: 3) {
-                    Text("H")
-                        .font(.system(size: 11.5, weight: .bold, design: .serif))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
+                menuPill {
+                    HStack(spacing: 3) {
+                        Text("H")
+                            .font(.system(size: 11.5, weight: .bold, design: .serif))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
                 }
-                .foregroundStyle(
-                    isEditable
-                        ? colors.text.swiftUIColor
-                        : colors.mutedText.swiftUIColor.opacity(0.45)
-                )
-                .frame(height: 24)
-                .padding(.horizontal, 7)
-                .editorChromeSurface(
-                    fill: colors.readerBackground.swiftUIColor.opacity(0.6),
-                    border: colors.border.swiftUIColor
-                )
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -552,28 +529,10 @@ struct MarkdownFormattingControls: View {
 
     private var condensedFormattingControlGroup: some View {
         HStack(spacing: 3) {
-            formatButton(
-                systemImage: "bold",
-                command: .bold,
-                label: "Bold",
-                hint: "Wrap or unwrap selection as Markdown bold"
-            )
-            formatButton(
-                systemImage: "italic",
-                command: .italic,
-                label: "Italic",
-                hint: "Wrap or unwrap selection as Markdown italic"
-            )
+            boldAndItalicButtons
 
             Menu {
-                Button("Inline Code   ⌘E") {
-                    dispatchFormattingCommand(.inlineCode)
-                }
-                Button("Insert Link   ⇧⌘K") {
-                    dispatchFormattingCommand(.link)
-                }
-                Divider()
-                headingMenuItems
+                codeLinkAndHeadingMenuItems
             } label: {
                 formatMenuPillLabel(includeIcon: false)
             }
@@ -596,14 +555,7 @@ struct MarkdownFormattingControls: View {
             Button("Italic   ⌘I") {
                 dispatchFormattingCommand(.italic)
             }
-            Button("Inline Code   ⌘E") {
-                dispatchFormattingCommand(.inlineCode)
-            }
-            Button("Insert Link   ⇧⌘K") {
-                dispatchFormattingCommand(.link)
-            }
-            Divider()
-            headingMenuItems
+            codeLinkAndHeadingMenuItems
         } label: {
             formatMenuPillLabel(includeIcon: true)
         }
@@ -615,6 +567,34 @@ struct MarkdownFormattingControls: View {
         .accessibilityIdentifier("editor.toolbar.formatMenu")
         .accessibilityLabel("Markdown Formatting")
         .accessibilityHint("Apply bold, italic, inline code, link, or heading formatting")
+    }
+
+    @ViewBuilder
+    private var boldAndItalicButtons: some View {
+        formatButton(
+            systemImage: "bold",
+            command: .bold,
+            label: "Bold",
+            hint: "Wrap or unwrap selection as Markdown bold"
+        )
+        formatButton(
+            systemImage: "italic",
+            command: .italic,
+            label: "Italic",
+            hint: "Wrap or unwrap selection as Markdown italic"
+        )
+    }
+
+    @ViewBuilder
+    private var codeLinkAndHeadingMenuItems: some View {
+        Button("Inline Code   ⌘E") {
+            dispatchFormattingCommand(.inlineCode)
+        }
+        Button("Insert Link   ⇧⌘K") {
+            dispatchFormattingCommand(.link)
+        }
+        Divider()
+        headingMenuItems
     }
 
     @ViewBuilder
@@ -631,28 +611,34 @@ struct MarkdownFormattingControls: View {
     }
 
     private func formatMenuPillLabel(includeIcon: Bool) -> some View {
-        HStack(spacing: 4) {
-            if includeIcon {
-                Image(systemName: "textformat")
+        menuPill {
+            HStack(spacing: 4) {
+                if includeIcon {
+                    Image(systemName: "textformat")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                Text("Format")
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
             }
-            Text("Format")
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
         }
-        .foregroundStyle(
-            isEditable
-                ? colors.text.swiftUIColor
-                : colors.mutedText.swiftUIColor.opacity(0.45)
-        )
-        .frame(height: 24)
-        .padding(.horizontal, 7)
-        .editorChromeSurface(
-            fill: colors.readerBackground.swiftUIColor.opacity(0.6),
-            border: colors.border.swiftUIColor
-        )
+    }
+
+    private func menuPill(@ViewBuilder content: () -> some View) -> some View {
+        content()
+            .foregroundStyle(
+                isEditable
+                    ? colors.text.swiftUIColor
+                    : colors.mutedText.swiftUIColor.opacity(0.45)
+            )
+            .frame(height: 24)
+            .padding(.horizontal, 7)
+            .editorChromeSurface(
+                fill: colors.readerBackground.swiftUIColor.opacity(0.6),
+                border: colors.border.swiftUIColor
+            )
     }
 
     private func formatButton(
@@ -848,10 +834,7 @@ extension EditorPane {
         return EditorStatusRow {
             statusBarMetrics(metrics: metrics)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(
-                    "Line \(metrics.line), Column \(metrics.column)"
-                        + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
-                )
+                .accessibilityLabel(state.spokenPosition(metrics))
         } accessories: {
             EditorStatusAccessories(hint: modelHint, receipt: receipt, receipts: receipts, colors: colors)
         }
@@ -874,7 +857,7 @@ extension EditorPane {
                     .lineLimit(1)
             }
 
-            if let lineEnding = state.lineEndingDisplayLabel, !lineEnding.isEmpty, lineEnding != "LF" {
+            if let lineEnding = state.visibleLineEnding {
                 Text("·")
                     .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.6))
                     .accessibilityHidden(true)

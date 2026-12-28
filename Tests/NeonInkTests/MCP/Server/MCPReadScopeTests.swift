@@ -28,8 +28,7 @@ final class MCPReadScopeTests: XCTestCase {
 
         func save(_ library: LibraryRecord) throws {
             try PersistenceStore(fileURL: store.stateURL).save(AppStateSnapshot(
-                libraries: [library, other], selectedSidebar: .library(library.id),
-                currentDocument: nil, appearance: .default
+                libraries: [library, other], selectedSidebar: .library(library.id)
             ))
         }
 
@@ -118,6 +117,7 @@ final class MCPReadScopeTests: XCTestCase {
         }
 
         try await denied { try await handler.readDocument(.init(libraryID: id, path: path)) }
+        try await denied { try await handler.getMetadata(.init(libraryID: id, path: path)) }
         try await denied { try await handler.listTags(.init(libraryID: id)) }
         try await denied { try await handler.listDocuments(.init(libraryID: id)) }
         try await denied { try await handler.getOutline(.init(libraryID: id, path: path)) }

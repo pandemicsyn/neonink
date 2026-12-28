@@ -6,7 +6,7 @@ import XCTest
 
 private actor TestKeys: ExaKeyStore {
     var key: String?
-    var beforeRead: (@Sendable () async -> Void)?
+    var beforeRead: (@Sendable () async throws -> Void)?
     private var failSave = false
     func preventSave(_ value: Bool) { failSave = value }
     private var failRemoval = false
@@ -29,9 +29,9 @@ private actor TestKeys: ExaKeyStore {
         }
     }
 
-    func intercept(_ action: @escaping @Sendable () async -> Void) { beforeRead = action }
-    func load() async -> String? {
-        await beforeRead?()
+    func intercept(_ action: @escaping @Sendable () async throws -> Void) { beforeRead = action }
+    func load() async throws -> String? {
+        try await beforeRead?()
         return key
     }
 }
@@ -223,6 +223,10 @@ final class ExaResearchTests: XCTestCase {
         try service.revokeFolderGrant(for: id)
         live = LibraryRootIdentity(systemNumber: 1, fileNumber: 3)
         XCTAssertTrue(service.enabled(for: id))
+        XCTAssertFalse(service.agentsEnabled(for: id))
+        // A grant left on the old folder would refuse the reader too.
+        let results = try await service.search(query: "replacement", libraryID: id, requester: .reader)
+        XCTAssertEqual(results.count, 1)
         await denied(service, .agent(objective: "lookup"))
         try service.setEnabled(false, for: id)
         try service.revokeFolderGrant(for: id)
@@ -284,6 +288,18 @@ final class ExaResearchTests: XCTestCase {
         try await service.replaceKey(with: nil)
         XCTAssertFalse(makeService().enabled(for: id))
         XCTAssertEqual(service.estimatedMills, 7)
+    }
+
+    func testCancelledKeyReadDoesNotReserveOrDispatch() async throws {
+        let service = try await connected()
+        await keys.intercept { throw CancellationError() }
+        do {
+            _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        let requests = await fixture.requests
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(service.estimatedMills, 0)
     }
 
     func testRevocationDuringKeychainReadPreventsDispatch() async throws {
@@ -461,12 +477,12 @@ final class ExaResearchTests: XCTestCase {
     }
 
     func testProviderErrorsAreRedacted() async throws {
-        for status in [200, 301, 401, 429, 500] {
+        for status in [200, 301, 401, 403, 429, 500] {
             let client = ExaClient(transport: { _ in (Data("sensitive response".utf8), status) })
             do {
                 _ = try await client.perform(ExaRequest.search("test").request(key: "secret"))
                 XCTFail("Expected failure")
-            } catch { XCTAssertEqual(error as? ExaError, status == 401 ? .key : .unavailable) }
+            } catch { XCTAssertEqual(error as? ExaError, [401, 403].contains(status) ? .key : .unavailable, "\(status)") }
         }
     }
 }

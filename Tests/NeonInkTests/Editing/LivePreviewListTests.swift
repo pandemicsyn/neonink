@@ -133,18 +133,22 @@ final class LivePreviewListTests: XCTestCase {
     func testOneParseServesTheWholeListAndLargeRunsFallBack() async throws {
         let list = "- parent\n" + String(repeating: "    - child\n", count: 400)
         try await withEditor(list) { editor in
-            editor.layout.ensureLayout(for: editor.content.documentRange)
+            XCTAssertFalse(isCode(try editor.line("child"), "child"))
+            XCTAssertGreaterThan(editor.preview.listParseCount, 0)
             XCTAssertLessThanOrEqual(editor.preview.listParseCount, 2)
         }
         let lists = LivePreviewLists()
         let long = "- parent\n" + String(repeating: "    - child\n", count: LivePreviewLists.limit / 8) as NSString
         var cursor = 0
+        var contexts: [LivePreviewLists.Context?] = []
         let clock = ContinuousClock().now
         while cursor < long.length {
             let line = long.paragraphRange(for: NSRange(location: cursor, length: 0))
-            _ = lists.context(at: line, in: long, isFenced: { _ in false })
+            contexts.append(lists.context(at: line, in: long, isFenced: { _ in false }))
             cursor = NSMaxRange(line)
         }
+        XCTAssertEqual(contexts[1], .item(parents: 1))
+        XCTAssertGreaterThan(lists.parseCount, 0)
         XCTAssertLessThanOrEqual(lists.parseCount, 2)
         XCTAssertLessThan(clock.duration(to: .now), .seconds(5))
     }
@@ -170,6 +174,7 @@ final class LivePreviewListTests: XCTestCase {
                 lines.append(text.paragraphRange(for: NSRange(location: cursor, length: 0)))
                 cursor = NSMaxRange(lines[lines.count - 1])
             }
+            let children = lines.indices.filter { LivePreviewLists.isIndented(lines[$0].location, in: text) }
             var results: [[LivePreviewLists.Context?]] = []
             for order in [lines, lines.reversed()] {
                 let lists = LivePreviewLists()
@@ -178,8 +183,18 @@ final class LivePreviewListTests: XCTestCase {
                 XCTAssertLessThanOrEqual(lists.parseCount, 2)
                 results.append(order.first?.location == 0 ? found : found.reversed())
             }
+            XCTAssertEqual(try results[0][XCTUnwrap(children.first)], .item(parents: 1), gap.debugDescription)
+            XCTAssertNil(try results[0][XCTUnwrap(children.last)], "A child past the limit is read alone")
             XCTAssertEqual(results[0], results[1], "Scrolling direction can’t change how a line looks")
         }
+    }
+
+    func testShortListAfterLongProseKeepsItsNesting() {
+        let prose = String(repeating: "Ordinary prose.\n", count: LivePreviewLists.limit / 8)
+        let text = (prose + "\n- parent\n    - child\n") as NSString
+        XCTAssertGreaterThan(text.length, LivePreviewLists.limit)
+        let line = text.paragraphRange(for: text.range(of: "    - child"))
+        XCTAssertEqual(LivePreviewLists().context(at: line, in: text, isFenced: { _ in false }), .item(parents: 1))
     }
 
     func testNestedTasksToggleOnlyTheirMarker() async throws {

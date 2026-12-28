@@ -68,16 +68,6 @@ enum AnchorResolver {
 
     // MARK: - Resolution
 
-    static func resolve(
-        anchor: TextQuoteAnchor,
-        in text: String,
-        revision: String,
-        ignoringRangeHint: Bool = false
-    ) -> AnchorResolution {
-        var session = DocumentSession(text: text, revision: revision)
-        return session.resolve(anchor, ignoringRangeHint: ignoringRangeHint)
-    }
-
     /// Per-document resolution state shared across a single batch with lazy UTF-16 and normalized buffers.
     struct DocumentSession {
         private let text: String

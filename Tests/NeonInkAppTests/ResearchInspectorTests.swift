@@ -8,18 +8,19 @@ import XCTest
 private actor SearchSpy: WorkspaceResearch {
     private(set) var queries: [String] = []
     private(set) var libraries: [UUID] = []
+    private var released = false
     private var paused: CheckedContinuation<Void, Never>?
 
     func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] {
         guard case .reader = requester else { throw CocoaError(.userCancelled) }
         queries.append(query)
         libraries.append(libraryID)
-        if query == "first" { await withCheckedContinuation { paused = $0 } }
+        if query == "first", queries.count == 1, !released { await withCheckedContinuation { paused = $0 } }
         return [ResearchSource(url: URL(string: "https://example.org")!, title: query),
                 ResearchSource(url: URL(fileURLWithPath: "/tmp/local"), title: "Local file")]
     }
 
-    func resume() { paused?.resume(); paused = nil }
+    func resume() { released = true; paused?.resume(); paused = nil }
 
     func preview(url _: URL, libraryID _: UUID) async throws -> ResearchSource {
         throw CocoaError(.userCancelled)
@@ -27,40 +28,59 @@ private actor SearchSpy: WorkspaceResearch {
 }
 
 @MainActor
-final class ResearchInspectorTests: XCTestCase {
+final class ResearchInspectorTests: XCTestCase, BoolWaitUntilTestSupport {
+    func testResultAnnouncements() {
+        XCTAssertEqual(ResearchInspector.resultAnnouncement(0), "No sources found.")
+        XCTAssertEqual(ResearchInspector.resultAnnouncement(1), "Found 1 source.")
+        XCTAssertEqual(ResearchInspector.resultAnnouncement(2), "Found 2 sources.")
+    }
+
+    func testLocalizedResearchLimits() {
+        for (identifier, unchanged, edited, invalid) in [("ar_EG@numbers=arab", "٥٫٠٠", "٥٫٢٣", "٥٫٢٣٤"), ("de-DE", "5,00", "5,23", "5,234")] {
+            let locale = Locale(identifier: identifier)
+            XCTAssertEqual(5.0.formatted(.number.locale(locale).precision(.fractionLength(2))), unchanged)
+            XCTAssertEqual(ResearchSettingsView.limitCents(unchanged, locale: locale), 500)
+            XCTAssertEqual(ResearchSettingsView.limitCents(edited, locale: locale), 523)
+            XCTAssertNil(ResearchSettingsView.limitCents(invalid, locale: locale))
+        }
+        for invalid in ["²", "10000.01", "-1", "1,000"] {
+            XCTAssertNil(ResearchSettingsView.limitCents(invalid, locale: Locale(identifier: "en-US")))
+        }
+    }
+
     func testCopyCitationFeedbackTracksWritesAndExpiresOnlyCurrentConfirmation() async throws {
-        let text = "Private note. Project Aurora glows."
-        let document = LoadedDocument(id: DocumentID(libraryID: UUID(), relativePath: "sky.md"),
-                                      fileURL: URL(fileURLWithPath: "/tmp/sky.md"), format: .markdown,
-                                      fileSizeBytes: Int64(text.utf8.count), sourceText: text, isTruncatedExcerpt: false,
-                                      parsedDocument: nil, outline: [], fallbackReason: nil, parseDiagnostics: [])
-        let research = PassageResearch(document: document, visible: text, selection: (text as NSString).range(of: "Project Aurora"),
-                                       generation: 1, viewport: nil)
+        let (text, document, research) = auroraResearch()
         let source = ResearchSource(url: URL(string: "https://sky.example")!, title: "Sky")
         research.results = [source, source]
         research.message = "Previous placement guidance"
-        research.copyCitation(source, at: 0) { link in
-            XCTAssertEqual(link, "[Sky](https://sky.example)")
-            return true
+        // Each action writes the clipboard once, whether or not the write succeeds.
+        func copy(at index: Int, succeeds: Bool, line: UInt = #line) {
+            var links: [String] = []
+            research.copyCitation(source, at: index) { link in
+                links.append(link)
+                return succeeds
+            }
+            XCTAssertEqual(links, ["[Sky](https://sky.example)"], line: line)
         }
+        copy(at: 0, succeeds: true)
         XCTAssertEqual(research.citationResult, .copied)
         XCTAssertNil(research.message)
         let first = try XCTUnwrap(research.feedbackID)
-        research.copyCitation(source, at: 1) { _ in true }
+        copy(at: 1, succeeds: true)
         XCTAssertEqual(research.resultIndex, 1)
         XCTAssertNotEqual(research.feedbackID, first)
         let second = try XCTUnwrap(research.feedbackID)
         let superseded = try XCTUnwrap(research.copyTimer)
-        research.copyCitation(source, at: 1) { _ in true }
+        copy(at: 1, succeeds: true)
         XCTAssertNotEqual(research.feedbackID, second)
         await superseded.value
         XCTAssertTrue(superseded.isCancelled)
         XCTAssertEqual(research.citationResult, .copied)
         research.message = "Previous placement guidance"
-        research.copyCitation(source, at: 0) { _ in false }
+        copy(at: 0, succeeds: false)
         XCTAssertNil(research.message)
         let failure = try XCTUnwrap(research.feedbackID)
-        research.copyCitation(source, at: 0) { _ in false }
+        copy(at: 0, succeeds: false)
         XCTAssertNotEqual(research.feedbackID, failure)
         XCTAssertEqual(research.citationResult, .copyFailed)
         XCTAssertEqual(research.resultIndex, 0)
@@ -72,7 +92,7 @@ final class ResearchInspectorTests: XCTestCase {
         await timer.value
         XCTAssertNil(expiring.citationResult)
         XCTAssertEqual(research.citationResult, .copyFailed)
-        research.copyCitation(source, at: 0) { _ in true }
+        copy(at: 0, succeeds: true)
         research.query = "Another search"
         XCTAssertNil(research.feedbackID)
         XCTAssertNil(research.citationResult)
@@ -82,14 +102,14 @@ final class ResearchInspectorTests: XCTestCase {
         let second = ResearchSource(url: URL(string: "https://second.example")!, title: "Second")
         for text in ["Green", "- Green"] {
             let range = NSRange(location: 0, length: text.utf16.count)
-            for title in ["Aurora | NASA", "Aurora < 100 km"] {
+            for title in ["Aurora | NASA", "Aurora < 100 km", "Aurora [PDF]", #"Aurora \]"#] {
                 let source = ResearchSource(url: URL(string: "https://sky.example")!, title: title)
                 let cited = try XCTUnwrap(ResearchCitation.edit(in: text, range: range, source: source)).applying(to: text)
                 XCTAssertTrue(CitationPlacement.allows(range, in: cited))
                 XCTAssertNil(ResearchCitation.edit(in: cited, range: range, source: source))
                 XCTAssertNotNil(ResearchCitation.edit(in: cited, range: range, source: second))
             }
-            for suffix in [" | column", " <span>", #" [a\\|b](url)"#, #" [a\\<b](url)"#] {
+            for suffix in [" | column", " <span>", #" [a\\|b](url)"#, #" [a\\<b](url)"#, " [[wiki]]", #" [a\\]](url)"#, #" [a\\[[](url)"#] {
                 XCTAssertFalse(CitationPlacement.allows(range, in: text + suffix))
             }
         }
@@ -97,19 +117,20 @@ final class ResearchInspectorTests: XCTestCase {
 
     func testEditedQueryOnlyAndLateCancellation() async throws {
         let spy = SearchSpy()
-        let text = "Private note. Project Aurora glows."
-        let document = LoadedDocument(id: DocumentID(libraryID: UUID(), relativePath: "sky.md"),
-                                      fileURL: URL(fileURLWithPath: "/tmp/sky.md"), format: .markdown,
-                                      fileSizeBytes: Int64(text.utf8.count), sourceText: text, isTruncatedExcerpt: false,
-                                      parsedDocument: nil, outline: [], fallbackReason: nil, parseDiagnostics: [])
-        let research = PassageResearch(document: document, visible: text, selection: (text as NSString).range(of: "Project Aurora"),
-                                       generation: 1, viewport: nil)
+        let (_, document, research) = auroraResearch()
         XCTAssertEqual(research.query, "Project Aurora")
         research.query = "first"
         let initial = await spy.queries
         XCTAssertTrue(initial.isEmpty)
         let first = try XCTUnwrap(research.search(using: spy))
-        while await spy.queries.isEmpty { await Task.yield() }
+        addTeardownBlock {
+            first.cancel()
+            await spy.resume()
+            await first.value
+        }
+        guard await waitUntil(condition: { await spy.queries == ["first"] }) else {
+            return XCTFail("The first reader query never reached the research service")
+        }
         research.query = "Why green?"
         let next = try XCTUnwrap(research.search(using: spy))
         await next.value
@@ -123,6 +144,17 @@ final class ResearchInspectorTests: XCTestCase {
         research.query = "  "
         XCTAssertNil(research.results)
         XCTAssertNil(research.search(using: spy))
+    }
+
+    private func auroraResearch() -> (text: String, document: LoadedDocument, research: PassageResearch) {
+        let text = "Private note. Project Aurora glows."
+        let document = LoadedDocument(id: DocumentID(libraryID: UUID(), relativePath: "sky.md"),
+                                      fileURL: URL(fileURLWithPath: "/tmp/sky.md"), format: .markdown,
+                                      fileSizeBytes: Int64(text.utf8.count), sourceText: text, isTruncatedExcerpt: false,
+                                      parsedDocument: nil, outline: [], fallbackReason: nil, parseDiagnostics: [])
+        let research = PassageResearch(document: document, visible: text, selection: (text as NSString).range(of: "Project Aurora"),
+                                       generation: 1, viewport: nil)
+        return (text, document, research)
     }
 
     func testCitationMatchesOnlyUnambiguousRenderedWordsAndEscapesTitles() throws {
@@ -210,8 +242,11 @@ final class ResearchInspectorTests: XCTestCase {
         var columns = WorkspaceColumns()
         columns.visibility = .all
         columns.reserveInspectorSpace(true)
+        XCTAssertEqual(columns.visibility, .doubleColumn)
         columns.reserveResearchSpace(true)
+        XCTAssertEqual(columns.visibility, .detailOnly)
         columns.reserveInspectorSpace(false)
+        XCTAssertEqual(columns.visibility, .detailOnly, "Research keeps its space when the inspector closes")
         columns.reserveResearchSpace(false)
         XCTAssertEqual(columns.visibility, .all)
         columns.reserveResearchSpace(true)

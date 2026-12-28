@@ -8,6 +8,16 @@
     package struct RawFileSystemEvent: Equatable, Sendable {
         package let path: String
         package let flags: UInt32
+
+        package var requiresRescan: Bool {
+            flags & (FSEventsEventClassifier.fullScanMask | UInt32(kFSEventStreamEventFlagRootChanged)) != 0
+        }
+
+        /// A coalesced replacement may carry both the old and new item types.
+        package var isFileOnly: Bool {
+            flags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0
+                && flags & UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemIsSymlink) == 0
+        }
     }
 
     struct FSEventsSource: LibraryEventSource {
@@ -51,7 +61,7 @@
         }
     }
 
-    enum FSEventsEventClassifier {
+    package enum FSEventsEventClassifier {
         static func realPath(of path: String) -> String {
             guard let resolved = Darwin.realpath(path, nil) else {
                 return stripTrailingSlash(path)
@@ -59,6 +69,15 @@
             defer { free(resolved) }
             return stripTrailingSlash(String(cString: resolved))
         }
+
+        static let fullScanMask = UInt32(
+            kFSEventStreamEventFlagMustScanSubDirs
+                | kFSEventStreamEventFlagUserDropped
+                | kFSEventStreamEventFlagKernelDropped
+                | kFSEventStreamEventFlagEventIdsWrapped
+                | kFSEventStreamEventFlagMount
+                | kFSEventStreamEventFlagUnmount
+        )
 
         static func classify(
             events: [RawFileSystemEvent],
@@ -72,14 +91,6 @@
             var needsFullRescan = false
             var rootChanged = false
 
-            let fullScanMask = UInt32(
-                kFSEventStreamEventFlagMustScanSubDirs
-                    | kFSEventStreamEventFlagUserDropped
-                    | kFSEventStreamEventFlagKernelDropped
-                    | kFSEventStreamEventFlagEventIdsWrapped
-                    | kFSEventStreamEventFlagMount
-                    | kFSEventStreamEventFlagUnmount
-            )
             let rootMoveMask = UInt32(
                 kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed
                     | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount
@@ -178,7 +189,7 @@
             return .ignore
         }
 
-        private static func normalizeComparisonPath(_ path: String) -> String {
+        package static func normalizeComparisonPath(_ path: String) -> String {
             let stripped = stripTrailingSlash(path)
             // Foundation's `URL.resolvingSymlinksInPath()` strips `/private` from `/private/var`,
             // `/private/tmp`, and `/private/etc`, whereas macOS FSEvents and `realpath()` include `/private`.

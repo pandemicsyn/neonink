@@ -13,6 +13,10 @@ struct QuickOpenCatalog {
 
 enum QuickOpenScope: Equatable {
     case automatic, local, all
+
+    func symbol(isCloud: Bool) -> String {
+        self == .all ? "books.vertical" : (isCloud ? "icloud" : "folder")
+    }
 }
 
 struct QuickOpenMatches {

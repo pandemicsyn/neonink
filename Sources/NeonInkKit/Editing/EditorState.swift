@@ -6,9 +6,7 @@ import NeonInkCore
 /// UTF-16 selection helpers on the shared `NeonInkCore.EditorSelection` model.
 public extension EditorSelection {
     var endLocation: Int {
-        let safeLocation = max(0, location)
-        let safeLength = max(0, length)
-        let (end, overflow) = safeLocation.addingReportingOverflow(safeLength)
+        let (end, overflow) = location.addingReportingOverflow(length)
         return overflow ? Int.max : end
     }
 

@@ -31,21 +31,8 @@ struct STLMetalView: View {
     }
 
     init(
-        mesh: STLMesh,
-        appearance: STLMetalAppearance = .light,
-        camera: Binding<STLMetalCamera>? = nil,
-        onFailure: ((STLMetalError) -> Void)? = nil
-    ) {
-        self.init(
-            mesh: mesh, appearance: appearance, camera: camera,
-            pipelineProvider: { Result { try STLMetalPipeline.shared() }.mapError { ($0 as? STLMetalError) ?? .failed($0.localizedDescription) } },
-            onFailure: onFailure
-        )
-    }
-
-    init(
         mesh: STLMesh, appearance: STLMetalAppearance = .light, camera: Binding<STLMetalCamera>? = nil,
-        pipelineProvider: @escaping @Sendable () -> Result<STLMetalPipeline, STLMetalError>,
+        pipelineProvider: @escaping @Sendable () -> Result<STLMetalPipeline, STLMetalError> = { STLMetalPipeline.sharedResult },
         onFailure: ((STLMetalError) -> Void)? = nil
     ) {
         self.mesh = mesh

@@ -105,9 +105,7 @@ final class LibraryPerformanceTests: XCTestCase {
         let store = AppStore(persistence: persistence, changeMonitor: monitor, reviewInboxStore: review, autoLaunchRestore: false, currentAppVersion: nil)
         addTeardownBlock { @MainActor in
             await store.lastSearchSyncTask?.value
-            store.saveImmediately()
-            store.shutdownMonitoring()
-            await monitor.shutdown()
+            await self.shutdownAppStore(store)
         }
         // No AppStore event loop here. Each result goes through publication exactly once.
         for library in fixture.libraries {

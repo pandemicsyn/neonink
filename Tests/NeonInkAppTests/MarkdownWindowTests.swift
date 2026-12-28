@@ -7,7 +7,7 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class MarkdownWindowTests: XCTestCase {
+final class MarkdownWindowTests: XCTestCase, BoolWaitUntilTestSupport {
     func testColdAndWarmBatchesRemainOrdered() async throws {
         let delegate = NeonInkAppDelegate()
         let files = ["First.md", "Two #3.md", "Third.md"].map { URL(fileURLWithPath: "/tmp/" + $0) }
@@ -112,14 +112,17 @@ final class MarkdownWindowTests: XCTestCase {
         await file.edit()
         file.session.updateText("My changes")
         try Data("External edit".utf8).write(to: url, options: .atomic)
-        var shown: MarkdownWindow?
-        coordinator.files.present = { shown = $0 }
+        var shown: [MarkdownWindow] = []
+        coordinator.files.present = { shown.append($0) }
         XCTAssertTrue(coordinator.files.canQuit())
         coordinator.files.quitting = true
         let flushed = await store.flushWorkspaceDrafts()
         XCTAssertFalse(flushed)
+        // A window can't open until termination is canceled.
+        XCTAssertTrue(shown.isEmpty)
         coordinator.files.quitting = false
-        XCTAssertTrue(shown === file)
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertTrue(shown.first === file)
         XCTAssertEqual(file.notice, MarkdownWindows.quitNotice(canSave: false))
         XCTAssertEqual(file.session.text, "My changes")
         XCTAssertEqual(try Data(contentsOf: url), Data("External edit".utf8))
@@ -135,6 +138,8 @@ final class MarkdownWindowTests: XCTestCase {
         coordinator.files.present = { _ in }
         try await coordinator.openMarkdownFile(url, heading: "Route")
         let file = try XCTUnwrap(coordinator.files.windows.values.first)
+        XCTAssertNil(file.notice)
+        XCTAssertEqual(file.destination, .headingID(try XCTUnwrap(file.document.outline.last).id))
         file.follow(.init(title: "route"))
         XCTAssertNotNil(file.notice)
         file.notice = nil
@@ -175,20 +180,13 @@ final class MarkdownWindowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        func editor(in view: NSView) -> MarkdownSourceTextView? {
-            if let text = view as? MarkdownSourceTextView { return text }
-            for child in view.subviews {
-                if let text = editor(in: child) { return text }
-            }
-            return nil
-        }
         host.layoutSubtreeIfNeeded()
         await file.edit()
         for _ in 0..<100 where !(window.firstResponder is MarkdownSourceTextView) {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(5))
         }
-        let view = try XCTUnwrap(editor(in: host))
+        let view = try XCTUnwrap(firstSubview(of: MarkdownSourceTextView.self, in: host))
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertEqual(view.selectedRange().location, 0)
         XCTAssertLessThan(view.visibleRect.minY, 5)
@@ -212,11 +210,11 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertTrue(closed)
         await file.edit()
         XCTAssertTrue(file.session.hasRecoverableDraft)
-        for _ in 0..<100 where editor(in: host) == nil {
+        for _ in 0..<100 where firstSubview(of: MarkdownSourceTextView.self, in: host) == nil {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(5))
         }
-        let recovery = try XCTUnwrap(editor(in: host))
+        let recovery = try XCTUnwrap(firstSubview(of: MarkdownSourceTextView.self, in: host))
         XCTAssertFalse(recovery.isEditable)
         for _ in 0..<100 where recovery.visibleRect.minY > 5 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertLessThan(recovery.visibleRect.minY, 5)
@@ -229,6 +227,18 @@ final class MarkdownWindowTests: XCTestCase {
         let url = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
         let scope = try MarkdownTarget.standalone(url.appendingPathComponent("Example.md")).scope
         XCTAssertNotNil(scope.rootIdentity)
+
+        let real = try fixture()
+        let parent = real.deletingLastPathComponent()
+        let linked = parent.deletingLastPathComponent().appendingPathComponent("Linked")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: parent)
+        let direct = try MarkdownTarget.resolve(real, libraries: [])
+        let aliased = try MarkdownTarget.resolve(linked.appendingPathComponent(real.lastPathComponent), libraries: [])
+        let identity = try XCTUnwrap(LibraryRootIdentity.capture(at: parent))
+        XCTAssertEqual(aliased.id, direct.id)
+        XCTAssertEqual(aliased.url, direct.url)
+        XCTAssertEqual(aliased.scope.rootIdentity, identity)
+        XCTAssertEqual(direct.scope.rootIdentity, identity)
     }
 
     func testSwappedLeafCannotRedirectReader() throws {
@@ -258,6 +268,115 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertEqual(window.destination, .headingID("2-route"))
     }
 
+    func testExternalLaunchFailureIsDistinctFromBlockedFileLink() throws {
+        let url = try fixture()
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let owner = MarkdownWindows()
+        let target = try MarkdownTarget.resolve(url, libraries: [])
+        let file = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
+        for link in ["plan.md", "file:///tmp/plan.md"] {
+            file.handleLinkTap(link) { _ in XCTFail("A file link must stay blocked"); return true }
+            XCTAssertTrue(file.notice?.contains("library") == true)
+        }
+        for link in ["mailto:test@example.com", "https://example.com", "http://example.com"] {
+            var attempted: URL?
+            file.handleLinkTap(link) { attempted = $0; return false }
+            XCTAssertEqual(attempted?.absoluteString, link)
+            XCTAssertTrue(file.notice?.contains("app") == true)
+            XCTAssertFalse(file.notice?.contains("library") == true)
+            file.handleLinkTap(link) { _ in true }
+            XCTAssertNil(file.notice)
+        }
+    }
+
+    func testFindEchoPreservesLaterMatchAndHeadingWhenEnteringEdit() async throws {
+        let url = try fixture()
+        try Data("# Plan\n\nCheck one\n\n## Route\n\nCheck two".utf8).write(to: url)
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let owner = MarkdownWindows()
+        owner.present = { _ in }
+        let target = try MarkdownTarget.resolve(url, libraries: [])
+        let file = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
+        let host = NSHostingView(rootView: MarkdownFileView(file: file))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let ready = await waitUntil { file.readerFind.searchableText() != nil }
+        XCTAssertTrue(ready)
+        file.find()
+        file.readerFind.updateQuery("Check")
+        file.find(.nextMatch)
+        XCTAssertEqual(file.readerFind.currentIndex, 1)
+        file.handleLinkTap("#Route")
+        host.layoutSubtreeIfNeeded()
+        try await file.reopen(nil)
+        XCTAssertTrue(file.readerFind.isPresented)
+        XCTAssertEqual(file.readerFind.currentIndex, 1)
+        XCTAssertEqual(file.destination, .headingID("1-route"))
+        await file.edit()
+        XCTAssertTrue(file.session.isOpen)
+        XCTAssertFalse(file.readerFind.isPresented)
+        XCTAssertTrue(file.readerFind.matches.isEmpty)
+        XCTAssertEqual(file.destination, .headingID("1-route"))
+        await file.read()
+        XCTAssertEqual(file.destination, .headingID("1-route"))
+    }
+
+    func testStandaloneLinksAndFindAcrossReopens() async throws {
+        let url = try fixture()
+        try Data("# Café\n\n## Route\n".utf8).write(to: url)
+        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let owner = MarkdownWindows()
+        owner.present = { _ in }
+        let target = try MarkdownTarget.resolve(url, libraries: [])
+        let file = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
+        let host = NSHostingView(rootView: MarkdownFileView(file: file))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let ready = await waitUntil { file.readerFind.searchableText() != nil }
+        XCTAssertTrue(ready)
+        file.find()
+        file.readerFind.updateQuery("Route")
+        XCTAssertEqual(file.readerFind.matches.count, 1)
+        try await file.reopen(nil)
+        file.readerFind.updateQuery("Café")
+        XCTAssertEqual(file.readerFind.matches.count, 1)
+        file.readerFind.close()
+        file.handleLinkTap("plan.md")
+        XCTAssertTrue(file.notice?.contains("library") == true)
+        file.handleLinkTap("#caf%C3%A9")
+        XCTAssertNil(file.notice)
+        XCTAssertEqual(file.destination, .headingID("0-café"))
+        file.handleLinkTap("#Missing")
+        XCTAssertEqual(file.notice, AppStore.missingHeadingMessage("Missing", hasOutline: true))
+        file.handleLinkTap("#")
+        XCTAssertEqual(file.destination, .characterOffset(0))
+        file.handleLinkTap("#Route")
+        XCTAssertEqual(file.destination, .headingID("1-route"))
+        // Flush the closing Find field before changing the file. It must not reclaim the jump.
+        host.layoutSubtreeIfNeeded()
+        try await file.reopen(nil)
+        XCTAssertTrue(file.readerFind.matches.isEmpty)
+        XCTAssertEqual(file.destination, .headingID("1-route"))
+        try Data("# ROUTE\n\n# Café\n\n## Route\n".utf8).write(to: url)
+        try await file.reopen(nil)
+        XCTAssertEqual(file.destination, .headingID("2-route-1"))
+        try Data("# Café\n\n## Route\n\n## Route\n".utf8).write(to: url)
+        try await file.reopen(nil)
+        XCTAssertNil(file.destination)
+    }
+
     func testLooseReadSaveConflictAndRecovery() async throws {
         let url = try fixture()
         let sibling = url.deletingLastPathComponent().appendingPathComponent("Private.md")
@@ -281,6 +400,7 @@ final class MarkdownWindowTests: XCTestCase {
         guard case .saved = await editor.save() else { return XCTFail(editor.statusMessage ?? "Save failed") }
         XCTAssertEqual(try Data(contentsOf: url), Data("# Winter\r\n\r\n## Route\r\nSnow\r\n".utf8))
         editor.updateText(editor.text + "Draft\n")
+        let draft = editor.text
         try Data("External".utf8).write(to: url, options: .atomic)
         guard case .conflict = await editor.save() else { return XCTFail("Expected a conflict") }
         XCTAssertTrue(editor.hasActiveConflict)
@@ -291,8 +411,10 @@ final class MarkdownWindowTests: XCTestCase {
         let restored = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
         await restored.edit()
         XCTAssertTrue(restored.session.hasRecoverableDraft)
-        _ = await restored.session.recoverDraft()
-        XCTAssertTrue(restored.session.text.contains("Draft"))
+        let recovery = await restored.session.recoverDraft()
+        XCTAssertEqual(recovery, .recovered(hasConflict: true))
+        XCTAssertEqual(restored.session.text, draft)
+        XCTAssertEqual(restored.session.conflict?.diskText, "External")
         XCTAssertTrue(store.libraries.isEmpty)
         XCTAssertTrue(store.latestSnapshotsByLibrary.isEmpty)
         let otherID = DocumentID(libraryID: target.scope.id, relativePath: sibling.lastPathComponent)
@@ -335,7 +457,9 @@ final class MarkdownWindowTests: XCTestCase {
         window.follow(.init(title: "Route"))
         XCTAssertEqual(window.notice, "Save your changes to return to the reader.")
 
+        window.notice = nil
         await window.read()
+        XCTAssertTrue(window.session.isOpen)
         XCTAssertEqual(window.notice, "Save your changes to return to the reader.")
         XCTAssertFalse(owner.canQuit())
         XCTAssertEqual(
@@ -348,7 +472,9 @@ final class MarkdownWindowTests: XCTestCase {
         XCTAssertFalse(window.paneState.isStandardSaveEnabled)
         window.follow(.init(title: "Route"))
         XCTAssertEqual(window.notice, "Compare your changes with the saved file before returning to the reader.")
+        window.notice = nil
         await window.read()
+        XCTAssertTrue(window.session.isOpen)
         XCTAssertEqual(window.notice, "Compare your changes with the saved file before returning to the reader.")
         XCTAssertFalse(owner.canQuit())
         XCTAssertEqual(window.notice, "Close this window and choose Keep a Copy before quitting.")

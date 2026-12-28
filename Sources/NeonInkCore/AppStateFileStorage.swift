@@ -283,20 +283,7 @@ package enum AppStateFileStorage {
 
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
-            let readResult: (count: Int, err: Int32) = buffer.withUnsafeMutableBytes { rawBuffer in
-                guard let baseAddress = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let result = Darwin.read(fd, baseAddress, rawBuffer.count)
-                    if result < 0 {
-                        let err = errno
-                        if err == EINTR {
-                            continue
-                        }
-                        return (-1, err)
-                    }
-                    return (result, 0)
-                }
-            }
+            let readResult = readChunk(from: fd, into: &buffer)
             if readResult.count < 0 {
                 throw AppStateFileStorageError.ioFailure(
                     operation: "read file",
@@ -325,6 +312,10 @@ package enum AppStateFileStorage {
         noClobber: Bool,
         operation: String
     ) throws {
+        func failure(_ err: Int32) -> AppStateFileStorageError {
+            .ioFailure(operation: operation, path: targetPath, errnoValue: err, detail: posixErrorDescription(err))
+        }
+
         if !noClobber {
             var existingStat = stat()
             if Darwin.fstatat(dirFD, targetName, &existingStat, AT_SYMLINK_NOFOLLOW) == 0 {
@@ -334,12 +325,7 @@ package enum AppStateFileStorage {
             } else {
                 let statErr = errno
                 if statErr != ENOENT {
-                    throw AppStateFileStorageError.ioFailure(
-                        operation: operation,
-                        path: targetPath,
-                        errnoValue: statErr,
-                        detail: posixErrorDescription(statErr)
-                    )
+                    throw failure(statErr)
                 }
             }
         }
@@ -352,13 +338,7 @@ package enum AppStateFileStorage {
             mode_t(0o600)
         )
         guard tempFD >= 0 else {
-            let err = errno
-            throw AppStateFileStorageError.ioFailure(
-                operation: operation,
-                path: targetPath,
-                errnoValue: err,
-                detail: posixErrorDescription(err)
-            )
+            throw failure(errno)
         }
 
         var committed = false
@@ -372,44 +352,22 @@ package enum AppStateFileStorage {
         }
 
         guard Darwin.fchmod(tempFD, mode_t(0o600)) == 0 else {
-            let err = errno
-            throw AppStateFileStorageError.ioFailure(
-                operation: operation,
-                path: targetPath,
-                errnoValue: err,
-                detail: posixErrorDescription(err)
-            )
+            throw failure(errno)
         }
 
         if let writeErr = writeAllBytes(data, to: tempFD) {
-            throw AppStateFileStorageError.ioFailure(
-                operation: operation,
-                path: targetPath,
-                errnoValue: writeErr,
-                detail: posixErrorDescription(writeErr)
-            )
+            throw failure(writeErr)
         }
 
         // Flush device caches when supported, falling back to POSIX synchronization.
         if let syncErr = syncDescriptor(tempFD) {
-            throw AppStateFileStorageError.ioFailure(
-                operation: operation,
-                path: targetPath,
-                errnoValue: syncErr,
-                detail: posixErrorDescription(syncErr)
-            )
+            throw failure(syncErr)
         }
 
         let closeResult = Darwin.close(tempFD)
         tempFD = -1
         guard closeResult == 0 else {
-            let err = errno
-            throw AppStateFileStorageError.ioFailure(
-                operation: operation,
-                path: targetPath,
-                errnoValue: err,
-                detail: posixErrorDescription(err)
-            )
+            throw failure(errno)
         }
 
         if noClobber {
@@ -424,33 +382,16 @@ package enum AppStateFileStorage {
                 let err = errno
                 if err == ENOTSUP {
                     guard Darwin.linkat(dirFD, tempName, dirFD, targetName, 0) == 0 else {
-                        let linkErr = errno
-                        throw AppStateFileStorageError.ioFailure(
-                            operation: operation,
-                            path: targetPath,
-                            errnoValue: linkErr,
-                            detail: posixErrorDescription(linkErr)
-                        )
+                        throw failure(errno)
                     }
                     _ = Darwin.unlinkat(dirFD, tempName, 0)
                 } else {
-                    throw AppStateFileStorageError.ioFailure(
-                        operation: operation,
-                        path: targetPath,
-                        errnoValue: err,
-                        detail: posixErrorDescription(err)
-                    )
+                    throw failure(err)
                 }
             }
         } else {
             guard Darwin.renameat(dirFD, tempName, dirFD, targetName) == 0 else {
-                let err = errno
-                throw AppStateFileStorageError.ioFailure(
-                    operation: operation,
-                    path: targetPath,
-                    errnoValue: err,
-                    detail: posixErrorDescription(err)
-                )
+                throw failure(errno)
             }
         }
 
@@ -492,22 +433,38 @@ package enum AppStateFileStorage {
         return candidates
     }
 
+    @discardableResult
     static func unlinkRegularFile(
         named fileName: String,
         inDirectoryFD dirFD: Int32
-    ) {
-        var st = stat()
-        guard Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
-            return
+    ) -> Bool {
+        guard case .regularFile = inspectRegularFile(inDirectoryFD: dirFD, name: fileName) else {
+            return false
         }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            return
-        }
-        _ = Darwin.unlinkat(dirFD, fileName, 0)
+        return Darwin.unlinkat(dirFD, fileName, 0) == 0
     }
 
     static func posixErrorDescription(_ err: Int32) -> String {
         String(cString: strerror(err))
+    }
+
+    /// Reads once into `buffer`, retrying interruptions. A zero count is end of file and
+    /// a negative count carries the `errno`. Callers own cancellation, limits and error mapping.
+    static func readChunk(from fd: Int32, into buffer: inout [UInt8]) -> (count: Int, err: Int32) {
+        buffer.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return (0, 0) }
+            while true {
+                let result = Darwin.read(fd, baseAddress, rawBuffer.count)
+                if result < 0 {
+                    let err = errno
+                    if err == EINTR {
+                        continue
+                    }
+                    return (-1, err)
+                }
+                return (result, 0)
+            }
+        }
     }
 
     static func writeAllBytes(_ data: Data, to fd: Int32) -> Int32? {

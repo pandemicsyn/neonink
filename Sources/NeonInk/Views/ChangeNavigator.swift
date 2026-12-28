@@ -22,10 +22,16 @@ struct ChangeCursor: Equatable {
 }
 
 extension DiffHunk {
-    var changeTitle: String {
-        let heading = sectionHeading?.components(separatedBy: " › ").last
-        if let heading, !heading.isEmpty { return heading }
-        return "Line \(jumpTargetCurrentLineNumber)"
+    private var changeHeading: String? {
+        guard let heading = sectionHeading?.components(separatedBy: " › ").last, !heading.isEmpty else { return nil }
+        return heading
+    }
+
+    var changeTitle: String { changeHeading ?? "Line \(jumpTargetCurrentLineNumber)" }
+
+    func changeMenuTitle(number: Int) -> String {
+        let suffix = changeHeading == nil ? "" : " · line \(jumpTargetCurrentLineNumber)"
+        return "\(number). \(changeTitle)\(suffix)"
     }
 }
 
@@ -53,7 +59,7 @@ struct ChangeNavigator: View {
                     .focused($focused).accessibilityFocused($accessibilityFocused)
                 Menu {
                     ForEach(Array(hunks.enumerated()), id: \.element.id) { index, hunk in
-                        Button("\(index + 1). \(hunk.changeTitle) · line \(hunk.jumpTargetCurrentLineNumber)") {
+                        Button(hunk.changeMenuTitle(number: index + 1)) {
                             select(index)
                         }
                     }

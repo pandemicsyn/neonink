@@ -16,6 +16,9 @@ public struct LibraryReconciliation: Equatable, Sendable {
     public let modified: [DocumentID]
     public let removed: [DocumentID]
     public let renamed: [DocumentID: DocumentID]
+    /// Only the unique identity pass proves a match. Explicit paths, folder moves
+    /// and byte-for-byte copies can describe the same rename without that evidence.
+    fileprivate(set) var identityRenameTargets: Set<DocumentID> = []
     /// Search must refresh these paths even when no content change was observed.
     public internal(set) var availabilityChanged: Set<DocumentID> = [] { didSet { generations = nil } }
     /// Refresh search dates without treating a touch as an edit for review.
@@ -80,11 +83,7 @@ public struct LibraryReconciliation: Equatable, Sendable {
 
     fileprivate static func sortedDocumentIDs(_ ids: some Sequence<DocumentID>) -> [DocumentID] {
         Array(Set(ids)).sorted { lhs, rhs in
-            let cmp = lhs.relativePath.localizedStandardCompare(rhs.relativePath)
-            if cmp != .orderedSame {
-                return cmp == .orderedAscending
-            }
-            return lhs.relativePath < rhs.relativePath
+            LibrarySnapshot.pathPrecedes(lhs.relativePath, rhs.relativePath)
         }
     }
 }
@@ -143,19 +142,22 @@ public enum LibraryReconciler {
         baseline: LibraryBaseline,
         current: LibrarySnapshot
     ) -> LibraryReconciliation {
+        let exclusions = LibraryFileSystem.ExclusionRules(current.scannedExclusions ?? [])
         guard baseline.libraryID == current.libraryID,
               !baseline.pendingPaths.isEmpty || !current.pendingPaths.isEmpty || !baseline.unlistedFolders.isEmpty else {
-            return reconcile(libraryID: current.libraryID, previous: baseline.documents, current: current.revisionMetadata)
+            return reconcile(libraryID: current.libraryID, previous: baseline.documents, current: current.revisionMetadata,
+                             exclusions: exclusions, isUnlisted: current.isInsideUnlistedFolder)
         }
         // A known path changing availability cannot be a rename source or destination.
         let priorCloud = Set(baseline.pendingPaths.keys.map { DocumentID(libraryID: current.libraryID, relativePath: $0) })
         let nowCloud = Set(current.pendingPaths.keys.map { DocumentID(libraryID: current.libraryID, relativePath: $0) })
-        let pendingRenames = current.pendingRenames(from: baseline)
+        let (pendingRenames, identityTargets) = current.pendingRenames(from: baseline)
         let targets = Set(pendingRenames.values)
         let local = reconcile(
             libraryID: current.libraryID,
             previous: baseline.documents.filter { !nowCloud.contains($0.key) && pendingRenames[$0.key] == nil },
-            current: current.revisionMetadata.filter { !priorCloud.contains($0.key) && !targets.contains($0.key) }
+            current: current.revisionMetadata.filter { !priorCloud.contains($0.key) && !targets.contains($0.key) },
+            exclusions: exclusions, isUnlisted: current.isInsideUnlistedFolder
         )
         var modified = local.modified
         for (source, target) in pendingRenames {
@@ -184,6 +186,7 @@ public enum LibraryReconciler {
         var result = LibraryReconciliation(
             libraryID: current.libraryID, added: local.added.filter { !revealed.contains($0) }, modified: modified, removed: removed, renamed: local.renamed.merging(pendingRenames) { old, _ in old }
         )
+        result.identityRenameTargets = local.identityRenameTargets.union(identityTargets)
         result.modificationDateChanged = local.modificationDateChanged
         result.availabilityChanged = priorCloud.symmetricDifference(nowCloud).union(revealed)
         return result
@@ -193,6 +196,16 @@ public enum LibraryReconciler {
         libraryID: UUID,
         previous rawPrevious: [DocumentID: DocumentRevisionMetadata],
         current rawCurrent: [DocumentID: DocumentRevisionMetadata]
+    ) -> LibraryReconciliation {
+        reconcile(libraryID: libraryID, previous: rawPrevious, current: rawCurrent, exclusions: nil, isUnlisted: { _ in false })
+    }
+
+    private static func reconcile(
+        libraryID: UUID,
+        previous rawPrevious: [DocumentID: DocumentRevisionMetadata],
+        current rawCurrent: [DocumentID: DocumentRevisionMetadata],
+        exclusions: LibraryFileSystem.ExclusionRules?,
+        isUnlisted: (DocumentID) -> Bool
     ) -> LibraryReconciliation {
         let previous = rawPrevious.filter { $0.key.libraryID == libraryID }
         let current = rawCurrent.filter { $0.key.libraryID == libraryID }
@@ -248,7 +261,8 @@ public enum LibraryReconciler {
                     movedOut = false
                 }
             } else {
-                movedOut = true
+                // An excluded name may still exist alongside a newly visible hard link.
+                movedOut = exclusions?.excludes(oldID.relativePath) != true
             }
 
             if movedOut {
@@ -339,7 +353,8 @@ public enum LibraryReconciler {
             guard oldIDs.count == 1,
                   let newIDs = appearedByRevision[revision],
                   newIDs.count == 1,
-                  !occupiedRevisions.contains(revision) else {
+                  !occupiedRevisions.contains(revision),
+                  exclusions?.excludes(oldIDs[0].relativePath) != true, !isUnlisted(oldIDs[0]) else {
                 continue
             }
             let oldID = oldIDs[0]
@@ -362,6 +377,7 @@ public enum LibraryReconciler {
             removed: Array(remainingDisappeared),
             renamed: renamed
         )
+        result.identityRenameTargets = renamedDestinations
         result.modificationDateChanged = dateChanges
         return result
     }

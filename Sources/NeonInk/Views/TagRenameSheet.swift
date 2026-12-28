@@ -52,7 +52,11 @@ extension AppStore {
         return plan
     }
 
-    func applyTagRename(_ preview: TagRenamePreview, beforeWrite: @escaping @Sendable (String) throws -> Void = { _ in }) async throws -> TagRenameResult {
+    func applyTagRename(
+        _ preview: TagRenamePreview,
+        beforeWrite: @escaping @Sendable (String) throws -> Void = { _ in },
+        beforeCollectionValidation: @escaping @Sendable () -> Void = {}
+    ) async throws -> TagRenameResult {
         guard !organizingItem, creation == nil, pendingMove == nil else { throw ItemOperationError.changed }
         organizingItem = true
         defer { organizingItem = false }
@@ -61,7 +65,8 @@ extension AppStore {
             // Collection-only retries have no editor writes to coordinate. Still
             // revalidate the inventory before changing an All Libraries filter.
             let notes = try await Task.detached(priority: .userInitiated) {
-                try preview.apply(stateURL: state, openNote: nil)
+                beforeCollectionValidation()
+                return try preview.apply(stateURL: state, openNote: nil)
             }.value
             return await tagRenameResult(preview, notes: notes)
         }

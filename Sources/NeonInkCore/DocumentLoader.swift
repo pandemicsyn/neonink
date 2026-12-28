@@ -249,6 +249,7 @@ public enum DocumentLoader {
         in library: LibraryRecord,
         maxRenderBytes: Int = defaultMaxRenderBytes
     ) throws -> LoadedDocument {
+        let maxRenderBytes = max(0, maxRenderBytes)
         let source = try ICloudDrive.withoutMaterializing {
             guard let url = LibraryFileSystem.resolveDocumentURL(for: documentID, in: library) else {
                 throw CocoaError(.fileReadNoSuchFile)
@@ -341,7 +342,7 @@ public enum DocumentLoader {
         let original = MarkdownMetadata.body(from: source.sourceText)
         let projection = dialect.projection(of: original)
         onlyHiddenComments = projection.text.utf8.count < original.utf8.count && projection.text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ">"))).isEmpty
-        let body = ReadingBreaks.separateBlocks(projection.text)
+        let body = ReadingBreaks.separateBlocks(projection.readerMarkdown)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
         if MarkdownPrefilter.hasBreak(body) || (dialect.hidesComments && body.utf8.contains(where: { $0 == 10 || $0 == 13 })) {
             parser.plugins.append(ReadingBreaks(body, dialect: dialect))
@@ -378,20 +379,25 @@ public enum DocumentLoader {
             }
 
         case .parsed(let documentNode, let diagnostics):
-            let diagnosticMessages = diagnostics.map { diag -> String in
-                switch diag {
-                case .inputTooLarge(let actual, let maxBytes):
-                    return "Input too large (\(actual) > \(maxBytes) bytes)."
-                case .maximumNestingDepthExceeded(let depth):
-                    return "Deeply nested Markdown truncated at depth \(depth)."
-                }
-            }
+            let diagnosticMessages = parsedDiagnosticMessages(diagnostics)
 
             if documentNode.children.isEmpty && !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return loaded(fallback: .emptyDocument, diagnostics: diagnosticMessages)
             }
 
             return loaded(document: documentNode, diagnostics: diagnosticMessages)
+        }
+    }
+
+    /// Messages for a document that still parsed. Rejections explain themselves separately.
+    static func parsedDiagnosticMessages(_ diagnostics: [MarkdownParser.Diagnostic]) -> [String] {
+        diagnostics.map { diagnostic in
+            switch diagnostic {
+            case .inputTooLarge(let actual, let maxBytes):
+                return "Input too large (\(actual) > \(maxBytes) bytes)."
+            case .maximumNestingDepthExceeded(let depth):
+                return "Deeply nested Markdown truncated at depth \(depth)."
+            }
         }
     }
 

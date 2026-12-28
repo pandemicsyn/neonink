@@ -129,7 +129,8 @@ public enum ThemeCatalog {
         existingNames: [String]
     ) -> String {
         let trimmedBase = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rootName = trimmedBase.isEmpty ? "Custom Theme" : trimmedBase
+        let base = String(trimmedBase.prefix(ThemeJSONCodec.maximumNameLength)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rootName = ThemeJSONCodec.nameProblem(base) == nil ? base : "Custom Theme"
         let normalizedExisting = Set(
             existingNames.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         )
@@ -140,7 +141,8 @@ public enum ThemeCatalog {
 
         var suffix = 2
         while true {
-            let candidate = "\(rootName) \(suffix)"
+            let ending = " \(suffix)"
+            let candidate = String(rootName.prefix(ThemeJSONCodec.maximumNameLength - ending.count)) + ending
             if !normalizedExisting.contains(candidate.lowercased()) {
                 return candidate
             }

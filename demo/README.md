@@ -22,8 +22,6 @@ Start with [One night, two peaks](Field%20Notes/Iceland/Shoot-Plan.md). It conne
 - **HTML** — Open [Night watch](Field%20Notes/Night-Watch.html). With scripts enabled, switch between 21:00, 00:00 and 03:00. The sky, camera settings and frame notes change together. With scripts disabled, the midnight report stays readable and the time controls stay hidden.
 - **STL** — Open [Lagoon.stl](Field%20Notes/Iceland/Lagoon.stl) directly or from the shooting plan. Use millimeters if prompted. Orbit from the wide end of the lagoon to see the winding channel between the peaks. The closed mesh has 14,832 triangles and a 120 × 90 mm base.
 
-Available previews depend on the build. If the reader shows the Mermaid source, hides STL files or blocks scripts, use a build with the corresponding rich-content feature to test that interaction.
-
 ## Test edits on a fresh copy
 
 From the repository root, run `./demo/launch` on a Mac set up to build Neon Ink. It copies the three libraries into a new directory under `.build/` and launches the source build with a separate state file. The terminal prints the session path. Use those copies for edits or file changes.

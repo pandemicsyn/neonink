@@ -40,7 +40,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
-        case .agents: "Codex Claude Code Cursor Desktop extension MCP server URL token replace port connect app access permissions libraries sharing exclusions reset"
+        case .agents: "Codex Claude Code Cursor Desktop extension MCP server URL token replace port connect app access permissions libraries sharing exclusions reset Command Line Launch at Login Activity"
         }
     }
 
@@ -645,10 +645,9 @@ final class AppSceneCoordinator {
         return tab
     }
 
-    /// Runs `cleanup` with a genuine wall-clock timeout and guarantees `reply` is invoked at most once.
-    ///
-    /// Unlike `withTaskGroup`, if `cleanup` blocks or ignores cancellation, the timeout task still
-    /// completes termination and cancels the cleanup task instead of waiting for it to return.
+    /// Replies at most once. Cleanup must yield the main actor for the timeout to run.
+    /// Separate tasks let termination finish while suspended cleanup ignores cancellation.
+    /// A task group would wait for that cleanup to return.
     @discardableResult
     func beginBoundedTermination(
         timeout: Duration = .seconds(3),

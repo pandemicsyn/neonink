@@ -17,7 +17,7 @@ package enum CitationPlacement {
         let column = source[lineStart..<bounds.lowerBound].utf8.count + 1
         let end = column + source[bounds].utf8.count
         let raw = source[lineStart...].prefix { !$0.isNewline }
-        guard !raw.contains("[["), !raw.contains("]]"), !hasStructuralDelimiter(raw) else { return false }
+        guard !hasStructuralDelimiter(raw) else { return false }
 
         for block in Document(parsing: body, options: [.disableSmartOpts]).children {
             guard let range = block.range, range.lowerBound.line <= line, range.upperBound.line >= line else { continue }
@@ -54,11 +54,14 @@ package enum CitationPlacement {
         return false
     }
 
-    /// Citation titles escape literal pipes and angle brackets. An even number
+    /// Citation titles escape literal brackets, pipes and angle brackets. An even number
     /// of preceding backslashes still leaves an active Markdown delimiter.
     private static func hasStructuralDelimiter(_ line: Substring) -> Bool {
         var escaped = false
+        var previous: UInt8?
         for byte in line.utf8 {
+            if previous == byte, byte == UInt8(ascii: "[") || byte == UInt8(ascii: "]") { return true }
+            previous = escaped ? nil : byte
             if !escaped, byte == UInt8(ascii: "<") || byte == UInt8(ascii: "|") { return true }
             escaped = !escaped && byte == UInt8(ascii: "\\")
         }

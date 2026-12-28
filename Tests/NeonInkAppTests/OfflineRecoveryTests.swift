@@ -20,6 +20,7 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
     /// Relaunches with the note and its collection selected while the note’s library is away.
     private func relaunchOffline(note text: String = "# Fresh Snow\n#travel\n") async throws -> (AppStore, Trip) {
         let workspace = try makeTempDirectory(prefix: "OfflineRecovery")
+        addTeardownBlock { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Northlight", isDirectory: true)
         let otherRoot = workspace.appendingPathComponent("Studio", isDirectory: true)
         _ = try writeUTF8(text, to: "Trips/Fresh Snow.md", in: root)
@@ -37,9 +38,7 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             try store.saveCollection(collection)
             store.selectSidebar(.collection(collection.id))
             XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: library.id))
-            store.saveImmediately()
-            store.shutdownMonitoring()
-            await store.changeMonitor.shutdown()
+            await shutdownAppStore(store)
         }
         let away = workspace.appendingPathComponent("Away", isDirectory: true)
         try FileManager.default.moveItem(at: root, to: away)
@@ -49,7 +48,6 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             store.banners.dismissBanner()
             store.shutdownMonitoring()
             await store.changeMonitor.shutdown()
-            try? FileManager.default.removeItem(at: workspace)
         }
         await store.restoreOnLaunchTask?.value
         let settled = await waitUntil { store.offlineLibraryIDs == [library.id] && store.scanningLibraryIDs.isEmpty }
@@ -57,6 +55,18 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         XCTAssertEqual(store.currentDocumentID, note)
         XCTAssertNil(store.loadedDocument)
         return (store, Trip(workspace: workspace, root: root, away: away, library: library, other: other, note: note, collection: collection))
+    }
+
+    /// Selects a real folder in the library that stays online. A missing one may fall back to its library.
+    private func selectDrafts(in store: AppStore, _ trip: Trip) async throws -> SidebarSelection {
+        _ = try writeUTF8("# Idea\n", to: "Drafts/Idea.md", in: trip.other.rootURL)
+        await store.changeMonitor.rescan(libraryID: trip.other.id)
+        let listed = await waitUntil { store.documentsByLibrary[trip.other.id]?.contains { $0.relativePath == "Drafts/Idea.md" } == true }
+        XCTAssertTrue(listed)
+        let drafts = SidebarSelection.folder(libraryID: trip.other.id, relativePath: "Drafts")
+        store.selectSidebar(drafts)
+        XCTAssertEqual(store.selectedSidebar, drafts)
+        return drafts
     }
 
     func testRefreshReopensTheWaitingNoteAndKeepsAgentAccess() async throws {
@@ -95,25 +105,25 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
 
     func testAutomaticReturnLeavesAnotherLibrarySelected() async throws {
         let (store, trip) = try await relaunchOffline()
-        store.selectedSidebar = .folder(libraryID: trip.other.id, relativePath: "Drafts")
+        let drafts = try await selectDrafts(in: store, trip)
         XCTAssertEqual(store.unloadedNote(trip.note),
                        .offline(.init(id: trip.library.id, name: "Northlight", agentAccess: true), listOffersRecovery: false))
         try FileManager.default.moveItem(at: trip.away, to: trip.root)
         store.refreshOfflineLibraries([trip.library.id])
         let opened = await waitUntil { store.loadedDocument?.id == trip.note }
         XCTAssertTrue(opened)
-        XCTAssertEqual(store.selectedSidebar.libraryID, trip.other.id)
+        XCTAssertEqual(store.selectedSidebar, drafts)
     }
 
     func testReconnectFolderLeavesAnotherLibrarySelected() async throws {
         let (store, trip) = try await relaunchOffline()
-        store.selectedSidebar = .folder(libraryID: trip.other.id, relativePath: "Drafts")
+        let drafts = try await selectDrafts(in: store, trip)
         store.reconnectLibrary(id: trip.library.id, to: trip.away)
         // The reader never blames the file while its folder is still being reconnected.
         let states = await unloadedStates(of: trip.note, in: store)
         XCTAssertFalse(states.contains(.missing))
         XCTAssertEqual(store.loadedDocument?.id, trip.note)
-        XCTAssertEqual(store.selectedSidebar.libraryID, trip.other.id)
+        XCTAssertEqual(store.selectedSidebar, drafts)
         XCTAssertTrue(store.reconnecting.isEmpty)
     }
 
@@ -179,10 +189,34 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         XCTAssertEqual(store.connectedDocumentCount, 2)
         XCTAssertTrue(store.isFavorite(trip.note))
         XCTAssertEqual(store.loadedDocument?.id, plan)
-        XCTAssertNotEqual(store.mcpGrantStatus(for: trip.library.id), .off)
+        let access = await waitUntil { store.mcpGrantStatus(for: trip.library.id) == .active(.readOnly) }
+        XCTAssertTrue(access, "The original grant resumes unchanged")
     }
 
-    func testAllLibrariesExplainsWhenEveryLibraryIsOffline() throws {
+    /// Mounts the real list and reader, then compares the Refresh buttons someone could press in each.
+    private func checkRecovery(in store: AppStore, list: [String], reader: [String], line: UInt = #line) async {
+        let coordinator = AppSceneCoordinator()
+        let size = CGSize(width: 560, height: 700)
+        let listWindow = hiddenWindow(DocumentListView(store: store).environment(coordinator), size: size)
+        defer { listWindow.close() }
+        let readerWindow = hiddenWindow(
+            ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()).environment(coordinator), size: size
+        )
+        defer { readerWindow.close() }
+        func actions(in window: NSWindow) -> [String] {
+            guard let host = window.contentView else { return [] }
+            host.layoutSubtreeIfNeeded()
+            // A draft leaves the covered reader mounted with its buttons turned off.
+            return subviews(of: KeyboardButton.self, in: host).filter { $0.title == "Refresh" && $0.canBecomeKeyView }.map {
+                (NSAccessibility.unignoredDescendant(of: $0) as? NSAccessibilityProtocol)?.accessibilityLabel() ?? "Unlabeled"
+            }
+        }
+        _ = await waitUntil { actions(in: listWindow) == list && actions(in: readerWindow) == reader }
+        XCTAssertEqual(actions(in: listWindow), list, "List", line: line)
+        XCTAssertEqual(actions(in: readerWindow), reader, "Reader", line: line)
+    }
+
+    func testAllLibrariesExplainsWhenEveryLibraryIsOffline() async throws {
         let workspace = try makeTempDirectory(prefix: "AllOffline")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let libraries = ["Northlight", "Studio"].map { LibraryRecord(displayName: $0, rootPath: "/missing/\($0)") }
@@ -192,19 +226,18 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         store.offlineLibraryIDs = [libraries[0].id]
         store.currentDocumentID = DocumentID(libraryID: libraries[0].id, relativePath: "Fresh Snow.md")
         XCTAssertNil(store.allLibrariesOffline)
-        XCTAssertTrue(store.readerOffersRecovery(for: libraries[0].id))
+        await checkRecovery(in: store, list: [], reader: ["Refresh Northlight"])
 
         store.offlineLibraryIDs = Set(libraries.map(\.id))
         XCTAssertEqual(store.allLibrariesOffline?.items.map(\.name), ["Northlight", "Studio"])
         for library in libraries {
             XCTAssertTrue(store.listOffersRecovery(for: library.id))
-            XCTAssertFalse(store.readerOffersRecovery(for: library.id))
         }
+        await checkRecovery(in: store, list: ["Refresh offline libraries"], reader: [])
         // With no note open, the reader explains the first. The others stay in the sidebar.
         store.currentDocumentID = nil
         XCTAssertNil(store.allLibrariesOffline)
-        XCTAssertTrue(store.readerOffersRecovery(for: libraries[0].id))
-        XCTAssertFalse(store.readerOffersRecovery(for: libraries[1].id))
+        await checkRecovery(in: store, list: [], reader: ["Refresh Northlight"])
     }
 
     func testKeyboardLeavesAnOfflineRowForTheOpenNote() {
@@ -238,7 +271,8 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         _ = try await store.editorDraftStore.save(EditorDraft(
             documentID: trip.note, baseRawData: Data("# Fresh Snow\n".utf8), editedText: "# Fresh Snow\n\nDraft\n", version: 1
         ))
-        _ = try writeUTF8("# Someone else\n", to: "Other.md", in: trip.root)
+        func savedDraft() async -> String? { await store.editorDraftStore.loadDraft(for: trip.note)?.editedText }
+        let unrelated = try writeUTF8("# Someone else\n", to: trip.note.relativePath, in: trip.root)
         for _ in 0..<2 {
             store.banners.dismissBanner()
             store.refreshOfflineLibraries([trip.library.id])
@@ -248,6 +282,9 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             }
             XCTAssertTrue(explained)
             XCTAssertEqual(store.offlineLibrary(trip.library.id)?.unverified, true)
+            let draft = await savedDraft()
+            XCTAssertEqual(draft, "# Fresh Snow\n\nDraft\n")
+            XCTAssertEqual(try Data(contentsOf: unrelated), Data("# Someone else\n".utf8))
         }
         try FileManager.default.moveItem(at: trip.root, to: trip.workspace.appendingPathComponent("Replacement"))
         try FileManager.default.moveItem(at: trip.away, to: trip.root)
@@ -256,7 +293,10 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         let back = await waitUntil { store.offlineLibraryIDs.isEmpty }
         XCTAssertTrue(back)
         XCTAssertNil(store.statusBanner)
-        XCTAssertNotEqual(store.mcpGrantStatus(for: trip.library.id), .off)
+        let draft = await savedDraft()
+        XCTAssertEqual(draft, "# Fresh Snow\n\nDraft\n")
+        let access = await waitUntil { store.mcpGrantStatus(for: trip.library.id) == .active(.readOnly) }
+        XCTAssertTrue(access, "The original grant resumes unchanged")
     }
 
     func testReconnectFolderReopensTheNoteAndTurnsOffAgentAccess() async throws {
@@ -291,7 +331,7 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         }
     }
 
-    func testOnlyOnePlaceOffersRecovery() throws {
+    func testOnlyOnePlaceOffersRecovery() async throws {
         let workspace = try makeTempDirectory(prefix: "OfflineOwner")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let away = LibraryRecord(displayName: "Northlight", rootPath: "/missing/Northlight")
@@ -304,27 +344,29 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         // With nothing open or listed, the reader offers recovery in All Libraries.
         store.selectedSidebar = .allLibraries
         XCTAssertEqual(store.restingReader, .reconnect(away.id))
+        await checkRecovery(in: store, list: [], reader: ["Refresh Northlight"])
         // A waiting note offers it in the reader. A note from another library doesn’t.
         store.currentDocumentID = DocumentID(libraryID: away.id, relativePath: "Fresh Snow.md")
-        XCTAssertTrue(store.readerOffersRecovery(for: away.id))
         XCTAssertFalse(store.listOffersRecovery(for: away.id))
+        await checkRecovery(in: store, list: [], reader: ["Refresh Northlight"])
         store.currentDocumentID = DocumentID(libraryID: here.id, relativePath: "Plan.md")
-        XCTAssertFalse(store.readerOffersRecovery(for: away.id))
         XCTAssertFalse(store.listOffersRecovery(for: away.id))
+        await checkRecovery(in: store, list: [], reader: [])
         // Selecting the library in the sidebar brings it up in the list.
         store.selectedSidebar = .library(away.id)
         XCTAssertTrue(store.listOffersRecovery(for: away.id))
+        await checkRecovery(in: store, list: ["Refresh Northlight"], reader: [])
         store.selectedSidebar = .allLibraries
         store.currentDocumentID = nil
         // What’s New covers the reader, like a draft does.
         store.isPresentingWhatsNew = true
-        XCTAssertFalse(store.readerOffersRecovery(for: away.id))
+        await checkRecovery(in: store, list: [], reader: [])
         store.isPresentingWhatsNew = false
         store.noteDrafts.active = NoteDraft(NoteBuffer(id: UUID(), text: "Draft"))
         for sidebar in [SidebarSelection.allLibraries, .library(away.id)] {
             store.selectedSidebar = sidebar
             XCTAssertFalse(store.listOffersRecovery(for: away.id), "A draft covers the list and the reader")
-            XCTAssertFalse(store.readerOffersRecovery(for: away.id))
+            await checkRecovery(in: store, list: [], reader: [])
         }
         store.noteDrafts.active = nil
 

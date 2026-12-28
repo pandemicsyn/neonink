@@ -20,9 +20,7 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkMCPWriteConcurrency-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let base = try makeAutoCleaningTempDirectory(prefix: "NeonInkMCPWriteConcurrency")
         tempRoot = base
 
         libraryRoot = base.appendingPathComponent("Library", isDirectory: true)
@@ -37,13 +35,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             displayName: "SharedRepo",
             rootPath: libraryRoot.path
         )
-    }
-
-    override func tearDownWithError() throws {
-        if let tempRoot {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        try super.tearDownWithError()
     }
 
     private static func firstHeadingRange(in data: Data, heading: String) -> Range<Int> {
@@ -454,6 +445,7 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
     func testRevokedGrantBeforeEntryNeverTouchesFilesystemOrLeaksExistence() throws {
         var lib = library!
         lib.exclusions.append("secret-custom-folder")
+        let entriesBefore = try allEntries(in: tempRoot)
         // Note: file does not exist; revoked auth must fail BEFORE reporting fileNotFound!
         XCTAssertThrowsError(
             try MCPWriteService.apply(
@@ -504,6 +496,27 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         ) { error in
             XCTAssertEqual(error as? SimulatedError, .grantDowngradedToReadOnly)
         }
+
+        // A missing library folder must not be reported before authorization either.
+        let absentLibrary = LibraryRecord(displayName: "Absent", rootPath: tempRoot.appendingPathComponent("Absent").path)
+        XCTAssertThrowsError(
+            try MCPWriteService.apply(
+                library: absentLibrary,
+                path: "new.md",
+                expectedRevision: nil,
+                content: "# Hi\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: { throw SimulatedError.grantRevoked }
+            )
+        ) { error in
+            XCTAssertEqual(error as? SimulatedError, .grantRevoked)
+        }
+
+        // Nothing was created anywhere, including lock files beside the app state.
+        XCTAssertEqual(try allEntries(in: tempRoot), entriesBefore)
     }
 
     func testCaseInsensitiveExclusionBypassBlockedOnCaseInsensitiveVolume() throws {
@@ -600,6 +613,41 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         }
 
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), original)
+    }
+
+    func testExclusionAddedAfterStagingBlocksCreateAndRemovesStagedFile() throws {
+        let lib = library!
+        let excluded = OSAllocatedUnfairLock(initialState: false)
+        let staged = OSAllocatedUnfairLock(initialState: false)
+
+        XCTAssertThrowsError(
+            try MCPWriteService.applyInternal(
+                library: lib,
+                path: "drafts/new.html",
+                expectedRevision: nil,
+                content: "<html><body>New</body></html>\n",
+                sectionID: nil,
+                preview: false,
+                stateURL: stateURL,
+                limits: .default,
+                hooks: MCPWriteHooks(
+                    beforeCommitReauthorize: { excluded.withLock { $0 = true } },
+                    afterTempFileWriteBeforeSync: { staged.withLock { $0 = true } }
+                ),
+                resolveSection: { _, _ in 0..<0 },
+                reauthorize: {
+                    guard excluded.withLock({ $0 }) else { return lib }
+                    var updated = lib
+                    updated.exclusions.append("drafts")
+                    return updated
+                }
+            )
+        ) { error in
+            XCTAssertEqual(error as? MCPWriteError, .excludedPath(path: "drafts/new.html"))
+        }
+
+        XCTAssertTrue(staged.withLock { $0 }, "The exclusion must arrive after the file was staged.")
+        XCTAssertEqual(try allEntries(in: libraryRoot), [])
     }
 
     func testRootIdentitySwappedBeforeCommitAbortsWithoutMutatingEitherDirectory() throws {
@@ -908,10 +956,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
                 }
             }
 
-            let writerBPassedInitialAuth = DispatchSemaphore(value: 0)
             let writerBDone = DispatchGroup()
             let mutated = OSAllocatedUnfairLock(initialState: false)
-            let authCalls = OSAllocatedUnfairLock(initialState: 0)
+            let events = OSAllocatedUnfairLock(initialState: [String]())
             let staged = OSAllocatedUnfairLock(initialState: false)
             let outcome = OSAllocatedUnfairLock<Result<MCPWriteResult, Error>?>(initialState: nil)
 
@@ -929,20 +976,16 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
                         stateURL: state,
                         limits: MCPWriteLimits(lockTimeoutSeconds: 5.0),
                         hooks: MCPWriteHooks(
+                            afterLockAcquired: {
+                                events.withLock { $0.append("locked") }
+                            },
                             afterTempFileWriteBeforeSync: {
                                 staged.withLock { $0 = true }
                             }
                         ),
                         resolveSection: { _, _ in 0..<0 },
                         reauthorize: {
-                            let call = authCalls.withLock { count -> Int in
-                                count += 1
-                                return count
-                            }
-                            if call == 1 {
-                                writerBPassedInitialAuth.signal()
-                                return lib
-                            }
+                            events.withLock { $0.append("authorized") }
                             if mutated.withLock({ $0 }) {
                                 switch scenario {
                                 case .revokeAccess:
@@ -970,8 +1013,21 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
                 writerBDone.leave()
             }
 
-            // Wait until Writer B has passed initial reauthorize() and is contending for heldLock.
-            XCTAssertEqual(writerBPassedInitialAuth.wait(timeout: .now() + 5.0), .success)
+            // Writer B takes the shared library lock just before it asks for the document lock held here,
+            // so an exclusive library lock becomes unavailable once Writer B reaches that point.
+            var writerBIsWaiting = false
+            let deadline = Date().addingTimeInterval(4)
+            while !writerBIsWaiting, Date() < deadline {
+                do {
+                    let probe = try LibraryMutationLock.acquire(root: rootIdentity, stateURL: state, exclusive: true, timeout: 0)
+                    Darwin.close(probe)
+                    Thread.sleep(forTimeInterval: 0.001)
+                } catch MCPWriteError.lockTimeout {
+                    writerBIsWaiting = true
+                }
+            }
+            XCTAssertTrue(writerBIsWaiting, "Writer B must reach the locks for scenario \(scenario)")
+            XCTAssertEqual(events.withLock { $0 }, ["authorized"])
 
             // Apply state mutation while Writer A still holds the lock, then release Writer A's lock.
             mutated.withLock { $0 = true }
@@ -995,9 +1051,9 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
                 }
             }
 
-            // Writer B must have reauthorized under lock (call 2), never reached staging,
+            // Writer B must have reauthorized only after taking the lock, never reached staging,
             // and created zero directories or temp files in either folder.
-            XCTAssertEqual(authCalls.withLock { $0 }, 2)
+            XCTAssertEqual(events.withLock { $0 }, ["authorized", "locked", "authorized"])
             XCTAssertFalse(staged.withLock { $0 })
             XCTAssertEqual(try allEntries(in: libraryRoot), [])
             XCTAssertEqual(try allEntries(in: alternateRoot), [])
@@ -1268,12 +1324,12 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), initial)
 
         // 2. Schedule child process to release lock after 120ms; writer waits and then commits cleanly!
+        let start = ContinuousClock.now
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) {
             try? releasePipe.fileHandleForWriting.write(contentsOf: Data("x".utf8))
             try? releasePipe.fileHandleForWriting.close()
         }
 
-        let start = Date()
         let committed = try MCPWriteService.apply(
             library: lib,
             path: "cross-proc.html",
@@ -1286,10 +1342,10 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             resolveSection: { _, _ in 0..<0 },
             reauthorize: { lib }
         )
-        let elapsed = Date().timeIntervalSince(start)
+        let elapsed = start.duration(to: .now)
 
         XCTAssertTrue(committed.applied)
-        XCTAssertGreaterThanOrEqual(elapsed, 0.08, "Writer must wait until cooperating process releases flock")
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(80), "Writer must wait until cooperating process releases flock")
         XCTAssertEqual(
             try String(contentsOf: fileURL, encoding: .utf8),
             "<html><body>Committed After Unlock</body></html>\n"

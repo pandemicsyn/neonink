@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 @testable import NeonInkCore
+import Synchronization
 import XCTest
 
 final class STLAssetWatcherTests: XCTestCase {
@@ -21,11 +22,7 @@ final class STLAssetWatcherTests: XCTestCase {
 
         private func increment() {
             count += 1
-            let pending = waiters
-            waiters.removeAll()
-            for waiter in pending {
-                waiter.resume(returning: count)
-            }
+            wakeWaiters()
         }
 
         func currentCount() -> Int {
@@ -107,7 +104,18 @@ final class STLAssetWatcherTests: XCTestCase {
             fileSizeBytes: loaded.fileSizeBytes,
             contentRevision: loaded.contentRevision
         )
+        // Equality ignores the load stamp and nothing else.
+        XCTAssertNotNil(loaded.fileStamp)
+        XCTAssertNil(manual.fileStamp)
         XCTAssertEqual(loaded, manual)
+        let edited = LoadedSTLMesh(
+            mesh: loaded.mesh,
+            fileURL: loaded.fileURL,
+            canonicalRelativePath: loaded.canonicalRelativePath,
+            fileSizeBytes: loaded.fileSizeBytes,
+            contentRevision: sha256("edited")
+        )
+        XCTAssertNotEqual(loaded, edited)
     }
 
     func testPreArmReconciliationCatchesSameSizeInPlaceAtomicInvalidRevisionAndIgnoresTouch() async throws {
@@ -227,7 +235,28 @@ final class STLAssetWatcherTests: XCTestCase {
         await watcher.stop()
     }
 
-    func testStandaloneLiveWatchingHandlesBaselineRefreshSlowWritesTruncateStopAndNoWriteGen() async throws {
+    func testSiblingChurnDoesNotPostponeSettledFileWrite() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("part.stl")
+        try writeAtomic(asciiSTL(scale: 1), to: url)
+        let loaded = try await STLMeshLoader.load(standaloneURL: url)
+        let watcher = STLAssetWatcher()
+        let recorder = ChangeRecorder()
+        let outcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded) { recorder.record() }
+        XCTAssertEqual(outcome, .watching)
+        try overwriteInPlace(asciiSTL(scale: 2), at: url)
+        // Keep creating siblings faster than either quiet period until delivery.
+        for index in 0..<40 {
+            try Data([1]).write(to: root.appendingPathComponent("sibling-\(index)"))
+            if await recorder.waitForCount(atLeast: 1, timeout: .milliseconds(25)) { break }
+        }
+        let count = await recorder.currentCount()
+        XCTAssertEqual(count, 1)
+        await watcher.stop()
+    }
+
+    func testStandaloneLiveWatchingHandlesBaselineRefreshSlowWritesTruncateAndNoWriteGen() async throws {
         let tempRoot = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
@@ -243,7 +272,11 @@ final class STLAssetWatcherTests: XCTestCase {
         let watcher = STLAssetWatcher(timings: Self.testTimings)
         let recorder = ChangeRecorder()
 
+        // Read the file as a reload would, at the moment of the callback.
+        let delivered = Mutex<Data?>(nil)
         let outcome1 = await watcher.arm(target: .standalone(canonicalURL: loaded1.fileURL), loaded: loaded1) {
+            let bytes = try? Data(contentsOf: stlURL)
+            delivered.withLock { $0 = bytes }
             recorder.record()
         }
         XCTAssertEqual(outcome1, .watching)
@@ -291,6 +324,7 @@ final class STLAssetWatcherTests: XCTestCase {
         try await Task.sleep(for: Self.quietWait)
         let countAfterSlowWrite = await recorder.currentCount()
         XCTAssertEqual(countAfterSlowWrite, 2)
+        XCTAssertEqual(delivered.withLock { $0 }, v3, "The callback must wait for the complete file")
         let loadedSlow = try await STLMeshLoader.load(standaloneURL: stlURL)
         XCTAssertEqual(loadedSlow.contentRevision, DocumentRevisionHasher.sha256Hex(data: v3))
 
@@ -344,21 +378,83 @@ final class STLAssetWatcherTests: XCTestCase {
             let countAfterMmapPostSibling = await recorder.currentCount()
             XCTAssertEqual(countAfterMmapPostSibling, countBeforeMmap + 1)
         }
-
-        // Stopping during an active pending debounce cancels it and suppresses further callbacks.
-        let loadedBeforeStop = try await STLMeshLoader.load(standaloneURL: stlURL)
-        let countBeforeStop = await recorder.currentCount()
-        let outcomeStop = await watcher.arm(target: .standalone(canonicalURL: loadedBeforeStop.fileURL), loaded: loadedBeforeStop) {
-            recorder.record()
-        }
-        XCTAssertEqual(outcomeStop, .watching)
-        try overwriteInPlace(v3, at: stlURL)
-        try await Task.sleep(for: .milliseconds(5))
         await watcher.stop()
-        try writeAtomic(v1, to: stlURL)
+    }
+
+    func testStopCancelsAPendingEvaluationWithoutACallback() async throws {
+        let tempRoot = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let stlURL = tempRoot.appendingPathComponent("bracket.stl")
+        try writeAtomic(asciiSTL(scale: 1), to: stlURL)
+        let loaded = try await STLMeshLoader.load(standaloneURL: stlURL)
+
+        // Quiet periods this long hold the evaluation until the watcher stops.
+        let watcher = STLAssetWatcher(timings: .init(
+            parentQuietPeriod: .seconds(3600), fileWriteQuietPeriod: .seconds(3600), settleDelay: .seconds(3600)
+        ))
+        let callbacks = Mutex(0)
+        let outcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded) {
+            callbacks.withLock { $0 += 1 }
+        }
+        XCTAssertEqual(outcome, .watching)
+
+        try overwriteInPlace(asciiSTL(scale: 2), at: stlURL)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await watcher.debounceTask == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let stopped = await Self.stopTakingPendingEvaluation(watcher)
+        let pending = try XCTUnwrap(stopped, "The edit never scheduled an evaluation")
+
+        let finished = expectation(description: "The pending evaluation finished")
+        let waiter = Task {
+            await pending.value
+            finished.fulfill()
+        }
+        await fulfillment(of: [finished], timeout: 10)
+        // Let the waiter finish even if stopping left the evaluation asleep.
+        pending.cancel()
+        await waiter.value
+        XCTAssertEqual(callbacks.withLock { $0 }, 0)
+
+        try writeAtomic(asciiSTL(scale: 3), to: stlURL)
         try await Task.sleep(for: Self.quietWait)
-        let finalCount = await recorder.currentCount()
-        XCTAssertEqual(finalCount, countBeforeStop)
+        let rescheduled = await watcher.debounceTask
+        XCTAssertNil(rescheduled, "A stopped watcher must ignore later edits")
+        XCTAssertEqual(callbacks.withLock { $0 }, 0)
+    }
+
+    /// Reads the pending work and stops in one actor turn, so no event can replace it in between.
+    private static func stopTakingPendingEvaluation(_ watcher: isolated STLAssetWatcher) -> Task<Void, Never>? {
+        let pending = watcher.debounceTask
+        watcher.stop()
+        return pending
+    }
+
+    func testStandaloneRecoversAfterEmptyParentReplacementUsingVolumeCaseRules() async throws {
+        let root = try makeTempDirectory()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let models = root.appendingPathComponent("Models", isDirectory: true)
+        let lowercase = root.appendingPathComponent("models", isDirectory: true)
+        let original = models.appendingPathComponent("gear.stl")
+        try writeAtomic(asciiSTL(scale: 1), to: original)
+        let loaded = try await STLMeshLoader.load(standaloneURL: original)
+        let replacement = fm.fileExists(atPath: lowercase.path) ? lowercase : models
+        let watcher = STLAssetWatcher(timings: Self.testTimings)
+        let recorder = ChangeRecorder()
+        let outcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded) { recorder.record() }
+        XCTAssertEqual(outcome, .watching)
+        try fm.moveItem(at: models, to: root.appendingPathComponent("Models-old"))
+        try fm.createDirectory(at: replacement, withIntermediateDirectories: false)
+        let unavailable = await recorder.waitForCount(atLeast: 1)
+        XCTAssertTrue(unavailable)
+        try writeAtomic(asciiSTL(scale: 2), to: replacement.appendingPathComponent("gear.stl"))
+        let recovered = await recorder.waitForCount(atLeast: 2)
+        await watcher.stop()
+        XCTAssertTrue(recovered)
+        let updated = try await STLMeshLoader.load(standaloneURL: loaded.fileURL)
+        XCTAssertNotEqual(updated.contentRevision, loaded.contentRevision)
     }
 
     func testLibraryWatchingSiblingsAtomicParentSwapAndSecurityGuards() async throws {
@@ -383,11 +479,23 @@ final class STLAssetWatcherTests: XCTestCase {
         let watcher = STLAssetWatcher(timings: Self.testTimings)
         let recorder = ChangeRecorder()
 
-        // Excluded path and package ancestor refuse to watch.
-        let excludedOutcome = await watcher.arm(target: .library(library: library, relativePath: "build/skip.stl"), loaded: loadedNested, onChange: {})
-        XCTAssertEqual(excludedOutcome, .needsReload)
-        let packageOutcome = await watcher.arm(target: .library(library: library, relativePath: "Pack.bundle/part.stl"), loaded: loadedNested, onChange: {})
-        XCTAssertEqual(packageOutcome, .needsReload)
+        // Excluded path and package ancestor refuse to watch. Every file holds these bytes and an unstamped
+        // mesh is compared by content, so only the location can refuse them.
+        func unstamped(_ path: String) -> LoadedSTLMesh {
+            LoadedSTLMesh(
+                mesh: loadedNested.mesh,
+                fileURL: libDir.appendingPathComponent(path),
+                canonicalRelativePath: path,
+                fileSizeBytes: loadedNested.fileSizeBytes,
+                contentRevision: loadedNested.contentRevision
+            )
+        }
+        let allowedOutcome = await watcher.arm(target: .library(library: library, relativePath: "root.stl"), loaded: unstamped("root.stl"), onChange: {})
+        XCTAssertEqual(allowedOutcome, .watching)
+        for path in ["build/skip.stl", "Pack.bundle/part.stl"] {
+            let outcome = await watcher.arm(target: .library(library: library, relativePath: path), loaded: unstamped(path), onChange: {})
+            XCTAssertEqual(outcome, .needsReload, path)
+        }
 
         // Valid nested library STL watches cleanly, ignores siblings, and catches atomic updates.
         let armedNested = await watcher.arm(target: .library(library: library, relativePath: "models/gear.stl"), loaded: loadedNested) {
@@ -422,6 +530,16 @@ final class STLAssetWatcherTests: XCTestCase {
         let sawParentSwap = await recorder.waitForCount(atLeast: countBeforeParentSwap + 1)
         XCTAssertTrue(sawParentSwap)
 
+        // The parent arrives first. A later create must wake the replacement source.
+        let beforeGap = await recorder.currentCount()
+        try FileManager.default.moveItem(at: modelsDir, to: libDir.appendingPathComponent("models-away"))
+        try FileManager.default.createDirectory(at: modelsDir, withIntermediateDirectories: true)
+        let unavailable = await recorder.waitForCount(atLeast: beforeGap + 1)
+        XCTAssertTrue(unavailable)
+        try writeAtomic(asciiSTL(scale: 4), to: nestedURL)
+        let recovered = await recorder.waitForCount(atLeast: beforeGap + 2)
+        XCTAssertTrue(recovered)
+
         // Root-level library STL also watches cleanly.
         let loadedRoot = try await STLMeshLoader.load(relativePath: "root.stl", in: library)
         let countBeforeRoot = await recorder.currentCount()
@@ -439,8 +557,12 @@ final class STLAssetWatcherTests: XCTestCase {
         try writeAtomic(asciiSTL(scale: 1), to: replacement.appendingPathComponent("root.stl"))
         try FileManager.default.moveItem(at: libDir, to: movedAway)
         try FileManager.default.moveItem(at: replacement, to: libDir)
-        let swappedOutcome = await watcher.arm(target: .library(library: library, relativePath: "root.stl"), loaded: loadedRoot, onChange: {})
+        let swappedOutcome = await watcher.arm(target: .library(library: library, relativePath: "root.stl"), loaded: unstamped("root.stl"), onChange: {})
         XCTAssertEqual(swappedOutcome, .needsReload)
+        // The same file is fine once the new folder is the registered one.
+        let reconnected = try makeLibrary(at: libDir, exclusions: ["build"])
+        let reconnectedOutcome = await watcher.arm(target: .library(library: reconnected, relativePath: "root.stl"), loaded: unstamped("root.stl"), onChange: {})
+        XCTAssertEqual(reconnectedOutcome, .watching)
 
         await watcher.stop()
     }
@@ -473,9 +595,26 @@ final class STLAssetWatcherTests: XCTestCase {
         let countAfterSymlink = await recorder.currentCount()
         XCTAssertEqual(countAfterSymlink, 1)
 
-        // Arming directly against a symlink refuses to watch.
-        let armSymlink = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded, onChange: {})
+        // The watcher must treat the link as unavailable, not follow it to the outside file.
+        try overwriteInPlace(asciiSTL(scale: 2), at: outsideURL)
+        try await Task.sleep(for: Self.quietWait)
+        let countAfterTargetEdit = await recorder.currentCount()
+        XCTAssertEqual(countAfterTargetEdit, 1)
+        try overwriteInPlace(asciiSTL(scale: 1), at: outsideURL)
+
+        // Arming directly against a symlink refuses to watch, even though its target has the expected bytes.
+        let unstamped = LoadedSTLMesh(
+            mesh: loaded.mesh,
+            fileURL: loaded.fileURL,
+            canonicalRelativePath: nil,
+            fileSizeBytes: loaded.fileSizeBytes,
+            contentRevision: loaded.contentRevision
+        )
+        let armSymlink = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: unstamped, onChange: {})
         XCTAssertEqual(armSymlink, .needsReload)
+        let canonicalOutside = loaded.fileURL.deletingLastPathComponent().appendingPathComponent("outside.stl")
+        let armOrdinary = await watcher.arm(target: .standalone(canonicalURL: canonicalOutside), loaded: unstamped, onChange: {})
+        XCTAssertEqual(armOrdinary, .watching)
 
         // Delete -> ignore sibling while missing -> recreate while armed -> ignore sibling -> in-place edit recovers.
         try FileManager.default.removeItem(at: stlURL)

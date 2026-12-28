@@ -105,6 +105,7 @@ import SwiftUI
         update(&next)
         guard next != appearance.typography else { return }
         appearance.typography = next
+        livePreviewOverride?.typography = next
         saveImmediately()
         reRenderPreservingAnchor()
     }
@@ -124,10 +125,11 @@ import SwiftUI
         }
     }
 
-    func duplicateTheme(_ source: ThemeDefinition) -> ThemeDefinition {
+    /// Doesn't save, so the theme editor can still cancel.
+    func makeCustomCopy(of source: ThemeDefinition) -> ThemeDefinition {
         let existingNames = ThemeCatalog.themes(for: source.appearance, customThemes: appearance.customThemes).map(\.name)
         let newName = ThemeCatalog.uniqueCustomName(basedOn: source.name, existingNames: existingNames)
-        let copy = ThemeDefinition(
+        return ThemeDefinition(
             id: "custom-\(UUID().uuidString.lowercased())",
             name: newName,
             appearance: source.appearance,
@@ -136,6 +138,10 @@ import SwiftUI
             overrides: source.overrides,
             landscape: source.landscape
         )
+    }
+
+    func duplicateTheme(_ source: ThemeDefinition) -> ThemeDefinition {
+        let copy = makeCustomCopy(of: source)
         saveCustomTheme(copy, selectImmediately: false)
         return copy
     }

@@ -202,9 +202,14 @@ final class LiveFolding {
         regionsRevision = state.modelRevision
         if didRestore {
             guard let filter = view.foldFilter else { return }
+            // A list item and its first heading can share the same button.
+            var byID: [MarkdownFoldID: LiveFoldFilter.Body] = [:]
+            for region in regions {
+                if let id = region.id, state.closed.contains(id) { byID[id] = region }
+            }
             let remaining = filter.bodies.filter { body in
-                guard let id = body.id, let region = labels[body.label] else { return false }
-                return id == region.id && body.range == region.range && state.closed.contains(id)
+                guard let id = body.id, let region = byID[id] else { return false }
+                return body.label == region.label && body.range == region.range
             }
             if remaining.count != filter.bodies.count { apply(remaining) }
             return
@@ -279,9 +284,10 @@ final class LiveFolding {
             if regionsAreCurrent { close(regions) }
         case .current:
             let offset = view.selectedRange().location
-            if regionsAreCurrent, let id = section(at: offset) {
+            // Match the first closed body shown by the gutter, even during a reparse.
+            if let id = view.foldFilter?.bodies.first(where: { $0.label <= offset && offset < $0.range.lowerBound })?.id {
                 toggle(id)
-            } else if let body = view.foldFilter?.bodies.last(where: { $0.label <= offset && offset < $0.range.lowerBound }), let id = body.id {
+            } else if regionsAreCurrent, let id = section(at: offset) {
                 toggle(id)
             }
         }

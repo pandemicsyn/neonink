@@ -31,9 +31,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
     }
 
     private func makeTempDir(prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeTempDirectory(prefix: prefix)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return dir
     }
@@ -48,16 +46,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         return await condition()
-    }
-
-    private func firstSubview<T: NSView>(of type: T.Type, in root: NSView) -> T? {
-        if let match = root as? T { return match }
-        for child in root.subviews {
-            if let found = firstSubview(of: type, in: child) {
-                return found
-            }
-        }
-        return nil
     }
 
     private func makeReaderView(
@@ -186,6 +174,17 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             .takeUnretainedValue() as? String
     }
 
+    /// Follows accessibility parents up from a hit, stopping at the reader's text.
+    private func reachesOverlay(_ hit: Any, overlay: NSView, before textView: NSView) -> Bool {
+        var element: Any? = hit
+        for _ in 0..<50 {
+            guard let current = element, (current as AnyObject) !== textView else { return false }
+            if (current as AnyObject) === overlay { return true }
+            element = (current as? any NSAccessibilityProtocol)?.accessibilityParent()
+        }
+        return false
+    }
+
     private func makeCustomDarkSurfaceLightTaggedSnapshot() -> ResolvedThemeSnapshot {
         let dark = AppearancePreferences.default.snapshot(for: .dark)
         let customTheme = ThemeDefinition(
@@ -212,27 +211,19 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         try Data(mdA.utf8).write(to: root.appendingPathComponent("arch.md"), options: .atomic)
         try Data(mdB.utf8).write(to: root.appendingPathComponent("second.md"), options: .atomic)
         let lib = LibraryRecord(displayName: "Docs", rootPath: root.path)
-        let loadedA = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: lib.id, relativePath: "arch.md"),
-            in: lib
-        )
-        let loadedB = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: lib.id, relativePath: "second.md"),
-            in: lib
-        )
         let light = AppearancePreferences.default.snapshot(for: .light)
-        let renderedA = await MarkdownDocumentRenderer.render(
-            document: try XCTUnwrap(loadedA.parsedDocument),
-            outline: loadedA.outline,
-            snapshot: light,
-            contentWidth: 680
-        )
-        let renderedB = await MarkdownDocumentRenderer.render(
-            document: try XCTUnwrap(loadedB.parsedDocument),
-            outline: loadedB.outline,
-            snapshot: light,
-            contentWidth: 680
-        )
+        func load(_ name: String) throws -> LoadedDocument {
+            try DocumentLoader.load(documentID: DocumentID(libraryID: lib.id, relativePath: name), in: lib)
+        }
+        func render(_ loaded: LoadedDocument) async throws -> RenderedMarkdownDocument {
+            await MarkdownDocumentRenderer.render(
+                document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: light, contentWidth: 680
+            )
+        }
+        let loadedA = try load("arch.md")
+        let loadedB = try load("second.md")
+        let renderedA = try await render(loadedA)
+        let renderedB = try await render(loadedB)
 
         let snapshot = try makeSnapshot(width: 400, height: 200)
         let service = MermaidSnapshotService(
@@ -269,6 +260,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
         coordinator.applyViewUpdate(viewA)
         let controller = try XCTUnwrap(coordinator.mermaidController)
+        // Never touch the clipboard of whoever runs the tests.
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        controller.pasteboard = board
         let didRenderA = await waitUntil { controller.slot(for: "mermaid-0")?.isShowingDiagram == true }
         XCTAssertTrue(didRenderA)
 
@@ -293,6 +288,9 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(overlay.accessibilityRole(), .group)
         XCTAssertEqual(overlay.accessibilityLabel(), "Mermaid diagram 1")
         XCTAssertFalse(overlay.subviews.isEmpty, "Hosted Mermaid card should mount visible controls")
+        XCTAssertEqual(overlay.rootView.diagramID, "mermaid-0")
+        XCTAssertNotNil(overlay.rootView.state.renderedImage)
+        XCTAssertFalse(overlay.rootView.showsSourceOverride)
 
         // Real unignored AX hierarchy must include BOTH the ordinary AXImage proxy AND the hosted
         // Mermaid AXGroup overlay, while excluding AXUnknown placeholder cells (verified via informal AXRole).
@@ -321,9 +319,12 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             to: nil
         )
         let overlayMidOnScreen = window.convertPoint(toScreen: overlayMidInWindow)
-        let hitResult = textView.accessibilityHitTest(overlayMidOnScreen)
-        XCTAssertFalse((hitResult as AnyObject?) === textView)
-        XCTAssertNotNil(hitResult)
+        let hitResult = try XCTUnwrap(textView.accessibilityHitTest(overlayMidOnScreen))
+        XCTAssertTrue(
+            reachesOverlay(hitResult, overlay: overlay, before: textView)
+                || (overlay.accessibilityHitTest(overlayMidOnScreen) as? NSObject)?.isEqual(hitResult) == true,
+            "The hit must be the diagram or one of its controls, not \(hitResult)"
+        )
 
         // Custom actions on the Document reader text view reach Source toggle, Copy, and Zoom.
         let actionsDocA = textView.accessibilityCustomActions() ?? []
@@ -351,6 +352,13 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(controller.zoomWindowController?.activeDiagramID, "mermaid-0")
         controller.closeZoomWindow()
 
+        XCTAssertEqual(copyDocA.handler?(), true)
+        XCTAssertEqual(
+            board.string(forType: .string)?.trimmingCharacters(in: .newlines), "flowchart LR\n    A --> B"
+        )
+        board.clearContents()
+        let cleared = board.changeCount
+
         // Switch to Document B, which reuses diagram ID "mermaid-0". Stale actions from Doc A must
         // return false and must NOT mutate Document B's diagram.
         let viewB = makeReaderView(
@@ -373,6 +381,8 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(showSourceDocA.handler?(), false)
         XCTAssertEqual(zoomDocA.handler?(), false)
         XCTAssertEqual(copyDocA.handler?(), false)
+        XCTAssertNil(board.string(forType: .string))
+        XCTAssertEqual(board.changeCount, cleared, "A stale Copy leaves the clipboard alone")
         XCTAssertEqual(controller.slot(for: "mermaid-0")?.isShowingDiagram, true)
         XCTAssertNil(controller.zoomWindowController)
 
@@ -410,7 +420,54 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(textView.appearance?.name, .darkAqua)
     }
 
+    /// The reader test proves this card is mounted. This proves its header offers each action.
+    func testMermaidCardOffersZoomAndCopyInItsHeader() async throws {
+        let image = try makeSnapshot(width: 400, height: 200).makeNSImage()
+        for width in [640, 260] as [CGFloat] {
+            let card = MermaidDiagramCardView(
+                controller: nil, diagramID: "mermaid-0", diagramNumber: 1, state: .rendered(image),
+                showsSourceOverride: false, theme: AppearancePreferences.default.snapshot(for: .light)
+            )
+            publishAccessibility()
+            let window = hiddenWindow(card, size: CGSize(width: width, height: 240))
+            defer { window.close() }
+            let host = try XCTUnwrap(window.contentView)
+            for label in ["Zoom Mermaid diagram", "Copy Mermaid source"] {
+                let found = await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    return self.accessibleButtons(label, in: host).count == 1
+                }
+                let frames = accessibleButtons(label, in: host)
+                XCTAssertTrue(found, "\(label) at \(width): \(frames)")
+                guard let frame = frames.first else { continue }
+                let card = try screenFrame(of: host)
+                XCTAssertGreaterThan(frame.width, 0)
+                XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(frame), "\(label) at \(width)")
+                XCTAssertGreaterThan(frame.midY, card.maxY - MermaidReaderController.headerBarHeight, "\(label) sits in the header")
+            }
+        }
+    }
+
     // MARK: - 3. Mermaid Zoom Window Canvas Accessibility, Focus Ring, Light/Dark & Resizing
+
+    func testFitShowsEntireTallDiagramAtMinimumWindowSize() throws {
+        let zoom = MermaidDiagramZoomWindowController()
+        defer { zoom.close() }
+        let window = try XCTUnwrap(zoom.window)
+        window.setContentSize(NSSize(width: 480, height: 340))
+        let image = NSImage(size: NSSize(width: 300, height: 2000))
+        zoom.configure(diagramID: "tall", title: "Tall", source: "graph TD", image: image,
+                       themeSnapshot: AppearancePreferences.default.snapshot(for: .light), initiallyShowSource: false)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(firstSubview(of: NSScrollView.self, in: content))
+        let canvas = try XCTUnwrap(scroll.documentView)
+        zoom.fitDiagramToWindow()
+        XCTAssertEqual(canvas.frame.size, image.size)
+        XCTAssertTrue(scroll.contentView.bounds.contains(canvas.frame))
+        zoom.resetActualSize()
+        XCTAssertEqual(zoom.currentMagnification, 1, accuracy: 0.01)
+    }
 
     func testMermaidZoomWindowCanvasAccessibilityFocusRingAndResponsiveResizing() throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
@@ -468,6 +525,9 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         let zoomInAction = try XCTUnwrap(customActions.first { $0.name == "Zoom in" })
         let toggleSource = try XCTUnwrap(customActions.first { $0.name == "Toggle source" })
 
+        XCTAssertTrue(window.makeFirstResponder(canvas))
+        XCTAssertTrue(window.firstResponder === canvas)
+
         // Entering Source mode hides the scroll view, clears canvas focus, rejects canvas zoom actions,
         // and leaves Cmd+C unhandled so source text copy works normally.
         XCTAssertTrue(toggleSource.handler?() == true)
@@ -475,19 +535,10 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertTrue(scrollView.isHidden)
         XCTAssertFalse(window.firstResponder === canvas)
         XCTAssertFalse(canvas.accessibilityPerformIncrement())
-        XCTAssertEqual(zoomInAction.handler?(), false)
-        let cmdC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.command],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "c",
-            charactersIgnoringModifiers: "c",
-            isARepeat: false,
-            keyCode: 8
-        ))
+        for action in customActions where !["Toggle source", "Copy source"].contains(action.name) {
+            XCTAssertEqual(action.handler?(), false, action.name)
+        }
+        let cmdC = try makeKeyEvent(keyCode: 8, characters: "c", modifiers: .command)
         XCTAssertFalse(zoom.handleKeyEvent(cmdC))
 
         // Leaving Source mode unhides the scroll view BEFORE returning first responder to canvas.
@@ -513,6 +564,20 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         zoom.panBy(dx: 48, dy: -48)
         XCTAssertEqual(scrollView.contentView.bounds.midX, canvas.frame.midX, accuracy: 1)
         XCTAssertEqual(scrollView.contentView.bounds.midY, canvas.frame.midY, accuracy: 1)
+
+        // Once the diagram overflows, the VoiceOver actions really move it.
+        zoom.setMagnification(6)
+        let clip = scrollView.contentView
+        XCTAssertGreaterThan(canvas.frame.width, clip.bounds.width + 58)
+        XCTAssertGreaterThan(canvas.frame.height, clip.bounds.height + 58)
+        clip.scroll(to: NSPoint(x: canvas.frame.minX + 10, y: canvas.frame.maxY - clip.bounds.height - 10))
+        let start = clip.bounds.origin
+        for name in ["Pan right", "Pan down"] {
+            let action = try XCTUnwrap(customActions.first { $0.name == name })
+            XCTAssertEqual(action.handler?(), true, name)
+        }
+        XCTAssertEqual(clip.bounds.origin.x, start.x + 48, accuracy: 1)
+        XCTAssertEqual(clip.bounds.origin.y, start.y - 48, accuracy: 1)
 
         window.setContentSize(NSSize(width: 1040, height: 720))
         contentView.layoutSubtreeIfNeeded()
@@ -548,6 +613,41 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         zoom.dismissOrExitFullScreen()
         XCTAssertNil(zoom.activeDiagramID)
         XCTAssertEqual(thirdZoomIn.handler?(), false)
+    }
+
+    func testMermaidZoomToolbarShowsEachActionOnceAndShrinksWhenNarrow() async throws {
+        let zoom = MermaidDiagramZoomWindowController()
+        defer { zoom.close() }
+        zoom.configure(
+            diagramID: "mermaid-0", title: "Mermaid Diagram 1", source: "flowchart LR\n    A --> B",
+            image: try makeSnapshot(width: 480, height: 280).makeNSImage(),
+            themeSnapshot: AppearancePreferences.default.snapshot(for: .light), initiallyShowSource: false
+        )
+        let window = try XCTUnwrap(zoom.window), content = try XCTUnwrap(window.contentView)
+        window.alphaValue = 0
+        window.orderBack(nil)
+
+        publishAccessibility()
+
+        let labels = ["Copy Mermaid source", "Toggle full screen"]
+        func check(_ size: NSSize, narrowerThan limit: CGFloat) async throws -> CGFloat {
+            window.setContentSize(size)
+            let settled = await waitUntil {
+                content.layoutSubtreeIfNeeded()
+                let frames = labels.map { self.accessibleButtons($0, in: content) }
+                return frames.allSatisfy { $0.count == 1 } && (frames[0].first?.width ?? .infinity) < limit
+            }
+            let bounds = try screenFrame(of: content).insetBy(dx: -1, dy: -1)
+            for label in labels {
+                let frames = accessibleButtons(label, in: content)
+                XCTAssertTrue(settled, "\(label) at \(size.width): \(frames)")
+                XCTAssertTrue(frames.allSatisfy { $0.width > 0 && bounds.contains($0) }, "\(label) at \(size.width): \(frames)")
+            }
+            return accessibleButtons(labels[0], in: content).first?.width ?? 0
+        }
+        let wide = try await check(NSSize(width: 1040, height: 720), narrowerThan: .infinity)
+        // The narrow toolbar drops its button titles.
+        _ = try await check(NSSize(width: 480, height: 340), narrowerThan: wide)
     }
 
     // MARK: - 4. Isolated HTML Preview Appearance, AX Container & Highlight Overlay Transparency
@@ -731,7 +831,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil), documents[0].id)
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: 1), highlighted)
         XCTAssertEqual(DocumentListView.selection(in: documents, preferred: nil, movingBy: -1), documents[2].id)
-        XCTAssertEqual(DocumentListView.selection(in: [documents[1], documents[0]], preferred: highlighted), highlighted)
+        XCTAssertEqual(DocumentListView.selection(in: [documents[0], documents[2], documents[1]], preferred: highlighted), highlighted)
         XCTAssertEqual(DocumentListView.selection(in: [documents[0]], preferred: highlighted), documents[0].id)
         XCTAssertNil(DocumentListView.selection(in: [], preferred: highlighted))
 
@@ -753,6 +853,12 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(DocumentListView.selectionAnnouncement(
             for: item, from: 0, to: 2, count: 3, libraryName: "Work", isDuplicate: true, isAllLibraries: true
         ), "Setup, Docs/README.md, in Work, 3 of 3")
+        XCTAssertEqual(DocumentListView.selectionAnnouncement(
+            for: item, from: 0, to: 2, count: 3, libraryName: "Work", isDuplicate: true, isAllLibraries: false
+        ), "Setup, Docs/README.md, in Work, 3 of 3")
+        XCTAssertEqual(DocumentListView.selectionAnnouncement(
+            for: item, from: 0, to: 2, count: 3, libraryName: "Work", isDuplicate: false, isAllLibraries: true
+        ), "Setup, README.md, in Work, 3 of 3")
     }
 
     /// Focus a real child button so that a bubbling Return cannot open the selected row.
@@ -800,12 +906,8 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         store.currentDocumentID = rows[16].id
         let coordinator = AppSceneCoordinator()
         let host = NSHostingView(rootView: DocumentListView(store: store).environment(coordinator))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
+        let window = mountFocused(host, size: CGSize(width: 340, height: 320))
         defer { window.close() }
-        host.layoutSubtreeIfNeeded()
-        XCTAssertTrue(window.makeFirstResponder(host))
         coordinator.requestedPaneFocus = .documents
         let ready = await waitUntil {
             host.layoutSubtreeIfNeeded()
@@ -854,15 +956,8 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
                 ).environment(coordinator)
             }
             let host = NSHostingView(rootView: fixture(false))
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 300, height: 220),
-                styleMask: [.titled], backing: .buffered, defer: false
-            )
-            window.isReleasedWhenClosed = false
-            window.contentView = host
+            let window = mountFocused(host, size: CGSize(width: 300, height: 220))
             defer { window.close() }
-            host.layoutSubtreeIfNeeded()
-            XCTAssertTrue(window.makeFirstResponder(host))
             func focusList() async {
                 coordinator.requestedPaneFocus = pane
                 let focused = await waitUntil {
@@ -914,6 +1009,8 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertTrue(store.showOutline)
         XCTAssertEqual(store.selectedInspectorTab, .backlinks)
 
+        store.hideInspector()
+        XCTAssertFalse(store.showOutline)
         store.isDistractionFree = true
         NeonInkCommands.performShowReviewCommand(on: store)
         XCTAssertFalse(store.isDistractionFree)
@@ -1034,7 +1131,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
     // MARK: - 7. DocumentChangesView Light/Dark, Narrow/Wide & Diff Line Accessibility
 
-    func testDocumentChangesViewLayoutAndVoiceOverLineDescriptionsAcrossLightDarkAndNarrowWide() throws {
+    func testDocumentChangesViewLayoutAndVoiceOverLineDescriptionsAcrossLightDarkAndNarrowWide() async throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
         let dark = AppearancePreferences.default.snapshot(for: .dark)
         let prior = "# Migration\n\nStep 1: backup.\nStep 2: cutover.\n"
@@ -1107,6 +1204,24 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
             window.close()
         }
 
+        // Bitmaps need an ordered window. Keep it invisible.
+        window.alphaValue = 0
+        window.orderBack(nil)
+
+        // Side-by-side cells have different fills on either side of the middle. Unified rows have one.
+        func splitHeight() throws -> CGFloat {
+            host.layoutSubtreeIfNeeded()
+            let image = try bitmap(of: host)
+            let scale = CGFloat(image.pixelsWide) / host.bounds.width
+            let left = Int((host.bounds.midX - 20) * scale), right = Int((host.bounds.midX + 15) * scale)
+            let rows = (0..<image.pixelsHigh).filter { row in
+                guard let a = image.colorAt(x: left, y: row), let b = image.colorAt(x: right, y: row) else { return false }
+                return abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent)
+                    + abs(a.blueComponent - b.blueComponent) > 0.05
+            }
+            return CGFloat(rows.count) / scale
+        }
+
         // Keep a user's Split choice while the sheet changes size and appearance.
         host.frame = NSRect(x: 0, y: 0, width: 520, height: 480)
         host.layoutSubtreeIfNeeded()
@@ -1123,10 +1238,24 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         let widePicker = try XCTUnwrap(firstSubview(of: NSSegmentedControl.self, in: host))
         XCTAssertEqual(widePicker.selectedSegment, 1)
         XCTAssertEqual(host.bounds.width, 960, accuracy: 1.0)
+        var measuringError: Error?
+        var split: CGFloat = 0
+        // The column labels alone are shorter than one row of code.
+        let showsColumns = await waitUntil {
+            do { split = try splitHeight() } catch { measuringError = error }
+            return measuringError != nil || split >= 18
+        }
+        if let measuringError { throw measuringError }
+        XCTAssertTrue(showsColumns, "Split showed \(split) points of side-by-side cells")
         widePicker.selectedSegment = 0
         XCTAssertTrue(widePicker.sendAction(widePicker.action, to: widePicker.target))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(widePicker.selectedSegment, 0)
+        var unified = split
+        let showsOneColumn = await waitUntil {
+            do { unified = try splitHeight() } catch { measuringError = error }
+            return measuringError != nil || unified <= split - 18
+        }
+        if let measuringError { throw measuringError }
+        XCTAssertTrue(showsOneColumn, "Unified kept \(unified) of \(split) points of side-by-side cells")
     }
 
     // MARK: - 8. Hosted Reader + Review Workspace Narrow/Wide & Light/Dark Layout
@@ -1199,15 +1328,34 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(textView.accessibilityLabel(), "Document reader: plan.md")
         XCTAssertLessThanOrEqual(textView.textContainerInset.width, 28)
 
+        // Finds the inspector's own picker and requires it beside the page, not over it.
+        func checkInspector(beside textView: NSView, line: UInt = #line) throws -> CGFloat {
+            let page = try XCTUnwrap(textView.enclosingScrollView, line: line)
+            let pageFrame = page.convert(page.bounds, to: host)
+            let picker = try XCTUnwrap(subviews(of: NSSegmentedControl.self, in: host).first {
+                $0.segmentCount == ReaderInspectorTab.allCases.count && $0.label(forSegment: 2) == "Review"
+            }, "The inspector is missing", line: line)
+            let pickerFrame = picker.convert(picker.bounds, to: host)
+            XCTAssertEqual(picker.selectedSegment, 2, line: line)
+            XCTAssertFalse(picker.isHiddenOrHasHiddenAncestor, line: line)
+            XCTAssertGreaterThanOrEqual(pickerFrame.minX, pageFrame.maxX, line: line)
+            XCTAssertLessThanOrEqual(pickerFrame.maxX, host.bounds.maxX, line: line)
+            return pageFrame.width
+        }
+        let narrowPage = try checkInspector(beside: textView)
+
         store.appearance.mode = .dark
         window.setContentSize(NSSize(width: 1120, height: 760))
         host.frame = NSRect(x: 0, y: 0, width: 1120, height: 760)
         let switchedDark = await waitUntil {
             host.layoutSubtreeIfNeeded()
-            return textView.appearance?.name == .darkAqua
+            let current = self.firstSubview(of: NeonInkTextView.self, in: host)
+            return current?.appearance?.name == .darkAqua && (current?.enclosingScrollView?.frame.width ?? 0) > narrowPage
         }
         XCTAssertTrue(switchedDark)
-        XCTAssertEqual(textView.appearance?.name, .darkAqua)
+        let wideTextView = try XCTUnwrap(firstSubview(of: NeonInkTextView.self, in: host))
+        XCTAssertEqual(wideTextView.appearance?.name, .darkAqua)
+        XCTAssertGreaterThan(try checkInspector(beside: wideTextView), narrowPage)
     }
 }
 

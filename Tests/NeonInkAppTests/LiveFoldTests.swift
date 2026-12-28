@@ -17,8 +17,7 @@ final class LiveFoldTests: XCTestCase {
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: 550, height: 85))
         scroll.documentView = view
         view.string = source
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!.write(to: root.appendingPathComponent("test.png"))
         view.setPresentation(.init(fileURL: root.appendingPathComponent("probe.md"), libraryRoot: root),
@@ -30,6 +29,13 @@ final class LiveFoldTests: XCTestCase {
         for _ in 0..<100 where view.livePreview!.isLoadingImages { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(view.livePreview!.isLoadingImages)
         layout.ensureLayout(for: content.documentRange)
+        let imageLocation = (source as NSString).range(of: "![alt](test.png)").location
+        func displayedImage() throws -> NSImage? {
+            let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: imageLocation))
+            let paragraph = layout.textLayoutFragment(for: location)?.textElement as? NSTextParagraph
+            return (paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? NSTextAttachment)?.image
+        }
+        XCTAssertEqual(try displayedImage()?.size, CGSize(width: 1, height: 1), "Measure the note with its image shown")
         let openHeight = layout.usageBoundsForTextContainer.height
         for ids in [[], [model.regions[0].id], [model.regions[2].id], model.regions.map(\.id), [model.regions.last!.id], []] {
             filter.install(model.regions.filter { ids.contains($0.id) }.map(LiveFoldFilter.Body.init))
@@ -66,6 +72,7 @@ final class LiveFoldTests: XCTestCase {
                 XCTAssertEqual(view.string, source)
             }
         }
+        XCTAssertEqual(try displayedImage()?.size, CGSize(width: 1, height: 1))
     }
 }
 
@@ -152,6 +159,7 @@ extension LiveFoldTests {
         let body = LiveFoldFilter.Body(range: 4..<10)
         let match = (source as NSString).range(of: "first")
         filter.install([body])
+        XCTAssertEqual(filter.hidden, [4..<10])
         XCTAssertFalse(undo.canUndo)
         XCTAssertEqual(Array(view.string.utf8), Array(source.utf8))
         // NSTextFinderClient requests the match through selectedRanges and scrollRangeToVisible.
@@ -159,6 +167,7 @@ extension LiveFoldTests {
         XCTAssertTrue(filter.hidden.isEmpty)
         view.setSelectedRange(.init(location: 0, length: 0))
         filter.install([body])
+        XCTAssertEqual(filter.hidden, [4..<10])
         view.scrollRangeToVisible(match)
         XCTAssertTrue(filter.hidden.isEmpty)
         XCTAssertTrue(view.textContentStorage?.delegate === view.livePreview)
@@ -166,11 +175,13 @@ extension LiveFoldTests {
         view.breakUndoCoalescing()
         view.setSelectedRange(.init(location: 0, length: 0))
         filter.install([body])
+        XCTAssertEqual(filter.hidden, [4..<10])
         undo.undo()
         XCTAssertTrue(filter.hidden.isEmpty)
         XCTAssertEqual(view.string, source)
         view.setSelectedRange(.init(location: 0, length: 0))
         filter.install([body])
+        XCTAssertEqual(filter.hidden, [4..<10])
         undo.redo()
         XCTAssertTrue(filter.hidden.isEmpty)
         XCTAssertEqual(view.string, source.replacingOccurrences(of: "first", with: "FIRST"))
@@ -182,7 +193,8 @@ extension LiveFoldTests {
         let view = MarkdownSourceTextView.makeTextKit2Editor()
         view.string = String(repeating: "x\n", count: 65536)
         let filter = LiveFoldFilter(view)
-        let end = 2 * LiveFoldFilter.limit
+        // The documented limit is 3,000 lines. Each line here is two UTF-16 units.
+        let end = 2 * 3000
         XCTAssertTrue(filter.fits([.init(range: 0..<end), .init(range: 2..<end)]))
         XCTAssertTrue(filter.fits([.init(range: 120000..<120020)]))
         XCTAssertFalse(filter.fits([.init(range: 0..<end), .init(range: 120000..<120002)]))

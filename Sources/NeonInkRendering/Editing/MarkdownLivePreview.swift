@@ -33,9 +33,13 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     var tableParseCount: Int { tables.parseCount }
     var listParseCount: Int { lists.parseCount }
 
-    public init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot) {
+    public convenience init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot) {
+        self.init(document: document, theme: theme, renderer: nil)
+    }
+
+    init(document: LivePreviewDocument, theme: ResolvedThemeSnapshot, renderer: (any MermaidSnapshotRendering)?) {
         media = LivePreviewMedia(document: document.fileURL, libraryRoot: document.libraryRoot,
-                                 theme: MermaidThemeStyle(snapshot: theme))
+                                 theme: MermaidThemeStyle(snapshot: theme), renderer: renderer)
         media.wikiImages = document.wiki.map { WikiImages($0) }
         markup = LivePreviewMarkup(theme: theme, document: document.wiki?.source.relativePath)
         tables = LivePreviewTables(theme: theme)
@@ -145,13 +149,16 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return
         }
         refresh(range)
-        if let content = view.textContentStorage,
-           let start = content.location(content.documentRange.location, offsetBy: range.location),
-           let end = content.location(start, offsetBy: range.length),
-           let changed = NSTextRange(location: start, end: end) {
-            view.textLayoutManager?.ensureLayout(for: changed)
-        }
+        ensureLayout(range, in: view)
         position.restore(in: view)
+    }
+
+    private func ensureLayout(_ range: NSRange, in view: NSTextView) {
+        guard let content = view.textContentStorage,
+              let start = content.location(content.documentRange.location, offsetBy: range.location),
+              let end = content.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return }
+        view.textLayoutManager?.ensureLayout(for: textRange)
     }
 
     /// Refresh only the paragraphs the caret enters and leaves. Keep a whole
@@ -180,12 +187,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             if let newTable { refresh(newTable) }
             if let anchor, let oldTable {
                 let tail = tables.tailRange(of: oldTable, in: source, viewportHeight: view.visibleRect.height)
-                if let content = view.textContentStorage,
-                   let start = content.location(content.documentRange.location, offsetBy: tail.location),
-                   let end = content.location(start, offsetBy: tail.length),
-                   let range = NSTextRange(location: start, end: end) {
-                    view.textLayoutManager?.ensureLayout(for: range)
-                }
+                ensureLayout(tail, in: view)
                 restoreTableCaret(at: next, viewportY: anchor)
             }
         } else if newTable != nil {
@@ -196,7 +198,8 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             return source.paragraphRange(for: NSRange(location: min(offset, source.length), length: 0))
         }
         let old = paragraph(previous)
-        if let old, NSLocationInRange(next, old) {
+        let new = paragraph(next)
+        if let old, old == new, old.length > 0 {
             // Keep tasks clickable while editing their label. Reveal their
             // brackets only when the insertion point enters the marker.
             if old.length <= LivePreviewMarkup.maxLength,
@@ -207,7 +210,6 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
             }
             return
         }
-        let new = paragraph(next)
         guard new != old else { return }
         let oldBlock = old.flatMap { media.block(at: $0.location) }
         let newBlock = new.flatMap { media.block(at: $0.location) }
@@ -241,18 +243,19 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
 
     public func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard range.length > 0, let storage = content.textStorage, NSMaxRange(range) <= storage.length else { return nil }
+        if let block = media.block(at: range.location) {
+            guard block.length <= LivePreviewMedia.maxMermaidSourceBytes else { return nil }
+            return media.paragraph(storage.mutableString.substring(with: range), range: range, storage: storage, active: active)
+        }
         if range.length > LivePreviewMarkup.maxLength {
             // Keep the general inline markup guard for large paragraphs. A long
             // table row must still participate in its block's presentation.
             let text = storage.mutableString
-            guard !media.isCode(at: range.location), media.block(at: range.location) == nil,
+            guard !media.isCode(at: range.location),
                   text.range(of: "|", options: .literal, range: range).location != NSNotFound else { return nil }
             return tables.paragraph(text.substring(with: range), range: range, text: text, container: view?.textContainer)
         }
         let line = storage.mutableString.substring(with: range)
-        if media.block(at: range.location) != nil {
-            return media.paragraph(line, range: range, storage: storage, active: active)
-        }
         if media.isCode(at: range.location) {
             return markup.codeParagraph(storage: storage, range: range)
         }

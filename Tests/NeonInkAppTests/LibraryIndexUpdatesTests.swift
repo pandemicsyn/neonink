@@ -22,13 +22,17 @@ final class LibraryIndexUpdatesTests: XCTestCase {
         try await index.upsert([record(a, "old #keep", links: ["B.md"]), record(b, "initial")])
         let updates = LibraryIndexUpdates()
         var results: [LibraryIndexUpdates.Changes] = []
-        func submit(_ id: DocumentID, _ text: String, previous: String) -> Task<Void, Never> {
+        let (released, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        func submit(_ id: DocumentID, _ text: String, previous: String, held: Bool = false, written: XCTestExpectation? = nil) -> Task<Void, Never> {
             let row = record(id, text)
             return updates.schedule(coordinator, previousRevisions: [id: sha256(previous)], contentChanged: true, datesChanged: false, enqueue: { synced in
                 Task {
+                    if held { for await _ in released {} }
                     do {
                         try await index.upsert(row)
                         synced()
+                        written?.fulfill()
                     } catch { XCTFail("Index write failed: \(error)") }
                 }
             }, publish: { changes, failed in
@@ -36,8 +40,19 @@ final class LibraryIndexUpdatesTests: XCTestCase {
                 results.append(changes)
             })
         }
-        let first = submit(a, "changed #new", previous: "old #keep")
-        let last = submit(b, "---\naliases: [Beacon]\n---\nother", previous: "initial")
+        let first = submit(a, "changed #new", previous: "old #keep", held: true)
+        let written = XCTestExpectation(description: "The second worker finished")
+        let last = submit(b, "---\naliases: [Beacon]\n---\nother", previous: "initial", written: written)
+        guard await XCTWaiter.fulfillment(of: [written], timeout: 5) == .completed else {
+            return XCTFail("The second worker never finished")
+        }
+        // Publishing takes one read of the index. Leave time for several.
+        for _ in 0..<20 {
+            _ = try await coordinator.currentIndex()?.metadata(for: [a, b])
+            await Task.yield()
+        }
+        XCTAssertTrue(results.isEmpty, "The first worker is still writing")
+        release.finish()
         await last.value
         await first.value
         XCTAssertEqual(results.count, 1)
@@ -69,6 +84,7 @@ final class LibraryIndexUpdatesTests: XCTestCase {
             }).value
             let changes = try XCTUnwrap(result)
             XCTAssertTrue(changes.affects(.init(parsing: "modified:today")))
+            XCTAssertEqual(changes.affects(.init(parsing: "same")), failure)
             XCTAssertEqual(changes.tags, failure)
             XCTAssertEqual(changes.aliases, failure)
             XCTAssertEqual(changes.links, failure)
@@ -87,7 +103,10 @@ final class LibraryIndexUpdatesTests: XCTestCase {
         var result: LibraryIndexUpdates.Changes?
         await updates.schedule(coordinator, previousRevisions: [id: "earlier"], contentChanged: true, datesChanged: false,
                                enqueue: { synced in Task { synced() } },
-                               publish: { changes, _ in result = changes }).value
+                               publish: { changes, failed in
+                                   XCTAssertFalse(failed)
+                                   result = changes
+                               }).value
         let changes = try XCTUnwrap(result)
         XCTAssertTrue(changes.tags)
         XCTAssertTrue(changes.aliases)

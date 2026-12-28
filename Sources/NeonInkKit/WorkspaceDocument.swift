@@ -9,13 +9,13 @@ public struct WorkspaceDocument: Sendable {
     public let changedWhileOpen: Bool
 
     /// The caller supplies an authorized library and revalidates it before publishing the result.
-    /// For a refresh, pass the last visible source under its reconciled identity (including renames).
+    /// For a refresh, pass nil for an excerpt or the complete source under its reconciled identity (including renames).
     @concurrent
     public static func read(
         _ id: DocumentID,
         in library: LibraryRecord,
         reviewStore: ReviewInboxStore? = nil,
-        previous: (revision: String, text: String)? = nil,
+        previous: (revision: String, text: String?)? = nil,
         comparison: DocumentChangeComparisonContext? = nil
     ) async throws -> WorkspaceDocument {
         try Task.checkCancellation()
@@ -35,6 +35,7 @@ public struct WorkspaceDocument: Sendable {
             DocumentChangeComparisonContext(
                 documentID: id, title: title, relativePath: id.relativePath, format: document.format,
                 priorRevision: prior, currentRevision: revision, priorText: text, currentText: document.sourceText,
+                currentIsExcerpt: document.isTruncatedExcerpt,
                 priorCapturedAt: capturedAt, unavailableReason: reason,
                 detectedWhileOpen: changed || existing?.detectedWhileOpen == true
             )

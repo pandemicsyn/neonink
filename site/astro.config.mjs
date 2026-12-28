@@ -5,7 +5,6 @@ import { site, socialImage } from './src/social.mjs';
 import interfaceAudit from './integrations/interface-audit.mjs';
 import repoDocs from './integrations/repo-docs.mjs';
 
-// https://astro.build/config
 export default defineConfig({
 	site,
 	integrations: [

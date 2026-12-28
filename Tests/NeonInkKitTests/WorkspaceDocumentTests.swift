@@ -60,6 +60,35 @@ final class WorkspaceDocumentTests: XCTestCase {
         XCTAssertNil(advanced.comparison?.priorText)
     }
 
+    func testComparisonRequiresTwoCompleteSourcesAcrossReaderLimit() async throws {
+        let (library, id, url) = try fixture()
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: storage) }
+        let store = try ReviewInboxStore(storageDirectoryURL: storage)
+        let original = String(repeating: "line\n", count: 16_384)
+        var bytes = Data(original.utf8)
+        bytes.append(Data(repeating: 65, count: DocumentLoader.defaultMaxRenderBytes - bytes.count))
+        try bytes.write(to: url)
+        let full = try await WorkspaceDocument.read(id, in: library, reviewStore: store, previous: ("original", original))
+        XCTAssertEqual(full.comparison?.canDisplayDiff, true)
+
+        bytes.append(65)
+        try bytes.write(to: url)
+        let large = try await WorkspaceDocument.read(id, in: library, reviewStore: store, comparison: full.comparison)
+        XCTAssertTrue(large.document.isTruncatedExcerpt)
+        XCTAssertEqual(large.comparison?.canDisplayDiff, false)
+        XCTAssertNotNil(large.comparison?.unavailableDescription)
+        XCTAssertEqual(large.comparison?.priorText, original)
+
+        try Data("short".utf8).write(to: url)
+        let previous = (revision: large.document.contentRevision, text: nil as String?)
+        let restored = try await WorkspaceDocument.read(id, in: library, reviewStore: store, previous: previous, comparison: large.comparison)
+        XCTAssertEqual(restored.comparison?.canDisplayDiff, true)
+        let uncached = try await WorkspaceDocument.read(id, in: library, reviewStore: store, previous: previous)
+        XCTAssertTrue(uncached.changedWhileOpen)
+        XCTAssertEqual(uncached.comparison?.canDisplayDiff, false)
+    }
+
     func testOversizedExcerptHasWholeFileRevision() async throws {
         let (library, id, url) = try fixture()
         let bytes = Data(repeating: 65, count: DocumentLoader.defaultMaxRenderBytes + 1)

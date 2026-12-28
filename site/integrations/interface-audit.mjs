@@ -4,6 +4,7 @@ import { appendFileSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFi
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const READER_COMMIT = '9a4d1c5d3ef1fc35c5ff311fcc86f0b45f569e7e';
 // Only Beta 1 needs sibling files. Every newer report contains its own images.
 const AUDIT_COMMIT = '6f642ddae199ed6ec3153e755127c17abdc0d6ac';
 const REPORTS = ['beta-1', 'm7', 'm7-creation', 'm7-fixes'];
@@ -51,6 +52,23 @@ export default function interfaceAudit() {
 	return {
 		name: 'neonink:interface-audit',
 		hooks: {
+			// Supply the same local URLs to Vite during development and production builds.
+			'astro:config:setup': ({ config }) => {
+				const readers = new URL('readers/', config.publicDir);
+				mkdirSync(readers, { recursive: true });
+				for (const id of ['aurora', 'porcelain', 'silver']) {
+					const source = `${READER_COMMIT}:audit-cleanup/readers/${id}.webp`;
+					let bytes;
+					try {
+						bytes = execFileSync('git', ['cat-file', 'blob', source], {
+							cwd: fileURLToPath(new URL('../..', import.meta.url)),
+						});
+					} catch (cause) {
+						throw new Error(`Cannot read ${source}. Run \`git fetch origin pr-assets\` before building.`, { cause });
+					}
+					writeFileSync(new URL(`${id}.webp`, readers), bytes);
+				}
+			},
 			'astro:build:done': ({ dir, logger }) => {
 				const destination = new URL('audit/', dir);
 				mkdirSync(destination, { recursive: true });

@@ -10,9 +10,7 @@ final class HumanRootIdentityTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkHumanRootIdentityTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let base = try makeAutoCleaningTempDirectory(prefix: "NeonInkHumanRootIdentityTests")
         tempRoot = base
 
         let stateDir = base.appendingPathComponent("AppState", isDirectory: true)
@@ -20,18 +18,10 @@ final class HumanRootIdentityTests: XCTestCase {
         stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
     }
 
-    override func tearDownWithError() throws {
-        if let tempRoot {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        try super.tearDownWithError()
-    }
-
     // MARK: - Helpers
 
     private func persistLibrary(_ library: LibraryRecord) throws {
-        let persistence = PersistenceStore(fileURL: stateURL)
-        try persistence.save(AppStateSnapshot(libraries: [library]))
+        try saveLibraries([library], to: stateURL)
     }
 
     // MARK: - Swapped Root Before Open / Save / Verify (Byte-Identical Plan)

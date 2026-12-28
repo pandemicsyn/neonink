@@ -95,14 +95,14 @@ struct ReviewVersionHeaderSection: View {
             HStack(alignment: .top, spacing: 7) {
                 Image(systemName: approvalSymbolName)
                     .font(.subheadline)
-                    .foregroundStyle(approvalTint)
+                    .foregroundStyle(approvalTint(neutral: colors.mutedText.swiftUIColor))
                     .padding(.top, 1)
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(approvalTitle)
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(approvalTitleColor)
+                        .foregroundStyle(approvalTint(neutral: colors.text.swiftUIColor))
 
                     if let subtitle = approvalSubtitle, !subtitle.isEmpty {
                         Text(subtitle)
@@ -275,14 +275,9 @@ struct ReviewVersionHeaderSection: View {
 
     @ViewBuilder
     private var baselinePickerMenu: some View {
-        let labelTitle: String = {
-            if let baseline = document.version.baseline, baseline.revision.revision != document.version.currentRevision.revision {
-                return "\(baseline.label) · \(baseline.revision.displayLabel)"
-            }
-            return "Comparison options"
-        }()
-
-        if hasBaselineMenuChoices {
+        let hasMenu = hasBaselineMenuChoices
+        let label = ReviewInspectorPresentation.comparisonLabel(for: document.version, hasMenu: hasMenu)
+        if let labelTitle = label, hasMenu {
             Menu {
                 if let compareLastRead { Button("Compare with Last Read Version", action: compareLastRead) }
                 ForEach(document.version.baselineOptions) { option in
@@ -346,7 +341,7 @@ struct ReviewVersionHeaderSection: View {
             .help("Comparison options")
             .accessibilityLabel("Comparison version: \(labelTitle)")
             .accessibilityHint("Show comparison options")
-        } else {
+        } else if let labelTitle = label {
             HStack(spacing: 4) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.caption2)
@@ -445,12 +440,12 @@ struct ReviewVersionHeaderSection: View {
         }
     }
 
-    private var approvalTint: Color {
+    private func approvalTint(neutral: Color) -> Color {
         switch document.version.approval {
         case .approved:
             return palette.approved
         case .notApproved, .unavailable:
-            return colors.mutedText.swiftUIColor
+            return neutral
         case .invalidatedByChange, .staleRevision:
             return palette.warning
         }
@@ -468,17 +463,6 @@ struct ReviewVersionHeaderSection: View {
             return "Revision outdated"
         case .unavailable:
             return "Approval unavailable"
-        }
-    }
-
-    private var approvalTitleColor: Color {
-        switch document.version.approval {
-        case .approved:
-            return palette.approved
-        case .invalidatedByChange, .staleRevision:
-            return palette.warning
-        case .notApproved, .unavailable:
-            return colors.text.swiftUIColor
         }
     }
 
@@ -511,13 +495,8 @@ struct ReviewVersionHeaderSection: View {
         if !baseline.canCompare, let reason = baseline.comparisonUnavailableReason, !reason.isEmpty {
             return reason
         }
-        if baseline.hasChangesSinceBaseline {
-            return "Changed since \(baseline.revision.displayLabel)"
-        }
-        if let captured = baseline.capturedAtLabel, !captured.isEmpty {
-            return "Matches review version · \(captured)"
-        }
-        return "Matches review version"
+        // Matching text is handled by `baselineAndCompareRow`.
+        return "Changed since \(baseline.revision.displayLabel)"
     }
 
     private var readingAndInboxSummaryText: String {

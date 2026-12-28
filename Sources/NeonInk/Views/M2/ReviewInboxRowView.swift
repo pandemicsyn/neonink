@@ -5,6 +5,15 @@ import SwiftUI
 
 @MainActor
 extension ReviewInboxRowItem {
+    var reviewReason: String? {
+        if let submissionMessage { return submissionMessage }
+        if case .renamed(let previousPath) = changeKind, let previousPath, !previousPath.isEmpty {
+            return "Renamed from \(previousPath)"
+        }
+        if changeKind == .deleted { return "Removed from disk" }
+        return needsReview ? changeSummary : nil
+    }
+
     func libraryLabel(in store: AppStore?) -> String {
         store?.libraryLabel(for: documentID.libraryID) ?? libraryName
     }
@@ -100,7 +109,7 @@ struct ReviewInboxRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 titleLine
                 pathLine
-                if let reason = entry.submissionMessage ?? structuralDetailText ?? (entry.needsReview ? entry.changeSummary : nil) {
+                if let reason = entry.reviewReason {
                     Text(verbatim: reason).font(.callout)
                         .lineLimit(2).multilineTextAlignment(.leading).padding(.leading, contentIndent)
                 }
@@ -197,16 +206,6 @@ struct ReviewInboxRowView: View {
         .font(.caption)
         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
         .padding(.leading, contentIndent)
-    }
-
-    private var structuralDetailText: String? {
-        if case .renamed(let previousPath) = entry.changeKind, let previousPath, !previousPath.isEmpty {
-            return "Renamed from \(previousPath)"
-        }
-        if entry.changeKind == .deleted {
-            return "Removed from disk"
-        }
-        return nil
     }
 
     private var modifiedSinceSubmissionNotice: some View {
@@ -340,12 +339,6 @@ struct ReviewInboxRowView: View {
                     Label("Copy Codex Link", systemImage: "doc.on.doc")
                 }
 
-                Button {
-                    copyValue(action.safeSessionID, feedback: "Copied ID")
-                } label: {
-                    Label("Copy Session ID", systemImage: "doc.on.doc")
-                }
-
             case .copyClaudeResumeCommand(let command):
                 Button {
                     copyValue(command, feedback: "Copied")
@@ -353,18 +346,14 @@ struct ReviewInboxRowView: View {
                     Label("Copy Resume Command", systemImage: "doc.on.doc")
                 }
 
-                Button {
-                    copyValue(action.safeSessionID, feedback: "Copied ID")
-                } label: {
-                    Label("Copy Session ID", systemImage: "doc.on.doc")
-                }
+            case .copySessionID:
+                EmptyView()
+            }
 
-            case .copySessionID(let sessionID):
-                Button {
-                    copyValue(sessionID, feedback: "Copied")
-                } label: {
-                    Label("Copy Session ID", systemImage: "doc.on.doc")
-                }
+            Button {
+                copyValue(action.safeSessionID, feedback: action.onlyCopiesSessionID ? "Copied" : "Copied ID")
+            } label: {
+                Label("Copy Session ID", systemImage: "doc.on.doc")
             }
         }
     }
@@ -382,17 +371,7 @@ struct ReviewInboxRowView: View {
     private func resolvedConversationPresentation(
         for action: ReviewInboxConversationAction
     ) -> ResolvedConversationPresentation {
-        switch action.kind {
-        case .openInCodex(let url):
-            if canOpenExternalURL(url) {
-                return ResolvedConversationPresentation(
-                    title: action.primaryTitle,
-                    systemImage: action.primarySystemImage,
-                    helpText: action.primaryHelpText,
-                    accessibilityLabel: action.primaryAccessibilityLabel,
-                    accessibilityHint: action.primaryAccessibilityHint
-                )
-            }
+        if case .openInCodex(let url) = action.kind, !canOpenExternalURL(url) {
             return ResolvedConversationPresentation(
                 title: action.unavailableFallbackTitle ?? "Copy Codex Link",
                 systemImage: "doc.on.doc",
@@ -400,16 +379,14 @@ struct ReviewInboxRowView: View {
                 accessibilityLabel: action.unavailableAccessibilityLabel ?? action.primaryAccessibilityLabel,
                 accessibilityHint: action.unavailableAccessibilityHint ?? action.primaryAccessibilityHint
             )
-
-        case .copyClaudeResumeCommand, .copySessionID:
-            return ResolvedConversationPresentation(
-                title: action.primaryTitle,
-                systemImage: action.primarySystemImage,
-                helpText: action.primaryHelpText,
-                accessibilityLabel: action.primaryAccessibilityLabel,
-                accessibilityHint: action.primaryAccessibilityHint
-            )
         }
+        return ResolvedConversationPresentation(
+            title: action.primaryTitle,
+            systemImage: action.primarySystemImage,
+            helpText: action.primaryHelpText,
+            accessibilityLabel: action.primaryAccessibilityLabel,
+            accessibilityHint: action.primaryAccessibilityHint
+        )
     }
 
     private var conversationAccessibilityActionName: String? {
@@ -536,11 +513,7 @@ struct ReviewInboxRowView: View {
         }
         parts.append("in \(entry.libraryLabel(in: store))")
         parts.append("path \(entry.relativePath)")
-        if let message = entry.submissionMessage {
-            parts.append(message)
-        } else if let detail = structuralDetailText {
-            parts.append(detail)
-        }
+        if let reason = entry.reviewReason { parts.append(reason) }
         return parts.joined(separator: ", ")
     }
 }

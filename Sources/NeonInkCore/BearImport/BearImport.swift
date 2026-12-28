@@ -119,6 +119,8 @@ public enum BearImport {
         var identifiers = [String: [String]]()
         var identifierSources = [String: [String]]()
         var tags = [String: String]()
+        var normalizedTags = Set<String>()
+        var reportedCollisions = Set<[String]>()
         var payload = [String: Data]()
         var timestamps = [String: Dates]()
         var outputs = [String: String]()

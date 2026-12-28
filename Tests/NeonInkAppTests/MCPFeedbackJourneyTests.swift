@@ -469,7 +469,7 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
 
                 let mdThreads = try XCTUnwrap(mdComments.payload["threads"]?.arrayValue)
                 XCTAssertEqual(mdThreads.count, 2)
-                let wireOpenThread = try XCTUnwrap(mdThreads[0].objectValue)
+                let wireOpenThread = try XCTUnwrap(mdThreads.first?.objectValue)
                 XCTAssertEqual(wireOpenThread["thread_id"]?.stringValue, mdOpenThread.id.uuidString.lowercased())
                 XCTAssertEqual(wireOpenThread["is_resolved"]?.boolValue, false)
                 XCTAssertEqual(wireOpenThread["message_count"]?.intValue, 1)
@@ -483,7 +483,7 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertEqual(openFirstMessage["author"]?.stringValue, "human")
                 XCTAssertEqual(openFirstMessage["body"]?.stringValue, "How do we roll back if cutover stalls?")
 
-                let wireResolvedThread = try XCTUnwrap(mdThreads[1].objectValue)
+                let wireResolvedThread = try XCTUnwrap(mdThreads.dropFirst().first?.objectValue)
                 XCTAssertEqual(wireResolvedThread["thread_id"]?.stringValue, mdResolvedThread.id.uuidString.lowercased())
                 XCTAssertEqual(wireResolvedThread["is_resolved"]?.boolValue, true)
                 let resolvedAnchorObj = try XCTUnwrap(wireResolvedThread["anchor"]?.objectValue)
@@ -792,6 +792,7 @@ final class MCPFeedbackJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                     "path": .string("secret.md")
                 ])
                 XCTAssertTrue(privateGet.isError)
+                XCTAssertTrue(unknownGet.isError)
                 XCTAssertEqual(privateGet.payload, unknownGet.payload)
                 XCTAssertEqual(privateGet.payload["error"]?.objectValue?["code"]?.stringValue, "access_denied")
                 XCTAssertFalse(privateGet.rawText.contains("PrivateVault"))

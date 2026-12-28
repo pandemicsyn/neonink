@@ -108,6 +108,47 @@ class FeedTests(unittest.TestCase):
                 notes.write_text(f"{fence}\n## 1.0\nFake.\n{fence}\n## 1.0\n{example}\n## 0.9\nOld.")
                 self.assertEqual(appcast.extract_release_notes("1.0.0", notes), example)
 
+    def test_release_examples_keep_literal_links(self):
+        link = "[guide](install.md)"
+        examples = f"``{link} with ` inside`` and `{link}`\n\n~~~~markdown\n{link}\n~~~~\n\n```\n{link}\n```"
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "releases.md"
+            notes.write_text(f"## 1.0\nCafé {link} and {examples}\n## 0.9\nOld.")
+            self.assertEqual(appcast.extract_release_notes("1.0", notes),
+                             f"Café [guide](https://neonink.app/install/) and {examples}")
+
+    def test_release_link_indentation_depends_on_the_block(self):
+        link = "[guide](install.md)"
+        live = "[guide](https://neonink.app/install/)"
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = Path(tmp) / "releases.md"
+            for indent in ("    ", "\t"):
+                examples = f"Example: `{link}\n{indent}more`\n\n{indent}{link}\n{indent}{link}"
+                for prefix in ("- Highlights\n", "- Highlights\n\n", "See also\n"):
+                    with self.subTest(indent=indent, prefix=prefix):
+                        marker = "- " if prefix.startswith("-") else ""
+                        body = f"{prefix}{indent}{marker}{link}\n\n{examples}"
+                        notes.write_text(f"## 1.0\n{body}\n")
+                        self.assertEqual(appcast.extract_release_notes("1.0", notes),
+                                         f"{prefix}{indent}{marker}{live}\n\n{examples}")
+                notes.write_text(f"## 1.0\n\n{indent}{link}\n")
+                self.assertEqual(appcast.extract_release_notes("1.0", notes), indent + link)
+
+    def test_release_links_after_nested_items_and_block_boundaries(self):
+        link = "[guide](install.md)"
+        live = "[guide](https://neonink.app/install/)"
+        for indent in ("    ", "\t"):
+            nested = f"- Highlights\n{indent}- First\n\n{indent}"
+            for text in ("- Second", "See"):
+                with self.subTest(indent=indent, text=text):
+                    prefix = nested + text + " "
+                    self.assertEqual(appcast.rewrite_doc_links(prefix + link), prefix + live)
+            for boundary in ("- Highlights\n\n```text\nExample\n```\n\n", f"### See {link}\n"):
+                with self.subTest(indent=indent, boundary=boundary):
+                    example = indent + link
+                    self.assertEqual(appcast.rewrite_doc_links(boundary + example),
+                                     boundary.replace(link, live) + example)
+
     def test_isolated_signer_follows_the_lockfile(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run:
             root = Path(tmp)
@@ -243,6 +284,10 @@ class FeedTests(unittest.TestCase):
             legacy.write(staged, encoding="utf-8", xml_declaration=True)
             sign(staged)
             self.assertEqual(appcast.retained_items("1.0.0-beta.10", "1100.0.10", "arm64"), [])
+            # New build numbers always exceed 711, so the version has to stop these.
+            for beta in (8, 9):
+                with self.assertRaisesRegex(SystemExit, "newer"):
+                    appcast.retained_items(f"1.0.0-beta.{beta}", f"1100.0.{beta}", "arm64")
             stale = draft("1.1.0-beta.2", "1101.0.2", True)
             stable, release = draft("1.0.0", "1100.0.99", False)
             stable_item = ET.parse(stable).find("channel/item")

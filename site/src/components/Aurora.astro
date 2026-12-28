@@ -67,12 +67,13 @@
 	function update() {
 		cancelAnimationFrame(frame);
 		toggle.hidden = motion.matches || !draw;
-		if (motion.matches || !visible || document.hidden || paused || document.querySelector('dialog[open]')) return;
+		if (motion.matches || !visible || document.hidden || document.querySelector('dialog[open]')) return;
 		draw ??= renderer(canvas);
 		if (!draw) return;
 		draw(elapsed);
 		sky.classList.add('active');
 		toggle.hidden = false;
+		if (paused) return;
 		last = performance.now();
 		frame = requestAnimationFrame(animate);
 	}

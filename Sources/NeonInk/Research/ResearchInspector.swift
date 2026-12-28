@@ -25,6 +25,14 @@ struct ResearchReturnCommand: View {
 }
 
 struct ResearchInspector: View {
+    static func resultAnnouncement(_ count: Int) -> String {
+        switch count {
+        case 0: "No sources found."
+        case 1: "Found 1 source."
+        default: "Found \(count) sources."
+        }
+    }
+
     let store: AppStore
     @Bindable var research: PassageResearch
     @Environment(AppSceneCoordinator.self) private var coordinator
@@ -117,7 +125,7 @@ struct ResearchInspector: View {
         .onChange(of: research.results) { _, results in
             expanded = nil
             if let results {
-                AccessibilityNotification.Announcement(results.isEmpty ? "No sources found." : "Found \(results.count) sources.").post()
+                AccessibilityNotification.Announcement(Self.resultAnnouncement(results.count)).post()
             }
         }
         .onChange(of: research.message) { _, message in

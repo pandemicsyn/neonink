@@ -72,7 +72,13 @@ final class CLICredentialTests: XCTestCase {
     func testTokenQueriesAndWritesStayOnThisDevice() {
         let query = Credentials.key(7483)
         XCTAssertEqual(query[kSecAttrSynchronizable] as? Bool, false)
+        for port in [7483, 8123] {
+            let query = Credentials.key(port)
+            XCTAssertEqual(query[kSecAttrService] as? String, "app.neonink.NeonInk.cli")
+            XCTAssertEqual(query[kSecAttrAccount] as? String, "127.0.0.1:\(port)", "Each port has its own token")
+        }
         let attributes = Credentials.tokenAttributes("synthetic")
+        XCTAssertEqual(attributes[kSecValueData] as? Data, Data("synthetic".utf8))
         XCTAssertEqual(attributes[kSecAttrSynchronizable] as? Bool, false)
         XCTAssertEqual(attributes[kSecAttrAccessible] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
     }

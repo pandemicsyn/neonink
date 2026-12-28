@@ -260,9 +260,12 @@ final class ReadingPositionStoreTests: XCTestCase {
         let old = ReadingAnchor(snippet: "Before")
         let new = ReadingAnchor(snippet: "After")
         let staged = Date()
+        let operation = UUID()
         try await positions.save([id("A"): old, id("C"): old, other: old], at: staged.addingTimeInterval(-1))
         try await positions.save([id("A"): new, id("D"): new], at: staged.addingTimeInterval(1))
-        try await positions.applyRenames(.init([id("A"): id("B"), id("C"): id("D")], in: library, operationID: UUID(), stagedAt: staged))
+        try await positions.applyRenames(.init([id("A"): id("B"), id("C"): id("D")], in: library, operationID: operation, stagedAt: staged))
+        let completed = try await positions.completedMoves(in: library, among: [operation])
+        XCTAssertEqual(completed, [operation])
         for path in ["A", "D"] {
             let result = try await positions.anchor(for: id(path))
             XCTAssertEqual(result, new)
@@ -271,12 +274,16 @@ final class ReadingPositionStoreTests: XCTestCase {
             let result = try await positions.anchor(for: id(path))
             XCTAssertNil(result)
         }
-        positions.enqueue([id("A"): old]) { error in XCTFail(error.localizedDescription) }
+        positions.enqueue(samples: [id("A"): (old, Date())]) { error in XCTFail(error.localizedDescription) }
         try await positions.removeLibrary(library)
         let reopened = ReadingPositionStore(databaseURL: url)
-        let removed = try await reopened.contains(id("A"))
+        for path in ["A", "D"] {
+            let remains = try await reopened.contains(id(path))
+            XCTAssertFalse(remains, path)
+        }
+        let forgotten = try await reopened.completedMoves(in: library, among: [operation])
+        XCTAssertTrue(forgotten.isEmpty)
         let untouched = try await reopened.anchor(for: other)
-        XCTAssertFalse(removed)
         XCTAssertEqual(untouched, old)
     }
 

@@ -86,11 +86,9 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
     }
 
-    func testLargeFindSupersessionNavigationAndClose() async throws {
-        let root = try makeTempDirectory(prefix: "ReaderFind")
-        defer { try? FileManager.default.removeItem(at: root) }
+    /// The caller owns `root`, so its folder outlives the search tasks.
+    private func openFind(in root: URL, markdown: String) async throws -> AppStore {
         let docs = root.appendingPathComponent("Docs")
-        let markdown = "# Café\n\n" + String(repeating: "ordinary text ", count: 5000) + "cafe CAFÉ"
         try writeUTF8(markdown, to: "find.md", in: docs)
         let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
         let (store, _) = try makeStore(appSupportDir: root, libraries: [library])
@@ -98,6 +96,24 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         store.openDocument(DocumentID(libraryID: library.id, relativePath: "find.md"), recordHistory: false, userInitiated: false)
         await flushDocumentWork(store)
         store.openFind()
+        return store
+    }
+
+    /// Leaves the store between a loaded revision and its render, as a reload does.
+    private func beginReload(_ id: DocumentID, to text: String, in library: LibraryRecord, store: AppStore) throws -> LoadedDocument {
+        _ = try writeUTF8(text, to: id.relativePath, in: library.rootURL)
+        let loaded = try DocumentLoader.load(documentID: id, in: library)
+        store.loadedDocument = loaded
+        store.currentDocumentRevision = loaded.contentRevision
+        store.isRenderingDocument = true
+        return loaded
+    }
+
+    func testLargeFindSupersessionNavigationAndClose() async throws {
+        let root = try makeTempDirectory(prefix: "ReaderFind")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let markdown = "# Café\n\n" + String(repeating: "ordinary text ", count: 5000) + "cafe CAFÉ"
+        let store = try await openFind(in: root, markdown: markdown)
         store.find.updateQuery("ordinary")
         let obsolete = try XCTUnwrap(store.find.task)
         store.find.updateQuery("cafe")
@@ -158,15 +174,8 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
     func testPendingFindAcrossPassiveReflowRespectsLatestNavigation() async throws {
         let root = try makeTempDirectory(prefix: "ReaderFindReflow")
         defer { try? FileManager.default.removeItem(at: root) }
-        let docs = root.appendingPathComponent("Docs")
         let markdown = "start needle " + String(repeating: "ordinary text ", count: 5000) + "needle"
-        try writeUTF8(markdown, to: "find.md", in: docs)
-        let library = LibraryRecord(displayName: "Docs", rootPath: docs.path)
-        let (store, _) = try makeStore(appSupportDir: root, libraries: [library])
-        _ = try await reconcileLibrary(library, into: store)
-        store.openDocument(DocumentID(libraryID: library.id, relativePath: "find.md"), recordHistory: false, userInitiated: false)
-        await flushDocumentWork(store)
-        store.openFind()
+        let store = try await openFind(in: root, markdown: markdown)
 
         for superseded in [false, true] {
             let gate = AsyncStream<Void>.makeStream()
@@ -196,15 +205,20 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         }
 
         store.find.updateQuery("missing")
-        await store.find.task?.value
+        try await XCTUnwrap(store.find.task).value
         XCTAssertTrue(store.find.matches.isEmpty)
+        XCTAssertTrue(store.find.hasSearchState)
         store.find.runSearch = { _ in
             XCTFail("A passive reflow must reuse an empty result set")
             return []
         }
+        let revision = store.scrollRequestRevision
         store.reRenderPreservingAnchor(contentWidth: 490)
-        await store.renderTask?.value
-        await store.find.task?.value
+        try await XCTUnwrap(store.renderTask).value
+        XCTAssertGreaterThan(store.scrollRequestRevision, revision, "The narrower page never rendered")
+        XCTAssertNil(store.find.task)
+        XCTAssertTrue(store.find.hasSearchState)
+        XCTAssertTrue(store.find.matches.isEmpty)
     }
 
     func testFindUsesUTF16AndNonOverlappingRanges() {
@@ -213,6 +227,50 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
     }
 
     // MARK: - 1. Mid-Render Stale Selection & Annotation Guard
+
+    func testChangesJumpWaitsForMatchingRenderAndYieldsToLaterNavigation() async throws {
+        for scenario in ["first", "reload", "superseded"] {
+            let root = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let folder = root.appendingPathComponent("Docs")
+            let library = LibraryRecord(displayName: "Docs", rootPath: folder.path)
+            let id = DocumentID(libraryID: library.id, relativePath: "Notes.md")
+            try writeUTF8("# Old\n\nShort.\n", to: id.relativePath, in: folder)
+            let (store, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            store.currentDocumentID = id
+            if scenario != "first" {
+                store.loadedDocument = try DocumentLoader.load(documentID: id, in: library)
+                store.reRenderPreservingAnchor()
+                await store.renderTask?.value
+                XCTAssertNotNil(store.renderedDocument)
+            }
+            let text = "# Opening\n\n" + String(repeating: "More words. ", count: 30) + "\n\n## Next\n\nJump here.\n"
+            try writeUTF8(text, to: id.relativePath, in: folder)
+            let loaded = try DocumentLoader.load(documentID: id, in: library)
+            store.loadedDocument = loaded
+            store.currentDocumentRevision = loaded.contentRevision
+            store.reRenderPreservingAnchor()
+            XCTAssertNil(store.currentRenderedDocument(for: loaded))
+            let offset = (text as NSString).range(of: "Jump here").location
+            store.jumpFromChangesView(lineNumber: 7, utf16Offset: offset, comparedText: text)
+            if scenario == "superseded" {
+                store.pendingScrollTarget = .characterOffset(5)
+                store.scrollRequestRevision += 1
+            }
+            await store.renderTask?.value
+            let rendered = try XCTUnwrap(store.currentRenderedDocument(for: loaded))
+            if scenario == "superseded" {
+                XCTAssertEqual(store.pendingScrollTarget, .characterOffset(5))
+            } else {
+                let target = store.pendingScrollTarget
+                store.jumpFromChangesView(lineNumber: 7, utf16Offset: offset, comparedText: text)
+                XCTAssertEqual(target, store.pendingScrollTarget)
+                guard case .characterOffset(let position) = target else { return XCTFail("Missing jump") }
+                XCTAssertGreaterThan(position, try XCTUnwrap(rendered.heading(forSlug: "next")).range.location)
+            }
+        }
+    }
 
     func testMidRenderReloadRejectsStaleSelectionAndAnnotationAsNewRevision() async throws {
         let tempRoot = try makeTempDirectory(prefix: "ReaderFreshnessAnnotation")
@@ -270,13 +328,8 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         XCTAssertTrue(store.passageSelection.isReady)
 
         // Reload disk to v2 and enter the mid-render window: loadedDocument is v2 while renderedDocument is still v1.
-        _ = try writeUTF8(v2, to: "plan.md", in: libraryDir)
-        let loadedV2 = try DocumentLoader.load(documentID: docID, in: library)
+        let loadedV2 = try beginReload(docID, to: v2, in: library, store: store)
         XCTAssertNotEqual(loadedV2.contentRevision, loadedV1.contentRevision)
-
-        store.loadedDocument = loadedV2
-        store.currentDocumentRevision = loadedV2.contentRevision
-        store.isRenderingDocument = true
         _ = try await reconcileLibrary(library, into: store, previousSnapshot: snapshotV1)
 
         XCTAssertNil(store.currentRenderedDocument(for: loadedV2))
@@ -421,11 +474,7 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         XCTAssertTrue(store.passageSelection.isReady)
 
         // Write v2 and simulate post-save reload entering mid-render before v2 render finishes.
-        _ = try writeUTF8(v2, to: "migration.md", in: libraryDir)
-        let loadedV2 = try DocumentLoader.load(documentID: docID, in: library)
-        store.loadedDocument = loadedV2
-        store.currentDocumentRevision = loadedV2.contentRevision
-        store.isRenderingDocument = true
+        let loadedV2 = try beginReload(docID, to: v2, in: library, store: store)
 
         let targetNeedle = "restore snapshot alpha-42"
         let utf16Offset = (v2 as NSString).range(of: targetNeedle).location
@@ -588,6 +637,8 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         let (store, _) = try makeStore(appSupportDir: appSupportDir, libraries: [library])
         _ = try await reconcileLibrary(library, into: store)
 
+        // Start light on every Mac, so the change to dark below is real.
+        store.themes.systemColorScheme = .light
         store.openDocument(docID, recordHistory: false, userInitiated: false)
         await flushDocumentWork(store)
 
@@ -648,6 +699,7 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         XCTAssertEqual(store.renderedDocumentBinding?.contentRevision, loaded.contentRevision)
 
         let darkView = makeReaderView(for: store, loaded: loaded)
+        XCTAssertNotEqual(darkView.themeSnapshot, lightView.themeSnapshot)
         coordinator.applyViewUpdate(darkView)
         await store.documentReview.waitForPendingTasks()
 
@@ -676,7 +728,7 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         let appSupportDir = tempRoot.appendingPathComponent("AppSupport", isDirectory: true)
 
         let v1 = "# Title\n\nFirst revision body.\n"
-        let v2 = "# Title\n\nSecond revision body with extra content.\n"
+        let v2 = "# Title\n\n" + (1...80).map { "Second revision, paragraph \($0).\n\n" }.joined()
         _ = try writeUTF8(v1, to: "notes.md", in: libraryDir)
 
         let library = LibraryRecord(displayName: "Docs", rootPath: libraryDir.path)
@@ -688,11 +740,7 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         await flushDocumentWork(store)
 
         // Reload to v2 while store.renderedDocument is still stale v1.
-        _ = try writeUTF8(v2, to: "notes.md", in: libraryDir)
-        let loadedV2 = try DocumentLoader.load(documentID: docID, in: library)
-        store.loadedDocument = loadedV2
-        store.currentDocumentRevision = loadedV2.contentRevision
-        store.isRenderingDocument = true
+        let loadedV2 = try beginReload(docID, to: v2, in: library, store: store)
 
         // 1. Source mode stays immediately ready with v2 source text regardless of stale rich render.
         let sourceView = makeReaderView(for: store, loaded: loadedV2, isSourceMode: true)
@@ -708,7 +756,11 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
         XCTAssertEqual(textView.textStorage?.string, v2)
 
         // 2. Switching to rich mode while v2 render is still pending defers scroll consumption until v2 is ready.
-        store.pendingScrollTarget = .characterOffset(12)
+        // The jump arrives after the render starts, so finishing must not replace it.
+        store.reRenderPreservingAnchor()
+        let render = try XCTUnwrap(store.renderTask)
+        let destination = 1500
+        store.pendingScrollTarget = .characterOffset(destination)
         store.scrollRequestRevision += 1
         let pendingScrollRevision = store.scrollRequestRevision
 
@@ -721,12 +773,16 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
             "Scroll request must not be consumed while rich Markdown render is still pending."
         )
 
-        store.reRenderPreservingAnchor()
-        await store.renderTask?.value
+        await render.value
+        XCTAssertEqual(store.pendingScrollTarget, .characterOffset(destination))
 
         let readyRichView = makeReaderView(for: store, loaded: loadedV2, isSourceMode: false)
         coordinator.applyViewUpdate(readyRichView)
         XCTAssertTrue(store.passageSelection.isReady)
         XCTAssertEqual(coordinator.lastScrollRequestRevision, store.scrollRequestRevision)
+        // The reader accepts the request now and moves the page on the next main-queue turn.
+        await mainQueueTurn()
+        XCTAssertGreaterThan(textView.visibleRect.minY, 0)
+        XCTAssertTrue(NSLocationInRange(destination, coordinator.visibleCharacters()), "The deferred jump never moved the page")
     }
 }

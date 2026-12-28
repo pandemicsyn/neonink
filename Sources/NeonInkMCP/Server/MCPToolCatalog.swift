@@ -3,6 +3,16 @@ import NeonInkCore
 
 /// Authoritative MCP tool discovery definitions and JSON Schemas for all supported Neon Ink tools.
 public enum MCPToolCatalog {
+    private static let readOnly = MCP.Tool.Annotations(
+        readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false
+    )
+    private static let additiveWrite = MCP.Tool.Annotations(
+        readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false
+    )
+    private static let destructiveWrite = MCP.Tool.Annotations(
+        readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false
+    )
+
     public static func tools(limits: MCPInputLimits = .default) -> [MCP.Tool] {
         [
             listLibrariesTool(),
@@ -37,12 +47,7 @@ public enum MCPToolCatalog {
             name: MCPToolName.listLibraries.rawValue,
             description: "List libraries explicitly shared with MCP and their granted access level. Private libraries are never returned.",
             inputSchema: objectSchema(properties: [:], required: []),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -71,12 +76,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -93,7 +93,7 @@ public enum MCPToolCatalog {
                 ],
                 required: []
             ),
-            annotations: MCP.Tool.Annotations(readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false)
+            annotations: readOnly
         )
     }
 
@@ -119,12 +119,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["query"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -166,12 +161,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -194,12 +184,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -222,12 +207,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path", "section_id"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -250,12 +230,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -279,12 +254,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path", "content"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: false,
-                destructiveHint: false,
-                idempotentHint: false,
-                openWorldHint: false
-            )
+            annotations: additiveWrite
         )
     }
 
@@ -313,12 +283,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path", "section_id", "content"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: false,
-                destructiveHint: true,
-                idempotentHint: false,
-                openWorldHint: false
-            )
+            annotations: destructiveWrite
         )
     }
 
@@ -345,12 +310,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path", "expected_revision", "content"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: false,
-                destructiveHint: true,
-                idempotentHint: false,
-                openWorldHint: false
-            )
+            annotations: destructiveWrite
         )
     }
 
@@ -414,12 +374,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: true,
-                destructiveHint: false,
-                idempotentHint: true,
-                openWorldHint: false
-            )
+            annotations: readOnly
         )
     }
 
@@ -448,12 +403,7 @@ public enum MCPToolCatalog {
                 ],
                 required: ["library_id", "path", "expected_revision", "thread_id", "body"]
             ),
-            annotations: MCP.Tool.Annotations(
-                readOnlyHint: false,
-                destructiveHint: false,
-                idempotentHint: false,
-                openWorldHint: false
-            )
+            annotations: additiveWrite
         )
     }
 
@@ -525,11 +475,7 @@ public enum MCPToolCatalog {
     }
 
     private static func relativePathSchema(_ description: String, maxBytes: Int) -> MCP.Value {
-        .object([
-            "type": .string("string"),
-            "minLength": .int(1),
-            "description": .string(describeUTF8ByteLimit(description, maxBytes: maxBytes))
-        ])
+        stringSchema(description, minLength: 1, maxBytes: maxBytes)
     }
 
     private static func revisionSchema(_ description: String) -> MCP.Value {
@@ -596,12 +542,9 @@ public enum MCPToolCatalog {
     }
 
     private static func previewSchema() -> MCP.Value {
-        .object([
-            "type": .string("boolean"),
-            "default": .bool(true),
-            "description": .string(
-                "When true (default), return a diff preview without modifying disk. Pass false explicitly to commit."
-            )
-        ])
+        booleanSchema(
+            "When true (default), return a diff preview without modifying disk. Pass false explicitly to commit.",
+            defaultValue: true
+        )
     }
 }

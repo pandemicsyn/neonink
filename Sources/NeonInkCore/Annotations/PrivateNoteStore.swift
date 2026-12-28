@@ -99,14 +99,7 @@ public actor PrivateNoteStore {
 
     /// Returns all active persisted private notes, optionally scoped to `libraryID`.
     public func allNotes(in libraryID: UUID? = nil) throws -> [PrivateNote] {
-        let persisted = try loadSnapshot().records
-        let filtered: [PrivateNote]
-        if let libraryID {
-            filtered = persisted.filter { $0.documentID.libraryID == libraryID }
-        } else {
-            filtered = persisted
-        }
-        return AnnotationRecordSorting.sortForDisplay(filtered)
+        try loadSnapshot().activeRecords(in: libraryID)
     }
 
     /// Synchronously inspects persisted private-note storage for any active or tombstoned records
@@ -273,12 +266,9 @@ public actor PrivateNoteStore {
 
         return try storage.withWriteLock {
             var payload = try loadPayload()
-            if let operationID, let key = renames.keys.first?.libraryID.uuidString {
-                guard payload.completedRenames?[key] != operationID else { return .empty }
-                if payload.completedRenames == nil { payload.completedRenames = [:] }
-                payload.completedRenames?[key] = operationID
-            }
-            let (updatedNotes, updatedTombstones, result) = try plan.apply(
+            let pending = plan.pendingReconciliation(operationID: operationID, receipts: &payload.completedRenames)
+            guard !pending.isEmpty else { return .empty }
+            let (updatedNotes, updatedTombstones, result) = try pending.apply(
                 activeRecords: payload.notes,
                 existingTombstones: payload.tombstones,
                 documentID: \.documentID,
@@ -372,7 +362,7 @@ public actor PrivateNoteStore {
     ) throws -> PrivateNotesPayload {
         let decoded: PersistedPrivateNotesFile
         do {
-            decoded = try AnnotationFileStorage.makeDecoder().decode(PersistedPrivateNotesFile.self, from: data)
+            decoded = try JSONDecoder().decode(PersistedPrivateNotesFile.self, from: data)
         } catch {
             throw AnnotationStoreError.corruptedStorage
         }
@@ -385,22 +375,19 @@ public actor PrivateNoteStore {
 
         var seenIDs = Set<UUID>()
         seenIDs.reserveCapacity(decoded.notes.count + tombstones.count)
-        var countsByDocument: [DocumentID: Int] = [:]
 
         for note in decoded.notes {
             try validatePersistedNote(note, seenIDs: &seenIDs)
-
-            let nextCount = (countsByDocument[note.documentID] ?? 0) + 1
-            guard nextCount <= maxNotesPerDocument else {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            countsByDocument[note.documentID] = nextCount
         }
+        try AnnotationValidation.validatePersistedCounts(decoded.notes, maxPerDocument: maxNotesPerDocument)
 
         var tombstoneCounts: [AnnotationTombstoneBucketKey: Int] = [:]
         for tombstone in tombstones {
             do {
-                try AnnotationValidation.validateRevision(tombstone.deletedRevision)
+                try AnnotationValidation.validateRevision(
+                    tombstone.deletedRevision,
+                    allowLegacyPadding: tombstone.deletedRevision == tombstone.record.anchor.anchoredRevision
+                )
             } catch {
                 throw AnnotationStoreError.corruptedStorage
             }
@@ -429,7 +416,7 @@ public actor PrivateNoteStore {
         }
         do {
             try AnnotationValidation.validateDocumentID(note.documentID)
-            try AnnotationValidation.validateAnchor(note.anchor)
+            try AnnotationValidation.validateAnchor(note.anchor, persisted: true)
         } catch {
             throw AnnotationStoreError.corruptedStorage
         }

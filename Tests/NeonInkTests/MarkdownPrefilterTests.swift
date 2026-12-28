@@ -10,9 +10,8 @@ final class MarkdownPrefilterTests: XCTestCase {
         for text in samples {
             XCTAssertEqual(MarkdownPrefilter.hasTagCandidate(text), text.range(of: #"#([\p{L}\p{N}_-])"#, options: .regularExpression) != nil, text)
             XCTAssertEqual(MarkdownPrefilter.hasWikiMarker(text), text.contains("[["), text)
-            if text.range(of: "neonink://open?", options: .caseInsensitive) != nil {
-                XCTAssertTrue(MarkdownPrefilter.mayHaveNoteLink(text), text)
-            }
+            // Other schemes may pass here. DocumentLoader checks the scheme itself.
+            XCTAssertEqual(MarkdownPrefilter.mayHaveNoteLink(text), text.range(of: "://open?", options: .caseInsensitive) != nil, text)
         }
     }
 

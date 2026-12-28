@@ -34,9 +34,10 @@ public struct ReleaseVersion: Comparable, Equatable, Sendable {
               let minorText = group(2), let minor = Int(minorText) else {
             return nil
         }
-        let patch = group(3).flatMap(Int.init) ?? 0
+        guard let patch = Int(group(3) ?? "0") else { return nil }
         let stage = group(4)?.lowercased()
         let stageNumber = group(5).flatMap(Int.init)
+        guard stage == nil || stageNumber != nil else { return nil }
         self.major = major
         self.minor = minor
         self.patch = patch
@@ -205,19 +206,35 @@ public enum WhatsNewReleaseNotes {
     }
 
     public static func rewriteDocLinks(in markdown: String, sourcePath: String = "docs/releases.md") -> String {
-        let pattern = #"\[([^\]]+)\]\(([^)\s]+)\)"#
+        let pattern = #"\]\(([^)\s]+)\)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else {
             return markdown
         }
         let sourceDir = (sourcePath as NSString).deletingLastPathComponent
         let nsMarkdown = markdown as NSString
         let matches = regex.matches(in: markdown, range: NSRange(location: 0, length: nsMarkdown.length))
-        guard !matches.isEmpty else { return markdown }
+        guard !matches.isEmpty, case .parsed(let document, _) = MarkdownSource.parser().parseOutcome(markdown) else { return markdown }
+
+        // Like the site, check destination endpoints against parsed links and images.
+        // Markdown columns count UTF-8 bytes. Keep the original formatting and line endings.
+        let lines = markdown.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
+        var endpoints = Set<String.Index>()
+        func collect(_ node: MarkdownNode) {
+            if node is LinkNode || node is ImageNode, let end = node.range?.upperBound,
+               lines.indices.contains(end.line - 1), end.column > 0 {
+                let bytes = lines[end.line - 1].utf8
+                if let index = bytes.index(bytes.startIndex, offsetBy: end.column - 1, limitedBy: bytes.endIndex) {
+                    endpoints.insert(index)
+                }
+            }
+            for child in node.children { collect(child) }
+        }
+        for child in document.children { collect(child) }
 
         let result = NSMutableString(string: markdown)
         for match in matches.reversed() {
-            let label = nsMarkdown.substring(with: match.range(at: 1))
-            let target = nsMarkdown.substring(with: match.range(at: 2))
+            guard let range = Range(match.range, in: markdown), endpoints.contains(range.upperBound) else { continue }
+            let target = nsMarkdown.substring(with: match.range(at: 1))
             if isAbsoluteOrFragmentTarget(target) {
                 continue
             }
@@ -233,7 +250,7 @@ public enum WhatsNewReleaseNotes {
             } else {
                 resolvedURL = "\(repoBlobBaseURL)/\(repoPath)\(fragment)"
             }
-            result.replaceCharacters(in: match.range, with: "[\(label)](\(resolvedURL))")
+            result.replaceCharacters(in: match.range(at: 1), with: resolvedURL)
         }
         return result as String
     }
@@ -251,44 +268,40 @@ public enum WhatsNewReleaseNotes {
             plugins: [NeutralizeImagesPlugin()],
             limits: MarkdownParser.ResourceLimits(maximumInputBytes: DocumentLoader.defaultMaxRenderBytes)
         )
+        func loaded(
+            _ document: DocumentNode? = nil,
+            fallbackReason: DocumentFallbackReason? = nil,
+            diagnostics: [String]
+        ) -> LoadedDocument {
+            LoadedDocument(
+                id: documentID,
+                fileURL: sourceURL,
+                format: .markdown,
+                fileSizeBytes: Int64(data.count),
+                contentRevision: revision,
+                sourceText: markdown,
+                isTruncatedExcerpt: false,
+                parsedDocument: document,
+                outline: document.map(DocumentLoader.extractOutline(from:)) ?? [],
+                fallbackReason: fallbackReason,
+                parseDiagnostics: diagnostics
+            )
+        }
         switch parser.parseOutcome(markdown) {
         case .parsed(let documentNode, let diagnostics):
-            let outline = DocumentLoader.extractOutline(from: documentNode)
-            let diagnosticMessages = diagnostics.map { diag -> String in
-                switch diag {
-                case .inputTooLarge(let actual, let maxBytes):
-                    return "Input too large (\(actual) > \(maxBytes) bytes)."
-                case .maximumNestingDepthExceeded(let depth):
-                    return "Deeply nested Markdown truncated at depth \(depth)."
-                }
+            return loaded(documentNode, diagnostics: DocumentLoader.parsedDiagnosticMessages(diagnostics))
+        case .rejected(let diagnostic):
+            let fallback: DocumentFallbackReason
+            let message: String
+            switch diagnostic {
+            case .inputTooLarge(let actual, let limit):
+                fallback = .parserRejected(actualBytes: actual, limitBytes: limit)
+                message = "Input exceeded parser limit (\(actual) > \(limit) bytes)."
+            case .maximumNestingDepthExceeded(let depth):
+                fallback = .readError("The document has too many nested sections.")
+                message = "Maximum nesting depth \(depth) exceeded."
             }
-            return LoadedDocument(
-                id: documentID,
-                fileURL: sourceURL,
-                format: .markdown,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: revision,
-                sourceText: markdown,
-                isTruncatedExcerpt: false,
-                parsedDocument: documentNode,
-                outline: outline,
-                fallbackReason: nil,
-                parseDiagnostics: diagnosticMessages
-            )
-        case .rejected:
-            return LoadedDocument(
-                id: documentID,
-                fileURL: sourceURL,
-                format: .markdown,
-                fileSizeBytes: Int64(data.count),
-                contentRevision: revision,
-                sourceText: markdown,
-                isTruncatedExcerpt: false,
-                parsedDocument: nil,
-                outline: [],
-                fallbackReason: .emptyDocument,
-                parseDiagnostics: []
-            )
+            return loaded(fallbackReason: fallback, diagnostics: [message])
         }
     }
 

@@ -131,43 +131,15 @@ public enum ReadingAnchorRemapper {
                 in: nsString
             )
 
-            var bestMatch: NSRange?
-            var bestDistance = Int.max
-            var cursor = localRange.location
-            let localMax = NSMaxRange(localRange)
-            while cursor < localMax {
-                let found = nsString.range(
-                    of: effectiveSnippet,
-                    options: [],
-                    range: NSRange(location: cursor, length: localMax - cursor)
-                )
-                if found.location == NSNotFound || found.length == 0 {
-                    break
-                }
-                let distance = abs(found.location - safeOffset)
-                if distance < bestDistance {
-                    bestDistance = distance
-                    bestMatch = found
-                }
-                cursor = found.location + max(1, found.length)
-            }
-            snippetRange = bestMatch ?? NSRange(location: safeOffset, length: 0)
+            snippetRange = nearbyMatches(of: effectiveSnippet, in: nsString, scope: localRange, hint: safeOffset, options: [])
+                .min { abs($0.location - safeOffset) < abs($1.location - safeOffset) }
+                ?? NSRange(location: safeOffset, length: 0)
         } else {
             snippetRange = NSRange(location: safeOffset, length: 0)
         }
 
-        let beforeStart = max(0, snippetRange.location - contextWindowUTF16)
-        let beforeContext = UTF16TextUtilities.safeSubstring(
-            in: nsString,
-            range: NSRange(location: beforeStart, length: snippetRange.location - beforeStart)
-        )
-
-        let afterStart = min(snapshot.utf16Length, NSMaxRange(snippetRange))
-        let afterLength = min(contextWindowUTF16, snapshot.utf16Length - afterStart)
-        let afterContext = UTF16TextUtilities.safeSubstring(
-            in: nsString,
-            range: NSRange(location: afterStart, length: afterLength)
-        )
+        let beforeContext = contextBefore(snippetRange, in: nsString)
+        let afterContext = contextAfter(snippetRange, in: nsString)
 
         let paragraphText = extractParagraphText(at: snippetRange.location, in: snapshot, nsString: nsString)
 
@@ -315,7 +287,7 @@ public enum ReadingAnchorRemapper {
                         snippet: trimmedSnippet,
                         in: current,
                         currentNS: currentNS,
-                        preferredHeadingIndices: headingMatch.indices,
+                        preferredHeadingIndices: headingMatch.indices, hint: hint,
                         projectedOffset: projection?.projectedUTF16Offset
                     )
                     candidates = normalizedCandidates.map { ($0, .normalized) }
@@ -499,6 +471,20 @@ public enum ReadingAnchorRemapper {
         return HeadingMatchSet(kind: .none, indices: [], indexSet: [])
     }
 
+    /// Include a match that starts before the hint but extends across it.
+    private static func nearbyMatches(
+        of snippet: String, in text: NSString, scope: NSRange, hint: Int, options: NSString.CompareOptions
+    ) -> [NSRange] {
+        let end = NSMaxRange(scope)
+        let pivot = min(end, max(scope.location, hint))
+        let after = text.range(of: snippet, options: options, range: NSRange(location: pivot, length: end - pivot))
+        // Even an exact hit at the pivot can lose to the preceding passage on context.
+        let overlap = min(end - pivot, max(0, snippet.utf16.count - 1))
+        let before = text.range(of: snippet, options: options.union(.backwards),
+                                range: NSRange(location: scope.location, length: pivot - scope.location + overlap))
+        return [before, after].filter { $0.location != NSNotFound && $0.length > 0 }
+    }
+
     private static func collectExactCandidates(
         snippet: String,
         in nsString: NSString,
@@ -515,14 +501,15 @@ public enum ReadingAnchorRemapper {
             results.append(found)
             cursor = found.location + max(1, found.length)
         }
-        // Keep the candidate cap without losing the saved passage late in a repetitive note.
-        if results.count == maxCandidateMatches, hint >= cursor, hint < nsString.length {
-            let before = nsString.range(of: snippet, options: options.union(.backwards),
-                                        range: NSRange(location: cursor, length: hint - cursor))
-            let after = nsString.range(of: snippet, options: options,
-                                       range: NSRange(location: hint, length: nsString.length - hint))
-            if before.location != NSNotFound { results.append(before) }
-            if after.location != NSNotFound { results.append(after) }
+        // Nonoverlapping enumeration can skip a valid start inside a repeated run.
+        let overlaps = results.contains { $0.location < hint && hint < NSMaxRange($0) }
+        if overlaps || (results.count == maxCandidateMatches && hint >= cursor) {
+            let scope = NSRange(location: 0, length: nsString.length)
+            for match in nearbyMatches(of: snippet, in: nsString, scope: scope, hint: hint, options: options)
+                where !results.contains(match) {
+                results.append(match)
+            }
+            results.sort { $0.location < $1.location }
         }
         return results
     }
@@ -533,7 +520,7 @@ public enum ReadingAnchorRemapper {
         snippet: String,
         in current: AnchorDocumentSnapshot,
         currentNS: NSString,
-        preferredHeadingIndices: [Int],
+        preferredHeadingIndices: [Int], hint: Int,
         projectedOffset: Int?
     ) -> [NSRange] {
         let normalizedNeedle = UTF16TextUtilities.normalizeForMatching(snippet)
@@ -553,7 +540,7 @@ public enum ReadingAnchorRemapper {
         var seenLocations: Set<Int> = []
 
         for window in searchWindows {
-            let matches = searchNormalized(needle: normalizedNeedle, in: currentNS, window: window)
+            let matches = searchNormalized(needle: normalizedNeedle, in: currentNS, hint: hint, window: window)
             for m in matches where seenLocations.insert(m.location).inserted {
                 found.append(m)
             }
@@ -562,7 +549,7 @@ public enum ReadingAnchorRemapper {
         if found.isEmpty && current.utf16Length <= 512 * 1024 {
             let fullMatches = searchNormalized(
                 needle: normalizedNeedle,
-                in: currentNS,
+                in: currentNS, hint: hint,
                 window: NSRange(location: 0, length: current.utf16Length)
             )
             for m in fullMatches where seenLocations.insert(m.location).inserted {
@@ -575,18 +562,19 @@ public enum ReadingAnchorRemapper {
 
     private static func searchNormalized(
         needle: String,
-        in nsString: NSString,
+        in nsString: NSString, hint: Int,
         window: NSRange
     ) -> [NSRange] {
         let safeWindow = UTF16TextUtilities.safeRange(window, in: nsString)
         guard safeWindow.length > 0 else { return [] }
 
         let windowText = nsString.substring(with: safeWindow)
-        // Build normalized character buffer + UTF-16 start/end offset map per normalized character
-        var normChars: [Character] = []
+        // Appending a combining mark can join two Characters. UTF-16 units stay
+        // additive, so use them for both the normalized and source coordinates.
+        var normString = ""
         var utf16Starts: [Int] = []
         var utf16Ends: [Int] = []
-        normChars.reserveCapacity(windowText.count)
+        normString.reserveCapacity(windowText.utf8.count)
         utf16Starts.reserveCapacity(windowText.count)
         utf16Ends.reserveCapacity(windowText.count)
 
@@ -604,14 +592,14 @@ public enum ReadingAnchorRemapper {
             if piece.isEmpty {
                 // Whitespace/newline character
                 if !lastWasSpace {
-                    normChars.append(" ")
+                    normString.append(" ")
                     utf16Starts.append(charUTF16Start)
                     utf16Ends.append(charUTF16End)
                     lastWasSpace = true
                 }
             } else {
-                for ch in piece {
-                    normChars.append(ch)
+                normString.append(piece)
+                for _ in piece.utf16 {
                     utf16Starts.append(charUTF16Start)
                     utf16Ends.append(charUTF16End)
                 }
@@ -621,28 +609,38 @@ public enum ReadingAnchorRemapper {
             cursor = next
         }
 
-        while normChars.last == " " {
-            normChars.removeLast()
-            utf16Starts.removeLast()
-            utf16Ends.removeLast()
-        }
-
-        let normString = String(normChars)
+        guard !normString.isEmpty else { return [] }
 
         var results: [NSRange] = []
+        let limit = 64
         var searchStart = normString.startIndex
-        while searchStart < normString.endIndex && results.count < 64 {
-            guard let range = normString.range(of: needle, range: searchStart..<normString.endIndex) else {
-                break
-            }
-            let startIdx = normString.distance(from: normString.startIndex, to: range.lowerBound)
-            let endIdx = normString.distance(from: normString.startIndex, to: range.upperBound) - 1
+        func appendMatch(_ range: Range<String.Index>) {
+            let startIdx = range.lowerBound.utf16Offset(in: normString)
+            let endIdx = range.upperBound.utf16Offset(in: normString) - 1
             if startIdx >= 0, endIdx >= startIdx, endIdx < utf16Ends.count {
                 let uStart = utf16Starts[startIdx]
                 let uEnd = utf16Ends[endIdx]
-                results.append(NSRange(location: uStart, length: max(0, uEnd - uStart)))
+                let match = NSRange(location: uStart, length: max(0, uEnd - uStart))
+                if !results.contains(match) { results.append(match) }
             }
+        }
+        while searchStart < normString.endIndex && results.count < limit {
+            guard let range = normString.range(of: needle, range: searchStart..<normString.endIndex) else { break }
+            appendMatch(range)
             searchStart = range.upperBound
+        }
+        if results.count == limit, let last = results.last, hint > last.location {
+            let index = utf16Starts.firstIndex { $0 >= hint } ?? utf16Starts.count
+            let mapped = String.Index(utf16Offset: index, in: normString)
+            let pivot = mapped.samePosition(in: normString) ?? normString.index(before: mapped)
+            let end = normString.index(pivot, offsetBy: needle.count - 1, limitedBy: normString.endIndex) ?? normString.endIndex
+            let before = normString.range(of: needle, options: .backwards, range: normString.startIndex..<end)
+            let after = normString.range(of: needle, range: pivot..<normString.endIndex)
+            for range in [before, after].compactMap({ $0 }) {
+                appendMatch(range)
+                // Reserve the last two slots for the nearest starts on either side.
+                if results.count > limit { results.remove(at: limit - 2) }
+            }
         }
         return results
     }
@@ -728,24 +726,11 @@ public enum ReadingAnchorRemapper {
             var contextScore = 0.0
             if hasContext {
                 if !normBefore.isEmpty {
-                    let bStart = max(0, range.location - contextWindowUTF16)
-                    let candBefore = UTF16TextUtilities.normalizeForMatching(
-                        UTF16TextUtilities.safeSubstring(
-                            in: currentNS,
-                            range: NSRange(location: bStart, length: range.location - bStart)
-                        )
-                    )
+                    let candBefore = UTF16TextUtilities.normalizeForMatching(contextBefore(range, in: currentNS))
                     contextScore += 0.28 * suffixSimilarity(normBefore, candBefore)
                 }
                 if !normAfter.isEmpty {
-                    let aStart = min(current.utf16Length, NSMaxRange(range))
-                    let aLen = min(contextWindowUTF16, current.utf16Length - aStart)
-                    let candAfter = UTF16TextUtilities.normalizeForMatching(
-                        UTF16TextUtilities.safeSubstring(
-                            in: currentNS,
-                            range: NSRange(location: aStart, length: aLen)
-                        )
-                    )
+                    let candAfter = UTF16TextUtilities.normalizeForMatching(contextAfter(range, in: currentNS))
                     contextScore += 0.28 * prefixSimilarity(normAfter, candAfter)
                 }
                 score += contextScore
@@ -786,11 +771,12 @@ public enum ReadingAnchorRemapper {
             )
         }
 
-        // Deterministic sort: highest score first, then earliest UTF-16 location
+        let hint = max(0, projection?.projectedUTF16Offset ?? context.anchor.characterOffset)
         scored.sort { lhs, rhs in
-            if abs(lhs.score - rhs.score) > 1e-6 {
-                return lhs.score > rhs.score
-            }
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            let left = abs(lhs.range.location - hint)
+            let right = abs(rhs.range.location - hint)
+            if left != right { return left < right }
             return lhs.range.location < rhs.range.location
         }
 
@@ -850,23 +836,28 @@ public enum ReadingAnchorRemapper {
         headingMatch: HeadingMatchSet,
         projection: LineProjection?
     ) -> AnchorRemapResult? {
-        // 4a. Try prefix/suffix partial snippet match inside matched sections (handles tail/head edits)
+        // 4a. Try prefix/suffix partial snippet match across sections (handles tail/head edits)
         if trimmedSnippet.count >= 24 {
             let halfLen = max(16, min(40, trimmedSnippet.count / 2))
             let prefixProbe = String(trimmedSnippet.prefix(halfLen)).trimmingCharacters(in: .whitespacesAndNewlines)
             let suffixProbe = String(trimmedSnippet.suffix(halfLen)).trimmingCharacters(in: .whitespacesAndNewlines)
 
-            for probe in [prefixProbe, suffixProbe] where probe.count >= 16 {
+            var partials: [NSRange] = []
+            var seen: Set<Int> = []
+            let probes = prefixProbe == suffixProbe ? [prefixProbe] : [prefixProbe, suffixProbe]
+            for probe in probes where probe.count >= 16 {
                 let matches = collectExactCandidates(
                     snippet: probe, in: currentNS, near: projection?.projectedUTF16Offset ?? context.anchor.characterOffset,
                     options: [.caseInsensitive, .diacriticInsensitive]
                 )
-                if !matches.isEmpty {
-                    return selectBestCandidate(
-                        candidates: matches.map { ($0, .partial) }, context: context, current: current,
-                        currentNS: currentNS, headingMatch: headingMatch, projection: projection
-                    )
-                }
+                partials.append(contentsOf: matches.filter { seen.insert($0.location).inserted })
+            }
+            if !partials.isEmpty {
+                partials.sort { $0.location < $1.location }
+                return selectBestCandidate(
+                    candidates: partials.map { ($0, .partial) }, context: context, current: current,
+                    currentNS: currentNS, headingMatch: headingMatch, projection: projection
+                )
             }
         }
 
@@ -881,9 +872,21 @@ public enum ReadingAnchorRemapper {
             projection: projection
         )
 
+        // A Markdown paragraph can span several lines. If only the neighboring
+        // lines survive, their tokens alone cannot establish an edited passage.
+        let lines = queryText.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        let survivingLines = lines.count > 1 && lines.contains(trimmedSnippet)
+            ? Set(lines.filter { $0 != trimmedSnippet }) : []
+
         var scoredBlocks: [(range: NSRange, score: Double)] = []
         for block in candidateBlocks {
             let blockText = UTF16TextUtilities.safeSubstring(in: currentNS, range: block.utf16Range)
+            if !survivingLines.isEmpty {
+                let blockLines = blockText.split(whereSeparator: \.isNewline)
+                if blockLines.allSatisfy({ survivingLines.contains($0.trimmingCharacters(in: .whitespaces)) }) {
+                    continue
+                }
+            }
             let blockTokens = UTF16TextUtilities.normalizedTokens(blockText)
             var sim = UTF16TextUtilities.tokenSimilarity(queryTokens, blockTokens)
             guard sim >= 0.45 else { continue }
@@ -970,6 +973,22 @@ public enum ReadingAnchorRemapper {
     ) -> AnchorRemapResult {
         let passageRemoved = !trimmedSnippet.isEmpty
 
+        func landing(
+            at offset: Int, matching range: NSRange? = nil,
+            strategy: AnchorRemapStrategy, confidence: Double, ambiguous: Bool = false
+        ) -> AnchorRemapResult {
+            let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(offset, in: currentNS)
+            return AnchorRemapResult(
+                anchor: makeUpdatedAnchor(at: safeOffset, in: current),
+                utf16Offset: safeOffset,
+                matchedRange: range.map { UTF16TextUtilities.safeRange($0, in: currentNS) },
+                strategy: strategy,
+                confidence: confidence,
+                wasPassageRemoved: passageRemoved,
+                wasAmbiguous: ambiguous
+            )
+        }
+
         // 5a. Surviving neighbor context (afterContext first, then beforeContext)
         let scopedRanges: [NSRange] = {
             if !headingMatch.indices.isEmpty {
@@ -986,17 +1005,7 @@ public enum ReadingAnchorRemapper {
         if let afterProbe = UTF16TextUtilities.firstMeaningfulLine(in: context.afterContext, maxLength: 80),
            afterProbe.count >= 8 {
             if let found = findNeighborProbe(afterProbe, in: currentNS, scopes: scopedRanges, projectedOffset: projection?.projectedUTF16Offset) {
-                let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(found.location, in: currentNS)
-                let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-                return AnchorRemapResult(
-                    anchor: updatedAnchor,
-                    utf16Offset: safeOffset,
-                    matchedRange: UTF16TextUtilities.safeRange(found, in: currentNS),
-                    strategy: .removedPassageNeighbor,
-                    confidence: 0.68,
-                    wasPassageRemoved: passageRemoved,
-                    wasAmbiguous: false
-                )
+                return landing(at: found.location, matching: found, strategy: .removedPassageNeighbor, confidence: 0.68)
             }
         }
 
@@ -1006,17 +1015,7 @@ public enum ReadingAnchorRemapper {
                 // Land cleanly at the start of the next meaningful text after `beforeProbe`, or at `found.location`
                 let afterBefore = advancePastWhitespace(from: NSMaxRange(found), in: currentNS)
                 let landingOffset = afterBefore < current.utf16Length ? afterBefore : found.location
-                let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(landingOffset, in: currentNS)
-                let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-                return AnchorRemapResult(
-                    anchor: updatedAnchor,
-                    utf16Offset: safeOffset,
-                    matchedRange: nil,
-                    strategy: .removedPassageNeighbor,
-                    confidence: 0.62,
-                    wasPassageRemoved: passageRemoved,
-                    wasAmbiguous: false
-                )
+                return landing(at: landingOffset, strategy: .removedPassageNeighbor, confidence: 0.62)
             }
         }
 
@@ -1024,17 +1023,7 @@ public enum ReadingAnchorRemapper {
         if let projection {
             let landed = advancePastWhitespace(from: projection.projectedUTF16Offset, in: currentNS)
             let rawOffset = landed < current.utf16Length ? landed : projection.projectedUTF16Offset
-            let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(rawOffset, in: currentNS)
-            let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-            return AnchorRemapResult(
-                anchor: updatedAnchor,
-                utf16Offset: safeOffset,
-                matchedRange: nil,
-                strategy: .projectedOffsetFallback,
-                confidence: 0.56,
-                wasPassageRemoved: passageRemoved,
-                wasAmbiguous: false
-            )
+            return landing(at: rawOffset, strategy: .projectedOffsetFallback, confidence: 0.56)
         }
 
         // 5c. Matched heading (or surviving ancestor heading) fallback
@@ -1048,49 +1037,34 @@ public enum ReadingAnchorRemapper {
                 current.headings[$0].utf16Range.location <= hint
             } ?? headingMatch.indices[0]
             let heading = current.headings[chosenHeadingIndex]
-            let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(heading.utf16Range.location, in: currentNS)
-            let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-            return AnchorRemapResult(
-                anchor: updatedAnchor,
-                utf16Offset: safeOffset,
-                matchedRange: UTF16TextUtilities.safeRange(heading.utf16Range, in: currentNS),
-                strategy: .headingFallback,
-                confidence: headingMatch.kind == .exactPath ? 0.50 : 0.40,
-                wasPassageRemoved: passageRemoved,
-                wasAmbiguous: headingMatch.indices.count > 1
+            return landing(
+                at: heading.utf16Range.location, matching: heading.utf16Range, strategy: .headingFallback,
+                confidence: headingMatch.kind == .exactPath ? 0.50 : 0.40, ambiguous: headingMatch.indices.count > 1
             )
         }
 
         // 5d. Proportional scrollFraction or clamped characterOffset fallback
         if context.anchor.scrollFraction > 0 && current.utf16Length > 1 {
-            let estimated = Int((Double(current.utf16Length - 1) * context.anchor.scrollFraction).rounded())
-            let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(estimated, in: currentNS)
-            let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-            return AnchorRemapResult(
-                anchor: updatedAnchor,
-                utf16Offset: safeOffset,
-                matchedRange: nil,
-                strategy: .scrollFractionFallback,
-                confidence: 0.25,
-                wasPassageRemoved: passageRemoved,
-                wasAmbiguous: false
-            )
+            let estimated = context.anchor.projectedOffset(utf16Length: current.utf16Length)
+            return landing(at: estimated, strategy: .scrollFractionFallback, confidence: 0.25)
         }
 
-        let safeOffset = UTF16TextUtilities.snapToCharacterBoundary(context.anchor.characterOffset, in: currentNS)
-        let updatedAnchor = makeUpdatedAnchor(at: safeOffset, in: current)
-        return AnchorRemapResult(
-            anchor: updatedAnchor,
-            utf16Offset: safeOffset,
-            matchedRange: nil,
-            strategy: .projectedOffsetFallback,
-            confidence: 0.20,
-            wasPassageRemoved: passageRemoved,
-            wasAmbiguous: false
-        )
+        return landing(at: context.anchor.characterOffset, strategy: .projectedOffsetFallback, confidence: 0.20)
     }
 
     // MARK: - Small Utilities
+
+    /// Capture and ranking must compare the same amount of surrounding text.
+    private static func contextBefore(_ range: NSRange, in nsString: NSString) -> String {
+        let start = max(0, range.location - contextWindowUTF16)
+        return UTF16TextUtilities.safeSubstring(in: nsString, range: NSRange(location: start, length: range.location - start))
+    }
+
+    private static func contextAfter(_ range: NSRange, in nsString: NSString) -> String {
+        let start = min(nsString.length, NSMaxRange(range))
+        let length = min(contextWindowUTF16, nsString.length - start)
+        return UTF16TextUtilities.safeSubstring(in: nsString, range: NSRange(location: start, length: length))
+    }
 
     private static func makeUpdatedAnchor(at safeOffset: Int, in current: AnchorDocumentSnapshot) -> ReadingAnchor {
         let fraction = current.utf16Length > 1
@@ -1109,22 +1083,15 @@ public enum ReadingAnchorRemapper {
         for scope in scopes {
             let safeScope = UTF16TextUtilities.safeRange(scope, in: nsString)
             guard safeScope.length > 0 else { continue }
-            let exact = nsString.range(of: probe, options: [], range: safeScope)
-            if exact.location != NSNotFound {
-                matches.append(exact)
-                continue
-            }
-            let ci = nsString.range(of: probe, options: [.caseInsensitive, .diacriticInsensitive], range: safeScope)
-            if ci.location != NSNotFound {
-                matches.append(ci)
-            }
+            let hint = projectedOffset ?? safeScope.location
+            let exact = nearbyMatches(of: probe, in: nsString, scope: safeScope, hint: hint, options: [])
+            matches += exact.isEmpty
+                ? nearbyMatches(of: probe, in: nsString, scope: safeScope, hint: hint, options: [.caseInsensitive, .diacriticInsensitive])
+                : exact
         }
         if matches.isEmpty {
             let full = NSRange(location: 0, length: nsString.length)
-            let fallback = nsString.range(of: probe, options: [.caseInsensitive, .diacriticInsensitive], range: full)
-            if fallback.location != NSNotFound {
-                matches.append(fallback)
-            }
+            matches = nearbyMatches(of: probe, in: nsString, scope: full, hint: projectedOffset ?? 0, options: [.caseInsensitive, .diacriticInsensitive])
         }
         guard !matches.isEmpty else { return nil }
         if let projectedOffset {
@@ -1176,19 +1143,20 @@ public enum ReadingAnchorRemapper {
         var cursor = safeRange.location
         let rangeEnd = NSMaxRange(safeRange)
         var ordinal = 0
+        var nearbyOrdinal: Int?
 
         while cursor < rangeEnd && ordinal < maxCandidateMatches {
             let found = nsString.range(of: snippet, options: [], range: NSRange(location: cursor, length: rangeEnd - cursor))
             if found.location == NSNotFound || found.length == 0 {
                 break
             }
-            if found.location == targetLocation || abs(found.location - targetLocation) <= 2 {
-                return ordinal
-            }
+            if found.location == targetLocation { return ordinal }
+            if nearbyOrdinal == nil && abs(found.location - targetLocation) <= 2 { nearbyOrdinal = ordinal }
+            if found.location > targetLocation { break }
             ordinal += 1
             cursor = found.location + max(1, found.length)
         }
-        return nil
+        return nearbyOrdinal
     }
 
     /// Compares the trailing context right before two candidate anchors.

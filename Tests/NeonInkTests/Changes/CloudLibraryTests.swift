@@ -125,7 +125,10 @@ struct CloudLibraryTests {
             _ = try await index.syncLibrary(library, snapshot: first)
             let matches = try await index.search("auroraborealis", in: [library])
             #expect(matches.map(\.relativePath) == ["Local.md"])
-            _ = try await index.syncDocument(relativePath: "A.md", in: library)
+            #expect(try await index.syncDocument(relativePath: "A.md", in: library) == false)
+            // Check before rebuilding, which would drop a wrongly indexed row.
+            let synced = try await index.search("auroraborealis", in: [library])
+            #expect(synced.map(\.relativePath) == ["Local.md"])
             _ = try await index.rebuild(libraries: [library])
             let rebuilt = try await index.search("auroraborealis", in: [library])
             #expect(rebuilt.map(\.relativePath) == ["Local.md"])
@@ -274,7 +277,7 @@ struct CloudLibraryTests {
         #expect(returned?.inboxReason == .reviewRequested)
     }
 
-    @Test(arguments: [nil, "Note.md", "A"] as [String?], ["A", "B"])
+    @Test(.timeLimit(.minutes(1)), arguments: [nil, "Note.md", "A"] as [String?], ["A", "B"])
     func `a visible file move takes precedence over its offloaded parent`(earlierOffload: String?, parent: String) async throws {
         let library = try fixture(["A/Note.md", "A/Other.md"])
         let root = library.rootURL
@@ -329,7 +332,7 @@ struct CloudLibraryTests {
         await monitor.shutdown()
     }
 
-    @Test func `a lagging subscriber cannot adopt the replacement's pending folder move`() async throws {
+    @Test(.timeLimit(.minutes(1))) func `a lagging subscriber cannot adopt the replacement's pending folder move`() async throws {
         let library = try fixture(["A/Note.md"])
         let root = library.rootURL
         defer { try? FileManager.default.removeItem(at: root) }

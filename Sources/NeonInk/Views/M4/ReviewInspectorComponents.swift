@@ -128,13 +128,13 @@ struct ReviewQuoteLinkRow: View {
         .help(
             canNavigate
                 ? "Jump to quoted passage in document"
-                : "Quoted passage is missing in this revision"
+                : anchorStatus.disabledNavigationHelp
         )
         .accessibilityLabel("Quoted passage: \(boundedQuote)")
         .accessibilityHint(
             canNavigate
                 ? "Navigates to this passage in the reader"
-                : "Cannot navigate until reattached to a passage"
+                : anchorStatus.disabledNavigationHelp
         )
     }
 }

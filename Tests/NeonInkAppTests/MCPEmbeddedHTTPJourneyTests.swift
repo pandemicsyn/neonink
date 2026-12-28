@@ -10,20 +10,7 @@ import XCTest
 /// across window-closed background running, live reader inspection, permission updates,
 /// and app quit/relaunch lifecycles with isolated synthetic temp fixtures.
 @MainActor
-final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
-    private func assertEndpointRefused(port: Int, token: String, file: StaticString = #filePath, line: UInt = #line) async {
-        let probe = LoopbackMCPClient(port: port, token: token)
-        defer { probe.invalidate() }
-        do {
-            _ = try await probe.postRaw(method: "server/discover")
-            XCTFail("Expected stopped MCPHTTPService on port \(port) to refuse connections.", file: file, line: line)
-        } catch is URLError {
-            // Expected connection refused after service stop / app quit.
-        } catch {
-            XCTFail("Unexpected non-URLError probing stopped port \(port): \(error)", file: file, line: line)
-        }
-    }
-
+final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - Canonical Workspace Fixture
 
     private struct CanonicalFixture {
@@ -37,10 +24,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     private func makeCanonicalFixture(prefix: String) throws -> CanonicalFixture {
-        let rawBaseDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: rawBaseDir, withIntermediateDirectories: true)
-
+        let rawBaseDir = try makeTempDirectory(prefix: prefix)
         let baseDir = LibraryFileSystem.canonicalDirectoryURL(for: rawBaseDir)
         let appSupportDir = baseDir.appendingPathComponent("AppSupport", isDirectory: true)
         let privateRoot = baseDir.appendingPathComponent("PrivateVault", isDirectory: true)
@@ -134,26 +118,24 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
     // MARK: - Helpers
 
     private func makeAppStore(stateURL: URL) throws -> (store: AppStore, reviewStore: ReviewInboxStore) {
-        let persistence = PersistenceStore(fileURL: stateURL)
-        let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-        let store = AppStore(
-            persistence: persistence,
-            changeMonitor: LibraryChangeMonitor(),
-            reviewInboxStore: reviewStore,
-            autoLaunchRestore: false
-        )
+        let (store, _, reviewStore) = try makeStore(appSupportDir: stateURL.deletingLastPathComponent())
         return (store, reviewStore)
     }
 
     private func canonicalDirectorySnapshot(at root: URL) throws -> [String: Data] {
         var result: [String: Data] = [:]
-        let enumerator = FileManager.default.enumerator(
+        var failure: (any Error)?
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: []
-        )
+            options: [],
+            errorHandler: { _, error in
+                failure = error
+                return false
+            }
+        ))
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        while let url = enumerator?.nextObject() as? URL {
+        while let url = enumerator.nextObject() as? URL {
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             if values.isRegularFile == true && values.isSymbolicLink != true {
                 let canonicalFile = LibraryFileSystem.canonicalDirectoryURL(for: url.deletingLastPathComponent())
@@ -162,7 +144,16 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 result[relative] = try Data(contentsOf: canonicalFile)
             }
         }
+        if let failure { throw failure }
         return result
+    }
+
+    /// Returns the private library’s bytes after proving the snapshot includes the seeded note.
+    private func privateVaultSnapshot(_ fixture: CanonicalFixture) throws -> [String: Data] {
+        let snapshot = try canonicalDirectorySnapshot(at: fixture.privateRoot)
+        let secret = try XCTUnwrap(snapshot["secret.md"], "The snapshot missed the private note.")
+        XCTAssertTrue(String(decoding: secret, as: UTF8.self).contains("PRIVATE_VAULT_SECRET_TOKEN_42E4304"))
+        return snapshot
     }
 
     private func bootstrapBaselinedWorkspace(
@@ -220,7 +211,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         timeoutSeconds: TimeInterval = 5.0
     ) async -> Bool {
         _ = await store.changeMonitor.rescan(libraryID: libraryID, forceFullHash: true)
-        let settled = await waitUntil(timeoutSeconds: timeoutSeconds) {
+        let settled = await waitUntil(timeout: timeoutSeconds) {
             guard store.scanningLibraryIDs.isEmpty, !store.isRefreshingReviewInbox else {
                 return false
             }
@@ -329,6 +320,8 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         store.openRecentlyChangedItem(group)
         XCTAssertEqual(store.recentFeed.filter { $0.files.isEmpty && $0.agentName != nil }.count, 100)
         store.openRecentlyChangedItem(group)
+        XCTAssertFalse(store.recentFeed.contains { $0.files.isEmpty && $0.agentName != nil }, "Opening the session again collapses it")
+        XCTAssertEqual(store.recentFeed.filter { !$0.files.isEmpty }.count, 1)
 
         for index in 0..<2 {
             _ = try await handler.requestReview(.init(libraryID: id, path: "note-\(index).md", expectedRevision: revisions[index]))
@@ -448,23 +441,34 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         try await withEmbeddedService(for: workspace.store) { _, client, token in
             let port = try XCTUnwrap(client.endpoint.port)
             func cli(_ args: [String], input: String = "", status: Int32 = 0) async throws -> [String: Any] {
-                let (code, data) = try await Task.detached {
+                let (code, stdout, stderr) = try await Task.detached {
                     let process = Process()
                     process.executableURL = binary
                     process.arguments = args + ["--json"]
                     process.environment = ["NEON_INK_MCP_PORT": String(port), "NEON_INK_MCP_TOKEN": token]
-                    let output = Pipe(), stdin = Pipe()
+                    let output = Pipe(), errors = Pipe(), stdin = Pipe()
                     process.standardOutput = output
-                    process.standardError = output
+                    process.standardError = errors
                     process.standardInput = stdin
+                    // waitUntilExit can wait on the wrong run loop after an async pipe read.
+                    let (exits, completion) = AsyncStream<Int32>.makeStream()
+                    process.terminationHandler = { task in
+                        completion.yield(task.terminationStatus)
+                        completion.finish()
+                    }
                     try process.run()
                     try stdin.fileHandleForWriting.write(contentsOf: Data(input.utf8))
                     try stdin.fileHandleForWriting.close()
+                    // Drain both streams together so neither can fill its pipe and block the command.
+                    let errorReader = errors.fileHandleForReading
+                    async let errorData = errorReader.readDataToEndOfFile()
                     let data = output.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    return (process.terminationStatus, data)
+                    let status = await exits.first { _ in true }
+                    return try await (XCTUnwrap(status), data, errorData)
                 }.value
+                let (data, other) = status == 0 ? (stdout, stderr) : (stderr, stdout)
                 XCTAssertEqual(code, status, "\(args): \(String(decoding: data.prefix(300), as: UTF8.self))")
+                XCTAssertTrue(other.isEmpty, "\(args) used the wrong stream: \(String(decoding: other.prefix(300), as: UTF8.self))")
                 return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
             }
 
@@ -479,7 +483,8 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let schema = try await cli(["schema", "search"])
             XCTAssertEqual(schema["name"] as? String, "search")
             let generic = try await cli(["call", "search", "--stdin"], input: #"{"query":"migration"}"#)
-            XCTAssertFalse(try XCTUnwrap(generic["matches"] as? [[String: Any]]).isEmpty)
+            let everywhere = try XCTUnwrap(generic["matches"] as? [[String: Any]]).compactMap { $0["path"] as? String }
+            XCTAssertTrue(everywhere.contains("index.md"), "An unfiltered search also finds notes outside plans")
             let library = workspace.sharedLibraryID.uuidString
             let doc = library + ":plans/migration.md"
             let outline = try await cli(["outline", "shared workspace:plans/migration.md"])
@@ -487,12 +492,19 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             let sections = try XCTUnwrap(outline["sections"] as? [[String: Any]])
             let id = try XCTUnwrap(sections.first?["section_id"] as? String)
             for args in [
-                ["libraries"], ["list", "--library", library, "--limit", "1", "--offset", "0"],
-                ["tags", "--library", library], ["search", "migration", "--path-prefix", "plans/"],
-                ["metadata", doc], ["read", doc, "--max-bytes", "128"],
+                ["libraries"], ["tags", "--library", library], ["metadata", doc],
                 ["section", doc, "--id", id], ["backlinks", doc],
                 ["comments", doc, "--include-resolved", "false", "--max-messages-per-thread", "2"]
             ] { _ = try await cli(args) }
+            let listed = try await cli(["list", "--library", library, "--limit", "1", "--offset", "0"])
+            XCTAssertEqual((listed["documents"] as? [[String: Any]])?.count, 1)
+            XCTAssertGreaterThan(try XCTUnwrap(listed["total_count"] as? Int), 1)
+            let excerpt = try await cli(["read", doc, "--max-bytes", "128"])
+            XCTAssertEqual(excerpt["truncated"] as? Bool, true)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(excerpt["content"] as? String).utf8.count, 128)
+            let filtered = try await cli(["search", "migration", "--path-prefix", "plans/"])
+            let filteredPaths = try XCTUnwrap(filtered["matches"] as? [[String: Any]]).compactMap { $0["path"] as? String }
+            XCTAssertEqual(Set(filteredPaths), ["plans/migration.md"])
             _ = try await cli(["read", "Private Vault:secret.md"], status: 66)
             _ = try await cli(["read", doc, "--apply"], status: 64)
             _ = try await cli(["section", doc, "--id", id, "--revision", revision], status: 64)
@@ -538,12 +550,19 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             _ = try await cli(["reply", doc, "--revision", revision, "--thread", UUID().uuidString, "--message", "Hello"], status: 66)
             let anchor = try XCTUnwrap(TextQuoteAnchor.capture(in: workspace.fixture.initialPlanText, range: NSRange(location: 2, length: 9), surface: .markdownSource, revision: revision))
             let thread = try await workspace.store.sharedCommentStore.startThread(documentID: DocumentID(libraryID: workspace.sharedLibraryID, relativePath: "plans/migration.md"), anchor: anchor, body: "Check rollout")
-            _ = try await cli(["reply", doc, "--revision", revision, "--thread", thread.id.uuidString, "--message=--help"])
+            let reply = try await cli(["reply", doc, "--revision", revision, "--thread", thread.id.uuidString, "--message=--help"])
+            XCTAssertEqual((reply["reply"] as? [String: Any])?["body"] as? String, "--help")
+            XCTAssertEqual((reply["thread"] as? [String: Any])?["thread_id"] as? String, thread.id.uuidString.lowercased())
             let update = ["update", doc, "--section", id, "--stdin", "--apply"]
             let replace = ["replace", report, "--revision", reportRevision, "--stdin", "--apply"]
             _ = try await cli(update, status: 64)
             _ = try await cli(replace, input: "  ", status: 64)
-            _ = try await cli(update, input: "# Revised migration\n")
+            let updated = try await cli(update, input: "# Revised migration\n")
+            XCTAssertEqual(updated["applied"] as? Bool, true)
+            XCTAssertEqual(updated["preview"] as? Bool, false)
+            let updatedBytes = try Data(contentsOf: workspace.fixture.planURL)
+            XCTAssertTrue(String(decoding: updatedBytes, as: UTF8.self).contains("# Revised migration"))
+            XCTAssertEqual(updated["resulting_revision"] as? String, DocumentRevisionHasher.sha256Hex(data: updatedBytes))
             _ = try await cli(replace, input: "<html>Revised</html>")
             XCTAssertEqual(try String(contentsOf: workspace.fixture.reportURL, encoding: .utf8), "<html>Revised</html>")
             _ = try await cli(["research", "test", "--library", workspace.privateLibraryID.uuidString, "--objective", "test"], status: 77)
@@ -608,11 +627,28 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 XCTAssertEqual(process.terminationStatus, 0)
                 return replies
             }.value
-            XCTAssertTrue(replies[0].contains("2025-06-18"), replies[0])
-            for tool in MCPToolName.allCases { XCTAssertTrue(replies[1].contains("\"\(tool.rawValue)\""), tool.rawValue) }
+            let results = try replies.enumerated().map { index, line in
+                let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], line)
+                XCTAssertEqual(reply["id"] as? Int, index + 1, line)
+                XCTAssertNil(reply["error"], line)
+                return try XCTUnwrap(reply["result"] as? [String: Any], line)
+            }
+            guard results.count == 4 else { return XCTFail("Expected one reply for each request.") }
+            func payload(_ result: [String: Any]) throws -> [String: Any] {
+                let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            }
+            XCTAssertEqual(results[0]["protocolVersion"] as? String, "2025-06-18")
+            let names = try XCTUnwrap(results[1]["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String }
+            XCTAssertEqual(names.count, LoopbackMCPClient.expectedToolNames.count)
+            XCTAssertEqual(Set(names), LoopbackMCPClient.expectedToolNames)
+            XCTAssertNotEqual(results[2]["isError"] as? Bool, true)
+            let libraries = try XCTUnwrap(payload(results[2])["libraries"] as? [[String: Any]])
+            XCTAssertEqual(libraries.map { $0["library_id"] as? String }, [library.lowercased()])
             XCTAssertTrue(replies[2].contains("Shared Workspace"), replies[2])
             XCTAssertFalse(replies[2].contains("Private Vault"))
-            XCTAssertTrue(replies[3].contains("write_access_required"), replies[3])
+            XCTAssertEqual(results[3]["isError"] as? Bool, true)
+            XCTAssertEqual(try (payload(results[3])["error"] as? [String: Any])?["code"] as? String, "write_access_required")
             XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.fixture.sharedRoot.appendingPathComponent("blocked.md").path))
 
             if let codex = ProcessInfo.processInfo.environment["NEONINK_QA_CODEX"], !codex.isEmpty {
@@ -675,7 +711,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedHTTPJourney")
         defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
 
-        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try privateVaultSnapshot(fixture)
         let initialPlanBytes = try Data(contentsOf: fixture.planURL)
         let initialPlanRevision = DocumentRevisionHasher.sha256Hex(data: initialPlanBytes)
 
@@ -704,13 +740,17 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         XCTAssertTrue(initialBaselined, "Initial baselines must complete for both libraries.")
 
+        let documentsBeforeExclusion = try XCTUnwrap(store1.documentsByLibrary[sharedLibraryID])
+        XCTAssertTrue(documentsBeforeExclusion.contains { $0.relativePath == "private-drafts/scratch.md" })
+
         // Configure custom exclusion on shared library and wait for rescan to exclude `private-drafts`.
         store1.updateLibraryExclusions(id: sharedLibraryID, exclusions: ["private-drafts"])
         await store1.lastMonitoringTask?.value
         let exclusionsApplied = await waitUntil {
             guard store1.scanningLibraryIDs.isEmpty else { return false }
-            let docs = store1.documentsByLibrary[sharedLibraryID] ?? []
-            return !docs.contains { $0.relativePath == "private-drafts/scratch.md" }
+            guard let documents = store1.documentsByLibrary[sharedLibraryID] else { return false }
+            let paths = Set(documents.map(\.relativePath))
+            return paths.isSuperset(of: ["plans/migration.md", "notes/archive.md"]) && !paths.contains("private-drafts/scratch.md")
         }
         XCTAssertTrue(exclusionsApplied, "Custom library exclusions must settle before agent access.")
 
@@ -747,7 +787,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // MARK: Phase 2 — Live embedded MCPHTTPService owned by AppStore while reader window is closed
 
-        let (service1, client1, token1) = try await startEmbeddedService(for: store1)
+        let (service1, client1, _) = try await startEmbeddedService(for: store1)
         let service1Port = try XCTUnwrap(client1.endpoint.port)
         let sharedIDString = sharedLibraryID.uuidString
         let privateIDString = privateLibraryID.uuidString
@@ -908,6 +948,21 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 }
             }
 
+            // Collections stay on this Mac, even when their notes are shared.
+            let collection = SavedSearch(name: "Quiet Harbor", query: "tag:lanternfish")
+            try store1.saveCollection(collection)
+            let hits = try await client1.callTool("search", arguments: ["query": .string("tag:history baseline")])
+            XCTAssertFalse(hits.isError)
+            XCTAssertEqual(hits.payload["matches"]?.arrayValue?.compactMap { $0.objectValue?["path"]?.stringValue }, ["notes/archive.md"])
+            let shared = try await client1.callTool("list_libraries")
+            XCTAssertFalse(shared.isError)
+            XCTAssertEqual(shared.payload["libraries"]?.arrayValue?.count, 1)
+            for response in [hits, shared] {
+                XCTAssertFalse(response.rawText.localizedCaseInsensitiveContains(collection.name))
+                XCTAssertFalse(response.rawText.contains("lanternfish"))
+            }
+            try store1.removeCollection(collection.id)
+
             let backlinks = try await client1.callTool("get_backlinks", arguments: [
                 "library_id": .string(sharedIDString),
                 "path": .string("plans/migration.md")
@@ -919,7 +974,8 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             XCTAssertEqual(backlinks.payload["target_revision"]?.stringValue, DocumentRevisionHasher.sha256Hex(data: Data(fixture.initialPlanText.utf8)))
             XCTAssertEqual(backlinks.payload["incomplete"]?.boolValue, false)
             let entry = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue?.first?.objectValue)
-            XCTAssertEqual(entry["source_revision"]?.stringValue?.count, 64)
+            let sourceBytes = try Data(contentsOf: fixture.sharedRoot.appendingPathComponent("index.md"))
+            XCTAssertEqual(entry["source_revision"]?.stringValue, DocumentRevisionHasher.sha256Hex(data: sourceBytes))
             XCTAssertEqual(entry["link_text"]?.stringValue, "plans/migration.md")
             let references = try XCTUnwrap(entry["references"]?.arrayValue)
             XCTAssertEqual(references.count, 2)
@@ -1345,7 +1401,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             throw error
         }
 
-        await assertEndpointRefused(port: service1Port, token: token1)
+        XCTAssertEqual(loopbackConnectionError(port: service1Port), .ECONNREFUSED)
 
         let (store2, reviewStore2) = try makeAppStore(stateURL: fixture.stateURL)
         var store2ShutDown = false
@@ -1401,19 +1457,12 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             sessionID: codexThreadID
         )
 
-        let (service2, client2, _) = try await startEmbeddedService(for: store2)
-        do {
+        try await withEmbeddedService(for: store2) { _, client2, _ in
             let relaunchedLibs = try await client2.callTool("list_libraries")
             XCTAssertFalse(relaunchedLibs.isError)
             let ids = try XCTUnwrap(relaunchedLibs.payload["libraries"]?.arrayValue)
                 .compactMap { $0.objectValue?["library_id"]?.stringValue }
             XCTAssertEqual(ids, [sharedIDString.lowercased()])
-            client2.invalidate()
-            await service2.stop()
-        } catch {
-            client2.invalidate()
-            await service2.stop()
-            throw error
         }
 
         await shutdownAppStore(store2)
@@ -1429,7 +1478,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let fixture = try makeCanonicalFixture(prefix: "MCPEmbeddedPermissionsAndRelaunch")
         defer { try? FileManager.default.removeItem(at: fixture.baseDir) }
 
-        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try privateVaultSnapshot(fixture)
         let htmlV1 = "<!doctype html><html><head><title>Bench v1</title></head><body><p>p99: 15ms</p></body></html>\n"
         let htmlV2 = "<!doctype html><html><head><title>Bench v2</title></head><body><p>p99: 7ms</p></body></html>\n"
 
@@ -1437,15 +1486,13 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let sharedLibraryID: UUID
         let htmlRev1: String
         let session1Port: Int
-        let session1Token: String
 
         do {
             let (store1, reviewStore1, _, bootstrappedSharedID) = try await bootstrapBaselinedWorkspace(fixture: fixture)
             sharedLibraryID = bootstrappedSharedID
 
-            let (service1, client1, token1) = try await startEmbeddedService(for: store1)
+            let (service1, client1, _) = try await startEmbeddedService(for: store1)
             session1Port = try XCTUnwrap(client1.endpoint.port)
-            session1Token = token1
 
             do {
                 let reportID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/benchmark.html")
@@ -1540,7 +1587,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
             }
         }
 
-        await assertEndpointRefused(port: session1Port, token: session1Token)
+        XCTAssertEqual(loopbackConnectionError(port: session1Port), .ECONNREFUSED)
 
         let reportID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/benchmark.html")
 
@@ -1678,7 +1725,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let reviewStore1 = workspace.reviewStore
         let sharedLibraryID = workspace.sharedLibraryID
         let sharedIDString = sharedLibraryID.uuidString
-        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try privateVaultSnapshot(fixture)
 
         let archiveID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/archive.md")
         let personalNewMDID = DocumentID(libraryID: sharedLibraryID, relativePath: "notes/personal-new.md")
@@ -1983,7 +2030,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let reviewStore1 = workspace.reviewStore
         let sharedLibraryID = workspace.sharedLibraryID
         let sharedIDString = sharedLibraryID.uuidString
-        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try privateVaultSnapshot(fixture)
 
         let diskDocID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/on-disk-draft.md")
         let diskHTMLID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/on-disk-report.html")
@@ -2185,7 +2232,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
         let reviewStore1 = workspace.reviewStore
         let sharedLibraryID = workspace.sharedLibraryID
         let sharedIDString = sharedLibraryID.uuidString
-        let privateSnapshotBefore = try canonicalDirectorySnapshot(at: fixture.privateRoot)
+        let privateSnapshotBefore = try privateVaultSnapshot(fixture)
 
         let rolloutID = DocumentID(libraryID: sharedLibraryID, relativePath: "plans/rollout-meta.md")
         let benchID = DocumentID(libraryID: sharedLibraryID, relativePath: "reports/claude-bench.html")

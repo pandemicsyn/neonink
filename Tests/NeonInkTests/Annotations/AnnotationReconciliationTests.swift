@@ -271,17 +271,11 @@ final class AnnotationReconciliationTests: XCTestCase {
         let sharedStore = SharedCommentStore(stateURL: stateURL)
 
         // Even before any storage file exists, invalid batches fail closed and create no files.
-        do {
+        await assertThrowsError(.invalidDocumentRename, "Expected invalidDocumentRename on empty private store") {
             _ = try await privateStore.applyReconciliation(renames: [docA: docOtherLib])
-            XCTFail("Expected invalidDocumentRename on empty private store")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
-        do {
+        await assertThrowsError(.invalidDocumentRename, "Expected invalidDocumentRename on empty shared store") {
             _ = try await sharedStore.applyReconciliation(renames: [docA: docC, docB: docC])
-            XCTFail("Expected invalidDocumentRename on empty shared store")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: privateStore.storageFileURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: sharedStore.storageFileURL.path))
@@ -310,18 +304,12 @@ final class AnnotationReconciliationTests: XCTestCase {
         ]
 
         for batch in invalidBatches {
-            do {
+            await assertThrowsError(batch.expected, "Expected private store error \(batch.expected)") {
                 _ = try await privateStore.applyReconciliation(deletes: batch.deletes, renames: batch.renames)
-                XCTFail("Expected private store error \(batch.expected)")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, batch.expected)
             }
 
-            do {
+            await assertThrowsError(batch.expected, "Expected shared store error \(batch.expected)") {
                 _ = try await sharedStore.applyReconciliation(deletes: batch.deletes, renames: batch.renames)
-                XCTFail("Expected shared store error \(batch.expected)")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, batch.expected)
             }
 
             // Verify zero partial mutations on disk.
@@ -351,7 +339,7 @@ final class AnnotationReconciliationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: privateStore.storageFileURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: sharedStore.storageFileURL.path))
 
-        // Seed docA, then run empty, self-rename, and unrelated delete batches -> file inode stays unchanged.
+        // Self-renames and unrelated deletes should leave both store inodes unchanged.
         let anchor = try captureAnchor(in: "No-op test passage.", substring: "No-op test", revision: "rev-1")
         _ = try await privateStore.createNote(documentID: docA, anchor: anchor, body: "Keep")
         _ = try await sharedStore.startThread(documentID: docA, anchor: anchor, body: "Keep")
@@ -503,11 +491,8 @@ final class AnnotationReconciliationTests: XCTestCase {
         XCTAssertNil(hiddenThread)
         XCTAssertTrue(hiddenAllThreads.isEmpty)
 
-        do {
+        await assertThrowsError(.threadNotFound(thread1.id), "Expected threadNotFound for tombstoned thread") {
             _ = try await sharedStore.reply(documentID: docA, threadID: thread1.id, body: "Should fail", author: .agent)
-            XCTFail("Expected threadNotFound for tombstoned thread")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .threadNotFound(thread1.id))
         }
 
         // Per-library presence probes must still detect tombstoned data.
@@ -752,17 +737,11 @@ final class AnnotationReconciliationTests: XCTestCase {
         XCTAssertEqual(replacedThreads.map(\.id), [threadMoving.id])
 
         // Structurally malformed paths (even with backslashes) and cross-library renames still fail closed.
-        do {
+        await assertThrowsError(.invalidDocumentPath, "Expected invalidDocumentPath for malformed traversal path with backslash") {
             _ = try await privateStore.applyReconciliation(deletes: [malformedWithBackslash])
-            XCTFail("Expected invalidDocumentPath for malformed traversal path with backslash")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentPath)
         }
-        do {
+        await assertThrowsError(.invalidDocumentRename, "Expected invalidDocumentRename for cross-library unsupported rename") {
             _ = try await sharedStore.applyReconciliation(renames: [backslashDoc: otherLibUnsupported])
-            XCTFail("Expected invalidDocumentRename for cross-library unsupported rename")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
     }
 }

@@ -27,13 +27,12 @@ final class ReviewMetadataMergeAndReceiptConsistencyTests: XCTestCase {
         private var step: TimeInterval = 0
 
         static func make(paths: [String], baseEpoch: TimeInterval) async throws -> ReviewFixture {
-            let workspace = FileManager.default.temporaryDirectory
-                .appendingPathComponent("NeonInkReviewMergeTests-\(UUID().uuidString)", isDirectory: true)
+            let (workspace, stateURL) = try makeWorkspace(prefix: "NeonInkReviewMergeTests")
             let libRoot = workspace.appendingPathComponent("Lib", isDirectory: true)
             try FileManager.default.createDirectory(at: libRoot, withIntermediateDirectories: true)
 
             let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
-            let queue = MCPReviewQueue(stateURL: workspace.appendingPathComponent("AppSupport/state.json"))
+            let queue = MCPReviewQueue(stateURL: stateURL)
             let store = try ReviewInboxStore(
                 storageDirectoryURL: workspace.appendingPathComponent("Review", isDirectory: true)
             )
@@ -43,9 +42,7 @@ final class ReviewMetadataMergeAndReceiptConsistencyTests: XCTestCase {
             var snapshots: [ReviewSnapshotDocument] = []
             for (index, path) in paths.enumerated() {
                 let data = Data("# Document \(index + 1)\n".utf8)
-                let fileURL = libRoot.appendingPathComponent(path, isDirectory: false)
-                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: fileURL, options: .atomic)
+                try writeBytes(data, to: path, in: libRoot)
                 let rev = DocumentRevisionHasher.sha256Hex(data: data)
                 let docID = DocumentID(libraryID: library.id, relativePath: path)
                 docs.append(Doc(path: path, revision: rev, id: docID))

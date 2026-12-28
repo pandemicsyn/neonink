@@ -146,6 +146,19 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
             XCTAssertEqual(error as? MCPAccessError, .accessDenied)
         }
 
+        func assertRootMismatch(_ saved: LibraryRecord, line: UInt = #line) {
+            XCTAssertTrue(try store.sharedLibraries().isEmpty, line: line)
+            XCTAssertEqual(try store.accessLevel(for: library.id), .off, line: line)
+            XCTAssertThrowsError(try store.authorize(libraryID: library.id, write: false), line: line) { error in
+                XCTAssertEqual(error as? MCPAccessError, .accessDenied, line: line)
+            }
+            XCTAssertEqual(
+                store.diagnostics(for: [saved]).statusByLibraryID[library.id],
+                .invalidatedRootMismatch(configuredLevel: .readWrite),
+                line: line
+            )
+        }
+
         // Subcase B: Same dev+ino as grant and live root, but different saved volumeUUID.
         if let realVolumeUUID = identityA.volumeUUID {
             var wrongVolume = library
@@ -155,16 +168,7 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
                 volumeUUID: distinctVolumeUUID(from: realVolumeUUID)
             )
             try saveLibraries([wrongVolume], to: stateURL)
-
-            XCTAssertTrue(try store.sharedLibraries().isEmpty)
-            XCTAssertEqual(try store.accessLevel(for: library.id), .off)
-            XCTAssertThrowsError(try store.authorize(libraryID: library.id, write: false)) { error in
-                XCTAssertEqual(error as? MCPAccessError, .accessDenied)
-            }
-            XCTAssertEqual(
-                store.diagnostics(for: [wrongVolume]).statusByLibraryID[library.id],
-                .invalidatedRootMismatch(configuredLevel: .readWrite)
-            )
+            assertRootMismatch(wrongVolume)
             XCTAssertThrowsError(try store.setAccessLevel(.readOnly, for: library.id)) { error in
                 XCTAssertEqual(error as? MCPAccessError, .accessDenied)
             }
@@ -178,16 +182,7 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
             volumeUUID: nil
         )
         try saveLibraries([wrongSystemNumber], to: stateURL)
-
-        XCTAssertTrue(try store.sharedLibraries().isEmpty)
-        XCTAssertEqual(try store.accessLevel(for: library.id), .off)
-        XCTAssertThrowsError(try store.authorize(libraryID: library.id, write: false)) { error in
-            XCTAssertEqual(error as? MCPAccessError, .accessDenied)
-        }
-        XCTAssertEqual(
-            store.diagnostics(for: [wrongSystemNumber]).statusByLibraryID[library.id],
-            .invalidatedRootMismatch(configuredLevel: .readWrite)
-        )
+        assertRootMismatch(wrongSystemNumber)
 
         // Revoking to .off must still succeed despite the inconsistent saved identity.
         XCTAssertNoThrow(try store.setAccessLevel(.off, for: library.id))
@@ -210,7 +205,7 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
         let canonicalRoot = LibraryFileSystem.canonicalDirectoryURL(for: rootURL)
         let identityA = try XCTUnwrap(LibraryRootIdentity.capture(at: canonicalRoot))
 
-        let library = LibraryRecord(
+        var library = LibraryRecord(
             displayName: "Shared Project",
             rootPath: canonicalRoot.path,
             bookmarkData: Data("private-bookmark".utf8),
@@ -218,7 +213,9 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
             lastDocumentPath: "plan.md",
             rootIdentity: identityA
         )
+        library.documentFolds = sampleDocumentFolds(path: "plan.md")
         try saveLibraries([library], to: stateURL)
+        XCTAssertEqual(PersistenceStore(fileURL: stateURL).load().libraries.first?.documentFolds, library.documentFolds)
 
         let store = MCPAccessStore(stateURL: stateURL)
         try store.setAccessLevel(.readWrite, for: library.id, matching: library)
@@ -231,14 +228,15 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
         XCTAssertNil(authorized.rootIdentity)
         XCTAssertNil(authorized.bookmarkData)
         XCTAssertNil(authorized.lastDocumentPath)
-        XCTAssertFalse(try String(decoding: JSONEncoder().encode(authorized), as: UTF8.self).contains("readingPositions"))
+        XCTAssertNil(authorized.documentFolds)
 
         let shared = try store.sharedLibraries()
         XCTAssertEqual(shared.count, 1)
-        XCTAssertNil(shared[0].rootIdentity)
-        XCTAssertNil(shared[0].bookmarkData)
-        XCTAssertNil(shared[0].lastDocumentPath)
-        XCTAssertFalse(try String(decoding: JSONEncoder().encode(shared[0]), as: UTF8.self).contains("readingPositions"))
+        let sharedLibrary = try XCTUnwrap(shared.first)
+        XCTAssertNil(sharedLibrary.rootIdentity)
+        XCTAssertNil(sharedLibrary.bookmarkData)
+        XCTAssertNil(sharedLibrary.lastDocumentPath)
+        XCTAssertNil(sharedLibrary.documentFolds)
 
         // Schema v1 keeps root details unchanged. Only the local grant carries a sharing period ID.
         let rawGrantData = try Data(contentsOf: store.accessFileURL)

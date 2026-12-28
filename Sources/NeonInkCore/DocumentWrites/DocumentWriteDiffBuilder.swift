@@ -38,27 +38,11 @@ enum DocumentWriteDiffBuilder {
         let fromHeader = isCreate ? "--- /dev/null\n" : "--- a/\(relativePath)\n"
         let toHeader = "+++ b/\(relativePath)\n"
 
-        if engineResult.summary.hasLineEndingOnlyChanges {
-            let note = fromHeader + toHeader + "# Only line endings changed\n"
-            let (bounded, wasTruncated) = truncateUTF8Scalars(note, maxBytes: maxDiffBytes)
+        func noteOnly(_ note: String, truncated: Bool) -> DocumentWriteDiff {
+            let (bounded, wasTruncated) = truncateUTF8Scalars("\(fromHeader)\(toHeader)# \(note)\n", maxBytes: maxDiffBytes)
             return DocumentWriteDiff(
                 unifiedDiff: bounded,
-                truncated: wasTruncated,
-                addedLines: 0,
-                removedLines: 0,
-                totalHunks: 0,
-                hasChanges: true,
-                priorBytes: priorBytesCount,
-                newBytes: newBytesCount
-            )
-        }
-
-        if engineResult.isBoundedFallback {
-            let summaryNote = fromHeader + toHeader + "# Diff preview truncated (document exceeds inline diff budget)\n"
-            let (bounded, _) = truncateUTF8Scalars(summaryNote, maxBytes: maxDiffBytes)
-            return DocumentWriteDiff(
-                unifiedDiff: bounded,
-                truncated: true,
+                truncated: wasTruncated || truncated,
                 addedLines: engineResult.summary.addedLines,
                 removedLines: engineResult.summary.removedLines,
                 totalHunks: engineResult.summary.totalHunks,
@@ -66,22 +50,19 @@ enum DocumentWriteDiffBuilder {
                 priorBytes: priorBytesCount,
                 newBytes: newBytesCount
             )
+        }
+
+        if engineResult.summary.hasLineEndingOnlyChanges {
+            return noteOnly("Only line endings changed", truncated: false)
+        }
+
+        if engineResult.isBoundedFallback {
+            return noteOnly("Diff preview truncated (document exceeds inline diff budget)", truncated: true)
         }
 
         if engineResult.hunks.isEmpty {
             // Bytes differed (e.g. BOM-only change) even though decoded lines matched.
-            let note = fromHeader + toHeader + "# Document metadata or byte encoding changed\n"
-            let (bounded, wasTruncated) = truncateUTF8Scalars(note, maxBytes: maxDiffBytes)
-            return DocumentWriteDiff(
-                unifiedDiff: bounded,
-                truncated: wasTruncated || engineResult.isTruncated,
-                addedLines: engineResult.summary.addedLines,
-                removedLines: engineResult.summary.removedLines,
-                totalHunks: engineResult.summary.totalHunks,
-                hasChanges: true,
-                priorBytes: priorBytesCount,
-                newBytes: newBytesCount
-            )
+            return noteOnly("Document metadata or byte encoding changed", truncated: engineResult.isTruncated)
         }
 
         var output = ""
@@ -110,7 +91,7 @@ enum DocumentWriteDiffBuilder {
                     case .removed: prefix = "-"
                     case .added: prefix = "+"
                     }
-                    let rendered = "\(prefix)\(line.displayText)\n"
+                    let rendered = "\(prefix)\(line.text)\n"
                     guard appendLine(rendered) else { break hunkLoop }
                 }
             }

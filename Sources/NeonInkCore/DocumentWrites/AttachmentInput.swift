@@ -24,6 +24,7 @@ package struct AttachmentLimits: Sendable {
     package static let standard = Self()
     package var items = 100
     package var batchBytes = 128 * 1024 * 1024
+    var lockTimeout: TimeInterval = 3
     var imageBytes = 25 * 1024 * 1024
     var modelBytes = STLMeshLimits.defaultMaxFileBytes
     var dimension = 12_000

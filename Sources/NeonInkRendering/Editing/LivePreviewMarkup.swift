@@ -132,7 +132,7 @@ struct LivePreviewMarkup {
         guard context != .code else { return [] }
         let indent = Self.indent(line)
         func shift(_ range: NSRange) -> NSRange { NSRange(location: range.location + indent, length: range.length) }
-        return tokens(in: String(line.dropFirst(indent))).compactMap { token in
+        return tokens(in: String(decoding: line.utf8.dropFirst(indent), as: UTF8.self)).compactMap { token in
             if case .text = context {
                 switch token.kind {
                 case .heading, .bullet: return nil
@@ -325,7 +325,7 @@ struct LivePreviewMarkup {
             case .strike:
                 attributes = [.strikethroughStyle: NSUnderlineStyle.single.rawValue]
             case .link:
-                attributes = [.foregroundColor: theme.useExtendedPalette ? colors.link.nsColor : colors.accent.nsColor]
+                attributes = [.foregroundColor: colors.readerLink(useExtendedPalette: theme.useExtendedPalette).nsColor]
             case .heading, .bullet:
                 continue
             }
@@ -336,7 +336,7 @@ struct LivePreviewMarkup {
                LivePreviewModelLink.name(of: href, from: document) != nil {
                 let bracket = NSRange(location: whole.location, length: 1)
                 let font = display.attribute(.font, at: body.location, effectiveRange: nil) as? NSFont ?? bold
-                let color = theme.useExtendedPalette ? colors.link.nsColor : colors.accent.nsColor
+                let color = colors.readerLink(useExtendedPalette: theme.useExtendedPalette).nsColor
                 display.replaceCharacters(in: bracket, with: "\u{fffc}")
                 display.addAttribute(.attachment, value: ModelLinkIcon(font: font, color: color), range: bracket)
                 display.addAttribute(.toolTip, value: ModelLinkIcon.help, range: NSUnionRange(bracket, body))

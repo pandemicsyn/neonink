@@ -36,9 +36,9 @@ extension BearImport.Plan {
                 let raw = String(tag.hasSuffix("#") ? tag.dropLast() : tag[...])
                 var value = raw.split(separator: " ").joined(separator: "-")
                 if tag.hasSuffix("#"), value.allSatisfy(\.isNumber) { value = "tag-" + value }
-                if value != tag { warnings.append(.normalized("#" + tag, "#" + value)) }
+                if value != tag, normalizedTags.insert(tag).inserted { warnings.append(.normalized("#" + tag, "#" + value)) }
                 if let prior = tags[value.lowercased()], prior != raw {
-                    warnings.append(.collision(prior, raw))
+                    if reportedCollisions.insert([prior, raw]).inserted { warnings.append(.collision(prior, raw)) }
                 } else { tags[value.lowercased()] = raw }
                 replacement = "#" + value
             } else if let wiki = group(2) {

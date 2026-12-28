@@ -108,7 +108,7 @@ final class LinkImpactTests: XCTestCase {
         let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
         defer { panel.close() }
 
-        func listHeight(count: Int) throws -> CGFloat {
+        func listHeight(count: Int, scrolls: Bool = false) throws -> CGFloat {
             let impact = try LinkImpact(plan: f.plan())
             XCTAssertEqual(impact.rows.count, count)
             let host = NSHostingView(rootView: LinkImpactList(impact: impact, rename: true, repairs: .constant([]))
@@ -116,6 +116,20 @@ final class LinkImpactTests: XCTestCase {
             panel.contentView = host
             panel.setContentSize(host.fittingSize)
             host.layoutSubtreeIfNeeded()
+            guard scrolls else { return host.bounds.height }
+            let scroll = try XCTUnwrap(subviews(of: NSScrollView.self, in: host).first, "The list can’t scroll")
+            let document = try XCTUnwrap(scroll.documentView)
+            XCTAssertGreaterThan(document.bounds.height, scroll.contentView.bounds.height)
+            func lastPoint() -> NSRect {
+                NSRect(x: 0, y: document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY, width: 1, height: 1)
+            }
+            XCTAssertFalse(document.visibleRect.contains(lastPoint()))
+            // Rows get their real height as they appear, which can move the end.
+            for _ in 0..<4 {
+                document.scrollToVisible(lastPoint())
+                host.layoutSubtreeIfNeeded()
+            }
+            XCTAssertTrue(document.visibleRect.contains(lastPoint()), "The last link stays out of reach")
             return host.bounds.height
         }
 
@@ -125,11 +139,11 @@ final class LinkImpactTests: XCTestCase {
         for number in 1...2 {
             try f.write("Journal/\(label)\(number).md", "[Plan](../West/Brief.md)")
         }
-        let wrapped = try listHeight(count: 3)
+        let wrapped = try listHeight(count: 3, scrolls: true)
         XCTAssertGreaterThan(wrapped, single)
         try f.write("Journal/Evening.md", "[Evening](../West/Brief.md)")
         // A blank first candidate would collapse the list to the summary alone.
-        let longer = try listHeight(count: 4)
+        let longer = try listHeight(count: 4, scrolls: true)
         XCTAssertGreaterThan(longer, single)
         XCTAssertEqual(longer, wrapped, accuracy: 1)
     }
@@ -139,6 +153,43 @@ final class LinkImpactTests: XCTestCase {
         let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
         await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
         return store
+    }
+
+    func testConfirmInvalidatesRenameAfterSourceReplacementWithoutRepairs() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let store = try await makeBaselinedStore(for: f)
+        defer { store.shutdownMonitoring() }
+        let source = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
+        let model = MoveReview(store: store, library: f.library, source: source, directory: "West", rename: true)
+        model.stem = "Ridge"
+        model.review()
+        await model.task?.value
+        let preview = try XCTUnwrap(model.impact)
+        XCTAssertTrue(model.repairs.isEmpty)
+        try Data("Replacement".utf8).write(to: f.file(source.relativePath), options: .atomic)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        XCTAssertFalse(preview.plan.matchesSnapshot(snapshot))
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: false)
+        model.confirm { XCTFail("Stale preview confirmed") }
+        await model.task?.value
+        XCTAssertNil(model.impact)
+        XCTAssertEqual(model.destination, "West/Ridge.md")
+        XCTAssertEqual(model.error, "The library changed. Nothing was renamed. Check the links again.")
+    }
+
+    func testDeepMarkdownDisablesRepairsButStillChecksRevision() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Nested.md", String(repeating: "> ", count: 60) + "[plan](West/Brief.md)")
+        let impact = try LinkImpact(plan: f.plan())
+        XCTAssertEqual(impact.skippedItems, [.init(path: "Nested.md", reason: .incompleteMarkdown)])
+        XCTAssertEqual(impact.checkedDocumentCount, 4)
+        XCTAssertFalse(impact.rows.isEmpty)
+        XCTAssertTrue(impact.rows.allSatisfy { $0.replacement == nil })
+        XCTAssertNoThrow(try impact.validate())
+        try f.write("Nested.md", "Edited")
+        XCTAssertThrowsError(try impact.validate())
     }
 
     func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
@@ -379,12 +430,23 @@ final class LinkImpactTests: XCTestCase {
         let id = DocumentID(libraryID: f.library.id, relativePath: "Journal/Résumé cafe\u{301}.md")
         let drafts = EditorDraftStore(stateURL: f.state)
         try await drafts.save(EditorDraft(documentID: id, baseRawData: Data(original.utf8), editedText: "Draft"))
-        XCTAssertThrowsError(try impact.execute([row.id], stateURL: f.state))
+        XCTAssertNotNil(row.replacement)
+        func checkDraftBlocksRepair(line: UInt = #line) {
+            XCTAssertThrowsError(try impact.execute([row.id], stateURL: f.state), line: line) { error in
+                XCTAssertEqual((error as? EditorDraftStore.RepairDraft)?.path, path, "\(error)", line: line)
+            }
+        }
+        checkDraftBlocksRepair()
         let beta = drafts.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: id))
         try FileManager.default.moveItem(at: drafts.draftFileURL(for: id), to: beta)
-        XCTAssertThrowsError(try impact.execute([row.id], stateURL: f.state))
+        checkDraftBlocksRepair()
         XCTAssertEqual(try f.read(path), original)
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
+
+        // Only the draft stood in the way.
+        try FileManager.default.removeItem(at: beta)
+        XCTAssertEqual(try impact.execute([row.id], stateURL: f.state).remaining, [])
+        XCTAssertEqual(try f.read(path), "[Brief](../West/Ridge.md)")
     }
 
     func testASCIIEquivalentBetaDraftsBlockLinkRepairAndTagRename() async throws {
@@ -539,7 +601,8 @@ final class LinkImpactTests: XCTestCase {
         try FileManager.default.createDirectory(at: f.file("Archive"), withIntermediateDirectories: true)
         try f.write("Trips/Cove.md", "# Trips Cove")
         try f.write("Archive/Cove.md", "# Archive Cove")
-        try f.write("Trips/Blue Hour.md", "[Cove](Cove.md)")
+        try f.write("Trips/Blue Hour.md", "---\naliases: [Dusk]\n---\n[Cove](Cove.md)")
+        try f.write("Alias.md", "[[Dusk]]")
         try f.write("Start.md", "[First](Trips/Blue%20Hour.md#intro) and [Second](Trips/Blue%20Hour.md#outro) and [[Blue Hour]]")
         try f.write("Notes.md", "[Third](Trips/Blue%20Hour.md)")
         try f.write("BrokenBefore.md", "[Future](Archive/100%25%20Caf%C3%A9%20Blue%20Hour.md)")
@@ -610,11 +673,8 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertTrue(twoNotesSummary.contains("Start.md"))
         XCTAssertTrue(twoNotesSummary.contains("This clears any approval on those notes."))
 
-        let affectedCount = impact.rows.filter { $0.kind != .unchanged }.count
-        XCTAssertEqual(
-            LinkImpactPresentation.previewAnnouncement(for: impact),
-            "Link preview ready. \(affectedCount) links would change."
-        )
+        XCTAssertEqual(impact.rows.first { $0.source == "Alias.md" }?.kind, .unchanged)
+        XCTAssertEqual(LinkImpactPresentation.previewAnnouncement(for: impact), "Link preview ready. 6 links would change.")
     }
 
     func testIncompletePreviewStalePreflightAndPartialRenameAlert() async throws {
@@ -638,7 +698,7 @@ final class LinkImpactTests: XCTestCase {
             try LinkImpact(plan: f.plan())
         }
         XCTAssertEqual(incompleteImpact.skippedItems, [.init(path: "Cloud.md", reason: .notDownloaded)])
-        XCTAssertGreaterThan(incompleteImpact.checkedDocumentCount, 0)
+        XCTAssertEqual(incompleteImpact.checkedDocumentCount, 5)
         let localLink = try XCTUnwrap(incompleteImpact.rows.first { $0.source == "A.md" })
         XCTAssertEqual(localLink.kind, .broken)
         XCTAssertEqual(localLink.before, ["West/Brief.md"])
@@ -660,7 +720,7 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertTrue(cleanIncomplete.rows.isEmpty)
         XCTAssertEqual(
             LinkImpactPresentation.emptyMessage(for: cleanIncomplete),
-            "No link changes found in the \(cleanIncomplete.checkedDocumentCount) files we could check."
+            "No link changes found in the 6 files we could check."
         )
         XCTAssertEqual(
             LinkImpactPresentation.previewAnnouncement(for: cleanIncomplete),

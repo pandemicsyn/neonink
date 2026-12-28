@@ -156,7 +156,7 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let approvedAuthority: DocumentRevisionAuthority
 
         do {
-            let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport)
+            let (store, firstPersistence, reviewStore) = try makeStore(appSupportDir: appSupport)
             defer { store.shutdownMonitoring() }
 
             let lib = try XCTUnwrap(store.addLibrary(url: dirPath))
@@ -186,6 +186,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
                 trigger: .reviewStarted
             )
             _ = try await revisionStore.approveByHuman(for: reviewState, expected: approvedAuthority)
+            let seededBaseline = await revisionStore.baselineSnapshot(for: planDocID)
+            XCTAssertEqual(seededBaseline?.metadata.authority, approvedAuthority)
+            XCTAssertEqual(seededBaseline?.text, planAText)
 
             _ = try await store.editorDraftStore.save(
                 EditorDraft(
@@ -198,8 +201,11 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
             store.openDocument(planDocID, recordHistory: false, userInitiated: false)
             await store.loadTask?.value
+            XCTAssertEqual(store.loadedDocument?.id, planDocID)
+            XCTAssertEqual(store.loadedDocument?.sourceText, planAText)
             XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: libID))
             store.saveImmediately()
+            XCTAssertEqual(firstPersistence.load().currentDocument, planDocID, "The relaunch needs a note to restore")
         }
 
         // Replace directory in-place while app is closed.
@@ -212,6 +218,7 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
 
         await relaunched.restoreOnLaunchTask?.value
         await relaunched.loadTask?.value
+        XCTAssertNil(relaunched.loadedDocument, "The replacement must not load even before monitoring blocks the folder.")
         let blockedOnLaunch = await waitUntil {
             relaunched.offlineLibraryIDs.contains(libID) && !relaunched.scanningLibraryIDs.contains(libID)
         }
@@ -240,6 +247,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let revisionStore = try XCTUnwrap(relaunched.revisionReviewStore)
         let approval = await revisionStore.currentApprovalStatus(for: planDocID, current: approvedAuthority)
         XCTAssertTrue(approval.isApproved)
+        let baseline = await revisionStore.baselineSnapshot(for: planDocID)
+        XCTAssertEqual(baseline?.metadata.authority, approvedAuthority)
+        XCTAssertEqual(baseline?.text, planAText)
         let draft = await relaunched.editorDraftStore.loadDraft(for: planDocID)
         XCTAssertEqual(draft?.editedText, "Alpha unsaved draft")
 
@@ -253,6 +263,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertTrue(recovered)
         let recoveredNotes = try await relaunched.privateNoteStore.notes(for: planDocID)
         XCTAssertEqual(recoveredNotes.map(\.body), ["Alpha note"])
+        let recoveredBaseline = await revisionStore.baselineSnapshot(for: planDocID)
+        XCTAssertEqual(recoveredBaseline?.metadata.authority, approvedAuthority)
+        XCTAssertEqual(recoveredBaseline?.text, planAText)
     }
 
     // MARK: - 3. Non-Off MCP Grant Blocks Replaced Root With M4 State While Revoke Still Works
@@ -317,10 +330,14 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertTrue(store.setMCPAccessLevel(.off, for: lib.id))
         XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
         XCTAssertEqual(store.mcpGrantStatus(for: lib.id), .off)
+        XCTAssertNil(try serverView.sharingID(for: lib.id), "Revoking removes the saved permission")
 
         // Attempting to re-grant while impostor is still mounted continues to fail closed.
         XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id))
         XCTAssertEqual(store.mcpAccessLevel(for: lib.id), .off)
+        XCTAssertEqual(store.mcpGrantStatus(for: lib.id), .off)
+        // A mismatched folder reports no access even with a saved permission, so check the file itself.
+        XCTAssertNil(try serverView.sharingID(for: lib.id), "A refused grant saves nothing")
 
         // Reconnecting to the real original folder restores sharing capability and keeps M4 data.
         store.reconnectLibrary(id: lib.id, to: backupOriginal)
@@ -412,6 +429,15 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
     // MARK: - 5. Corrupted M4 Store & Draft-Only Library Fail Closed on Replaced Root
 
     func testCorruptedM4StoreAndDraftOnlyStateFailClosedOnReplacedRootSnapshotAndGrant() async throws {
+        try await checkCorruptStoreAndDraftBlockReplacement(snapshotFirst: false)
+    }
+
+    func testCorruptStoreAndDraftBlockReplacementWhenASnapshotSeesItFirst() async throws {
+        try await checkCorruptStoreAndDraftBlockReplacement(snapshotFirst: true)
+    }
+
+    /// The first check to block a folder records it, so later checks never read the stores. Each order needs its own run.
+    private func checkCorruptStoreAndDraftBlockReplacement(snapshotFirst: Bool) async throws {
         let workspace = try makeTempDirectory(prefix: "M4ReplacedCorruptAndDraft")
         defer { try? FileManager.default.removeItem(at: workspace) }
 
@@ -441,15 +467,20 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
             _ = try writeUTF8("# Impostor\n", to: "plan.md", in: dirPath)
 
-            XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id))
-            XCTAssertEqual(store.statusBanner?.kind, .warning)
-            XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
-
             let scanner = LibrarySnapshotScanner()
-            let snapImpostor = try await scanner.scanSnapshot(for: lib).get()
-            await store.applySuccessfulSnapshot(snapImpostor, reconciliation: nil, isInitialBaseline: false)
-            XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
-            XCTAssertNil(store.documentsByLibrary[lib.id])
+            for usesSnapshot in [snapshotFirst, !snapshotFirst] {
+                if usesSnapshot {
+                    let snapImpostor = try await scanner.scanSnapshot(for: lib).get()
+                    await store.applySuccessfulSnapshot(snapImpostor, reconciliation: nil, isInitialBaseline: false)
+                } else {
+                    XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: lib.id))
+                }
+                XCTAssertEqual(store.statusBanner?.kind, .warning)
+                XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
+                XCTAssertNil(store.documentsByLibrary[lib.id])
+                XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, lib.rootIdentity)
+                XCTAssertEqual(try Data(contentsOf: store.privateNoteStore.storageFileURL), Data("{corrupt".utf8))
+            }
 
             // Revoke still works.
             XCTAssertTrue(store.setMCPAccessLevel(.off, for: lib.id))
@@ -489,16 +520,19 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             try FileManager.default.moveItem(at: dirPath, to: backupOriginal)
             _ = try writeUTF8("# Impostor\n", to: "plan.md", in: dirPath)
 
-            XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id))
-            XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
-
-            let scanner = LibrarySnapshotScanner()
-            let snapImpostor = try await scanner.scanSnapshot(for: lib).get()
-            await store.applySuccessfulSnapshot(snapImpostor, reconciliation: nil, isInitialBaseline: false)
-            XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
-
-            let draft = await store.editorDraftStore.loadDraft(for: docID)
-            XCTAssertEqual(draft?.editedText, "# Drafted Plan\n\nUnpublished local edit.\n")
+            for usesSnapshot in [snapshotFirst, !snapshotFirst] {
+                if usesSnapshot {
+                    let snapImpostor = try await LibrarySnapshotScanner().scanSnapshot(for: lib).get()
+                    await store.applySuccessfulSnapshot(snapImpostor, reconciliation: nil, isInitialBaseline: false)
+                } else {
+                    XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id))
+                }
+                XCTAssertTrue(store.offlineLibraryIDs.contains(lib.id))
+                XCTAssertNil(store.documentsByLibrary[lib.id])
+                XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, lib.rootIdentity)
+                let draft = await store.editorDraftStore.loadDraft(for: docID)
+                XCTAssertEqual(draft?.editedText, "# Drafted Plan\n\nUnpublished local edit.\n")
+            }
         }
     }
 
@@ -582,8 +616,10 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertEqual(store.documentsByLibrary[lib.id], cachedDocsBeforeUnplug)
 
         // Attempting a non-off MCP grant while the drive is missing fails closed without wiping sidebar or claiming mismatch.
+        store.banners.dismissBanner()
         XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id))
         XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertTrue(store.statusBanner?.message.contains("Could not share") == true)
         XCTAssertTrue(store.statusBanner?.message.contains("unavailable") == true)
         XCTAssertFalse(store.statusBanner?.message.contains("different directory") == true)
         XCTAssertFalse(store.statusBanner?.message.contains("original directory") == true)
@@ -597,22 +633,29 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
             XCTAssertEqual($0 as? MCPAccessError, .accessDenied)
         }
 
-        // Present-but-unverifiable cases (regular file or dangling leaf symlink at dirPath) stay `.unverifiable`.
+        // Present-but-unverifiable cases (regular file or dangling leaf symlink at dirPath) stay `.unverifiable`
+        // and block sharing. Ordinary offline handling would keep watching the path.
+        func assertBlocked(line: UInt = #line) {
+            XCTAssertEqual(
+                LibraryRootIdentity.evaluateReconnect(for: liveLib, candidateURL: dirPath).match, .unverifiable, line: line
+            )
+            let decision = store.evaluateM4RootGuard(for: liveLib, candidateURL: dirPath, context: .mcpGrant)
+            guard case .blocked(fingerprint: .unverifiable, message: _) = decision else {
+                return XCTFail("Expected a blocked folder, got \(decision)", line: line)
+            }
+            XCTAssertFalse(store.setMCPAccessLevel(.readOnly, for: lib.id), line: line)
+            XCTAssertEqual(store.blockedMismatchedRootByLibrary[lib.id]?.fingerprint, .unverifiable, line: line)
+            XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, liveLib.rootIdentity, line: line)
+        }
         try Data("not a directory".utf8).write(to: dirPath, options: .atomic)
-        XCTAssertEqual(
-            LibraryRootIdentity.evaluateReconnect(for: liveLib, candidateURL: dirPath).match,
-            .unverifiable
-        )
+        assertBlocked()
         try FileManager.default.removeItem(at: dirPath)
 
         try FileManager.default.createSymbolicLink(
             atPath: dirPath.path,
             withDestinationPath: workspace.appendingPathComponent("DoesNotExist").path
         )
-        XCTAssertEqual(
-            LibraryRootIdentity.evaluateReconnect(for: liveLib, candidateURL: dirPath).match,
-            .unverifiable
-        )
+        assertBlocked()
         try FileManager.default.removeItem(at: dirPath)
 
         // Remounting the original drive recovers cleanly with all M4 data preserved.
@@ -621,6 +664,8 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let remountedSnap = try await scanner.scanSnapshot(for: liveLib).get()
         await store.applySuccessfulSnapshot(remountedSnap, reconciliation: .empty(libraryID: lib.id), isInitialBaseline: false)
         XCTAssertFalse(store.offlineLibraryIDs.contains(lib.id))
+        XCTAssertNil(store.blockedMismatchedRootByLibrary[lib.id])
+        XCTAssertEqual(store.documentsByLibrary[lib.id]?.map(\.id), [planDocID])
 
         let retainedNotes = try await store.privateNoteStore.notes(for: planDocID)
         let retainedThreads = try await store.sharedCommentStore.threads(for: planDocID)
@@ -672,6 +717,12 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let isMonitoringAfterBlock = await store.changeMonitor.isMonitoring(libraryID: lib.id)
         XCTAssertFalse(isMonitoringAfterBlock, "Monitoring must stop once a replaced root is blocked.")
 
+        // The first block records the disconnection. Without it, the check for a repeat write proves nothing.
+        let disconnected = await waitUntil { await reviewStore.documentState(for: planDocID)?.presence == .disconnected }
+        XCTAssertTrue(disconnected)
+        let libraryState = await reviewStore.libraryState(for: lib.id)
+        XCTAssertEqual(libraryState?.connectionState.isConnected, false)
+
         // Observe commits from a separate SQLite connection.
         store.banners.dismissBanner()
         let observer = try XCTUnwrap(ReviewDatabase.open(at: reviewStore.stateFileURL, create: false))
@@ -718,6 +769,7 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
     func testCleanRootReplacementResetsReviewInboxStoreAndMonitorBaselinesAcrossAllPaths() async throws {
         enum ObservationPath: CaseIterable {
             case automaticSnapshot
+            case monitorRescan
             case mcpGrant
             case openDocument
             case reconnectLibrary
@@ -801,6 +853,10 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
                 let recAB = LibraryReconciler.reconcile(previous: snapA, current: snapB)
                 await store.applySuccessfulSnapshot(snapB, reconciliation: recAB, isInitialBaseline: false)
 
+            case .monitorRescan:
+                // The real scanner refuses the new folder first. The app then resets and asks for a fresh scan.
+                _ = await store.changeMonitor.rescan(libraryID: lib.id)
+
             case .mcpGrant:
                 XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: lib.id))
                 await store.cleanReplacementResetTasks[lib.id]?.value
@@ -822,6 +878,21 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
                 return await reviewStore.documentState(for: newOnlyDocID) != nil
             }
             XCTAssertTrue(rebaselined, "Path \(path): replacement folder should establish a fresh baseline.")
+
+            // Inbox and the change monitor keep separate baselines. An old entry in either could report false changes.
+            let expectedRevisions = [planDocID: expectedPlanBRev, newOnlyDocID: sha256(newOnlyText)]
+            let published = await waitUntil {
+                store.libraryBaselines[lib.id]?.documents.mapValues(\.revision) == expectedRevisions
+            }
+            XCTAssertTrue(published, "Path \(path): the saved baseline must describe only the new folder.")
+            if path == .monitorRescan {
+                let watched = await waitUntil {
+                    await store.changeMonitor.baseline(for: lib.id)?.documents.mapValues(\.revision) == expectedRevisions
+                }
+                XCTAssertTrue(watched, "The monitor must start over with the new folder.")
+                let cleared = await waitUntil { store.reviewInboxEntries.isEmpty }
+                XCTAssertTrue(cleared)
+            }
 
             XCTAssertEqual(store.library(for: lib.id)?.rootIdentity, expectedIdentityB)
             XCTAssertTrue(store.reviewInboxEntries.isEmpty, "Path \(path): old Inbox entries must be cleared.")
@@ -915,6 +986,47 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertTrue(try edits.records().isEmpty)
     }
 
+    func testFailedReconnectStopsScanningAndRetriesReplacementReset() async throws {
+        for refresh in [true, false] {
+            let root = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let original = root.appendingPathComponent("Original")
+            let replacement = root.appendingPathComponent("Replacement")
+            try writeUTF8("Old", to: "Plan.md", in: original)
+            try writeUTF8("New", to: "Plan.md", in: replacement)
+            let library = LibraryRecord(displayName: "Plans", rootPath: original.path, rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: original)))
+            let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+            _ = try await store.changeMonitor.startMonitoring(library).get()
+            store.reconnectLibrary(id: library.id, to: replacement)
+            // Block the queued reset before the main actor yields.
+            if FileManager.default.fileExists(atPath: queue.lockFileURL.path) { try FileManager.default.removeItem(at: queue.lockFileURL) }
+            try FileManager.default.createDirectory(at: queue.lockFileURL, withIntermediateDirectories: true)
+            await store.lastMonitoringTask?.value
+            XCTAssertTrue(store.offlineLibraryIDs.contains(library.id))
+            XCTAssertFalse(store.scanningLibraryIDs.contains(library.id))
+            XCTAssertEqual(store.cleanReplacementResetState[library.id], .needsReviewResetAndBaseline)
+            store.librariesNeedingFreshScan.insert(library.id)
+            var results: [Bool] = []
+            store.scanLibrary(id: library.id) { results.append($0) }
+            await store.lastMonitoringTask?.value
+            XCTAssertEqual(results, [false])
+            XCTAssertTrue(store.librariesNeedingFreshScan.contains(library.id))
+            store.refreshOfflineLibraries([library.id])
+            await store.lastMonitoringTask?.value
+            XCTAssertFalse(store.scanningLibraryIDs.contains(library.id))
+            XCTAssertTrue(store.statusBanner?.message.contains("Reconnect the folder to try again") == true)
+            try FileManager.default.removeItem(at: queue.lockFileURL)
+            if refresh { store.refreshOfflineLibraries([library.id]) }
+            else { store.reconnectLibrary(id: library.id, to: replacement) }
+            await store.lastMonitoringTask?.value
+            XCTAssertNil(store.library(for: library.id)?.pendingReviewReset)
+            let snapshot = await store.changeMonitor.snapshot(for: library.id)
+            XCTAssertEqual(snapshot?.documents.values.first?.revision, sha256("New"))
+        }
+    }
+
     func testInterruptedReplacementRetriesFailedQueueResetBeforeIdenticalFileCanBeReviewed() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -962,7 +1074,9 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let snapshot = try await scanner.scanSnapshot(for: current).get()
         await reopened.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
         await reopened.drainMCPReviewQueue()
-        XCTAssertNil(persistence.load().libraries.first?.pendingReviewReset)
+        let saved = try XCTUnwrap(persistence.load().libraries.first { $0.id == library.id })
+        XCTAssertEqual(saved.rootIdentity, LibraryRootIdentity.capture(at: replacement))
+        XCTAssertNil(saved.pendingReviewReset)
         XCTAssertTrue(try queue.pendingRequests().isEmpty)
         let state = await recoveredInbox.documentState(for: id)
         XCTAssertEqual(state?.status, .baseline)

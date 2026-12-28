@@ -14,10 +14,6 @@ struct SidebarView: View {
         count == 1 ? "1 document" : "\(count) documents"
     }
 
-    private var totalDocumentCount: Int {
-        store.connectedDocumentCount
-    }
-
     var body: some View {
         let colors = store.activeColors
         VStack(spacing: 0) {
@@ -131,10 +127,6 @@ struct SidebarView: View {
         let library: LibraryRecord
         let hasActiveEdits: Bool
         let message: String
-
-        var isRemoveDisabled: Bool {
-            hasActiveEdits
-        }
     }
 
     static func removalConfirmationState(
@@ -172,36 +164,18 @@ struct SidebarView: View {
         return Button {
             store.openAvailableUpdate()
         } label: {
-            HStack(spacing: 7) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(colors.accent.swiftUIColor)
-                    .frame(width: 16)
-                    .accessibilityHidden(true)
-
-                Text(update.sidebarTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(colors.text.swiftUIColor)
-                    .lineLimit(1)
-                    .layoutPriority(1)
-
-                SidebarTrailing(minWidth: 0) {
-                    Text(version)
-                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(colors.accent.swiftUIColor.opacity(0.08))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(colors.accent.swiftUIColor.opacity(0.24), lineWidth: 1)
-            )
-            .contentShape(Rectangle())
+            releaseLabel(Text(update.sidebarTitle), symbol: "arrow.down.circle", version: version, colors: colors)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(colors.accent.swiftUIColor.opacity(0.08))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(colors.accent.swiftUIColor.opacity(0.24), lineWidth: 1)
+                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(version.isEmpty ? "View release notes and install the update" : "View release notes and install Neon Ink \(version)")
@@ -210,32 +184,36 @@ struct SidebarView: View {
         .accessibilityIdentifier("sidebar.updateAvailable")
     }
 
+    private func releaseLabel(_ title: Text, symbol: String, version: String, colors: ThemePaletteColors) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(colors.accent.swiftUIColor)
+                .frame(width: 16)
+                .accessibilityHidden(true)
+
+            title
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(colors.text.swiftUIColor)
+                .lineLimit(1)
+                .layoutPriority(1)
+
+            SidebarTrailing(minWidth: 0) {
+                Text(version)
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+            }
+        }
+    }
+
     private func whatsNewRow(colors: ThemePaletteColors) -> some View {
         let version = store.whatsNewVersionDisplayLabel ?? ""
         return HStack(spacing: 6) {
             Button {
                 store.openWhatsNew()
             } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .frame(width: 16)
-                        .accessibilityHidden(true)
-
-                    Text("What’s New")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .lineLimit(1)
-                        .layoutPriority(1)
-
-                    SidebarTrailing(minWidth: 0) {
-                        Text(version)
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                    }
-                }
-                .contentShape(Rectangle())
+                releaseLabel(Text("What’s New"), symbol: "sparkles", version: version, colors: colors)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(version.isEmpty ? "Read release notes in the Markdown reader" : "Read what changed in Neon Ink \(version)")
@@ -315,6 +293,7 @@ struct SidebarView: View {
 
     private func allLibrariesRow(colors: ThemePaletteColors) -> some View {
         let isSelected = store.middlePane == .documents && store.documentScope == .allLibraries
+        let totalDocumentCount = store.connectedDocumentCount
 
         return SidebarSelectableRow(
             isSelected: isSelected,
@@ -997,7 +976,7 @@ struct LibraryPrompts: ViewModifier {
                     store.removeLibrary(id: confirmation.library.id)
                     store.libraryPendingRemoval = nil
                 }
-                .disabled(confirmation.isRemoveDisabled)
+                .disabled(confirmation.hasActiveEdits)
             } message: { confirmation in
                 Text(confirmation.message)
             }

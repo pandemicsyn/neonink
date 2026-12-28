@@ -9,6 +9,10 @@ public enum EditorConflictDisplayMode: String, CaseIterable, Identifiable, Senda
 
     public var id: String { rawValue }
 
+    func canConfirmReview(isFresh: Bool) -> Bool {
+        self == .sideBySideMerge || isFresh
+    }
+
     public var title: String {
         switch self {
         case .sideBySideMerge:
@@ -174,13 +178,7 @@ struct EditorConflictLayout: Equatable, Sendable {
         tier == .narrow ? 3 : 2
     }
 
-    var footerHorizontalPadding: CGFloat {
-        switch tier {
-        case .narrow: return 10
-        case .compact: return 12
-        case .medium, .regular: return 14
-        }
-    }
+    var footerHorizontalPadding: CGFloat { headerHorizontalPadding }
 
     var footerVerticalPadding: CGFloat {
         switch tier {

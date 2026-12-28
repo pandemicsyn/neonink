@@ -15,7 +15,7 @@ export const GET: APIRoute = () => {
 		pages.map((page) => `- [${page.title}](${new URL(`/${page.route}/`, site).href}): ${page.description}`).join('\n');
 
 	const versionLine = version
-		? `Current beta: Neon Ink ${version} for Apple silicon Macs running macOS 27 or later.`
+		? `Current download: Neon Ink ${version} for Apple silicon Macs running macOS 27 or later.`
 		: 'Available for Apple silicon Macs running macOS 27 or later.';
 
 	const lines = [

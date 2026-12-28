@@ -21,6 +21,12 @@ final class ICloudLocalAccessTests: XCTestCase {
             try Data("Local text".utf8).write(to: directory.appendingPathComponent("Local.md"))
         }
 
+        func liveHandler(access: MCPAccessLevel) throws -> MCPLiveToolHandler {
+            try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [library]))
+            try MCPAccessStore(stateURL: state).setAccessLevel(access, for: library.id)
+            return MCPLiveToolHandler(stateURL: state)
+        }
+
         func remove() { try? FileManager.default.removeItem(at: base) }
     }
 
@@ -63,9 +69,7 @@ final class ICloudLocalAccessTests: XCTestCase {
         let id = fixture.library.id
         try Data().write(to: fixture.root.appendingPathComponent(".Trip.md.icloud"))
         try Data().write(to: fixture.root.appendingPathComponent(".Unrelated.md.icloud"))
-        try PersistenceStore(fileURL: fixture.state).save(AppStateSnapshot(libraries: [fixture.library]))
-        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
-        let handler = MCPLiveToolHandler(stateURL: fixture.state)
+        let handler = try fixture.liveHandler(access: .readWrite)
         try await ICloudDrive.$current.withValue(provider(["Cloud.md", ".Trip.md.icloud"])) {
             for (offset, name) in ["Cloud.md", "Local.md", "Trip.md"].enumerated() {
                 let response = try await handler.listDocuments(.init(libraryID: id, limit: 1, offset: offset))
@@ -111,10 +115,7 @@ final class ICloudLocalAccessTests: XCTestCase {
         defer { fixture.remove() }
         let id = fixture.library.id
         let state = fixture.state
-        try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [fixture.library]))
-        let store = MCPAccessStore(stateURL: state)
-        try store.setAccessLevel(.readWrite, for: id)
-        let handler = MCPLiveToolHandler(stateURL: state)
+        let handler = try fixture.liveHandler(access: .readWrite)
         let revision = String(repeating: "0", count: 64)
         try Data().write(to: fixture.root.appendingPathComponent(".Trip.md.icloud"))
         func unavailable(_ call: () async throws -> some Any, line: UInt = #line) async throws {
@@ -166,9 +167,7 @@ final class ICloudLocalAccessTests: XCTestCase {
         let id = fixture.library.id
         let path = "Cloud.md"
         try Data(repeating: 65, count: 4 * 1024 * 1024 + 1).write(to: fixture.root.appendingPathComponent(path))
-        try PersistenceStore(fileURL: fixture.state).save(AppStateSnapshot(libraries: [fixture.library]))
-        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
-        let handler = MCPLiveToolHandler(stateURL: fixture.state)
+        let handler = try fixture.liveHandler(access: .readWrite)
         try await ICloudDrive.$current.withValue(provider([path])) {
             let metadata = try await handler.getMetadata(.init(libraryID: id, path: path))
             XCTAssertEqual(metadata.availability, .cloudOnly)
@@ -195,9 +194,7 @@ final class ICloudLocalAccessTests: XCTestCase {
         defer { fixture.remove() }
         let id = fixture.library.id
         let state = fixture.state
-        try PersistenceStore(fileURL: state).save(AppStateSnapshot(libraries: [fixture.library]))
-        try MCPAccessStore(stateURL: state).setAccessLevel(.readOnly, for: id)
-        let handler = MCPLiveToolHandler(stateURL: state)
+        let handler = try fixture.liveHandler(access: .readOnly)
         let request = MCPGetMetadataRequest(libraryID: id, path: "Cloud.md")
         try await ICloudDrive.$current.withValue(provider(["Cloud.md", "Missing.md"], availability: .downloading)) {
             let list = try await handler.listDocuments(.init(libraryID: id))
@@ -234,9 +231,7 @@ final class ICloudLocalAccessTests: XCTestCase {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             try fixture.bytes.write(to: folder.appendingPathComponent("A.md"))
         }
-        try PersistenceStore(fileURL: fixture.state).save(AppStateSnapshot(libraries: [fixture.library]))
-        try MCPAccessStore(stateURL: fixture.state).setAccessLevel(.readWrite, for: id)
-        let handler = MCPLiveToolHandler(stateURL: fixture.state)
+        let handler = try fixture.liveHandler(access: .readWrite)
         try await ICloudDrive.$current.withValue(provider(["Trips", "vendor"])) {
             let first = try await handler.listDocuments(.init(libraryID: id, limit: 1))
             XCTAssertTrue(first.incomplete)
@@ -287,13 +282,20 @@ final class ICloudLocalAccessTests: XCTestCase {
         let library = fixture.library
         let revision = try MCPReadService.readRaw(library: library, path: "Cloud.md").revision
         let copy = try LibraryItemPlan(library: library, source: "Cloud.md", action: .copy, destination: "Copy.md")
+        func write(preview: Bool) throws -> MCPWriteResult {
+            try MCPWriteService.apply(
+                library: library, path: "Cloud.md", expectedRevision: revision, content: "Changed",
+                sectionID: "s", preview: preview, stateURL: fixture.state,
+                resolveSection: { data, _ in 0..<data.count }, reauthorize: { library }
+            )
+        }
+        // The same request is valid while the note is on this Mac.
+        XCTAssertNoThrow(try write(preview: true))
         try ICloudDrive.$current.withValue(provider(["Cloud.md"])) {
             for preview in [true, false] {
-                XCTAssertThrowsError(try MCPWriteService.apply(
-                    library: library, path: "Cloud.md", expectedRevision: revision, content: "Changed",
-                    sectionID: nil, preview: preview, stateURL: fixture.state,
-                    resolveSection: { _, _ in 0..<0 }, reauthorize: { library }
-                ))
+                XCTAssertThrowsError(try write(preview: preview)) {
+                    XCTAssertEqual($0 as? DocumentWriteError, .ioFailure(operation: "read", errno: EIO))
+                }
             }
             XCTAssertThrowsError(try copy.execute(stateURL: fixture.state)) { error in
                 guard case ItemOperationError.notDownloaded("Cloud.md") = error else { return XCTFail("Unexpected error: \(error)") }

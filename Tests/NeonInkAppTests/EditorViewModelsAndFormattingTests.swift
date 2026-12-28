@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MarkdownKit
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkKit
@@ -7,6 +8,35 @@ import XCTest
 
 @MainActor
 final class EditorViewModelsAndFormattingTests: XCTestCase {
+    func testEditorStatusAnnouncesFailureAndVisibleFileFormat() {
+        var pane = EditorPaneState(documentID: "A.md", documentTitle: "A", isEditable: false,
+                                   savesAutomatically: true, saveState: .failed("File removed."))
+        XCTAssertEqual(pane.autosaveStatus.label, "Save failed")
+        XCTAssertEqual(pane.autosaveStatus.spoken, "Save failed")
+        XCTAssertEqual(pane.autosaveStatus.help, "File removed.")
+        pane.saveState = .dirty
+        XCTAssertEqual(pane.autosaveStatus.label, "Saving…")
+        pane.saveState = .clean
+        XCTAssertEqual(pane.autosaveStatus.label, "Saved")
+        let metrics = EditorCursorMetrics(line: 3, column: 2, selectedCharacterCount: 4)
+        pane.lineEndingDisplayLabel = "BOM · CRLF"
+        XCTAssertEqual(pane.spokenPosition(metrics), "Line 3, Column 2, 4 characters selected, BOM · CRLF")
+        pane.lineEndingDisplayLabel = "LF"
+        XCTAssertEqual(pane.spokenPosition(metrics), "Line 3, Column 2, 4 characters selected")
+    }
+
+    func testEditorBannerKeepsDistinctWarningsAndSuppressesOnlyVisibleDuplicates() {
+        var pane = EditorPaneState(documentID: "A.md", documentTitle: "A", statusMessage: "Changed again.")
+        pane.conflict = .init(diskText: "disk", reason: "Changed again.")
+        XCTAssertNil(pane.statusBannerMessage)
+        pane.conflict = nil
+        XCTAssertEqual(pane.statusBannerMessage, "Changed again.")
+        pane.draftRecovery = .init(summary: "Changed again.", canRecover: false, canDiscard: false)
+        XCTAssertNil(pane.statusBannerMessage)
+        pane.statusMessage = "Couldn’t store the draft."
+        XCTAssertEqual(pane.statusBannerMessage, pane.statusMessage)
+    }
+
     // MARK: - LF Normalization
 
     func testSourceNormalizerConvertsCRLFAndCRToLFWithoutMutatingPlainText() {
@@ -251,6 +281,88 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(removeItalic.resultingSelection, NSRange(location: 2, length: 4))
     }
 
+    func testEmphasisOnlyRemovesOneCompleteWrapper() throws {
+        for (command, marker) in [(EditorMarkdownCommand.bold, "**"), (.italic, "*")] {
+            let separate = marker + "one" + marker + " and " + marker + "two" + marker
+            for inset in [0, marker.count] {
+                let range = NSRange(location: inset, length: separate.utf16.count - 2 * inset)
+                let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: command, in: separate, selection: range))
+                XCTAssertEqual(edit.replacementRange, range)
+                XCTAssertEqual(edit.replacementText, marker + (separate as NSString).substring(with: range) + marker)
+            }
+            for content in ["plan", #"one \* two"#] {
+                let source = marker + content + marker
+                let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: command, in: source, selection: NSRange(source.startIndex..., in: source)))
+                XCTAssertEqual(edit.applying(to: source), content)
+            }
+        }
+        let combined = "***plan***"
+        let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .italic, in: combined, selection: NSRange(combined.startIndex..., in: combined)))
+        XCTAssertEqual(edit.applying(to: combined), "**plan**")
+    }
+
+    func testToggleDoesNotConsumeKeycapOrEscapedMarker() throws {
+        for source in ["*x*️⃣", #"\*x*"#] {
+            let range = (source as NSString).range(of: "x")
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .italic, in: source, selection: range))
+            XCTAssertEqual(edit.replacementRange, range)
+            XCTAssertEqual(edit.applying(to: source), source.replacingOccurrences(of: "x", with: "*x*"))
+        }
+    }
+
+    func testInlineCodeChoosesLongerDelimitersAndTogglesBothSelections() throws {
+        for content in ["xyz", "a`b", "a``b", "`start", "end`", "😀`b``c", "`", "foo\nbar", "a``b\nc", "foo\na``b",
+                        "```", "````", "```a``b``` and ```c``d```"] {
+            let selection = NSRange(content.startIndex..., in: content)
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: content, selection: selection))
+            let wrapped = edit.applying(to: content)
+            guard case .parsed(let document, _) = MarkdownParser().parseOutcome(wrapped) else { return XCTFail(wrapped) }
+            let paragraph = try XCTUnwrap(document.children.first)
+            XCTAssertEqual(paragraph.children.count, 1)
+            XCTAssertEqual((paragraph.children.first as? InlineCodeNode)?.code, content.replacingOccurrences(of: "\n", with: " "))
+            XCTAssertEqual((wrapped as NSString).substring(with: edit.resultingSelection), content)
+            for range in [edit.resultingSelection, NSRange(wrapped.startIndex..., in: wrapped)] {
+                let undo = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: wrapped, selection: range))
+                XCTAssertEqual(undo.applying(to: wrapped), content)
+                XCTAssertEqual(undo.resultingSelection, selection)
+            }
+        }
+    }
+
+    func testMultilineCodeUsesItsLinePrefixWhenToggling() throws {
+        let noDelimiter = "foo\na`b``c"
+        XCTAssertNil(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: noDelimiter, selection: NSRange(noDelimiter.startIndex..., in: noDelimiter)))
+        let source = "See foo\na``b"
+        let range = (source as NSString).range(of: "foo\na``b")
+        let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: source, selection: range))
+        let wrapped = edit.applying(to: source)
+        XCTAssertEqual(wrapped, "See ```foo\na``b```")
+        guard case .parsed(let document, _) = MarkdownParser().parseOutcome(wrapped) else { return XCTFail(wrapped) }
+        XCTAssertEqual((document.children.first?.children.last as? InlineCodeNode)?.code, "foo a``b")
+        for selection in [edit.resultingSelection, (wrapped as NSString).range(of: "```foo\na``b```")] {
+            let undo = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: wrapped, selection: selection))
+            XCTAssertEqual(undo.applying(to: wrapped), source)
+            XCTAssertEqual(undo.resultingSelection, range)
+        }
+    }
+
+    func testInlineCodeDoesNotStripPartialRunsOrFences() throws {
+        for content in ["`", "`a"] {
+            let source = "``` " + content + " ```"
+            let selection = NSRange(location: 4, length: content.utf16.count)
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: source, selection: selection))
+            XCTAssertEqual(edit.applying(to: source), content)
+        }
+        for (source, selection) in [("``` ` ``", NSRange(location: 4, length: 1)),
+                                    ("``a``", NSRange(location: 1, length: 3)),
+                                    ("`a` and `b`", NSRange(location: 0, length: 11)),
+                                    ("```\na``b\n```", NSRange(location: 0, length: 12))] {
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: source, selection: selection))
+            XCTAssertEqual(edit.replacementRange, selection)
+            XCTAssertEqual((edit.applying(to: source) as NSString).substring(with: edit.resultingSelection), (source as NSString).substring(with: selection))
+        }
+    }
+
     func testInlineCodeWrapsUnwrapsAndIgnoresCodeFences() throws {
         let source = "Run swift test"
         let wrap = try XCTUnwrap(
@@ -279,6 +391,73 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
             )
         )
         XCTAssertEqual(fenceEdit.applying(to: fence), "`\(fence)`")
+
+        // A real block keeps both fences, its body and the paragraph after it.
+        let block = "```swift\nlet x = 1\n```"
+        let blockSource = block + "\n\nAfter.\n"
+        let blockEdit = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(
+                command: .inlineCode,
+                in: blockSource,
+                selection: NSRange(location: 0, length: (block as NSString).length)
+            )
+        )
+        let blockResult = blockEdit.applying(to: blockSource)
+        XCTAssertEqual(blockResult, "````swift\nlet x = 1\n````\n\nAfter.\n")
+        XCTAssertEqual((blockResult as NSString).substring(with: blockEdit.resultingSelection), block)
+        for source in [blockSource, blockResult] {
+            let parsed = try XCTUnwrap(DocumentLoader.preview(source, path: "Note.md", in: nil).parsedDocument)
+            XCTAssertEqual(parsed.children.count, 2)
+            XCTAssertEqual((parsed.children.first as? CodeBlockNode)?.code, "let x = 1\n")
+            let last = try XCTUnwrap(parsed.children.last)
+            XCTAssertEqual(DocumentLoader.flattenPlainText(last), "After.")
+        }
+    }
+
+    func testLinkInsertionPreservesParsedDestinationsAndLabels() throws {
+        for value in ["https://example.com/ab", "https://example.com/a)b", "https://example.com/a(b",
+                      "https://example.com/a)b>c", "https://example.com/a(b<c", "https://example.com/a)b\\",
+                      "A] B", "😀 [open", "A [B] C", #"A\] B"#] {
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .link, in: value, selection: NSRange(value.startIndex..., in: value)))
+            let text = edit.applying(to: value)
+            guard case .parsed(let document, _) = MarkdownParser().parseOutcome(text) else { return XCTFail(text) }
+            let paragraph = try XCTUnwrap(document.children.first)
+            XCTAssertEqual(paragraph.children.count, 1, text)
+            let link = try XCTUnwrap(paragraph.children.first as? LinkNode, text)
+            let url = value.hasPrefix("https:")
+            XCTAssertEqual(link.destination, url ? value : "url")
+            XCTAssertEqual((text as NSString).substring(with: edit.resultingSelection), url ? "link" : "url")
+            if !url { XCTAssertEqual(DocumentLoader.flattenPlainText(link), value.replacingOccurrences(of: #"\"#, with: "")) }
+            if value == "A [B] C" || value == #"A\] B"# { XCTAssertEqual(text, "[\(value)](url)") }
+        }
+    }
+
+    func testLinkLabelsKeepCodeBracketsLiteral() throws {
+        for (label, expected) in [("Use `a]` here", "Use a] here"), ("😀 ``[`x`` and ]", "😀 [`x and ]"),
+                                  ("See %%`a]`%%", "See %%a]%%"), ("Cost $1 + `a]` + 2$", "Cost $1 + a] + 2$"),
+                                  ("See %%`a]`%% and ]", "See %%a]%% and ]")] {
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .link, in: label, selection: NSRange(label.startIndex..., in: label)))
+            let source = edit.applying(to: label)
+            guard case .parsed(let document, _) = MarkdownParser(plugins: []).parseOutcome(source) else { return XCTFail(source) }
+            let link = try XCTUnwrap(document.children.first?.children.first as? LinkNode)
+            XCTAssertEqual(DocumentLoader.flattenPlainText(link), expected)
+            XCTAssertEqual(link.destination, "url")
+            XCTAssertEqual((source as NSString).substring(with: edit.resultingSelection), "url")
+        }
+    }
+
+    func testClearingHeadingRemovesOnlyClosingSyntaxAndMapsSelections() throws {
+        for command in [EditorMarkdownCommand.clearHeading, .heading(level: 2)] {
+            let source = "## Plan ## \r\n## C#\r\n## End \\#"
+            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: command, in: source, selection: NSRange(source.startIndex..., in: source)))
+            let result = edit.applying(to: source)
+            XCTAssertEqual(result, "Plan\r\nC#\r\nEnd \\#")
+            XCTAssertEqual(edit.resultingSelection, NSRange(result.startIndex..., in: result))
+            for location in [7, 9, 11] {
+                let caret = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: command, in: source, selection: NSRange(location: location, length: 0)))
+                XCTAssertEqual(caret.resultingSelection, NSRange(location: 4, length: 0))
+            }
+        }
     }
 
     func testLinkHandlesTextURLAndEmptySelection() throws {
@@ -396,15 +575,23 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
             EditorMarkdownFormatter.makeEdit(command: .bold, in: paddedUnicodeSource, selection: paddedUnicodeRange)
         )
         XCTAssertEqual(unicodeBoldEdit.replacementRange, NSRange(location: 2, length: 8))
-        XCTAssertEqual(unicodeBoldEdit.applying(to: paddedUnicodeSource), "  **Hi 🚀 e\u{0301}**  \nNext")
+        // Swift strings compare e\u{0301} and \u{00E9} as equal, so compare bytes.
+        let unicodeBold = unicodeBoldEdit.applying(to: paddedUnicodeSource)
+        XCTAssertEqual(Array(unicodeBold.utf8), Array("  **Hi 🚀 e\u{0301}**  \nNext".utf8))
         XCTAssertEqual(unicodeBoldEdit.resultingSelection, NSRange(location: 4, length: 8))
+        XCTAssertEqual(
+            Array((unicodeBold as NSString).substring(with: unicodeBoldEdit.resultingSelection).utf8),
+            Array("Hi 🚀 e\u{0301}".utf8)
+        )
 
         let unicodeLinkEdit = try XCTUnwrap(
             EditorMarkdownFormatter.makeEdit(command: .link, in: paddedUnicodeSource, selection: paddedUnicodeRange)
         )
         XCTAssertEqual(unicodeLinkEdit.replacementRange, NSRange(location: 2, length: 8))
-        XCTAssertEqual(unicodeLinkEdit.applying(to: paddedUnicodeSource), "  [Hi 🚀 e\u{0301}](url)  \nNext")
+        let unicodeLink = unicodeLinkEdit.applying(to: paddedUnicodeSource)
+        XCTAssertEqual(Array(unicodeLink.utf8), Array("  [Hi 🚀 e\u{0301}](url)  \nNext".utf8))
         XCTAssertEqual(unicodeLinkEdit.resultingSelection, NSRange(location: 13, length: 3))
+        XCTAssertEqual((unicodeLink as NSString).substring(with: unicodeLinkEdit.resultingSelection), "url")
 
         // 6. Whitespace/newline-only selection never wraps newlines inside markers
         let blankLineSource = "Line 1\n   \nLine 3"
@@ -501,6 +688,33 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
     }
 
+    func testHeadingFormatsEverySelectedLineExceptBlanks() throws {
+        // The selection ends at the start of C, so C isn't part of it.
+        let source = "A\n\nB\nC"
+        let selection = NSRange(location: 0, length: 5)
+        let add = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .heading(level: 2), in: source, selection: selection)
+        )
+        let headings = add.applying(to: source)
+        XCTAssertEqual(headings, "## A\n\n## B\nC")
+        // Like bold, the new marker stays outside the selection, which still starts at A and stops before C.
+        XCTAssertEqual(add.resultingSelection, NSRange(location: 3, length: 8))
+        XCTAssertEqual((headings as NSString).substring(with: add.resultingSelection), "A\n\n## B\n")
+
+        let toggleOff = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .heading(level: 2), in: headings, selection: add.resultingSelection)
+        )
+        XCTAssertEqual(toggleOff.applying(to: headings), source)
+        XCTAssertEqual(toggleOff.resultingSelection, selection)
+
+        let mixed = "# A\n\n### B\nC"
+        let clear = try XCTUnwrap(
+            EditorMarkdownFormatter.makeEdit(command: .clearHeading, in: mixed, selection: NSRange(location: 0, length: 11))
+        )
+        XCTAssertEqual(clear.applying(to: mixed), source)
+        XCTAssertEqual(clear.resultingSelection, selection)
+    }
+
     // MARK: - Conflict Hunk Merging
 
     func testConflictMergerAppliesSingleDiskHunkPreservingOtherDraftEdits() throws {
@@ -541,7 +755,7 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(diff.hunks.count, 2)
 
         // Merge ONLY the second hunk (rollback section) from disk into draft.
-        let secondHunk = diff.hunks[1]
+        let secondHunk = try XCTUnwrap(diff.hunks.dropFirst().first)
         XCTAssertEqual(EditorConflictMerger.diskCopyText(for: secondHunk), "Disk rollback steps verified.")
 
         let snapshot = EditorConflictDiffSnapshot(
@@ -614,7 +828,7 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         )
         let snapshot = EditorConflictDiffSnapshot(inputPair: pair, result: diff)
         XCTAssertEqual(diff.hunks.count, 2)
-        let rollbackHunk = diff.hunks[1]
+        let rollbackHunk = try XCTUnwrap(diff.hunks.dropFirst().first)
 
         // Valid merge succeeds for the exact matching (draft, disk) snapshot.
         let merged = try XCTUnwrap(
@@ -801,7 +1015,7 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(zcDiff.hunks.count, 2)
         let zcSnapshot = EditorConflictDiffSnapshot(inputPair: zcPair, result: zcDiff)
         XCTAssertTrue(zcSnapshot.canMergeHunks)
-        let secondInsertHunk = zcDiff.hunks[1]
+        let secondInsertHunk = try XCTUnwrap(zcDiff.hunks.dropFirst().first)
         XCTAssertEqual(
             EditorConflictMerger.applyDiskHunk(secondInsertHunk, from: zcSnapshot, toDraft: zcDraft, diskText: zcDisk),
             "A\nB\nC\nY1\nD\nE\n"
@@ -817,6 +1031,8 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertTrue(longHunk.lines.contains(where: \.isClipped))
         let longSnapshot = EditorConflictDiffSnapshot(inputPair: longPair, result: longDiff)
         XCTAssertTrue(longSnapshot.canMergeHunks)
+        XCTAssertTrue(try XCTUnwrap(EditorConflictView.clippingGuidance(for: longHunk)).contains("Edit Text"))
+        XCTAssertNil(EditorConflictView.clippingGuidance(for: secondInsertHunk))
         XCTAssertEqual(EditorConflictMerger.diskCopyText(for: longHunk), "\(longPrefix)DISK_TAIL")
         XCTAssertEqual(
             EditorConflictMerger.applyDiskHunk(longHunk, from: longSnapshot, toDraft: longDraft, diskText: longDisk),

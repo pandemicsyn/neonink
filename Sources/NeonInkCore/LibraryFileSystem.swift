@@ -290,6 +290,15 @@ public extension LibraryFileSystem {
         return resolved
     }
 
+    /// A leading slash means the library root, never the Mac's filesystem root.
+    /// Callers still have to check that the result stays inside the library.
+    internal static func linkCandidate(for decodedPath: String, root: URL, base: URL) -> URL {
+        if decodedPath.unicodeScalars.first == "/" {
+            return root.appendingPathComponent(String(decodedPath.unicodeScalars.dropFirst())).standardizedFileURL
+        }
+        return base.appendingPathComponent(decodedPath).standardizedFileURL
+    }
+
     static func resolveLink(
         href: String,
         from document: DocumentID,
@@ -328,12 +337,7 @@ public extension LibraryFileSystem {
         }
 
         let baseDir = canonicalDirectoryURL(for: currentURL.deletingLastPathComponent())
-        let candidate: URL
-        if decodedPath.unicodeScalars.first == "/" {
-            candidate = canonicalRoot.appendingPathComponent(String(decodedPath.unicodeScalars.dropFirst())).standardizedFileURL
-        } else {
-            candidate = baseDir.appendingPathComponent(decodedPath).standardizedFileURL
-        }
+        let candidate = linkCandidate(for: decodedPath, root: canonicalRoot, base: baseDir)
 
         guard pathComponentsContain(root: canonicalRoot, candidate: candidate) else {
             return .blocked(reason: "Link points outside the library “\(library.displayName)”.")

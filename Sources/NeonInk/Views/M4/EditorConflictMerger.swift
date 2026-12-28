@@ -39,11 +39,6 @@ public struct EditorConflictDiffSnapshot: Equatable, Sendable {
             && !incomplete
     }
 
-    /// Returns true only when this snapshot matches the exact UTF-8 bytes of `currentPair`.
-    public func matches(_ currentPair: EditorConflictDiffPair) -> Bool {
-        inputPair == currentPair
-    }
-
     /// Calm, concise guidance shown when hunk-level merging is unavailable for an incomplete comparison.
     public var incompleteComparisonGuidance: String? {
         guard isIncompleteComparison else { return nil }
@@ -116,7 +111,7 @@ public enum EditorConflictMerger {
         diskText: String
     ) -> String? {
         let livePair = EditorConflictDiffPair(draftText: draftText, diskText: diskText)
-        guard snapshot.matches(livePair),
+        guard snapshot.inputPair == livePair, // Exact UTF-8 bytes
               snapshot.canMergeHunks,
               let hunkIndex = snapshot.result.hunks.firstIndex(of: hunk) else {
             return nil

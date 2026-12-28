@@ -94,7 +94,7 @@ For exact MCP arguments, run `neonink tools`, `neonink schema update_section` or
 
 Use `--message=--help` to pass text starting with two hyphens. Without `--json`, `read` and `section` print the saved text.
 
-With `--json`, tools print the structured MCP payload to stdout and failures print a JSON error to stderr. Exit codes are 64 for invalid input, 66 for missing items, 69 for unavailable services, 75 for conflicts, 77 for access errors and 1 for other failures. Check [`review_queued` and `review_warning`](#did-the-save-reach-inbox) after saving. If the file changed again before it reached Inbox, read it again before asking for review. Don’t repeat a successful save. If you see `outcome_unknown`, check what changed before retrying. Never retry paid research automatically.
+With `--json`, tools print the structured MCP payload to stdout and errors go to stderr as JSON. If the server lacks expected tools, `neonink doctor --json` prints a report listing `missing_tools` to stdout, writes a JSON `service_unavailable` error to stderr and exits with code 69. Exit codes are 64 for invalid input, 66 for missing items, 69 for unavailable services, 75 for conflicts, 77 for access errors and 1 for other failures. Check [`review_queued` and `review_warning`](#did-the-save-reach-inbox) after saving. If the file changed again before it reached Inbox, read it again before asking for review. Don’t repeat a successful save. If you see `outcome_unknown`, check what changed before retrying. Never retry paid research automatically.
 
 ## Try a review
 
@@ -106,7 +106,7 @@ Open **Changes** (⇧⌘R) to see the latest changes on disk alongside up to 1,0
 
 Neon Ink keeps a record of each agent save without keeping a copy of the file for each edit. **Compare with Last Read Version** compares the current file with the earlier version you read, when available. Opening or comparing a file leaves review and approval decisions to you.
 
-If an agent writes a Markdown file or standalone HTML file directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. If you or an agent later edit the file without requesting review again, the entry stays in your **Inbox** labeled **Modified since submission**.
+If an agent writes a Markdown file or standalone HTML file directly to disk inside a `read_write` library, it can call `request_review` with the current `expected_revision` to submit that revision. Neon Ink keeps one pending entry per document in your **Inbox**. Calling `request_review` after saving can add optional `meta` details without creating a duplicate item. Once the request appears in your **Inbox**, editing the file without requesting review again leaves the entry labeled **Modified since submission**.
 
 Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcuts) `⇧⌘I` or from the menu bar. The sidebar shows **Inbox** while a request is pending or the pane is open. Choose **Reviewed** there to revisit past requests. HTML files saved with `create_document` or `replace_report` follow the same loop. Keep HTML files self-contained because previews block network access. JavaScript runs by default when a person opens the file or a revised version. Only the person using Neon Ink can change the setting or approve a revision.
 
@@ -187,7 +187,9 @@ Ask your agent to run `tools/list` to see which tools and arguments your app sup
 
 Starting a thread, resolving or reopening it, reattaching an anchor and approving a revision remain human decisions in Neon Ink.
 
-All wire names and fields use `snake_case`, and every tool schema rejects unknown fields and wrong types with `invalid_arguments`. `library_id` and `thread_id` are UUID strings, `path` is a forward-slash relative path inside the library (no leading `/`, `~`, `\`, `.`, `..` or control characters), and `revision` and `expected_revision` are lowercase 64-character SHA-256 hex digests of the actual file bytes.
+All wire names and fields use `snake_case`. Omit unused optional fields. A client that checks the schema may reject `null`. The server treats `library_id: null` in `search` and `list_tags` as an omitted filter, so both tools can return results from all shared libraries. To limit results to one library, supply its UUID. For writes, `preview: null` defaults to `true`.
+
+Unknown fields, missing or null required arguments and malformed UUIDs return `invalid_arguments`. `library_id` and `thread_id` are UUID strings, `path` is a forward-slash relative path inside the library (no leading `/`, `~`, `\`, `.`, `..` or control characters), and `revision` and `expected_revision` are lowercase 64-character SHA-256 hex digests of the actual file bytes.
 
 ### Read and discovery tools
 
@@ -241,14 +243,14 @@ Research leaves files alone. With **Read & Write**, use `create_document` to sav
 | `create_document` | `library_id`, `path`, `content` | `preview` (default `true`), `meta` | Markdown or HTML (create only, conflicts if file exists). |
 | `update_section` | `library_id`, `path`, `section_id`, `content` | `preview` (default `true`), `meta` | Markdown only. Replaces the section including its heading line. |
 | `replace_report` | `library_id`, `path`, `expected_revision`, `content` | `preview` (default `true`), `meta` | HTML only (`.html`, `.htm`). Replaces the complete file atomically. |
-| `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Verifies current bytes for direct disk writes or follow-up submissions, creating or updating the document’s single pending **Inbox** entry without duplicates (`created` set to `true` or `false`). |
+| `request_review` | `library_id`, `path`, `expected_revision` | `meta` | Markdown or HTML. Checks the current bytes. A new request or added details can return `created: true`. Repeated requests for the same revision leave at most one pending entry and never reopen a reviewed revision. |
 | `reply_to_comment` | `library_id`, `path`, `expected_revision`, `thread_id`, `body` | None | Markdown or HTML. Appends an `agent` reply to an existing shared thread after verifying `expected_revision`. Leaves document bytes and **Inbox** unchanged. |
 
 ### Did the save reach Inbox?
 
 A successful save and a review request have separate results. Previews leave out both `review_queued` and `review_warning`.
 
-- **Queued.** `review_queued` is `true`. The saved revision is in Inbox.
+- **Queued.** `review_queued` is `true`. Neon Ink accepted the request. If the file changes before delivery, Neon Ink can drop the stale request. Reread the file and call `request_review` only if you want the current revision reviewed. Don’t repeat the save.
 - **Quiet or unchanged.** `review_queued` is `false` with no warning. The save didn’t queue a request.
 - **Saved with a warning.** `applied` is `true` and `review_queued` is `false`. Read `review_warning`. If the file changed again, reread it before requesting review. For other delivery failures, call `request_review` with the returned `path` and use `resulting_revision` as `expected_revision`. Don’t write the file again.
 
@@ -313,7 +315,7 @@ For a Claude Code session, you can leave out the title, message and agent.
 }
 ```
 
-A preview includes a diff and both revisions.
+A preview includes a diff and the proposed `resulting_revision`. For `create_document`, `previous_revision` is `null`. This `update_section` preview shows both revisions with shortened digests.
 
 ```json
 {
@@ -407,7 +409,7 @@ A `get_comments` response returns the live file revision, bounded thread context
 
 `reply_to_comment` requires `library_id`, `path`, `expected_revision`, `thread_id` and a non-blank `body` without NUL bytes up to 16 KiB (16,384 UTF-8 bytes). Leading and trailing whitespace is trimmed on save. Each thread holds up to 200 messages, including the original comment. Once the thread is full, a reply returns `payload_too_large` and leaves the thread unchanged.
 
-Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
+Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. Omitting `thread_id` or supplying a malformed UUID returns `invalid_arguments`. A valid UUID that doesn’t identify a shared thread on this document returns `not_found` without disclosing whether the thread exists elsewhere.
 
 A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. As with `get_comments`, `truncated` is `true` if Neon Ink shortened a quote or message body or omitted older messages. The following `reply_to_comment` arguments answer a question on an HTML benchmark report using synthetic IDs.
 

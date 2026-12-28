@@ -79,27 +79,12 @@ public struct SourceEncodingProfile: Codable, Equatable, Hashable, Sendable {
         let decodedCRLF = try container.decodeIfPresent(Int.self, forKey: .crlfCount)
         let decodedCR = try container.decodeIfPresent(Int.self, forKey: .crCount)
 
-        if let decodedLF, decodedLF < 0 {
+        let counts = [(decodedLF, "lfCount"), (decodedCRLF, "crlfCount"), (decodedCR, "crCount")]
+        for (count, field) in counts where (count ?? 0) < 0 {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
                     codingPath: container.codingPath,
-                    debugDescription: "SourceEncodingProfile lfCount must be non-negative."
-                )
-            )
-        }
-        if let decodedCRLF, decodedCRLF < 0 {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: container.codingPath,
-                    debugDescription: "SourceEncodingProfile crlfCount must be non-negative."
-                )
-            )
-        }
-        if let decodedCR, decodedCR < 0 {
-            throw DecodingError.dataCorrupted(
-                DecodingError.Context(
-                    codingPath: container.codingPath,
-                    debugDescription: "SourceEncodingProfile crCount must be non-negative."
+                    debugDescription: "SourceEncodingProfile \(field) must be non-negative."
                 )
             )
         }
@@ -148,14 +133,9 @@ public enum SourceTextCodec {
     private static let largeFileLineThreshold: Int = 50_000
     private static let largeFileDiffEditBudget: Int = 1_024
 
-    private struct RawLine {
+    private struct SourceLine {
         let content: Data
         let ending: SourceLineEnding?
-    }
-
-    private struct EditedLine {
-        let content: Data
-        let hasLineBreak: Bool
     }
 
     /// Strictly decodes UTF-8 bytes into LF-normalized editor text and a `SourceEncodingProfile`.
@@ -264,7 +244,7 @@ public enum SourceTextCodec {
         }
 
         let editedData = Data(editedText.utf8)
-        let editedLines = splitEditedLines(editedData)
+        let editedLines = splitLines(editedData)
 
         // Fallback when baseRawData does not correspond to baseEditorText: encode directly with profile.
         guard baseMatchesNormalized else {
@@ -273,7 +253,7 @@ public enum SourceTextCodec {
 
         let baseBodyStart = baseHasBOM ? baseRawData.index(baseRawData.startIndex, offsetBy: 3) : baseRawData.startIndex
         let baseBody = baseRawData[baseBodyStart..<baseRawData.endIndex]
-        let baseLines = splitRawLines(baseBody)
+        let baseLines = splitLines(baseBody)
 
         if editedLines.isEmpty {
             return profile.hasUTF8BOM ? Data(utf8BOM) : Data()
@@ -289,7 +269,8 @@ public enum SourceTextCodec {
         let (ops, _) = DocumentDiffEngine.computeEditOperations(
             priorIDs: priorIDs,
             currentIDs: currentIDs,
-            maxEditBudget: editBudget
+            maxEditBudget: editBudget,
+            checkCancellation: {}
         )
 
         var output = Data()
@@ -300,9 +281,9 @@ public enum SourceTextCodec {
             output.append(contentsOf: utf8BOM)
         }
 
-        func appendLine(_ line: EditedLine, ending: SourceLineEnding?) {
+        func appendLine(_ line: SourceLine, ending: SourceLineEnding?) {
             output.append(line.content)
-            guard line.hasLineBreak else { return }
+            guard line.ending != nil else { return }
             let style = ending ?? profile.preferredLineEnding
             // An empty LF line after a bare CR would decode as a single CRLF.
             // Expand just that LF to CRLF so both breaks survive the first save.
@@ -362,7 +343,7 @@ public enum SourceTextCodec {
         data.count >= 3 && data.prefix(3).elementsEqual(utf8BOM)
     }
 
-    private static func dominantLineEnding(lfCount: Int, crlfCount: Int, crCount: Int) -> SourceLineEnding {
+    static func dominantLineEnding(lfCount: Int, crlfCount: Int, crCount: Int) -> SourceLineEnding {
         if crlfCount > lfCount && crlfCount >= crCount {
             return .crlf
         }
@@ -417,12 +398,12 @@ public enum SourceTextCodec {
         return expectedIterator.next() == nil
     }
 
-    private static func splitRawLines(_ body: Data) -> [RawLine] {
+    private static func splitLines(_ body: Data) -> [SourceLine] {
         guard !body.isEmpty else { return [] }
 
         let baseStart = body.startIndex
         let count = body.count
-        var lines: [RawLine] = []
+        var lines: [SourceLine] = []
         lines.reserveCapacity(max(16, count / 40))
 
         body.withUnsafeBytes { raw in
@@ -450,7 +431,7 @@ public enum SourceTextCodec {
                     let contentSlice = body[
                         body.index(baseStart, offsetBy: lineStart)..<body.index(baseStart, offsetBy: contentEnd)
                     ]
-                    lines.append(RawLine(content: contentSlice, ending: endingStyle))
+                    lines.append(SourceLine(content: contentSlice, ending: endingStyle))
                     i += endingLength
                     lineStart = i
                 } else {
@@ -462,47 +443,7 @@ public enum SourceTextCodec {
                 let contentSlice = body[
                     body.index(baseStart, offsetBy: lineStart)..<body.index(baseStart, offsetBy: count)
                 ]
-                lines.append(RawLine(content: contentSlice, ending: nil))
-            }
-        }
-
-        return lines
-    }
-
-    private static func splitEditedLines(_ data: Data) -> [EditedLine] {
-        guard !data.isEmpty else { return [] }
-
-        let baseStart = data.startIndex
-        let count = data.count
-        var lines: [EditedLine] = []
-        lines.reserveCapacity(max(16, count / 40))
-
-        data.withUnsafeBytes { raw in
-            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-            var lineStart = 0
-            var i = 0
-
-            while i < count {
-                let b = bytes[i]
-                if b == 0x0D || b == 0x0A {
-                    let contentEnd = i
-                    let endingLength = (b == 0x0D && i + 1 < count && bytes[i + 1] == 0x0A) ? 2 : 1
-                    let contentSlice = data[
-                        data.index(baseStart, offsetBy: lineStart)..<data.index(baseStart, offsetBy: contentEnd)
-                    ]
-                    lines.append(EditedLine(content: contentSlice, hasLineBreak: true))
-                    i += endingLength
-                    lineStart = i
-                } else {
-                    i += 1
-                }
-            }
-
-            if lineStart < count {
-                let contentSlice = data[
-                    data.index(baseStart, offsetBy: lineStart)..<data.index(baseStart, offsetBy: count)
-                ]
-                lines.append(EditedLine(content: contentSlice, hasLineBreak: false))
+                lines.append(SourceLine(content: contentSlice, ending: nil))
             }
         }
 
@@ -511,8 +452,8 @@ public enum SourceTextCodec {
 
     /// Interns lines by exact raw UTF-8 byte sequence (`Data` equality/hashing, never `String` canonical equality).
     private static func internLineBytes(
-        baseLines: [RawLine],
-        editedLines: [EditedLine]
+        baseLines: [SourceLine],
+        editedLines: [SourceLine]
     ) -> (priorIDs: [Int], currentIDs: [Int]) {
         var table: [Data: Int] = [:]
         table.reserveCapacity(max(baseLines.count, editedLines.count))
@@ -546,7 +487,7 @@ public enum SourceTextCodec {
     }
 
     private static func encodeDirectly(
-        editedLines: [EditedLine],
+        editedLines: [SourceLine],
         profile: SourceEncodingProfile
     ) -> Data {
         let preferredBytes = profile.preferredLineEnding.utf8Bytes
@@ -556,7 +497,7 @@ public enum SourceTextCodec {
         }
         for line in editedLines {
             output.append(line.content)
-            if line.hasLineBreak {
+            if line.ending != nil {
                 output.append(contentsOf: preferredBytes)
             }
         }

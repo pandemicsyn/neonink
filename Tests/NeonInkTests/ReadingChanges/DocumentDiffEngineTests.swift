@@ -24,14 +24,15 @@ final class DocumentDiffEngineTests: XCTestCase {
 
     // MARK: - Basic & Line Ending Behavior
 
-    func testInsertionAndDeletionBetweenCanonicallyEqualEdgesKeepOriginalIndices() {
+    func testSourceDiffPreservesUnicodeWhileReadingAnchorsFollowCanonicalEdges() {
         let prior = "Café\r\n🍵\r\n🍵\r\n"
         let current = "Cafe\u{301}\n🍵\nnew\n🍵\n"
         let diff = DocumentDiffEngine.diff(prior: prior, current: current)
-        XCTAssertEqual(diff.summary.addedLines, 1)
-        XCTAssertEqual(diff.summary.removedLines, 0)
-        XCTAssertEqual(diff.hunks.first?.jumpTargetCurrentLineNumber, 3)
-        XCTAssertEqual(diff.hunks.first?.jumpTargetCurrentUTF16Offset, "Cafe\u{301}\n🍵\n".utf16.count)
+        XCTAssertEqual(diff.summary.addedLines, 2)
+        XCTAssertEqual(diff.summary.removedLines, 1)
+        let inserted = diff.hunks.first?.lines.first { $0.text == "new" }
+        XCTAssertEqual(inserted?.currentLineNumber, 3)
+        XCTAssertEqual(inserted?.currentUTF16Offset, "Cafe\u{301}\n🍵\n".utf16.count)
 
         let before = UTF16TextUtilities.splitLines(prior).lines
         let after = UTF16TextUtilities.splitLines(current).lines
@@ -41,11 +42,50 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertEqual(reverse.priorToCurrentExact, [0, 1, nil, 2])
     }
 
+    func testCanonicalSpellingsAreSourceEditsEvenWithIdenticalByteCounts() throws {
+        for (before, after) in [("Café", "Cafe\u{301}"), ("a\u{301}\u{323}", "a\u{323}\u{301}")] {
+            XCTAssertEqual(before, after)
+            XCTAssertNotEqual(DiffSourceText(before), DiffSourceText(after))
+            for format in [DocumentFormat.markdown, .html] {
+                let result = DocumentDiffEngine.diff(prior: before, current: after, format: format)
+                XCTAssertTrue(result.summary.hasChanges)
+                XCTAssertFalse(result.summary.hasLineEndingOnlyChanges)
+                let lines = try XCTUnwrap(result.hunks.first?.lines)
+                XCTAssertEqual(lines.map(\.kind), [.removed, .added])
+                XCTAssertEqual(lines.map { Data($0.text.utf8) }, [Data(before.utf8), Data(after.utf8)])
+                let sentence = DocumentDiffEngine.diff(prior: "word: " + before, current: "word: " + after)
+                let rows = try XCTUnwrap(sentence.hunks.first?.lines)
+                XCTAssertTrue(rows.allSatisfy { !$0.inlineHighlights.isEmpty })
+            }
+        }
+    }
+
+    func testTerminalNewlineDoesNotImplyDelimiterConversion() {
+        for ending in ["\n", "\r", "\r\n"] {
+            let result = DocumentDiffEngine.diff(prior: "one" + ending, current: "one")
+            XCTAssertTrue(result.summary.hasLineEndingOnlyChanges)
+            XCTAssertEqual(result.fallbackMessage, "Only line breaks changed. The text on each line is the same.")
+        }
+    }
+
     func testRepeatedLinesAtBothEdgesDoNotHideInteriorMatches() {
         let before = UTF16TextUtilities.splitLines("same\nold\nsame\nold\nsame").lines
         let after = UTF16TextUtilities.splitLines("same\nnew\nsame\nnew\nsame").lines
         let mapping = DocumentDiffEngine.computeLineCorrespondence(priorLines: before, currentLines: after)
         XCTAssertEqual(mapping.priorToCurrentExact, [0, nil, 2, nil, 4])
+    }
+
+    func testLaterGapsStopMatchingOnceTheEditBudgetIsSpent() {
+        // The first gap needs 80 edits. Only a remaining budget can match the repeats after the anchor.
+        let old = (0..<40).map { "old \($0)" } + ["anchor", "x", "same", "same"]
+        let new = (0..<40).map { "new \($0)" } + ["anchor", "same", "same", "z"]
+        let before = UTF16TextUtilities.splitLines(old.joined(separator: "\n")).lines
+        let after = UTF16TextUtilities.splitLines(new.joined(separator: "\n")).lines
+        for (budget, repeats) in [(64, [nil, nil]), (2_000, [41, 42])] as [(Int, [Int?])] {
+            let mapping = DocumentDiffEngine.computeLineCorrespondence(priorLines: before, currentLines: after, maxEditBudget: budget)
+            XCTAssertEqual(Array(mapping.priorToCurrentExact[40...]), [40, nil] + repeats)
+            XCTAssertEqual(mapping.wasBounded, budget == 64)
+        }
     }
 
     func testIdenticalMarkdownAndHTMLReportNoChanges() {
@@ -78,13 +118,13 @@ final class DocumentDiffEngineTests: XCTestCase {
 
     // MARK: - Markdown & HTML Hunks, Section Context & UTF-16 Offsets
 
-    func testInsertSectionAboveProducesAccurateHunkLineNumbersUTF16OffsetsAndSectionHeader() {
+    func testInsertSectionAboveProducesAccurateHunkLineNumbersUTF16OffsetsAndSectionHeader() throws {
         let prior = """
         # Migration Plan
 
         ## Overview
 
-        Dual-write begins at 09:00 UTC.
+        🚦 Dual-write begins at 09:00 UTC.
 
         ## Rollout
 
@@ -97,7 +137,7 @@ final class DocumentDiffEngineTests: XCTestCase {
 
         ## Overview
 
-        Dual-write begins at 09:00 UTC.
+        🚦 Dual-write begins at 09:00 UTC.
 
         ## Rollback Steps
 
@@ -117,22 +157,24 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertEqual(result.summary.addedLines, 5)
         XCTAssertEqual(result.summary.removedLines, 0)
 
-        let hunk = result.hunks[0]
+        let hunk = try XCTUnwrap(result.hunks.first)
         XCTAssertEqual(hunk.addedCount, 5)
         XCTAssertEqual(hunk.removedCount, 0)
+        XCTAssertEqual(hunk.sectionHeading, "Migration Plan › Rollback Steps")
+        XCTAssertEqual(hunk.lines.first { $0.text == "## Rollback Steps" }?.currentLineNumber, 7)
 
-        // Verify every currentUTF16Offset points to the exact line text in `current`
-        let currentNS = current as NSString
+        // Every line of an insertion, context included, exists in `current`. The emoji above
+        // makes UTF-16 offsets differ from character counts.
+        let currentLines = UTF16TextUtilities.splitLines(current).lines
+        XCTAssertTrue(hunk.lines.contains { $0.kind == .context })
         for line in hunk.lines {
-            if let offset = line.currentUTF16Offset {
-                let lineLength = (line.text as NSString).length
-                let slice = currentNS.substring(with: NSRange(location: offset, length: lineLength))
-                XCTAssertEqual(slice, line.text, "currentUTF16Offset must match exact UTF-16 coordinates.")
-            }
+            let entry = try XCTUnwrap(currentLines.first { $0.lineNumber == line.currentLineNumber }, line.text)
+            XCTAssertEqual(line.text, entry.text)
+            XCTAssertEqual(try XCTUnwrap(line.currentUTF16Offset, line.text), entry.contentRange.location, line.text)
         }
     }
 
-    func testHTMLSourceDiffExtractsHTMLSectionHeadingAndIgnoresScripts() {
+    func testHTMLSourceDiffExtractsHTMLSectionHeadingAndIgnoresScripts() throws {
         let priorHTML = """
         <!doctype html>
         <html>
@@ -168,7 +210,8 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertEqual(result.hunks.count, 1)
         XCTAssertEqual(result.summary.addedLines, 2)
         XCTAssertEqual(result.summary.removedLines, 2)
-        XCTAssertEqual(result.hunks[0].sectionHeading, "Quarterly Benchmark › Latency Summary")
+        let hunk = try XCTUnwrap(result.hunks.first)
+        XCTAssertEqual(hunk.sectionHeading, "Quarterly Benchmark › Latency Summary")
         XCTAssertEqual(result.summary.changedSections, ["Quarterly Benchmark › Latency Summary"])
     }
 
@@ -181,8 +224,9 @@ final class DocumentDiffEngineTests: XCTestCase {
         let result = DocumentDiffEngine.diff(prior: prior, current: current, format: .markdown)
         XCTAssertEqual(result.hunks.count, 1)
 
-        let removedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .removed }))
-        let addedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
+        let hunk = try XCTUnwrap(result.hunks.first)
+        let removedLine = try XCTUnwrap(hunk.lines.first(where: { $0.kind == .removed }))
+        let addedLine = try XCTUnwrap(hunk.lines.first(where: { $0.kind == .added }))
 
         XCTAssertFalse(removedLine.inlineHighlights.isEmpty)
         XCTAssertFalse(addedLine.inlineHighlights.isEmpty)
@@ -247,6 +291,139 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertLessThan(elapsed, 1.5, "2 MiB localized diff should stay fast (took \(elapsed)s).")
     }
 
+    func testQuickCountsMatchSplitLinesAndRespectCap() {
+        for text in ["", "a\rb\rc", "a\r\nb\rc\n", "a\r", "\r\r\n", String(repeating: "x\r", count: 600)] {
+            let limits = DocumentDiffLimits(maxInputBytes: 1_024, maxLinesPerSide: 100)
+            let expected = min(100, UTF16TextUtilities.splitLines(text).lines.count)
+            let same = DocumentDiffEngine.diff(prior: text, current: text, limits: limits)
+            XCTAssertEqual(same.summary.priorLineCount, expected)
+            XCTAssertEqual(same.summary.currentLineCount, expected)
+            let bounded = DocumentDiffEngine.diff(prior: text, current: String(repeating: "z", count: 1_025), limits: limits)
+            XCTAssertEqual(bounded.summary.priorLineCount, expected)
+        }
+    }
+
+    func testPreviewCutoffDoesNotInventTailEdits() {
+        let limits = DocumentDiffLimits(maxInputBytes: 1_024, fallbackPreviewBytes: 1_024)
+        let long = String(repeating: "x", count: 3_000)
+        for tail in [long, String(repeating: "x\n", count: 1_500), String(repeating: "z", count: 1_019) + "\n" + long] {
+            for (a, b) in [("old", "newer"), ("newer", "old")] {
+                let diff = DocumentDiffEngine.diff(prior: a + "\n" + tail, current: b + "\n" + tail, limits: limits)
+                XCTAssertTrue(diff.isBoundedFallback)
+                XCTAssertEqual(diff.summary.addedLines, 1)
+                XCTAssertEqual(diff.summary.removedLines, 1)
+                XCTAssertEqual(diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map(\.text), [a, b])
+            }
+        }
+        let single = DocumentDiffEngine.diff(prior: "old" + long, current: "new" + long, limits: limits)
+        XCTAssertTrue(single.summary.hasChanges)
+        XCTAssertTrue(single.isBoundedFallback)
+        XCTAssertTrue(single.hunks.isEmpty)
+    }
+
+    func testPreviewDoesNotAnchorRepeatedLinesToArtificialEnd() {
+        let tail = String(repeating: "x\n", count: 3_000)
+        let edited = "new\n" + tail
+        for bytes in [1_024, 8_192] { // Exercise both byte and line cutoffs.
+            let limits = DocumentDiffLimits(maxInputBytes: 1_024, fallbackPreviewBytes: bytes)
+            let insertion = DocumentDiffEngine.diff(prior: tail, current: edited, limits: limits)
+            let deletion = DocumentDiffEngine.diff(prior: edited, current: tail, limits: limits)
+            XCTAssertEqual(insertion.summary.addedLines, 1)
+            XCTAssertEqual(insertion.summary.removedLines, 0)
+            XCTAssertEqual(deletion.summary.addedLines, 0)
+            XCTAssertEqual(deletion.summary.removedLines, 1)
+            XCTAssertEqual(insertion.hunks.flatMap(\.lines).filter { $0.kind != .context }.map(\.text), ["new"])
+            XCTAssertEqual(deletion.hunks.flatMap(\.lines).filter { $0.kind != .context }.map(\.text), ["new"])
+        }
+    }
+
+    func testPreviewKeepsAnchoredEditsButOmitsUnresolvedCutoffGap() {
+        let tail = String(repeating: "x\n", count: 1_500)
+        // This insertion pushes 301 repeated lines out of a 1 KiB preview,
+        // beyond the preview's 256-operation edit search.
+        let insertion = String(repeating: "z", count: 601) + "\n"
+        let diff = DocumentDiffEngine.diff(
+            prior: "old\nanchor\n" + tail, current: "new\nanchor\n" + insertion + tail,
+            limits: DocumentDiffLimits(maxInputBytes: 1_024, fallbackPreviewBytes: 1_024)
+        )
+        XCTAssertTrue(diff.isBoundedFallback)
+        XCTAssertEqual(diff.summary.removedLines, 1)
+        XCTAssertEqual(diff.summary.addedLines, 1)
+        XCTAssertEqual(diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map(\.text), ["old", "new"])
+    }
+
+    func testPreviewRetainsOmittedHunks() {
+        func source(_ label: String) -> String {
+            (0..<90).map { $0.isMultiple(of: 10) ? label : "same \($0)" }.joined(separator: "\n")
+                + "\n" + String(repeating: "x", count: 2_000)
+        }
+        let diff = DocumentDiffEngine.diff(prior: source("old"), current: source("new"),
+                                           limits: DocumentDiffLimits(maxInputBytes: 1_024, fallbackPreviewBytes: 1_024))
+        XCTAssertTrue(diff.isBoundedFallback)
+        XCTAssertEqual(diff.summary.totalHunks, 9)
+        XCTAssertEqual(diff.summary.displayedHunks, 8)
+        XCTAssertEqual(diff.summary.omittedHunks, 1)
+        XCTAssertEqual(diff.summary.addedLines, 9)
+    }
+
+    func testDisplayLimitOmitsContextOnlyStopsAndCountsActualRows() {
+        let limits = DocumentDiffLimits(maxDisplayedLines: 20)
+        func source(_ label: String, changes: Set<Int>) -> String {
+            (0..<45).map { changes.contains($0) ? "\(label) \($0)" : "same \($0)" }.joined(separator: "\n")
+        }
+        for (changes, shown) in [(Set(3...8).union([17]), 18), (Set([3, 12, 21, 30]), 20)] {
+            let diff = DocumentDiffEngine.diff(prior: source("old", changes: changes), current: source("new", changes: changes), limits: limits)
+            XCTAssertEqual(diff.summary.omittedHunks, 1)
+            XCTAssertTrue(diff.hunks.allSatisfy { $0.addedCount + $0.removedCount > 0 })
+            XCTAssertEqual(diff.hunks.flatMap(\.lines).count, shown)
+            XCTAssertEqual(diff.truncationReason, .displayLineLimitReached(shownLines: shown, limitLines: 20))
+            XCTAssertEqual(diff.fallbackMessage, "Showing the first \(shown) lines of the comparison to keep scrolling responsive.")
+        }
+    }
+
+    func testDisplayClipRoundsDownBeforeLongCombiningSequence() throws {
+        let cluster = "a" + String(repeating: "\u{301}", count: 5_000)
+        let diff = DocumentDiffEngine.diff(prior: cluster + "old", current: cluster + "new", limits: DocumentDiffLimits(maxLineDisplayLength: 80))
+        let lines = try XCTUnwrap(diff.hunks.first?.lines)
+        XCTAssertEqual(lines.map(\.displayText), ["…", "…"])
+        XCTAssertTrue(lines.allSatisfy { $0.isClipped && $0.text.utf16.count == 5_004 })
+    }
+
+    func testLeadingContextCannotConsumeEntireDisplayBudget() throws {
+        let prefix = String(repeating: "same\n", count: 30)
+        for context in [20, Int.max] {
+            let limits = DocumentDiffLimits(maxDisplayedLines: 20, contextLines: context)
+            let diff = DocumentDiffEngine.diff(prior: prefix + "old\nend", current: prefix + "new\nend", limits: limits)
+            let hunk = try XCTUnwrap(diff.hunks.first)
+            XCTAssertEqual(hunk.lines.count, 20)
+            XCTAssertEqual(hunk.lines.filter { $0.kind != .context }.map(\.text), ["old", "new"])
+            XCTAssertEqual(hunk.jumpTargetCurrentLineNumber, 31)
+            XCTAssertEqual(diff.summary.omittedHunks, 0)
+            XCTAssertEqual(diff.truncationReason, .displayLineLimitReached(shownLines: 20, limitLines: 20))
+        }
+    }
+
+    func testLargeDisplayLimitsDoNotOverflow() {
+        let prefix = String(repeating: "same\n", count: 5)
+        for context in [3, Int.max] {
+            let limits = DocumentDiffLimits(maxDisplayedLines: .max, contextLines: context)
+            let diff = DocumentDiffEngine.diff(prior: prefix + "old", current: prefix + "new", limits: limits)
+            XCTAssertEqual(diff.hunks.first?.lines.count, min(context, 5) + 2)
+            XCTAssertFalse(diff.isTruncated)
+        }
+    }
+
+    func testZeroContextHeadersAnchorEmptySideAfterPrecedingLine() {
+        let limits = DocumentDiffLimits(contextLines: 0)
+        for (index, text) in ["X\nA\nB", "A\nX\nB", "A\nB\nX"].enumerated() {
+            let insert = DocumentDiffEngine.diff(prior: "A\nB", current: text, limits: limits)
+            let delete = DocumentDiffEngine.diff(prior: text, current: "A\nB", limits: limits)
+            XCTAssertEqual(insert.hunks.first?.headerRangeLabel, "@@ -\(index),0 +\(index + 1),1 @@")
+            XCTAssertEqual(delete.hunks.first?.headerRangeLabel, "@@ -\(index + 1),1 +\(index),0 @@")
+            XCTAssertEqual(delete.hunks.first?.jumpTargetCurrentLineNumber, max(1, index))
+        }
+    }
+
     func testFallbackBoundsDensePreviewsByLineCountForBothInputGuards() {
         let limits = DocumentDiffLimits.default
         for ending in ["\n", "\r", "\r\n"] {
@@ -270,7 +447,9 @@ final class DocumentDiffEngineTests: XCTestCase {
         XCTAssertEqual(result.truncationReason, .inputExceedsByteLimit(
             priorBytes: oversized.utf8.count, currentBytes: dense.utf8.count + 4, limitBytes: limits.maxInputBytes
         ))
-        XCTAssertFalse(result.hunks.isEmpty)
+        let opening = result.hunks.first?.lines.first { $0.kind == .added }
+        XCTAssertEqual(opening?.text, "new")
+        XCTAssertEqual(opening?.currentLineNumber, 1)
     }
 
     func testOversizedInputTriggersImmediateBoundedFallback() {
@@ -291,7 +470,9 @@ final class DocumentDiffEngineTests: XCTestCase {
         )
         XCTAssertNotNil(result.fallbackMessage)
         // Bounded preview still surfaces the change in the first 1 KiB
-        XCTAssertFalse(result.hunks.isEmpty)
+        let opening = result.hunks.first?.lines.first { $0.kind == .added }
+        XCTAssertEqual(opening?.text, "Changed opening line.")
+        XCTAssertEqual(opening?.currentLineNumber, 1)
     }
 
     func testPathologicalCompletelyDifferentInputRespectsEditComplexityBudget() {
@@ -326,14 +507,15 @@ final class DocumentDiffEngineTests: XCTestCase {
         let result = DocumentDiffEngine.diff(prior: priorHTML, current: currentHTML, format: .html, limits: limits)
         XCTAssertEqual(result.hunks.count, 1)
 
-        let addedLine = try XCTUnwrap(result.hunks[0].lines.first(where: { $0.kind == .added }))
+        let hunk = try XCTUnwrap(result.hunks.first)
+        let addedLine = try XCTUnwrap(hunk.lines.first(where: { $0.kind == .added }))
         XCTAssertTrue(addedLine.isClipped)
         XCTAssertTrue(addedLine.displayText.hasSuffix("…"))
         let clippedPrefix = String(addedLine.displayText.dropLast())
-        XCTAssertTrue(currentHTML.hasPrefix(clippedPrefix), "Clipped display text must preserve whole composed characters without splitting emoji.")
-        XCTAssertFalse(clippedPrefix.contains("\u{FFFD}"), "Clipped display text must not contain replacement characters from a split surrogate pair.")
+        // The 120-unit limit falls inside the 52nd rocket, so the prefix ends before it.
+        XCTAssertEqual(clippedPrefix, "<html><body><div>" + String(repeating: "🚀", count: 51))
         XCTAssertTrue(addedLine.inlineHighlights.isEmpty, "Clipped/oversized single lines must skip intraline diff.")
-        XCTAssertLessThanOrEqual((addedLine.displayText as NSString).length, 124)
+        XCTAssertEqual(addedLine.displayText.utf16.count, limits.maxLineDisplayLength)
     }
 
     func testDisplayHunkLimitTruncatesCleanlyWithAccurateSummaryTotals() {

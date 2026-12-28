@@ -8,6 +8,31 @@ final class ReviewInboxControllerTests: XCTestCase {
     private let library = LibraryRecord(displayName: "Plans", rootPath: "/Plans")
     private var id: DocumentID { DocumentID(libraryID: library.id, relativePath: "Plan.md") }
 
+    func testPendingReasonFallsBackToTheChangeSummary() {
+        func reason(_ state: ReviewInboxReviewState, message: String? = nil) -> String? {
+            ReviewInboxRowItem(documentID: id, title: "Plan", libraryName: library.displayName,
+                               target: .init(revision: "first", revisionGeneration: 1, submittedGeneration: 1),
+                               readState: .read, reviewState: state, changeSummary: "Recreated after previous removal",
+                               submissionMessage: message).reviewReason
+        }
+        XCTAssertEqual(reason(.needsReview), "Recreated after previous removal")
+        XCTAssertEqual(reason(.needsReview, message: "Check dates"), "Check dates")
+        XCTAssertNil(reason(.reviewed))
+    }
+
+    func testStorageErrorHasOneHomeAlongsideOfflineGuidance() {
+        let offline = SearchLibraryOption(id: library.id, displayName: "Plans", isOffline: true)
+        let online = SearchLibraryOption(id: UUID(), displayName: "Notes", isOffline: false)
+        func placement(_ libraries: [SearchLibraryOption], rows: Bool = false) -> ReviewInboxView.StorageError? {
+            let state = ReviewInboxView.offlineState(libraries: libraries, scope: .allLibraries)
+            return ReviewInboxView.StorageError("Failed", hasRows: rows, offlineState: state)
+        }
+        XCTAssertEqual(placement([online]), .unavailable("Failed"))
+        XCTAssertEqual(placement([online, offline]), .unavailable("Failed"))
+        XCTAssertEqual(placement([online], rows: true), .banner("Failed"))
+        XCTAssertEqual(placement([offline]), .banner("Failed"))
+    }
+
     private func makeStore() async throws -> ReviewInboxStore {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
@@ -68,7 +93,34 @@ final class ReviewInboxControllerTests: XCTestCase {
         XCTAssertEqual(scans, [library.id])
         XCTAssertEqual(banners.count, 1)
         XCTAssertNil(inbox.inboxReviewReceipt)
-        XCTAssertTrue(try XCTUnwrap(inbox.entries.first).needsReview)
+        let refreshed = try XCTUnwrap(inbox.entries.first)
+        XCTAssertTrue(refreshed.needsReview)
+        XCTAssertEqual(refreshed.target.revision, "second", "A rejected review shows the version that replaced it")
+        XCTAssertNotEqual(refreshed.target, target)
+    }
+
+    func testUndoReceiptRefreshesDuplicateNameWithoutChangingTarget() async throws {
+        let store = try await makeStore()
+        let inbox = ReviewInboxController(store: store) { .init(inboxVisible: true) }
+        let actions = ReviewInboxActions(store: store, refresh: { [library] in
+            _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
+        }, record: inbox.recordInboxDecision, rescan: { _ in }, banner: { _, _ in })
+        await actions.refresh()
+        let target = try XCTUnwrap(inbox.entries.first).target
+        await actions.apply(.review, id: id, target: target, title: "Plan")
+        let other = DocumentID(libraryID: library.id, relativePath: "Other/Plan.md")
+        try await store.reconcile(.init(libraryID: library.id, documents: [
+            .init(id: id, title: "Plan", contentRevision: "first"),
+            .init(id: other, title: "Plan", contentRevision: "second")
+        ]))
+        _ = try await store.applyReviewRequest(documentID: other, expectedRevision: "second")
+        await actions.refresh()
+        XCTAssertEqual(inbox.inboxReviewReceipt?.isDuplicateFileName, true)
+        XCTAssertEqual(inbox.inboxReviewReceipt?.target, target)
+        try await scan("first", in: store)
+        await actions.refresh()
+        XCTAssertEqual(inbox.inboxReviewReceipt?.isDuplicateFileName, false)
+        XCTAssertEqual(inbox.inboxReviewReceipt?.target, target)
     }
 
     func testUndoCannotReopenReplacementSubmittedOnUnchangedEditedBytes() async throws {
@@ -95,6 +147,52 @@ final class ReviewInboxControllerTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(inbox.entries.first).isReviewed)
         XCTAssertNil(inbox.inboxReviewReceipt)
         XCTAssertEqual(warnings.count, 2)
+    }
+
+    func testBulkReviewWarnsWhenOneSelectedFileDisappearsAndReviewsTheOther() async throws {
+        let store = try await makeStore()
+        let inbox = ReviewInboxController(store: store) { .init() }
+        let other = DocumentID(libraryID: library.id, relativePath: "Report.md")
+        try await store.reconcile(.init(libraryID: library.id, documents: [
+            .init(id: id, title: "Plan", contentRevision: "first"),
+            .init(id: other, title: "Report", contentRevision: "report")
+        ]))
+        _ = try await store.applyReviewRequest(documentID: other, expectedRevision: "report")
+        _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
+        let selection = inbox.visibleInbox
+        XCTAssertEqual(selection.count, 2)
+        try await scan("first", in: store)
+        var warnings: [String] = []
+        let actions = ReviewInboxActions(store: store, refresh: { [library] in
+            _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
+        }, record: { _ in XCTFail() }, rescan: { _ in XCTFail() }, banner: { message, kind in
+            XCTAssertEqual(kind, .warning)
+            warnings.append(message)
+        })
+        await actions.reviewPending(selection)
+        let plan = await store.documentState(for: id)
+        XCTAssertEqual(plan?.isCurrentRevisionReviewed, true)
+        XCTAssertEqual(warnings, ["Marked 1 reviewed. 1 skipped because the file was unavailable."])
+    }
+
+    func testBulkReviewReportsStorageFailureWithoutExposingThePath() async throws {
+        let store = try await makeStore()
+        let inbox = ReviewInboxController(store: store) { .init() }
+        _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
+        let selection = inbox.visibleInbox
+        XCTAssertEqual(selection.count, 1)
+        // The database refuses writes when another link points to the same file.
+        let link = store.storageDirectoryURL.appendingPathComponent("linked.sqlite")
+        try FileManager.default.linkItem(at: store.stateFileURL, to: link)
+        defer { try? FileManager.default.removeItem(at: link) }
+        var warnings: [String] = []
+        let actions = ReviewInboxActions(store: store, refresh: {}, record: { _ in XCTFail() },
+                                         rescan: { _ in XCTFail() }, banner: { message, kind in
+                                             XCTAssertEqual(kind, .warning)
+                                             warnings.append(message)
+                                         })
+        await actions.reviewPending(selection)
+        XCTAssertEqual(warnings, ["Marked 0 reviewed. Couldn’t save 1 review. Try again."])
     }
 
     func testBulkReviewKeepsStaleSubmissionPending() async throws {
@@ -146,16 +244,46 @@ final class ReviewInboxControllerTests: XCTestCase {
         XCTAssertEqual(state?.isPendingInInbox, true)
     }
 
-    func testSupersededRefreshCannotDrainOrPublish() async {
+    func testRefreshSupersededWhileDrainingCannotPublish() async throws {
         let inbox = ReviewInboxController(store: nil) { .init() }
         let monitor = LibraryChangeMonitor()
         var events: [String] = []
-        for pass in 1...2 {
+        let draining = expectation(description: "The first drain started")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        func start(_ pass: Int, hold: @escaping () async -> Void) throws -> Task<Void, Never> {
+            inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
+                               isCurrent: { true }, registration: { _ in nil }, isRegistered: { _ in false },
+                               drain: { events.append("drain \(pass)"); await hold() }, refresh: { events.append("refresh \(pass)") })
+            return try XCTUnwrap(inbox.refreshTask)
+        }
+        let first = try start(1) {
+            draining.fulfill()
+            // A detached task keeps waiting after the refresh is cancelled.
+            await Task.detached { for await _ in gate { break } }.value
+        }
+        await fulfillment(of: [draining], timeout: 5)
+        let second = try start(2) {}
+        guard second != first else { return XCTFail("A superseding refresh must start a new task") }
+        guard await finishes(second) else { return XCTFail("The new refresh must finish while the first drain is held") }
+        XCTAssertEqual(events, ["drain 1", "drain 2", "refresh 2"])
+        release.yield()
+        await first.value
+        XCTAssertEqual(events, ["drain 1", "drain 2", "refresh 2"])
+        XCTAssertFalse(inbox.isRefreshing)
+    }
+
+    func testRefreshSupersededBeforeItStartsCannotDrain() async throws {
+        let inbox = ReviewInboxController(store: nil) { .init() }
+        let monitor = LibraryChangeMonitor()
+        var events: [String] = []
+        let passes = try (1...2).map { pass in
             inbox.startRefresh(ready: Task {}, monitor: monitor, libraryIDs: [library.id],
                                isCurrent: { true }, registration: { _ in nil }, isRegistered: { _ in false },
                                drain: { events.append("drain \(pass)") }, refresh: { events.append("refresh \(pass)") })
+            return try XCTUnwrap(inbox.refreshTask)
         }
-        await inbox.refreshTask?.value
+        for pass in passes { await pass.value }
         XCTAssertEqual(events, ["drain 2", "refresh 2"])
         XCTAssertFalse(inbox.isRefreshing)
     }

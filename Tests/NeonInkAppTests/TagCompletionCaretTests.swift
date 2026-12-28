@@ -6,19 +6,6 @@ import XCTest
 
 @MainActor
 final class TagCompletionCaretTests: XCTestCase {
-    private struct SearchPane: View {
-        let store: AppStore
-        let open: (SearchResultRowItem) -> Void
-
-        var body: some View {
-            FullTextSearchView(
-                query: Binding(get: { store.searchQuery }, set: store.updateSearchQuery),
-                scope: .constant(.allLibraries), libraries: store.searchLibraryOptions,
-                state: store.searchState, colors: store.activeColors, onOpenResult: open
-            ).environment(store)
-        }
-    }
-
     func testReturnContinuesEditingAtCompletedToken() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -36,7 +23,7 @@ final class TagCompletionCaretTests: XCTestCase {
         store.libraries = [library]
         store.selectSearch(scope: .allLibraries)
         var opened: [String] = []
-        let host = NSHostingView(rootView: SearchPane(store: store) { opened.append($0.relativePath) })
+        let host = NSHostingView(rootView: SearchFilterChoiceTests.Pane(store: store, scope: .constant(.allLibraries)) { opened.append($0.relativePath) })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 600),
                               styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

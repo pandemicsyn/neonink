@@ -91,9 +91,7 @@ struct SearchExtractionAndSyncTests {
 
     @Test func `html heading backlinks use their own text and preserve link order`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             try writeUTF8("# Lagoon", to: "Lagoon.md", in: root)
             try writeUTF8("""
             <h1>🌌 <a href="Lagoon.md">Night</a> &amp; day</h1>
@@ -118,14 +116,25 @@ struct SearchExtractionAndSyncTests {
             #expect(rows.last?.sourceHeading?.hasSuffix("tripod before sunrise") == true)
             #expect(rows.last?.contextSnippet?.hasSuffix("tripod before sunrise") == true)
             #expect(rows.allSatisfy { $0.sourceHeadingSlug == nil })
+            #expect(Set(rows.map(\.id)).count == 6)
+            #expect(rows.map { $0.occurrence?.index } == Array(0..<6))
+
+            // Two links in one heading share an excerpt. Their fragments show which came first.
+            try writeUTF8("<h2><a href=\"Lagoon.md#dawn\">Dawn</a> and <a href=\"Lagoon.md#blue\">blue hour</a></h2>",
+                          to: "Order.html", in: root)
+            _ = try await index.syncLibrary(library)
+            let ordered = try await index.backlinks(libraryID: library.id, relativePath: "Lagoon.md", in: [library])
+                .filter { $0.relativePath == "Order.html" }
+            let orderedRows = SearchPresentationAdapter.makeBacklinkRowItems(
+                from: ordered, libraryNamesByID: [:], targetLibraryID: library.id
+            )
+            #expect(orderedRows.map { $0.occurrence?.href } == ["Lagoon.md#dawn", "Lagoon.md#blue"])
         }
     }
 
     @Test func `only resolved references follow A changing implicit link`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             try writeUTF8("# First", to: "Plan.md", in: root)
             try writeUTF8("# Second", to: "Plan.markdown", in: root)
             try writeUTF8("[Implicit](Plan)\n\n[Explicit](Plan.markdown)", to: "Notes.md", in: root)
@@ -180,7 +189,13 @@ struct SearchExtractionAndSyncTests {
             #expect(snippets[1].contains("Pack the tripod"))
             #expect(snippets[1].unicodeScalars.count <= 86)
             #expect(snippets[2] == "Check blue hour & the tide.")
-            #expect(BacklinksPresentation.filter(rows, query: "tripod").count == 1)
+            // These words sit outside the link, so only the excerpt can match them.
+            #expect(BacklinksPresentation.filter(rows, query: "Pack the").map(\.id) == [rows[1].id])
+            let labeled = BacklinkRowItem(
+                sourceDocumentID: DocumentID(libraryID: library.id, relativePath: "Aurora.md"), sourceTitle: "Aurora",
+                libraryName: "Field Notes", linkText: "tripod", contextSnippet: "Bring it before leaving"
+            )
+            #expect(BacklinksPresentation.filter([labeled], query: "tripod") == [labeled])
             try SearchDatabase(url: database).run("PRAGMA user_version = 3")
             let reopened = try SearchIndex(databaseURL: database)
             #expect(reopened.didRecoverFromCorruption)
@@ -274,11 +289,39 @@ struct SearchExtractionAndSyncTests {
     // MARK: - Synthetic Fixture Helpers
 
     private func withTempWorkspace(_ test: (URL) async throws -> Void) async throws {
-        let workspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkSearch-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let workspace = try makeTempDirectory(prefix: "NeonInkSearch")
         defer { try? FileManager.default.removeItem(at: workspace) }
         try await test(workspace)
+    }
+
+    /// Opens an empty index for a Notes library before the test writes any files.
+    private func notesIndex(in workspace: URL) throws -> (root: URL, library: LibraryRecord, index: SearchIndex) {
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        return try (root, library, SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite")))
+    }
+
+    /// Contents alone miss a file rewritten with the same bytes. Its inode, its modification
+    /// date or its folder's date changes. This compares two moments and can't see every write in between.
+    private struct LibraryFootprint: Equatable {
+        struct Stamp: Equatable {
+            let inode: UInt64
+            let seconds: Int
+            let nanoseconds: Int
+        }
+
+        let contents: [String: DirectoryEntrySnapshot]
+        let stamps: [String: Stamp]
+    }
+
+    private func footprint(of root: URL) throws -> LibraryFootprint {
+        var stamps: [String: LibraryFootprint.Stamp] = [:]
+        for path in try [""] + allEntries(in: root) {
+            var info = stat()
+            try #require(lstat(root.appendingPathComponent(path).path, &info) == 0)
+            stamps[path] = .init(inode: UInt64(info.st_ino), seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+        }
+        return try LibraryFootprint(contents: snapshotDirectoryInventory(at: root), stamps: stamps)
     }
 
     private func makeItem(relativePath: String, in library: LibraryRecord) -> DocumentItem {
@@ -310,6 +353,8 @@ struct SearchExtractionAndSyncTests {
             _ = try writeUTF8("# Spaced Doc\n", to: "notes/My Notes.md", in: libRoot)
             _ = try writeUTF8("<html><title>Bench</title><body><p>OK</p></body></html>", to: "reports/bench.html", in: libRoot)
             _ = try writeUTF8("# Excluded Draft\n", to: "drafts/hidden.md", in: libRoot)
+            // Ignored links need their own existing targets. Otherwise a real link to the same note hides them.
+            for name in ["image", "code"] { try writeUTF8("# Decoy\n", to: "decoys/\(name).md", in: libRoot) }
 
             let escapeSymlink = libRoot.appendingPathComponent("escape.md")
             try FileManager.default.createSymbolicLink(at: escapeSymlink, withDestinationURL: outsideSecret)
@@ -321,7 +366,7 @@ struct SearchExtractionAndSyncTests {
             Also check [Implicit](./implicit), [Spaced](My%20Notes.md), and [Ref Link][ref-guide].
             Ignore [Self](plan.md#top), [Anchor](#steps), [Web](https://example.com), [Missing](missing.md),
             [Traversal](../../Outside/secret.md), [Symlink](../escape.md), [Excluded](../drafts/hidden.md),
-            and ![Diagram](../guide.md).
+            and ![Diagram](../decoys/image.md).
 
             ## Rollback [Steps](../reports/bench.html)
 
@@ -330,7 +375,7 @@ struct SearchExtractionAndSyncTests {
             | Canary | Platform |
 
             ```markdown
-            [Fake Link In Code](../guide.md)
+            [Fake Link In Code](../decoys/code.md)
             let snippet = "indexed-code-token"
             ```
 
@@ -369,6 +414,9 @@ struct SearchExtractionAndSyncTests {
                 "notes/implicit.md",
                 "notes/My Notes.md"
             ])
+            #expect(record.references["../guide.md"]?.map(\.label) == ["Ref Link"])
+            #expect(record.references["../reports/bench.html"]?.map(\.label) == ["Steps"])
+            #expect(record.references["../reports/bench.html"]?.map(\.heading) == ["Rollback Steps"])
 
             // Fallback to filename stem when no H1 heading exists.
             let noH1Source = "## Subsection Only\n\nPlain body paragraph."
@@ -395,6 +443,9 @@ struct SearchExtractionAndSyncTests {
             _ = try writeUTF8("# Migration Plan\n", to: "plans/migration.md", in: libRoot)
             _ = try writeUTF8("<html><body><p>Summary</p></body></html>", to: "reports/summary.html", in: libRoot)
             _ = try writeUTF8("# Excluded\n", to: "archive/old.md", in: libRoot)
+            for name in ["style", "script", "comment", "data", "template"] {
+                try writeUTF8("# Decoy\n", to: "decoys/\(name).md", in: libRoot)
+            }
 
             let htmlSource = """
             <!DOCTYPE html>
@@ -402,22 +453,22 @@ struct SearchExtractionAndSyncTests {
             <head>
               <meta charset="utf-8">
               <title>Q2 Latency &amp; Memory Report</title>
-              <link rel="stylesheet" href="../plans/migration.md">
+              <link rel="stylesheet" href="../decoys/style.md">
               <style>
                 .css-secret-token { color: red; }
               </style>
               <script>
                 const scriptSecretToken = "never-index-js";
-                const fakeAnchor = '<a href="../plans/migration.md">fake</a>';
+                const fakeAnchor = '<a href="../decoys/script.md">fake</a>';
                 if (1 < 2 && 3 > 2) { console.log("ok"); }
               </script>
               <script src="app.js" />
             </head>
             <body>
-              <!-- commentSecretToken <a href="../plans/migration.md">commented</a> -->
+              <!-- commentSecretToken <a href="../decoys/comment.md">commented</a> -->
               <svg><title>Icon Title Must Not Win</title></svg>
               <h1>Latency &amp; Throughput</h1>
-              <p>Read <a title="a > b" data-href="../archive/old.md" href="../plans/migration.md#rollback">Migration Plan</a>
+              <p>Read <a title="a > b" data-href="../decoys/data.md" href="../plans/migration.md#rollback">Migration Plan</a>
                  and <a href="./summary.html">Summary</a>,
                  not <a href="https://example.com">Web</a>,
                  not <a href="javascript:alert(1)">JS</a>,
@@ -432,7 +483,7 @@ struct SearchExtractionAndSyncTests {
               <p>Compare 1 < 2 safely.</p>
               <template>
                 <p>templateSecretToken</p>
-                <a href="../plans/migration.md">template-link</a>
+                <a href="../decoys/template.md">template-link</a>
               </template>
               <SCRIPT type="module">unclosedScriptSecretToken()
             """
@@ -467,7 +518,7 @@ struct SearchExtractionAndSyncTests {
             #expect(record.outboundLinks == ["plans/migration.md", "reports/summary.html"])
 
             // HTML without <title> falls back to first <h1>, then filename stem.
-            let h1OnlyHTML = "<html><body><h1>Headline Fallback</h1><p>Body text</p></body></html>"
+            let h1OnlyHTML = "<html><body><svg><title>Icon Title</title></svg><h1>Headline Fallback</h1><p>Body text</p></body></html>"
             let h1Record = SearchRecord.make(
                 item: makeItem(relativePath: "reports/h1only.html", in: library),
                 library: library,
@@ -532,7 +583,7 @@ struct SearchExtractionAndSyncTests {
             _ = try writeUTF8("# Node Module\n\nIgnored vendor phrase.\n", to: "node_modules/pkg/readme.md", in: libRoot)
 
             var library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
-            let inventoryBeforeSync = try snapshotDirectoryInventory(at: libRoot)
+            let beforeSync = try footprint(of: libRoot)
 
             let index = try SearchIndex(databaseURL: dbURL)
             let firstSync = try await index.syncLibrary(library)
@@ -542,7 +593,7 @@ struct SearchExtractionAndSyncTests {
             #expect(firstSync.totalIndexedInLibrary == 5)
 
             // Verify zero writes inside user library folder.
-            #expect(try snapshotDirectoryInventory(at: libRoot) == inventoryBeforeSync)
+            #expect(try footprint(of: libRoot) == beforeSync)
 
             // Default exclusions skipped node_modules.
             #expect(try await index.search("vendor phrase", allowedLibraryIDs: [library.id]).isEmpty)
@@ -557,12 +608,15 @@ struct SearchExtractionAndSyncTests {
             #expect(noopSync.indexedCount == 0)
             #expect(noopSync.unchangedCount == 5)
             #expect(noopSync.deletedCount == 0)
+            #expect(try footprint(of: libRoot) == beforeSync)
 
             _ = try writeUTF8("# Alpha Revised\n\nUpdated narrative pointing to [Secondary](./secondary.md).\n", to: "alpha.md", in: libRoot)
+            let afterEdit = try footprint(of: libRoot)
             let singleUpdated = try await index.syncDocument(relativePath: "alpha.md", in: library)
             #expect(singleUpdated == true)
             let singleNoop = try await index.syncDocument(relativePath: "alpha.md", in: library)
             #expect(singleNoop == false)
+            #expect(try footprint(of: libRoot) == afterEdit)
 
             #expect(try await index.search("Alpha Plan", allowedLibraryIDs: [library.id]).isEmpty)
             #expect(try await index.search("Updated narrative", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["alpha.md"])
@@ -572,7 +626,9 @@ struct SearchExtractionAndSyncTests {
             library.exclusions.append("drafts")
             try FileManager.default.removeItem(at: libRoot.appendingPathComponent("report.html"))
 
+            let afterDelete = try footprint(of: libRoot)
             let afterDeleteAndExclude = try await index.syncLibrary(library)
+            #expect(try footprint(of: libRoot) == afterDelete)
             #expect(afterDeleteAndExclude.indexedCount == 0)
             #expect(afterDeleteAndExclude.unchangedCount == 3)
             #expect(afterDeleteAndExclude.deletedCount == 2)
@@ -611,6 +667,11 @@ struct SearchExtractionAndSyncTests {
             let rebuildSummary = try await index.rebuild(libraries: libraries)
             #expect(rebuildSummary.totalIndexedDocuments == 6)
             #expect(rebuildSummary.unavailableLibraryIDs.isEmpty)
+            // Every library has a backlink to deny before one disconnects and another loses access.
+            for library in libraries {
+                let links = try await index.backlinks(libraryID: library.id, relativePath: "target.md", in: libraries)
+                #expect(links.map(\.documentID) == [DocumentID(libraryID: library.id, relativePath: "note.md")])
+            }
 
             try FileManager.default.removeItem(at: libBRoot)
 
@@ -674,8 +735,8 @@ struct SearchExtractionAndSyncTests {
             let libB = LibraryRecord(displayName: "Reports", rootPath: libBRoot.path)
             let libraries = [libA, libB]
 
-            let invABefore = try snapshotDirectoryInventory(at: libARoot)
-            let invBBefore = try snapshotDirectoryInventory(at: libBRoot)
+            let beforeA = try footprint(of: libARoot)
+            let beforeB = try footprint(of: libBRoot)
 
             let original = try SearchIndex(databaseURL: dbURL)
             _ = try await original.rebuild(libraries: libraries)
@@ -701,8 +762,8 @@ struct SearchExtractionAndSyncTests {
             #expect(try await rebuilt.backlinks(libraryID: libA.id, relativePath: "storage.md", in: libraries) == expectedBacklinksA)
             #expect(try await rebuilt.backlinks(libraryID: libB.id, relativePath: "notes.md", in: libraries) == expectedBacklinksB)
 
-            #expect(try snapshotDirectoryInventory(at: libARoot) == invABefore)
-            #expect(try snapshotDirectoryInventory(at: libBRoot) == invBBefore)
+            #expect(try footprint(of: libARoot) == beforeA)
+            #expect(try footprint(of: libBRoot) == beforeB)
         }
     }
 
@@ -826,9 +887,22 @@ struct SearchExtractionAndSyncTests {
         #expect(SearchDocumentBatches.endIndex(in: items, startingAt: 0) == SearchDocumentBatches.maximumCount)
         #expect(SearchDocumentBatches.endIndex(in: items, startingAt: 128) == 151)
         #expect(SearchDocumentBatches.endIndex(in: items, startingAt: 151) == 152)
+        struct SizedInput: SearchBatchInput { let fileSize: Int64 }
+        let nearBudget = SearchDocumentBatches.byteBudget - 1
+        #expect(SearchDocumentBatches.endIndex(in: [nearBudget, 2].map(SizedInput.init), startingAt: 0) == 1)
+        #expect(SearchDocumentBatches.endIndex(in: [nearBudget, 1, 1].map(SizedInput.init), startingAt: 0) == 2)
+
+        let positions = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0) })
+        let furthest = Mutex(-1)
         var writes: [String] = []
-        try SearchDocumentBatches.process(items, serial: false, prepare: { $0.relativePath }) { item, prepared in
+        try SearchDocumentBatches.process(items, serial: false, prepare: { item in
+            furthest.withLock { $0 = max($0, positions[item.id] ?? .max) }
+            return item.relativePath
+        }) { item, prepared in
             #expect(item.relativePath == prepared)
+            // Nothing past the current batch may be in memory yet, on any number of workers.
+            let batchEnd = [128, 151, 152, 280, 300].first { $0 > writes.count }
+            #expect(furthest.withLock { $0 } < batchEnd ?? 0)
             writes.append(prepared)
         }
         #expect(writes == items.map(\.relativePath))
@@ -836,9 +910,7 @@ struct SearchExtractionAndSyncTests {
 
     @Test func `freshly extracted links converge when the target vanishes after discovery`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             let target = try writeUTF8("Destination", to: "Target.md", in: root)
             for i in 0..<140 {
                 try writeUTF8("Source \(i) [destination](Target.md)", to: "Source-\(i).md", in: root)
@@ -857,9 +929,7 @@ struct SearchExtractionAndSyncTests {
 
     @Test func `snapshot sync checks SQLite independently and resolves links from unchanged sources`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             let scanner = LibrarySnapshotScanner()
             try writeUTF8("[Existing](First.md) and [Future](Later.md)", to: "Source.md", in: root)
             let first = try writeUTF8("First", to: "First.md", in: root)
@@ -891,9 +961,7 @@ struct SearchExtractionAndSyncTests {
 
     @Test func `matching index rows still detect edits and deletions after the scan`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             try writeUTF8("[Before](A.md)", to: "Plan.md", in: root)
             try writeUTF8("Alpha", to: "A.md", in: root)
             try writeUTF8("Beta", to: "B.md", in: root)
@@ -917,9 +985,7 @@ struct SearchExtractionAndSyncTests {
 
     @Test func `matching rows without write counters are read again`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             try writeUTF8("Original", to: "Plan.md", in: root)
             _ = try await index.syncLibrary(library)
             let scanner = LibrarySnapshotScanner(readWriteGeneration: { _ in nil })
@@ -983,9 +1049,7 @@ struct SearchExtractionAndSyncTests {
 
     @Test func `snapshot sync preserves the index when the scanned library folder was replaced`() async throws {
         try await withTempWorkspace { workspace in
-            let root = workspace.appendingPathComponent("Notes")
-            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let (root, library, index) = try notesIndex(in: workspace)
             try writeUTF8("original", to: "Plan.md", in: root)
             let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: library).get()
             _ = try await index.syncLibrary(library, snapshot: snapshot)
@@ -1020,7 +1084,11 @@ struct SearchExtractionAndSyncTests {
             ))
             _ = try await index.syncLibrary(library, snapshot: first)
             let revisions = try await index.indexedRevisions(for: library.id)
-            #expect(revisions["Large.md"] != wholeRevision)
+            let excerptRevision = try #require(revisions["Large.md"])
+            #expect(excerptRevision != wholeRevision)
+            let opening = try await index.search("Heading", in: [library])
+            #expect(opening.map(\.relativePath) == ["Large.md"])
+            #expect(opening.map(\.revision) == [excerptRevision])
             #expect(try await index.search("tailone", in: [library]).isEmpty)
 
             let reopened = try SearchIndex(databaseURL: database)
@@ -1100,7 +1168,13 @@ struct SearchExtractionAndSyncTests {
             let first = try await index.syncLibrary(library, revisionProvider: customRev)
             #expect(first.indexedCount == 2)
             let rev = try await index.indexedRevision(libraryID: library.id, relativePath: "docs/public.md")
-            #expect(rev?.hasPrefix("custom:docs/public.md:") == true)
+            #expect(rev == "custom:docs/public.md:\("# Public Note\n\nVisible text.\n".utf8.count)")
+
+            let edited = "# Public Note\n\nA longer visible text.\n"
+            try writeUTF8(edited, to: "docs/public.md", in: libRoot)
+            #expect(try await index.syncDocument(relativePath: "docs/public.md", in: library, revisionProvider: customRev))
+            let updated = try await index.indexedRevision(libraryID: library.id, relativePath: "docs/public.md")
+            #expect(updated == "custom:docs/public.md:\(edited.utf8.count)")
 
             // Adding a multi-segment subpath exclusion removes matching doc on single-document sync too.
             library.exclusions.append("docs/private")
@@ -1158,7 +1232,7 @@ struct SearchExtractionAndSyncTests {
             _ = try writeUTF8("# Outside Secret\n", to: "secret.md", in: outsideRoot)
 
             // Referring Markdown & HTML docs link to targets that do NOT exist yet (or are excluded).
-            let refMDURL = try writeUTF8(
+            try writeUTF8(
                 """
                 # Referring Markdown
 
@@ -1202,15 +1276,24 @@ struct SearchExtractionAndSyncTests {
 
             let index = try SearchIndex(databaseURL: dbURL)
 
+            // Exclusions change below, so pass the current library to each clean rebuild.
+            func checkConvergence(_ library: LibraryRecord) async throws {
+                try await assertConvergesWithCleanRebuild(
+                    incrementalIndex: index, library: library, workspace: workspace, targetPaths: monitoredTargets
+                )
+            }
+
             // 1. Initial sync: targets missing or excluded -> zero backlinks.
             let initial = try await index.syncLibrary(library)
             #expect(initial.indexedCount == 3)
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            for target in monitoredTargets {
+                #expect(try await index.backlinks(libraryID: library.id, relativePath: target, allowedLibraryIDs: [library.id]).isEmpty)
+            }
+            for source in ["notes/ref-md.md", "reports/ref-html.html"] {
+                let id = DocumentID(libraryID: library.id, relativePath: source)
+                #expect(SearchLinkResolver.candidateTargets(forHref: "../../Outside/secret.md", from: id, in: library).isEmpty)
+            }
+            try await checkConvergence(library)
 
             // 2. Targets appear later WITHOUT editing referring Markdown or HTML documents.
             _ = try writeUTF8("# Later Target\n", to: "later.md", in: libRoot)
@@ -1223,12 +1306,7 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "later.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.markdown", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/My Guide.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            try await checkConvergence(library)
 
             // 3. Implicit extension precedence: creating `topic.md` overrides `topic.markdown`,
             //    and deleting `topic.md` falls back to `topic.markdown` via single-file syncDocument.
@@ -1236,23 +1314,13 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.syncDocument(relativePath: "notes/topic.md", in: library) == true)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.markdown", allowedLibraryIDs: [library.id]).isEmpty)
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            try await checkConvergence(library)
 
             try FileManager.default.removeItem(at: libRoot.appendingPathComponent("notes/topic.md"))
             #expect(try await index.syncDocument(relativePath: "notes/topic.md", in: library) == false)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.md", allowedLibraryIDs: [library.id]).isEmpty)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "notes/topic.markdown", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md"])
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            try await checkConvergence(library)
 
             // 4. Target moves from `later.md` to `moved/dest.md` WITHOUT editing referring docs.
             let movedDir = libRoot.appendingPathComponent("moved", isDirectory: true)
@@ -1267,16 +1335,16 @@ struct SearchExtractionAndSyncTests {
             #expect(afterMove.unchangedCount == 5)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "later.md", allowedLibraryIDs: [library.id]).isEmpty)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "moved/dest.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            try await checkConvergence(library)
 
-            // 5. Reinclude `drafts` and sync ONLY `drafts/spec.md` while `notes/ref-md.md` is chmod 000,
-            //    proving referring documents are neither read nor reparsed during target membership sync.
+            // 5. Reinclude `drafts` and sync ONLY `drafts/spec.md`. Both referring documents have lost their
+            //    links on disk and `notes/ref-md.md` is chmod 000, so rereading either one would drop a backlink.
             library.exclusions.removeAll { $0 == "drafts" }
+            let referrers = ["notes/ref-md.md", "reports/ref-html.html"]
+            let revisionsBefore = try await index.indexedRevisions(for: library.id)
+            let originals = try referrers.map { try Data(contentsOf: libRoot.appendingPathComponent($0)) }
+            for path in referrers { try writeUTF8("No links", to: path, in: libRoot) }
+            let refMDURL = libRoot.appendingPathComponent(referrers[0])
             try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: refMDURL.path)
             defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: refMDURL.path) }
 
@@ -1293,14 +1361,16 @@ struct SearchExtractionAndSyncTests {
             #expect(revisionCallCount.withLock { $0 } == 1)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "drafts/spec.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["notes/ref-md.md", "reports/ref-html.html"])
 
-            // Restore permissions before clean rebuild comparison.
+            let revisionsAfter = try await index.indexedRevisions(for: library.id)
+            for path in referrers {
+                let before = try #require(revisionsBefore[path])
+                #expect(revisionsAfter[path] == before)
+            }
+
+            // Restore permissions and contents before clean rebuild comparison.
             try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: refMDURL.path)
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            for (path, data) in zip(referrers, originals) { try writeBytes(data, to: path, in: libRoot) }
+            try await checkConvergence(library)
 
             // 6. Exclude `drafts` again -> backlinks disappear without editing referring docs.
             library.exclusions.append("drafts")
@@ -1309,12 +1379,7 @@ struct SearchExtractionAndSyncTests {
             #expect(afterReExclude.indexedCount == 0)
             #expect(afterReExclude.unchangedCount == 6)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "drafts/spec.md", allowedLibraryIDs: [library.id]).isEmpty)
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            try await checkConvergence(library)
 
             // 7. Target disappears completely -> backlinks removed without editing referring docs.
             try FileManager.default.removeItem(at: movedDir.appendingPathComponent("dest.md"))
@@ -1322,12 +1387,7 @@ struct SearchExtractionAndSyncTests {
             #expect(afterDelete.deletedCount == 1)
             #expect(afterDelete.indexedCount == 0)
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "moved/dest.md", allowedLibraryIDs: [library.id]).isEmpty)
-            try await assertConvergesWithCleanRebuild(
-                incrementalIndex: index,
-                library: library,
-                workspace: workspace,
-                targetPaths: monitoredTargets
-            )
+            try await checkConvergence(library)
         }
     }
 
@@ -1381,6 +1441,12 @@ struct SearchExtractionAndSyncTests {
             let index = try SearchIndex(databaseURL: dbURL)
             let initialRebuild = try await index.rebuild(libraries: [libA])
             #expect(initialRebuild.totalIndexedDocuments == 2)
+            let baseline = try await index.indexedRevisions(for: libA.id)
+            #expect(baseline.count == 2)
+
+            // Alpha is rebuilt before Beta fails. Its edits must not survive on their own.
+            _ = try writeUTF8("# Alpha Anchor\n\nSee [Later](future.md).\n", to: "alpha.md", in: libARoot)
+            _ = try writeUTF8("# Alpha Target\n\nRevised replacement content.\n", to: "alpha-target.md", in: libARoot)
 
             // Create a larger multi-document second library where a later document triggers a SQLite abort.
             _ = try writeUTF8("# Fail Target\n", to: "fail-target.md", in: libBRoot)
@@ -1392,20 +1458,27 @@ struct SearchExtractionAndSyncTests {
 
             // Inject a trigger that aborts mid-rebuild when inserting the link to `fail-target.md`.
             var connection: OpaquePointer?
-            try #require(sqlite3_open(dbURL.path, &connection) == SQLITE_OK)
-            defer { sqlite3_close(connection) }
+            let openResult = sqlite3_open(dbURL.path, &connection)
+            defer { if let connection { sqlite3_close(connection) } }
+            try #require(openResult == SQLITE_OK)
             let createTrigger = """
             CREATE TRIGGER fail_mid_rebuild BEFORE INSERT ON links WHEN new.target = 'fail-target.md'
             BEGIN SELECT RAISE(ABORT, 'simulated mid-rebuild failure'); END
             """
             try #require(sqlite3_exec(connection, createTrigger, nil, nil, nil) == SQLITE_OK)
 
-            await #expect(throws: SearchDatabaseError.self) {
+            do {
                 _ = try await index.rebuild(libraries: [libA, libB])
+                Issue.record("Expected the trigger to abort the rebuild")
+            } catch let error as SearchDatabaseError {
+                #expect(error.code & 0xFF == SQLITE_CONSTRAINT)
+                #expect(error.message.contains("simulated mid-rebuild failure"))
             }
 
             // Entire previous index (documents, FTS terms, backlinks, and candidate links) must be intact.
             #expect(try await index.documentCount() == 2)
+            #expect(try await index.indexedRevisions(for: libA.id) == baseline)
+            #expect(try await index.search("Revised replacement content", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
             #expect(try await index.search("Original baseline content", allowedLibraryIDs: [libA.id, libB.id]).map(\.relativePath) == ["alpha-target.md"])
             #expect(try await index.search("Streaming body payload", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
             #expect(try await index.backlinks(libraryID: libA.id, relativePath: "alpha-target.md", allowedLibraryIDs: [libA.id]).map(\.relativePath) == ["alpha.md"])
@@ -1421,6 +1494,9 @@ struct SearchExtractionAndSyncTests {
             #expect(fullRebuild.totalIndexedDocuments == 35)
             #expect(try await index.documentCount(for: libA.id) == 3)
             #expect(try await index.documentCount(for: libB.id) == 32)
+            #expect(try await index.search("Original baseline content", allowedLibraryIDs: [libA.id]).isEmpty)
+            #expect(try await index.search("Revised replacement content", allowedLibraryIDs: [libA.id]).map(\.relativePath) == ["alpha-target.md"])
+            #expect(try await index.backlinks(libraryID: libA.id, relativePath: "alpha-target.md", allowedLibraryIDs: [libA.id]).isEmpty)
             #expect(try await index.backlinks(libraryID: libB.id, relativePath: "fail-target.md", allowedLibraryIDs: [libB.id]).map(\.relativePath) == ["zz-trigger.md"])
             #expect(try await index.integrityCheck() == true)
         }

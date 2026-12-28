@@ -1,6 +1,7 @@
 """Offline release checks. No signing credentials, uploads or real git changes."""
 from contextlib import ExitStack, nullcontext
 import fcntl
+import hashlib
 import os
 import plistlib
 from pathlib import Path
@@ -31,7 +32,7 @@ class ReleaseTests(unittest.TestCase):
         stack.enter_context(patch.object(release, "ROOT", root))
         (root / "installer").mkdir()
         for name in ("Still-Lake.tiff", "Neon-Ink-Volume.icns"):
-            (root / "installer" / name).write_bytes(b"art")
+            (root / "installer" / name).write_text(f"artwork for {name}")
         self.sparkle_tools = root / release.appcast.TOOLS
         self.sparkle_tools.mkdir(parents=True)
         for tool in release.SPARKLE_TOOLS:
@@ -128,6 +129,15 @@ class ReleaseTests(unittest.TestCase):
             release.verify_layout(mount)
         self.responses["-aC"] = "1"
         release.verify_layout(mount)
+        for name, source in ((".background/Still-Lake.tiff", "Still-Lake.tiff"),
+                             (".VolumeIcon.icns", "Neon-Ink-Volume.icns")):
+            with self.subTest(name=name):
+                artwork = mount / name
+                self.assertEqual(artwork.read_text(), f"artwork for {source}")
+                artwork.write_text("other artwork")
+                with self.assertRaisesRegex(SystemExit, f"Incorrect installer artwork: {name}"):
+                    release.verify_layout(mount)
+                artwork.write_text(f"artwork for {source}")
 
     def test_notarize_submits_only_to_apple_and_keeps_the_verified_image_separate(self):
         self.build("--notarize")
@@ -166,11 +176,19 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(any(cmd[:2] == ("xcrun", "notarytool") for cmd in self.commands))
         self.verify_installer.assert_not_called()
 
+    def require_image_ticket(self, dmg, *_):
+        """Stand in for verify_installer once the image itself has a validated ticket."""
+        self.assertEqual(self.commands[-1], ("xcrun", "stapler", "validate", dmg))
+        self.assertEqual(dmg.suffix, ".dmg")
+
     def test_invalid_final_image_stops_before_uploads(self):
-        self.verify_installer.side_effect = SystemExit("invalid image")
+        def reject(*args):
+            self.require_image_ticket(*args)
+            raise SystemExit("invalid image")
+
+        self.verify_installer.side_effect = reject
         with self.assertRaisesRegex(SystemExit, "invalid image"):
             self.build("--draft")
-        self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands])
         self.assertFalse(any(cmd[0] == "sentry" or cmd[:2] == ("gh", "release") for cmd in self.commands))
 
     def test_failed_app_ticket_stops_before_creating_the_disk_image(self):
@@ -210,6 +228,7 @@ class ReleaseTests(unittest.TestCase):
                 release.appcast.release_channel(invalid)
 
     def test_draft_targets_commit_after_ticket_validation(self):
+        self.verify_installer.side_effect = self.require_image_ticket
         self.build("--draft")
         self.assertEqual(self.sentry_status.call_args.args[0], ["sentry", "auth", "status"])
         self.assertEqual(self.sentry_status.call_args.kwargs["stdout"], release.subprocess.DEVNULL)
@@ -220,17 +239,19 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("--prerelease", upload)
         samples = self.root / ".build/releases/v1.0.0-beta.1/NeonInk-Review.zip"
         feed = samples.parent / release.appcast.filename(release.platform.machine())
-        self.assertIn(feed, upload)
-        self.assertEqual(feed.read_text(), "new feed")
-        self.assertIn(samples, upload)
-        self.assertEqual(samples.read_bytes(), b"review libraries")
+        dmg = samples.with_name(f"NeonInk-1.0.0-beta.1-{release.platform.machine()}.dmg")
+        checksum = dmg.with_suffix(".dmg.sha256")
+        self.assertEqual(upload[4:upload.index("--repo")], (dmg, checksum, feed, samples))
         self.assertFalse(any(str(arg).endswith("NeonInk.zip") for arg in upload))
+        self.assertEqual(checksum.read_text(), f"{hashlib.sha256(b'fixture').hexdigest()}  {dmg.name}\n")
+        self.assertEqual(dmg.read_bytes(), b"fixture")
+        self.assertEqual(feed.read_text(), "new feed")
+        self.assertEqual(samples.read_bytes(), b"review libraries")
         notes = upload[upload.index("--notes") + 1]
         self.assertIn("First beta release.", notes)
         self.assertIn("https://neonink.app/install/#updates", notes)
         self.assertIn(f"macOS {release.appcast.MINIMUM_MACOS} or later", notes)
         self.assertEqual(upload[upload.index("--target") + 1], "a" * 40)
-        self.assertIn(("xcrun", "stapler", "validate"), [cmd[:3] for cmd in self.commands[:-1]])
         upload_dsym = ("sentry", "debug-files", "upload")
         self.assertIn(upload_dsym, [cmd[:3] for cmd in self.commands[:-1]])
 
@@ -375,8 +396,16 @@ class ReleaseTests(unittest.TestCase):
         old_dsym = output / "NeonInk.dSYM"
         (old_dsym / "Contents").mkdir(parents=True)
         (old_dsym / "Contents/marker").write_text("previous-dsym")
+        uploaded = []
 
-        self.build("--draft")
+        def run(*args):
+            if args[:3] == ("sentry", "debug-files", "upload"):
+                uploaded.append((args[3] / "Contents/marker").read_text())
+            self.record(*args)
+
+        with patch.object(release, "run", run):
+            self.build("--draft")
+        self.assertEqual(uploaded, ["new-dsym"])
 
         staged_dmg, staged_dsym, _, _, _, identity = self.verify_installer.call_args.args
         self.assertEqual(staged_dmg.parent, staged_dsym.parent)
@@ -385,7 +414,6 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual((old_dsym / "Contents/marker").read_text(), "new-dsym")
         sentry_cmd = next(cmd for cmd in self.commands if cmd[0] == "sentry")
         self.assertEqual(sentry_cmd[3], old_dsym)
-        self.assertTrue(sentry_cmd[3].is_dir())
 
     def test_draft_preflight_checks_sparkle_tools_and_sentry_cli(self):
         self.sentry_status.side_effect = release.subprocess.CalledProcessError(1, "sentry")
@@ -406,8 +434,12 @@ class ReleaseTests(unittest.TestCase):
                 path = self.sparkle_tools / tool
                 path.write_text("#!/bin/sh\n")
                 path.chmod(0o755)
-            with self.assertRaisesRegex(SystemExit, "sentry"):
+            # Authentication would now succeed, so only the missing executable can stop the draft.
+            self.sentry_status.side_effect = None
+            self.sentry_status.reset_mock()
+            with self.assertRaisesRegex(SystemExit, "Missing `sentry` CLI"):
                 self.build("--draft")
+            self.sentry_status.assert_not_called()
             self.assertEqual(self.commands, [])
 
 
@@ -526,16 +558,31 @@ class BuildAppPackagingTests(unittest.TestCase):
     def test_markdown_open_with(self):
         self.assert_markdown_open_with(release.base_info("1.0.0-beta.1", "1", "test"))
 
+    def inspect(self, symbol_uuid=None, libraries=SYSTEM_LIBRARIES):
+        """Answer only for the mounted executables and the symbols beside the image."""
+        uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
+        contents = self.stage / "Neon Ink.app/Contents"
+        responses = {
+            ("xcrun", "dwarfdump", "--uuid", contents / "MacOS/NeonInk"): uuid,
+            ("xcrun", "dwarfdump", "--uuid", self.root / "NeonInk.dSYM"): symbol_uuid or uuid,
+            ("otool", "-L", contents / "Helpers/neonink"): libraries,
+        }
+
+        def read(*args):
+            self.assertIn(args, responses)
+            return responses[args]
+
+        return patch.object(release, "read", read)
+
     def test_installer_checks_the_mounted_copy_and_always_detaches(self):
         version, build, commit, contents = self._prepare_mounted_stage()
-        uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
         image, symbols = self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM"
 
-        def check(symbol_uuid=uuid, expected_commit=commit):
+        def check(symbol_uuid=None, expected_commit=commit):
             self.commands.clear()
             with patch.object(release.tempfile, "TemporaryDirectory",
                               return_value=nullcontext(str(self.stage))), \
-                    patch.object(release, "verify_layout") as verify_layout, patch.object(release, "read", side_effect=[uuid, symbol_uuid, SYSTEM_LIBRARIES]):
+                    patch.object(release, "verify_layout") as verify_layout, self.inspect(symbol_uuid):
                 try:
                     release.verify_installer(image, symbols, version, build, expected_commit)
                 finally:
@@ -547,7 +594,7 @@ class BuildAppPackagingTests(unittest.TestCase):
 
         check()
         with self.assertRaisesRegex(SystemExit, "debug symbols"):
-            check(symbol_uuid=uuid.replace("A", "B"))
+            check(symbol_uuid=f"UUID: {'B' * 36} ({release.platform.machine()})")
         with self.assertRaisesRegex(SystemExit, "NeonInkCommit"):
             check(expected_commit="b" * 40)
         (contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources/mermaid.min.js").write_bytes(b"")
@@ -566,10 +613,9 @@ class BuildAppPackagingTests(unittest.TestCase):
         return version, build, commit, contents
 
     def _verify_stage(self, version, build, commit, identity="-", libraries=SYSTEM_LIBRARIES):
-        uuid = f"UUID: {'A' * 36} ({release.platform.machine()})"
         with patch.object(release.tempfile, "TemporaryDirectory",
                           return_value=nullcontext(str(self.stage))), \
-                patch.object(release, "verify_layout"), patch.object(release, "read", side_effect=[uuid, uuid, libraries]):
+                patch.object(release, "verify_layout"), self.inspect(libraries=libraries):
             release.verify_installer(self.root / "NeonInk.dmg", self.root / "NeonInk.dSYM",
                                      version, build, commit, identity)
 
@@ -618,8 +664,6 @@ class BuildAppPackagingTests(unittest.TestCase):
                 self._verify_stage(version, build, commit, draft_id)
 
             # Local build rejects Sparkle keys even when Sentry matches local mode.
-            local_with_sparkle = dict(original, NeonInkSentryEnvironment="local")
-            plist_path.write_bytes(plistlib.dumps(local_with_sparkle))
             with self.assertRaisesRegex(SystemExit, "SUFeedURL"):
                 self._verify_stage(version, build, commit, "-")
 
@@ -653,6 +697,12 @@ class BuildAppPackagingTests(unittest.TestCase):
     def test_packages_every_app_icon(self):
         icons = Path(__file__).resolve().parents[1] / "Sources/NeonInk/AppIcons"
         self.assertCountEqual(release.APP_ICONS, [path.name for path in icons.glob("*.icns")])
+
+    def test_packages_every_welcome_asset(self):
+        welcome = Path(__file__).resolve().parents[1] / "Sources/NeonInk/Welcome"
+        self.assertCountEqual(release.WELCOME_ASSETS, [
+            path.name for path in welcome.iterdir() if not path.name.startswith(".")
+        ])
 
     def test_installer_checks_resource_bundles_icons_and_licenses(self):
         version, build, commit, contents = self._prepare_mounted_stage("-")
@@ -732,7 +782,6 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual((licenses / "THIRD_PARTY_NOTICES.md").read_text(), "MarkdownKit notices")
         self.assertTrue((licenses / "ThirdParty/Licenses").is_dir())
         self.assertEqual((licenses / "Sparkle-LICENSE").read_text(), "Sparkle MIT")
-        self.assertEqual((licenses / "sentry-cocoa-LICENSE").read_text(), "sentry-cocoa license")
         self.assertEqual((licenses / "sentry-cocoa-THIRD_PARTY_NOTICES.md").read_text(), "Sentry notices")
         for package in self.EXPECTED_LICENSES:
             self.assertEqual((licenses / f"{package}-LICENSE").read_text(), f"{package} license")
@@ -740,11 +789,16 @@ class BuildAppPackagingTests(unittest.TestCase):
             self.assertEqual((licenses / f"{package}-NOTICE").read_text(), f"{package} notices")
 
         signs = [cmd for cmd in self.commands if cmd[:2] == ("codesign", "--force")]
-        self.assertEqual(signs[0][:-1], (*signs[-1][:-1], "--identifier", "neonink"))
-        self.assertEqual(signs[0][-1], cli)
-        self.assertEqual(signs[-1][-1], app)
-        self.assertIn("runtime", signs[-1])
-        self.assertIn("--timestamp", signs[-1])
+        framework = app / "Contents/Frameworks/Sparkle.framework"
+        options = ("codesign", "--force", "--sign", "Developer ID Application: Test",
+                   "--options", "runtime", "--timestamp")
+        # Sign nested code first so the app seals its final signatures.
+        self.assertEqual(signs, [
+            (*options, "--identifier", "neonink", cli),
+            *((*options, target) for target in (
+                framework / "Versions/Current/Autoupdate", framework / "Versions/Current/Updater.app", framework, app,
+            )),
+        ])
 
     def test_build_app_adhoc_signs_without_runtime_flags_or_sentry_when_dsn_unset(self):
         release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-")

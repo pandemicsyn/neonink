@@ -146,6 +146,7 @@ struct TagSearchTests {
         #expect(try await reopened.tagDocuments(in: [library])["travel/iceland"] == nil)
         #expect(try await reopened.aliases(in: library.id).isEmpty)
         #expect(try await reopened.tagCounts(in: [library])["travel"] == 1)
+        #expect(try await reopened.search("tag:replacement", in: [library]).map(\.relativePath) == ["Coast.md"])
         try FileManager.default.removeItem(at: file)
         _ = try await reopened.syncDocument(relativePath: "Coast.md", in: library)
         #expect(try await reopened.search("tag:replacement", in: [library]).isEmpty)
@@ -223,7 +224,12 @@ extension TagSearchTests {
         }
         try await index.upsert(records)
         let inventory = try await index.tagDocuments(in: [library])
-        #expect(Set(inventory["work"] ?? []).count == 500)
+        let expected = Set(stride(from: 0, to: 1000, by: 2).map { DocumentID(libraryID: library.id, relativePath: "Draft-\($0).md") })
+        for tag in ["work", "work/a", "work/b"] {
+            let documents = inventory[tag] ?? []
+            #expect(documents.count == 500)
+            #expect(Set(documents) == expected)
+        }
         #expect(inventory["work"] == inventory["work/b"])
         #expect(try await index.tagCounts(in: [library]) == ["work": 500, "work/a": 500, "work/b": 500])
         let results = try await index.search(.init(text: "light stu", requiredTags: ["work/a", "work/b"]),

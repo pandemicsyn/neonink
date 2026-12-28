@@ -7,81 +7,34 @@ import WebKit
 import XCTest
 
 @MainActor
-final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
+final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport, SelectableReaderTestSupport {
     // MARK: - Helpers
 
-    private func makeThemeSnapshot() -> ResolvedThemeSnapshot {
-        AppearancePreferences.default.snapshot(for: .light)
-    }
-
-    private func makeSelectableReaderView(
-        documentID: DocumentID? = nil,
-        documentURL: URL? = nil,
-        renderedDocument: RenderedMarkdownDocument?,
-        sourceText: String?,
-        sourceRevision: String?,
-        documentFormat: DocumentFormat = .markdown,
-        isSourceMode: Bool = false,
-        themeSnapshot: ResolvedThemeSnapshot? = nil,
-        findMatches: [NSRange] = [],
-        activeFindMatchIndex: Int = 0,
-        findRevision: Int = 0,
-        controller: PassageSelectionController?
-    ) -> SelectableReaderView {
-        SelectableReaderView(
-            documentID: documentID,
-            documentURL: documentURL,
-            renderedDocument: renderedDocument,
-            sourceText: sourceText,
-            sourceRevision: sourceRevision,
-            documentFormat: documentFormat,
-            isSourceMode: isSourceMode,
-            themeSnapshot: themeSnapshot ?? makeThemeSnapshot(),
-            findMatches: findMatches,
-            activeFindMatchIndex: activeFindMatchIndex,
-            findRevision: findRevision,
-            scrollTarget: nil,
-            scrollRequestRevision: 0,
-            passageSelectionController: controller,
-            onContentWidthChange: { _ in },
-            onReadingPositionChange: { _, _ in },
-            onLinkTap: { _ in }
+    private func sameByteDocuments(_ text: String, in root: URL, displayName: String) throws -> (a: LoadedDocument, b: LoadedDocument) {
+        try writeUTF8(text, to: "a.md", in: root)
+        try writeUTF8(text, to: "b.md", in: root)
+        let library = LibraryRecord(displayName: displayName, rootPath: root.path)
+        return try (
+            DocumentLoader.load(documentID: DocumentID(libraryID: library.id, relativePath: "a.md"), in: library),
+            DocumentLoader.load(documentID: DocumentID(libraryID: library.id, relativePath: "b.md"), in: library)
         )
     }
 
-    private func makeSelectableReaderHarness(
-        documentID: DocumentID? = nil,
-        documentURL: URL? = nil,
-        renderedDocument: RenderedMarkdownDocument?,
-        sourceText: String?,
-        sourceRevision: String?,
-        documentFormat: DocumentFormat = .markdown,
-        isSourceMode: Bool = false,
-        themeSnapshot: ResolvedThemeSnapshot? = nil,
-        findMatches: [NSRange] = [],
-        activeFindMatchIndex: Int = 0,
-        findRevision: Int = 0,
-        controller: PassageSelectionController?
-    ) -> (view: SelectableReaderView, coordinator: SelectableReaderView.Coordinator, scrollView: NSScrollView) {
-        let view = makeSelectableReaderView(
-            documentID: documentID,
-            documentURL: documentURL,
-            renderedDocument: renderedDocument,
-            sourceText: sourceText,
-            sourceRevision: sourceRevision,
-            documentFormat: documentFormat,
-            isSourceMode: isSourceMode,
-            themeSnapshot: themeSnapshot,
-            findMatches: findMatches,
-            activeFindMatchIndex: activeFindMatchIndex,
-            findRevision: findRevision,
-            controller: controller
+    /// Hosts the reader beside a field that can take focus. The caller keeps the window alive.
+    private func makeFocusWindow(for scrollView: NSScrollView) -> (window: NSWindow, field: NSTextField) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
         )
-        let coordinator = view.makeCoordinator()
-        let scrollView = coordinator.makeScrollView()
-        scrollView.frame = NSRect(x: 0, y: 0, width: 720, height: 320)
-        coordinator.applyViewUpdate(view)
-        return (view, coordinator, scrollView)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 420))
+        scrollView.frame = NSRect(x: 0, y: 40, width: 760, height: 380)
+        let field = NSTextField(frame: NSRect(x: 10, y: 8, width: 300, height: 24))
+        container.addSubview(scrollView)
+        container.addSubview(field)
+        window.contentView = container
+        return (window, field)
     }
 
     func testFindNavigationTouchesOnlyTwoBackgroundsAndPreservesPassageUnderline() async throws {
@@ -93,12 +46,10 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let controller = PassageSelectionController()
         let theme = makeThemeSnapshot()
         func view(_ index: Int, theme: ResolvedThemeSnapshot) -> SelectableReaderView {
-            SelectableReaderView(
+            makeSelectableReaderView(
                 renderedDocument: rendered, sourceText: loaded.sourceText, sourceRevision: loaded.contentRevision,
-                documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme,
-                findMatches: matches, activeFindMatchIndex: index, findRevision: 1,
-                scrollTarget: nil, scrollRequestRevision: 0, passageSelectionController: controller,
-                onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in }
+                themeSnapshot: theme, findMatches: matches, activeFindMatchIndex: index, findRevision: 1,
+                controller: controller
             )
         }
         let initial = view(0, theme: theme)
@@ -211,18 +162,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(controller.activeSurface, .renderedMarkdown)
 
         // Host scrollView alongside an NSTextField inside a real NSWindow to test focus transfer.
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 420),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 420))
-        scrollView.frame = NSRect(x: 0, y: 40, width: 760, height: 380)
-        let swiftUIComposerField = NSTextField(frame: NSRect(x: 10, y: 8, width: 300, height: 24))
-        container.addSubview(scrollView)
-        container.addSubview(swiftUIComposerField)
-        window.contentView = container
+        let (window, swiftUIComposerField) = makeFocusWindow(for: scrollView)
         window.makeFirstResponder(textView)
 
         let fullVisibleText = rendered.attributedString.string
@@ -247,6 +187,15 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         )
         XCTAssertEqual(controller.selectionSummary.source, .preservedAcrossFocusLoss)
         XCTAssertTrue(controller.requestSelectionAction(.sharedComment))
+        let requests = observedEvents.compactMap { event -> (intent: PassageActionIntent, summary: PassageSelectionSummary)? in
+            guard case .selectionActionRequested(let intent, let summary) = event else { return nil }
+            return (intent, summary)
+        }
+        XCTAssertEqual(requests.map(\.intent), [.sharedComment])
+        let requested = try XCTUnwrap(requests.first?.summary)
+        XCTAssertEqual(requested.source, .preservedAcrossFocusLoss)
+        XCTAssertEqual(requested.utf16Range, targetRange)
+        XCTAssertEqual(requested.previewText, targetPhrase)
 
         // On-demand retrieval returns exact visible document text and exact UTF-16 range.
         let snapshotResult = await controller.capturePassageSnapshot()
@@ -319,6 +268,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(applied.mode, .textLayoutAttributes)
         XCTAssertEqual(applied.appliedCount, 2)
         XCTAssertEqual(applied.skippedOutOfBoundsCount, 1)
+        XCTAssertFalse(applied.lastHighlightApplied)
 
         // Update Find highlights and confirm passage highlights survive on layoutManager.
         let findUpdatedView = makeSelectableReaderView(
@@ -375,6 +325,132 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     // MARK: - Post-Edit Jump to Corresponding Rendered Paragraph
+
+    func testPostEditJumpsToSecondSetextTitleAndBodyDespiteLongHiddenLink() async throws {
+        let root = try makeTempDirectory(prefix: "SetextJump")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for underline in ["====", "----"] {
+            let section = "Plan\n\(underline)\n\nCheck rollout\n\n"
+            let source = section + section + "[Z](https://example.org/\(String(repeating: "a", count: 3000)))"
+            let (_, rendered) = try await renderMarkdown(source, in: root, name: "plan-\(underline).md")
+            for text in ["Plan", "Check rollout"] {
+                let offset = (source as NSString).range(of: text, options: .backwards).location
+                let visible = rendered.attributedString.string as NSString
+                let expected = visible.range(of: text, options: .backwards)
+                XCTAssertNotEqual(expected.location, visible.range(of: text).location)
+                let target = PassageParagraphJumpTarget(sourceText: source, sourceUTF16Offset: offset + 1)
+                let result = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+                XCTAssertEqual(result.strategy, .exactInSection)
+                XCTAssertTrue(NSLocationInRange(expected.location, result.utf16Range), "\(text) with \(underline)")
+            }
+        }
+    }
+
+    func testPostEditJumpFromEverySetextTitleLineAndUnderline() async throws {
+        let root = try makeTempDirectory(prefix: "SetextLines")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (index, title) in ["Rollout\nPlan\n====", "Plan\n----"].enumerated() {
+            let section = title + "\n\nCheck rollout\n\n"
+            let source = section + section + "```\n----\n====\n```\n\n[Z](https://example.org/\(String(repeating: "a", count: 3000)))"
+            let (_, rendered) = try await renderMarkdown(source, in: root, name: "case-\(index).md")
+            XCTAssertEqual(rendered.headings.count, 2)
+            let heading = try XCTUnwrap(rendered.headings.last)
+            var offset = section.utf16.count
+            for line in title.split(separator: "\n") {
+                offset += line.utf16.count
+                let target = PassageParagraphJumpTarget(sourceText: source, sourceUTF16Offset: offset)
+                let result = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+                XCTAssertEqual(result.utf16Range, heading.range, "Caret at end of \(line)")
+                XCTAssertEqual(result.strategy, .exactInSection)
+                offset += 1
+            }
+        }
+    }
+
+    func testPostEditJumpInsideContainerFenceBeforeDedentedRule() async throws {
+        let root = try makeTempDirectory(prefix: "ContainerJump")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let literal = "keep **literal** [link](https://example.org)"
+        for (index, prefix) in ["> ```\n> ", "- ```\n  "].enumerated() {
+            let source = "keep literal link\n\n" + prefix + literal + "\n---\n"
+            let (_, rendered) = try await renderMarkdown(source, in: root, name: "case-\(index).md")
+            let expected = (rendered.attributedString.string as NSString).range(of: literal)
+            XCTAssertNotEqual(expected.location, NSNotFound)
+            let offset = (source as NSString).range(of: literal).location
+            let target = PassageParagraphJumpTarget(sourceText: source, sourceUTF16Offset: offset + 2)
+            let result = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+            XCTAssertEqual(result.strategy, .exactInDocument)
+            XCTAssertTrue(NSLocationInRange(expected.location, result.utf16Range), prefix)
+        }
+    }
+
+    func testDuplicateHeadingBreaksTiesForNormalizedAndFuzzyMatches() async throws {
+        let root = try makeTempDirectory(prefix: "DuplicateHeading")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let body = "Check the rollout – verify all health probes"
+        let source = "# X\n\n\(body)\n\n# X\n\n\(body)\n\n[Z](https://example.org/\(String(repeating: "a", count: 3000)))"
+        let (_, rendered) = try await renderMarkdown(source, in: root)
+        let expected = (rendered.attributedString.string as NSString).range(of: body, options: .backwards)
+        XCTAssertNotEqual(expected.location, NSNotFound)
+        let cases: [(String, PassageParagraphResolution.Strategy)] = [
+            (body.replacingOccurrences(of: "–", with: "-"), .normalizedInSection),
+            (body.replacingOccurrences(of: "health", with: "service"), .fuzzyBlockInSection)
+        ]
+        for (edited, strategy) in cases {
+            let text = source.replacingOccurrences(of: body, with: edited)
+            let offset = (text as NSString).range(of: edited, options: .backwards).location
+            let target = PassageParagraphJumpTarget(sourceText: text, sourceUTF16Offset: offset)
+            let result = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+            XCTAssertEqual(result.strategy, strategy)
+            XCTAssertTrue(NSLocationInRange(expected.location, result.utf16Range))
+        }
+    }
+
+    func testCloserOverlappingMatchBeforeCaretWins() throws {
+        // Distinct blocks expose which of the two overlapping starts was selected.
+        let blocks = ["aXb", "aXba"].enumerated().map { index, text in
+            RenderedBlock(index: index, range: NSRange(location: index * 3, length: text.utf16.count),
+                          kind: .paragraph, plainTextSnippet: text)
+        }
+        let rendered = RenderedMarkdownDocument(attributedString: NSAttributedString(string: "aXbaXba"),
+                                                blocks: blocks, headings: [], codeBlockRanges: [], blockquoteRanges: [])
+        for (offset, index) in [(1, 0), (2, 1)] {
+            let target = PassageParagraphJumpTarget(paragraphText: "aXba", fallbackScrollFraction: Double(offset) / 6)
+            let result = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+            XCTAssertEqual(result.strategy, .exactInDocument)
+            XCTAssertEqual(result.blockIndex, index)
+        }
+    }
+
+    func testPostEditJumpsRespectOccurrenceLiteralCodeAndBalancedLinks() async throws {
+        let root = try makeTempDirectory(prefix: "PassageLiteralJump")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repeated = Array(repeating: "Same", count: 100).joined(separator: "\n\n")
+        let hidden = String(repeating: "a", count: 3000)
+        let cases = [
+            ("# X\n\n" + repeated, "Same", "Same"),
+            (repeated, "Same", "Same"),
+            ("# X\n\nSame\n\n# X\n\nSame\n\n[Z](https://example.org/\(hidden))", "Same", "Same"),
+            ("# X\n\nMove file\n\n```\n**Move** `file`\n```", "**Move**", "**Move** `file`"),
+            ("# X\n\nMove file\n\n~~~~\n~~~\n\n**Move** `file`\n~~~~", "**Move**", "**Move** `file`"),
+            ("# X\n\nSee label)\n\nSee [label](https://example.org/Foo_(bar))", "Foo_", "See label")
+        ]
+        for (index, entry) in cases.enumerated() {
+            let (source, needle, expected) = entry
+            let (_, rendered) = try await renderMarkdown(source, in: root, name: "case-\(index).md")
+            let offset = (source as NSString).range(of: needle, options: .backwards).location
+            let wanted = (rendered.attributedString.string as NSString).range(of: expected, options: .backwards)
+            XCTAssertNotEqual(wanted.location, NSNotFound)
+            let target = PassageParagraphJumpTarget(sourceText: source, sourceUTF16Offset: offset + 1)
+            let result = try XCTUnwrap(PassageParagraphResolver.resolve(target: target, in: rendered))
+            XCTAssertTrue(NSLocationInRange(wanted.location, result.utf16Range), "Case \(index)")
+            XCTAssertEqual(result.strategy, index == 1 ? .exactInDocument : .exactInSection)
+        }
+        for marker in ["", "!"] {
+            XCTAssertEqual(PassageParagraphResolver.stripMarkdownSyntax("See \(marker)[label](a(b(c))d)"), "See label")
+            XCTAssertEqual(PassageParagraphResolver.stripMarkdownSyntax("See \(marker)[label](a\\)b)"), "See label")
+        }
+    }
 
     func testPostEditJumpToCorrespondingRenderedParagraphDisambiguatesRepeatedSections() async throws {
         let root = try makeTempDirectory(prefix: "PassageParagraphJump")
@@ -484,6 +560,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         <body>
           <h1>Benchmark Report</h1>
           <p id="status">Script inactive</p>
+          <p id="long-preview">\(String(repeating: "a", count: 239))🚀 after</p>
           <p id="intro">Rollout step <strong>one</strong> with 🚀 emoji and café metrics.</p>
           <p class="secret">HIDDEN_SHOULD_NOT_APPEAR</p>
           <table>
@@ -525,20 +602,14 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let selectionController = PassageSelectionController()
         let htmlBridge = PassageHTMLWebViewBridge(themeColors: makeThemeSnapshot().colors)
 
-        previewController.attach(webView: webView)
-        htmlBridge.attach(
+        connectHTMLPreview(
+            previewController,
+            to: htmlBridge,
             webView: webView,
-            selectionController: selectionController,
-            themeColors: makeThemeSnapshot().colors
+            selection: selectionController,
+            colors: makeThemeSnapshot().colors
         )
-        previewController.onDocumentNavigationDidFinish = { url, revision in
-            htmlBridge.handleDocumentNavigationDidFinish(documentURL: url, contentRevision: revision)
-        }
-        previewController.onStateChange = { state in
-            if case .failed(let failure) = state {
-                htmlBridge.handlePreviewFailure(reason: failure.message)
-            }
-        }
+        forwardHTMLPreviewFailures(from: previewController, to: htmlBridge)
 
         // Load report 1 and wait for isolated WKContentWorld bridge to become ready.
         htmlBridge.handleDocumentWillLoad(documentURL: report1URL, contentRevision: "rev-1", retryNonce: 0)
@@ -556,7 +627,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             in: nil,
             contentWorld: .defaultClient
         ) as? String
-        XCTAssertEqual(statusText, "Script inactive", "Page <script> must NEVER run in isolated HTML preview.")
+        XCTAssertEqual(statusText, "Script inactive", "Page <script> must not run when JavaScript is off.")
         XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
 
         // 2. On-demand visible document text excludes <script>, <style>, and display:none elements.
@@ -571,24 +642,31 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertFalse(visibleSnap.visibleText.contains("SCRIPT_EXECUTED"))
 
         // 3. Create a live DOM selection spanning inline <strong>, emoji 🚀, and accented café.
-        _ = try await webView.callAsyncJavaScript(
-            """
-            const intro = document.getElementById('intro');
-            const range = document.createRange();
-            range.selectNodeContents(intro);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            document.dispatchEvent(new Event('selectionchange'));
-            document.dispatchEvent(new Event('mouseup'));
-            """,
-            arguments: [:],
-            in: nil,
-            contentWorld: htmlBridge.contentWorld
-        )
-
+        func selectParagraph(_ id: String) async throws {
+            _ = try await webView.callAsyncJavaScript(
+                """
+                const intro = document.getElementById(elementID);
+                const range = document.createRange();
+                range.selectNodeContents(intro);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                document.dispatchEvent(new Event('selectionchange'));
+                document.dispatchEvent(new Event('mouseup'));
+                """,
+                arguments: ["elementID": id],
+                in: nil,
+                contentWorld: htmlBridge.contentWorld
+            )
+        }
+        try await selectParagraph("long-preview")
+        let previewReady = await waitUntil(timeout: 3.0) {
+            selectionController.selectionSummary.previewText == String(repeating: "a", count: 239)
+        }
+        XCTAssertTrue(previewReady)
+        try await selectParagraph("intro")
         let selectionNotified = await waitUntil(timeout: 3.0) {
-            selectionController.hasActionableSelection
+            selectionController.hasActionableSelection && selectionController.selectionSummary.previewText.contains("Rollout step one")
         }
         XCTAssertTrue(selectionNotified, "Isolated WKContentWorld message handler should deliver lightweight selection state.")
         XCTAssertNil(
@@ -640,6 +718,15 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let targetRange = nsVisible1.range(of: "Final rollback checklist verified.")
         XCTAssertNotEqual(targetRange.location, NSNotFound)
 
+        let valid = PassageHighlight(id: "intro", utf16Range: selectedRange, role: .privateNote)
+        let missing = PassageHighlight(id: "missing", utf16Range: NSRange(location: nsVisible1.length + 10, length: 3), role: .jumpTarget)
+        for marks in [[valid, missing], [missing, valid]] {
+            let result = try await selectionController.setHighlights(marks).get()
+            XCTAssertEqual(result.appliedCount, 1)
+            XCTAssertEqual(result.skippedOutOfBoundsCount, 1)
+            XCTAssertEqual(result.lastHighlightApplied, marks.last == valid)
+        }
+
         let hlResult = await selectionController.setHighlights([
             PassageHighlight(id: "html-note", utf16Range: selectedRange, role: .privateNote, isEmphasized: false),
             PassageHighlight(id: "html-comment", utf16Range: targetRange, role: .sharedComment, isEmphasized: true)
@@ -651,12 +738,24 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(appliedHL.skippedOutOfBoundsCount, 0)
         XCTAssertTrue(appliedHL.mode == .cssCustomHighlight || appliedHL.mode == .overlayRects)
 
+        func checkTarget(_ condition: String) async throws -> Bool? {
+            try await webView.callAsyncJavaScript(
+                "const r = document.getElementById('target').getBoundingClientRect(); return \(condition);",
+                arguments: [:],
+                in: nil,
+                contentWorld: htmlBridge.contentWorld
+            ) as? Bool
+        }
+        let startsBelow = try await checkTarget("r.top > innerHeight")
+        XCTAssertEqual(startsBelow, true)
         let jumpResult = await selectionController.highlightAndJump(to: targetRange, role: .jumpTarget, emphasize: true)
         guard case .success(let nav) = jumpResult else {
             return XCTFail("Expected HTML jump success, got \(jumpResult)")
         }
         XCTAssertTrue(nav.didScroll)
         XCTAssertEqual(nav.resolvedRange, targetRange)
+        let isRevealed = try await checkTarget("scrollY > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight")
+        XCTAssertEqual(isRevealed, true, "The jump must bring the target on screen.")
 
         // Visible text and source file bytes must be 100% unmutated after highlighting & jumping.
         let afterVisible = await selectionController.captureVisibleDocumentText()
@@ -728,11 +827,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             selectionController: selectionController,
             themeColors: makeThemeSnapshot().colors
         )
-        previewController.onStateChange = { state in
-            if case .failed(let failure) = state {
-                htmlBridge.handlePreviewFailure(reason: failure.message)
-            }
-        }
+        forwardHTMLPreviewFailures(from: previewController, to: htmlBridge)
 
         htmlBridge.handleDocumentWillLoad(documentURL: reportURL, contentRevision: "rev-fail", retryNonce: 0)
         previewController.load(documentURL: reportURL, libraryRootURL: libraryRoot, contentRevision: "rev-fail")
@@ -752,7 +847,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         previewController.invalidate()
     }
 
-    func testLateAsyncCallbacksRejectedAfterDocumentReplacementAndEvaluationFailureHandled() async {
+    func testLateAsyncCallbacksRejectedAfterDocumentReplacementAndMalformedPayloadHandled() async {
         let controller = PassageSelectionController()
         let adapter = DelayedMockSurfaceAdapter()
         let doc1 = PassageDocumentIdentity(surface: .isolatedHTML, contentRevision: "rev-1", contentToken: "doc-1")
@@ -803,7 +898,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(current, gen2)
         XCTAssertNil(controller.lastFailure, "Rejected stale callbacks must not pollute the newer document's failure state.")
 
-        // Also test PassageHTMLWebViewBridge malformed payload and evaluation error handling via injected ScriptRunner.
+        // Also test PassageHTMLWebViewBridge malformed payload handling via injected ScriptRunner.
         let failingBridge = PassageHTMLWebViewBridge(
             themeColors: makeThemeSnapshot().colors,
             scriptRunner: { script, _, _ in
@@ -876,15 +971,28 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             return XCTFail("Expected highlights result, got \(hlRes)")
         }
         XCTAssertEqual(hl.appliedCount, 1)
+        let layoutManager = try XCTUnwrap(coordinator.layoutManager)
+        func paint(_ key: NSAttributedString.Key) -> Any? {
+            layoutManager.temporaryAttribute(key, atCharacterIndex: targetRange.location, effectiveRange: nil)
+        }
+        XCTAssertNotNil(paint(.underlineStyle))
+        XCTAssertNotNil(paint(.backgroundColor))
 
         await controller.clearSelection()
         XCTAssertFalse(controller.hasActionableSelection)
+        XCTAssertEqual(textView.selectedRange().length, 0)
+        let afterClear = try await controller.capturePassageSnapshot().get()
+        XCTAssertNil(afterClear.selectionRange)
+        XCTAssertEqual(afterClear.selectionSource, .none)
 
-        let clearHLRes = await controller.clearHighlights()
+        let clearHLRes = await controller.setHighlights([])
         guard case .success(let cleared) = clearHLRes else {
             return XCTFail("Expected cleared highlights result, got \(clearHLRes)")
         }
         XCTAssertEqual(cleared.appliedCount, 0)
+        XCTAssertTrue(controller.activeHighlights.isEmpty)
+        XCTAssertNil(paint(.underlineStyle))
+        XCTAssertNil(paint(.backgroundColor))
     }
 
     // MARK: - Regression Tests: Identity, Reflow, Detach, Focus & Async Reconciliation
@@ -898,14 +1006,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
 
         Private rollout note target paragraph with exact matching bytes.
         """
-        _ = try writeUTF8(identicalMarkdown, to: "a.md", in: root)
-        _ = try writeUTF8(identicalMarkdown, to: "b.md", in: root)
-
-        let library = LibraryRecord(displayName: "SameBytesLib", rootPath: root.path)
-        let docIDA = DocumentID(libraryID: library.id, relativePath: "a.md")
-        let docIDB = DocumentID(libraryID: library.id, relativePath: "b.md")
-        let loadedA = try DocumentLoader.load(documentID: docIDA, in: library)
-        let loadedB = try DocumentLoader.load(documentID: docIDB, in: library)
+        let (loadedA, loadedB) = try sameByteDocuments(identicalMarkdown, in: root, displayName: "SameBytesLib")
         XCTAssertEqual(loadedA.contentRevision, loadedB.contentRevision)
 
         let lightTheme = AppearancePreferences.default.snapshot(for: .light)
@@ -1021,9 +1122,14 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         coordinator.applyViewUpdate(sourceViewA)
         let sourceRange = (loadedA.sourceText as NSString).range(of: "Private rollout note target")
         XCTAssertNotEqual(sourceRange.location, NSNotFound)
-        _ = await controller.setHighlights([
+        let sourceHighlight = try await controller.setHighlights([
             PassageHighlight(id: "private-src", utf16Range: sourceRange, role: .privateNote)
-        ])
+        ]).get()
+        XCTAssertEqual(sourceHighlight.appliedCount, 1)
+        func sourceBackground() -> Any? {
+            layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: sourceRange.location, effectiveRange: nil)
+        }
+        XCTAssertNotNil(sourceBackground())
         textView.setSelectedRange(sourceRange)
         let genSourceA = controller.documentGeneration
 
@@ -1040,6 +1146,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         coordinator.applyViewUpdate(sourceReflowA)
         XCTAssertEqual(controller.documentGeneration, genSourceA)
         XCTAssertEqual(controller.persistentHighlights.count, 1)
+        XCTAssertNotNil(sourceBackground(), "Theme reflow must repaint source highlights.")
         XCTAssertTrue(controller.hasActionableSelection)
 
         let sourceViewB = makeSelectableReaderView(
@@ -1056,9 +1163,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertGreaterThan(controller.documentGeneration, genSourceA)
         XCTAssertTrue(controller.activeHighlights.isEmpty)
         XCTAssertFalse(controller.hasActionableSelection)
-        XCTAssertNil(
-            layoutManager.temporaryAttribute(.backgroundColor, atCharacterIndex: sourceRange.location, effectiveRange: nil)
-        )
+        XCTAssertNil(sourceBackground())
     }
 
     func testPendingParagraphJumpEnforcesDocumentURLMatching() async throws {
@@ -1072,18 +1177,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
 
         Verify canary telemetry before promoting traffic.
         """
-        _ = try writeUTF8(identicalMarkdown, to: "a.md", in: root)
-        _ = try writeUTF8(identicalMarkdown, to: "b.md", in: root)
-
-        let library = LibraryRecord(displayName: "JumpMatchLib", rootPath: root.path)
-        let loadedA = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: library.id, relativePath: "a.md"),
-            in: library
-        )
-        let loadedB = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: library.id, relativePath: "b.md"),
-            in: library
-        )
+        let (loadedA, loadedB) = try sameByteDocuments(identicalMarkdown, in: root, displayName: "JumpMatchLib")
         XCTAssertEqual(loadedA.contentRevision, loadedB.contentRevision)
         let renderedA = await MarkdownDocumentRenderer.render(
             document: try XCTUnwrap(loadedA.parsedDocument),
@@ -1240,7 +1334,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertNotEqual(findRange.location, NSNotFound)
 
         let controller = PassageSelectionController()
-        let (_, coordinator, scrollView) = makeSelectableReaderHarness(
+        let (initialView, coordinator, scrollView) = makeSelectableReaderHarness(
             documentID: loaded.id,
             documentURL: loaded.fileURL,
             renderedDocument: rendered,
@@ -1293,17 +1387,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         )
 
         // Re-attach, apply highlight again, and test explicit detachFromPassageController().
-        let reattachedView = makeSelectableReaderView(
-            documentID: loaded.id,
-            documentURL: loaded.fileURL,
-            renderedDocument: rendered,
-            sourceText: loaded.sourceText,
-            sourceRevision: loaded.contentRevision,
-            findMatches: [findRange],
-            findRevision: 1,
-            controller: controller
-        )
-        coordinator.applyViewUpdate(reattachedView)
+        coordinator.applyViewUpdate(initialView)
         _ = await controller.setHighlights([
             PassageHighlight(id: "note-detach-2", utf16Range: passageRange, role: .sharedComment)
         ])
@@ -1338,18 +1422,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         )
         let textView = try XCTUnwrap(coordinator.textView)
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 420),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 420))
-        scrollView.frame = NSRect(x: 0, y: 40, width: 760, height: 380)
-        let inspectorField = NSTextField(frame: NSRect(x: 10, y: 8, width: 300, height: 24))
-        container.addSubview(scrollView)
-        container.addSubview(inspectorField)
-        window.contentView = container
+        let (window, inspectorField) = makeFocusWindow(for: scrollView)
         XCTAssertTrue(window.makeFirstResponder(textView))
 
         let nsVisible = rendered.attributedString.string as NSString
@@ -1458,7 +1531,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(mockController.persistentHighlights, [hlB])
         XCTAssertEqual(mockAdapter.lastAppliedHighlights, [hlB], "Surface must be reconciled to authoritative [hlB].")
 
-        // 3. Stale transient highlight write during highlightAndJump superseded by clearHighlights reconciles to [].
+        // 3. Stale transient highlight write during highlightAndJump superseded by setHighlights([]) reconciles to [].
         mockAdapter.suspendNextApplyHighlights = true
         let jumpTask = Task { @MainActor in
             await mockController.highlightAndJump(
@@ -1470,9 +1543,9 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let suspendedTransient = await waitUntil(timeout: 2.0) { !mockAdapter.pendingHighlightRequests.isEmpty }
         XCTAssertTrue(suspendedTransient)
 
-        let clearRes = await mockController.clearHighlights()
+        let clearRes = await mockController.setHighlights([])
         guard case .success = clearRes else {
-            return XCTFail("Expected clearHighlights success, got \(clearRes)")
+            return XCTFail("Expected setHighlights([]) success, got \(clearRes)")
         }
         XCTAssertTrue(mockController.activeHighlights.isEmpty)
 
@@ -1511,22 +1584,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let renderedNS = rendered.attributedString.string as NSString
 
         // Locate the SECOND real "## Rollback" (ignoring the fenced fake one).
-        let firstRealHeading = nsSource.range(
-            of: "## Rollback",
-            options: [],
-            range: NSRange(
-                location: nsSource.range(of: "```\n\n").location,
-                length: nsSource.length - nsSource.range(of: "```\n\n").location
-            )
-        )
-        let secondRealHeading = nsSource.range(
-            of: "## Rollback",
-            options: [],
-            range: NSRange(
-                location: NSMaxRange(firstRealHeading),
-                length: nsSource.length - NSMaxRange(firstRealHeading)
-            )
-        )
+        let secondRealHeading = nsSource.range(of: "## Rollback", options: .backwards)
         XCTAssertNotEqual(secondRealHeading.location, NSNotFound)
 
         let rollbackHeadings = rendered.headings.filter { $0.outline.title == "Rollback" }
@@ -1563,7 +1621,46 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             )
         )
         XCTAssertEqual(sourceCaretResolution.strategy, .exactInDocument)
-        XCTAssertEqual(nsSource.substring(with: sourceCaretResolution.utf16Range), "## Rollback")
+        XCTAssertEqual(sourceCaretResolution.utf16Range, secondRealHeading)
+    }
+
+    func testSelectionPreviewRejectsNegativeLengths() {
+        XCTAssertEqual(PassageSelectionSummary.preview(in: "abc", range: NSRange(location: 2, length: -1)), "")
+    }
+
+    func testSelectionPreviewEndsBeforeComposedCharactersAcrossTheLimit() {
+        let controller = PassageSelectionController()
+        let adapter = DelayedMockSurfaceAdapter()
+        let generation = controller.attachAdapter(adapter, isReady: true)
+        let prefix = String(repeating: "a", count: PassageSelectionSummary.maxPreviewUTF16Length - 1)
+        for cluster in ["🚀", "e" + String(repeating: "\u{301}", count: 300)] {
+            let text = prefix + cluster + "after"
+            let range = NSRange(location: 3, length: text.utf16.count)
+            XCTAssertEqual(PassageSelectionSummary.preview(in: ("abc" + text) as NSString, range: range), prefix)
+            controller.adapterDidUpdateSelection(adapter, generation: generation, utf16Range: range, previewText: text, source: .live)
+            XCTAssertEqual(controller.selectionSummary.previewText, prefix)
+            XCTAssertEqual(controller.selectionSummary.utf16Range, range)
+        }
+    }
+
+    func testOnlyAnAppliedJumpSurvivesPartialHighlightSuccess() async throws {
+        let controller = PassageSelectionController()
+        let adapter = DelayedMockSurfaceAdapter()
+        _ = controller.attachAdapter(adapter, isReady: true)
+        let first = NSRange(location: 0, length: 4)
+        let last = NSRange(location: 20, length: 5)
+        let persistent = PassageHighlight(id: "keep", utf16Range: first, role: .privateNote)
+        _ = try await controller.setHighlights([persistent]).get()
+        // The adapter accepts navigation, then loses one range before paint.
+        adapter.missingAtPaint = last
+        _ = try await controller.highlightAndJump(to: last, clearAfterSeconds: 60).get()
+        XCTAssertNil(controller.transientHighlight)
+        XCTAssertFalse(controller.hasPendingHighlightClear)
+        XCTAssertEqual(controller.activeHighlights, [persistent])
+        adapter.missingAtPaint = first
+        _ = try await controller.highlightAndJump(to: last, clearAfterSeconds: 60).get()
+        XCTAssertEqual(controller.transientHighlight?.utf16Range, last)
+        XCTAssertTrue(controller.hasPendingHighlightClear)
     }
 
     func testPreviousJumpExpiryCannotInvalidateSuspendedHTMLHighlight() async throws {
@@ -1745,12 +1842,7 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let nsSource = markdown as NSString
         let renderedNS = rendered.attributedString.string as NSString
 
-        let firstHeading = nsSource.range(of: "## Configure max_retries")
-        let secondHeading = nsSource.range(
-            of: "## Configure max_retries",
-            options: [],
-            range: NSRange(location: NSMaxRange(firstHeading), length: nsSource.length - NSMaxRange(firstHeading))
-        )
+        let secondHeading = nsSource.range(of: "## Configure max_retries", options: .backwards)
         XCTAssertNotEqual(secondHeading.location, NSNotFound)
 
         let retryHeadings = rendered.headings.filter { $0.outline.title == "Configure max_retries" }
@@ -1910,6 +2002,7 @@ private final class DelayedMockSurfaceAdapter: PassageSurfaceAdapter {
 
     var surfaceKind: PassageSurfaceKind = .isolatedHTML
     var pendingSnapshotContinuation: CheckedContinuation<Result<PassageDocumentSnapshot, PassageBridgeFailure>, Never>?
+    var missingAtPaint: NSRange?
     var suspendNextApplyHighlights = false
     var pendingHighlightRequests: [PendingHighlightRequest] = []
     var lastAppliedHighlights: [PassageHighlight] = []
@@ -1962,13 +2055,14 @@ private final class DelayedMockSurfaceAdapter: PassageSurfaceAdapter {
                 )
             }
         }
-        lastAppliedHighlights = highlights
+        lastAppliedHighlights = highlights.filter { $0.utf16Range != missingAtPaint }
         return .success(
             PassageHighlightResult(
                 documentGeneration: expectedGeneration,
-                appliedCount: highlights.count,
-                skippedOutOfBoundsCount: 0,
-                mode: .cssCustomHighlight
+                appliedCount: lastAppliedHighlights.count,
+                skippedOutOfBoundsCount: highlights.count - lastAppliedHighlights.count,
+                mode: .cssCustomHighlight,
+                lastHighlightApplied: highlights.last.map { $0.utf16Range != missingAtPaint } ?? false
             )
         )
     }

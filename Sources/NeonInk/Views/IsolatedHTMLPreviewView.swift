@@ -163,7 +163,7 @@ struct IsolatedHTMLPreviewView: View {
         } label: {
             Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
+                .foregroundStyle(colors.readerAccentInk().swiftUIColor)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(
@@ -180,7 +180,7 @@ struct IsolatedHTMLPreviewView: View {
     private func secondaryActionButton(
         title: String,
         systemImage: String,
-        accessibilityLabel: String,
+        accessibilityLabel: String? = nil,
         accessibilityHint: String,
         action: @escaping () -> Void
     ) -> some View {
@@ -201,7 +201,7 @@ struct IsolatedHTMLPreviewView: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityHint(accessibilityHint)
     }
 
@@ -210,7 +210,7 @@ struct IsolatedHTMLPreviewView: View {
             title: "Retry",
             systemImage: "arrow.clockwise",
             accessibilityLabel: "Retry Isolated Preview",
-            accessibilityHint: "Attempt to compile WebKit remote-blocking rules again"
+            accessibilityHint: "Try loading this preview again"
         ) {
             retryNonce &+= 1
         }
@@ -220,7 +220,6 @@ struct IsolatedHTMLPreviewView: View {
         secondaryActionButton(
             title: "Show in Finder",
             systemImage: "finder",
-            accessibilityLabel: "Show in Finder",
             accessibilityHint: "Show this HTML file in Finder without modifying it"
         ) {
             NSWorkspace.shared.activateFileViewerSelecting([documentURL])
@@ -231,7 +230,6 @@ struct IsolatedHTMLPreviewView: View {
         secondaryActionButton(
             title: "Open in Default App",
             systemImage: "arrow.up.forward.app",
-            accessibilityLabel: "Open in Default App",
             accessibilityHint: "Open this HTML file in its default macOS application"
         ) {
             NSWorkspace.shared.open(documentURL)

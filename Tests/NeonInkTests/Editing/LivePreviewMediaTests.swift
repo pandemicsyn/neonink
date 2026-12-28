@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import CoreServices
 import Foundation
 import ImageIO
 @testable import NeonInkCore
@@ -308,7 +309,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     func testLoadThumbnailRespectsLibraryRootAndSizeGuards() async throws {
-        let workspace = try makeTempDirectory()
+        let workspace = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let libraryRoot = workspace.appendingPathComponent("library", isDirectory: true)
         let notesDir = libraryRoot.appendingPathComponent("notes", isDirectory: true)
         let assetsDir = libraryRoot.appendingPathComponent("assets", isDirectory: true)
@@ -346,6 +347,16 @@ final class LivePreviewMediaTests: XCTestCase {
         )
         XCTAssertNil(escaped)
 
+        // Put an image where the address would land if it were read as a relative path.
+        let lookalike = notesDir.appendingPathComponent("https:/example.com/image.png")
+        try FileManager.default.createDirectory(at: lookalike.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writePNG(to: lookalike, width: 64, height: 48)
+        let local = await LivePreviewMedia.loadThumbnail(
+            path: "./https:/example.com/image.png",
+            document: document,
+            libraryRoot: libraryRoot
+        )
+        XCTAssertNotNil(local)
         let remote = await LivePreviewMedia.loadThumbnail(
             path: "https://example.com/image.png",
             document: document,
@@ -381,6 +392,30 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     // MARK: - Paragraph Rendering & Targeted onReady Refresh
+
+    func testLongDiagramCommentCollapsesWithTheRenderedBlock() async throws {
+        let root = try makeTempDirectory()
+        let doc = LivePreviewDocument(fileURL: root.appendingPathComponent("Trip.md"), libraryRoot: root)
+        let preview = MarkdownLivePreview(document: doc, theme: AppearancePreferences.default.snapshot(for: .light), renderer: StubMermaidRenderer())
+        let view = NSTextView(usingTextLayoutManager: true)
+        view.string = "```mermaid\ngraph TD\n%% " + String(repeating: "x", count: 33000) + "\nA-->B\n```\nEnd"
+        preview.attach(to: view)
+        defer { preview.detach() }
+        let content = try XCTUnwrap(view.textContentStorage)
+        let text = view.string as NSString
+        let opener = text.paragraphRange(for: text.range(of: "mermaid"))
+        let comment = text.paragraphRange(for: text.range(of: "%%"))
+        try await waitForMedia {
+            preview.textContentStorage(content, textParagraphWith: opener)?.attributedString.string.first == "\u{fffc}"
+        }
+        let collapsed = try XCTUnwrap(preview.textContentStorage(content, textParagraphWith: comment))
+        XCTAssertEqual(collapsed.attributedString.length, comment.length)
+        XCTAssertTrue(collapsed.attributedString.string.dropLast().allSatisfy { $0 == "\u{2060}" })
+        view.setSelectedRange(NSRange(location: comment.location, length: 0))
+        preview.selectionDidChange()
+        XCTAssertNil(preview.textContentStorage(content, textParagraphWith: comment))
+        XCTAssertNil(preview.textContentStorage(content, textParagraphWith: opener))
+    }
 
     func testMermaidParagraphRendersWithTargetedOnReadyAndActiveHandling() async throws {
         let stub = StubMermaidRenderer()
@@ -471,6 +506,8 @@ final class LivePreviewMediaTests: XCTestCase {
 
         // Caret at EOF without trailing newline suppresses preview and does not trigger render.
         XCTAssertNil(media.paragraph(firstLine, range: firstRange, storage: storage, active: storage.length))
+        // renderCount rises only once the queued task runs.
+        XCTAssertFalse(media.isLoading)
         XCTAssertEqual(media.renderCount, 0)
 
         // Trigger failing render with NSNotFound.
@@ -498,6 +535,7 @@ final class LivePreviewMediaTests: XCTestCase {
                 active: NSNotFound
             )
         )
+        XCTAssertFalse(media.isLoading)
         XCTAssertEqual(media.renderCount, 1)
 
         // Switching to a different NSTextStorage while rendering suppresses stale callbacks.
@@ -515,7 +553,10 @@ final class LivePreviewMediaTests: XCTestCase {
         )
         try await waitForMedia { await stub.recordedSources().count >= 2 }
 
-        let replacementStorage = NSTextStorage(string: "Different document\n")
+        // The replacement holds the same diagram, so only the storage tells the late render apart.
+        let replacementStorage = NSTextStorage(
+            string: "Different document\n\n```mermaid\ngraph LR\n  A --> B\n```\n\n```mermaid\ngraph LR\n  C --> D\n```\n"
+        )
         media.index(replacementStorage.mutableString)
         let repRange = replacementStorage.mutableString.paragraphRange(for: NSRange(location: 0, length: 0))
         _ = media.paragraph(
@@ -529,6 +570,14 @@ final class LivePreviewMediaTests: XCTestCase {
         try await waitForMedia { !media.isLoading }
         XCTAssertFalse(media.isLoading)
         XCTAssertTrue(readyRanges.isEmpty)
+
+        // A render requested by the current storage still notifies.
+        let text = replacementStorage.mutableString
+        let block = text.range(of: "```mermaid\ngraph LR\n  C --> D\n```\n")
+        let opening = text.paragraphRange(for: NSRange(location: block.location, length: 0))
+        XCTAssertNil(media.paragraph(text.substring(with: opening), range: opening, storage: replacementStorage, active: NSNotFound))
+        try await waitForMedia { !media.isLoading }
+        XCTAssertEqual(readyRanges, [block])
     }
 
     func testDetachingCancelsRenderAndAllowsIdenticalRequestOnReturn() async throws {
@@ -584,7 +633,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     func testImageParagraphRefreshesOnlyAffectedLineAndSkipsCodeFences() async throws {
-        let workspace = try makeTempDirectory()
+        let workspace = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let libraryRoot = workspace.appendingPathComponent("library", isDirectory: true)
         try FileManager.default.createDirectory(at: libraryRoot, withIntermediateDirectories: true)
         let document = libraryRoot.appendingPathComponent("note.md")
@@ -639,8 +688,279 @@ final class LivePreviewMediaTests: XCTestCase {
         XCTAssertNotNil(paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil))
     }
 
-    func testTransferCompletingOutsideSheetRefreshesReadAndLiveWithoutChangingSource() async throws {
+    func testReadTracksLocalMissingAndWikiImageChanges() async throws {
         let root = try makeTempDirectory()
+        let url = root.appendingPathComponent("Map.png")
+        try writePNG(to: url, width: 40, height: 20)
+        let library = LibraryRecord(displayName: "Maps", rootPath: root.path)
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        var changes = 0
+        // Deliver batches directly so filesystem scheduling cannot race the assertions.
+        let reader = WikiImages(context) { _ in changes += 1 }
+        let first = await reader.display("Map.png")
+        XCTAssertEqual(first?.image?.width, 40)
+        let event = RawFileSystemEvent(path: url.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile))
+        await reader.changed([RawFileSystemEvent(path: root.appendingPathComponent("Other.png").path, flags: event.flags)])
+        XCTAssertEqual(changes, 0)
+        let replacement = root.appendingPathComponent("New.png")
+        try writePNG(to: replacement, width: 80, height: 20)
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: replacement)
+        await reader.changed([event, event])
+        XCTAssertEqual(changes, 1)
+        let updated = await reader.display("Map.png")
+        XCTAssertEqual(updated?.image?.width, 80)
+        try FileManager.default.removeItem(at: url)
+        await reader.changed([event])
+        XCTAssertEqual(changes, 2)
+        let missing = await reader.display("Map.png")
+        XCTAssertEqual(missing?.status, "File not found")
+        try writePNG(to: url, width: 100, height: 20)
+        await reader.changed([event])
+        XCTAssertEqual(changes, 3)
+        let arrived = await reader.display("Map.png")
+        XCTAssertEqual(arrived?.image?.width, 100)
+        let pending = await reader.beginRender()
+        let render = try XCTUnwrap(pending)
+        let wiki = try XCTUnwrap(WikiLink.matches("![[Late.png]]").first)
+        let late = await reader.display(wiki.href)
+        XCTAssertEqual(late?.status, "File not found")
+        await reader.finishRender(render)
+        await reader.changed([event])
+        XCTAssertEqual(changes, 3)
+        await reader.changed([RawFileSystemEvent(path: root.appendingPathComponent("Late.png").path, flags: event.flags)])
+        XCTAssertEqual(changes, 4)
+    }
+
+    func testReadKeepsDisplayedParentsThroughCancelledRenderAndRescan() async throws {
+        let root = try makeTempDirectory().resolvingSymlinksInPath()
+        let folder = root.appendingPathComponent("assets")
+        let nested = folder.appendingPathComponent("day")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try writePNG(to: nested.appendingPathComponent("Map.png"), width: 40, height: 20)
+        let library = LibraryRecord(displayName: "Maps", rootPath: root.path)
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        var changes = 0
+        let reader = WikiImages(context) { _ in changes += 1 }
+        let href = "assets/day/Map.png"
+        let first = await reader.display(href)
+        XCTAssertEqual(first?.image?.width, 40)
+        let cancelled = Task {
+            guard let id = await reader.beginRender() else { return XCTFail("Expected a pending render") }
+            _ = await reader.display("draft/Other.png")
+            withUnsafeCurrentTask { $0?.cancel() }
+            await reader.finishRender(id)
+        }
+        await cancelled.value
+        let rename = UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemRenamed)
+        await reader.changed([RawFileSystemEvent(path: root.appendingPathComponent("draft").path, flags: rename)])
+        XCTAssertEqual(changes, 0)
+        let moved = root.appendingPathComponent("archive")
+        try FileManager.default.moveItem(at: folder, to: moved)
+        // Use the path spelling supplied to FSEventStreamCreate, even when
+        // Foundation returned the shorter /var or /tmp spelling above.
+        let watchedRoot = FSEventsEventClassifier.realPath(of: root.path)
+        await reader.changed([RawFileSystemEvent(path: watchedRoot + "/assets", flags: rename)])
+        XCTAssertEqual(changes, 1)
+        let missing = await reader.display(href)
+        XCTAssertEqual(missing?.status, "File not found")
+        try FileManager.default.moveItem(at: moved, to: folder)
+        await reader.changed([RawFileSystemEvent(path: root.path, flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs))])
+        XCTAssertEqual(changes, 2)
+        let restored = await reader.display(href)
+        XCTAssertEqual(restored?.image?.width, 40)
+    }
+
+    func testReadMatchesPrivatePrefixesAndCoalescedFolderEvents() async {
+        let library = LibraryRecord(displayName: "Maps", rootPath: "/var/tmp/\(UUID().uuidString)")
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        var changes = 0
+        let reader = WikiImages(context) { _ in changes += 1 }
+        _ = await reader.display("assets/Map.png")
+        let root = "/private" + library.rootPath
+        let file = UInt32(kFSEventStreamEventFlagItemIsFile)
+        for flag in [kFSEventStreamEventFlagItemIsDir, kFSEventStreamEventFlagItemIsSymlink] {
+            let mixed = file | UInt32(flag)
+            let before = changes
+            await reader.changed([RawFileSystemEvent(path: root + "/unrelated", flags: mixed)])
+            XCTAssertEqual(changes, before)
+            let event = RawFileSystemEvent(path: root + "/assets", flags: mixed)
+            await reader.changed([event, event])
+            XCTAssertEqual(changes, before + 1)
+        }
+        for flag in [kFSEventStreamEventFlagRootChanged, kFSEventStreamEventFlagMount, kFSEventStreamEventFlagUnmount,
+                     kFSEventStreamEventFlagUserDropped, kFSEventStreamEventFlagKernelDropped, kFSEventStreamEventFlagEventIdsWrapped] {
+            let before = changes
+            await reader.changed([RawFileSystemEvent(path: "/private/var", flags: file | UInt32(flag))])
+            XCTAssertEqual(changes, before + 1)
+        }
+    }
+
+    func testExcludedFolderEventsSkipWikiInventoryButKeepVisibleParents() async throws {
+        let root = try makeTempDirectory()
+        let library = LibraryRecord(displayName: "Maps", rootPath: root.path,
+                                    exclusions: LibraryRecord.defaultExclusions + ["Cache/Generated"],
+                                    rootIdentity: LibraryRootIdentity.capture(at: root))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        // An inventory checks this placeholder even when no wiki target changes.
+        try Data().write(to: root.appendingPathComponent(".Probe.png.icloud"))
+        let probes = Mutex(0)
+        let drive = ICloudDrive(metadata: { url in
+            if url.lastPathComponent == ".Probe.png.icloud" { probes.withLock { $0 += 1 } }
+            return ICloudMetadata(isUbiquitous: false, availability: .local)
+        }, startDownload: { _ in XCTFail("Inventory must not download") })
+        var changes = 0
+        let reader = WikiImages(context, drive: drive) { _ in changes += 1 }
+        let href = try XCTUnwrap(WikiLink.matches("![[Map.png]]").first).href
+        _ = await reader.display(href)
+        let initial = probes.withLock { $0 }
+        XCTAssertGreaterThan(initial, 0)
+        let watched = FSEventsEventClassifier.realPath(of: root.path)
+        func rename(_ folder: String) -> RawFileSystemEvent {
+            RawFileSystemEvent(path: watched + "/" + folder, flags: UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemRenamed))
+        }
+        await reader.changed(["build/debug", "node_modules/pkg", "DerivedData/Index", "Pods/Lib", "Cache/Generated/Output"].map(rename))
+        XCTAssertEqual(probes.withLock { $0 }, initial)
+        XCTAssertEqual(changes, 0)
+
+        await reader.changed([rename("Cache/Visible")])
+        XCTAssertGreaterThan(probes.withLock { $0 }, initial)
+        XCTAssertEqual(changes, 0)
+        let visible = root.appendingPathComponent("Photos/Generated")
+        try FileManager.default.createDirectory(at: visible, withIntermediateDirectories: true)
+        try writePNG(to: visible.appendingPathComponent("Trail.png"), width: 40, height: 20)
+        let image = await reader.display("Photos/Generated/Trail.png")
+        XCTAssertEqual(image?.image?.width, 40)
+        let alternateRoot = (watched as NSString).deletingLastPathComponent + "/" + root.lastPathComponent.uppercased()
+        let direct = RawFileSystemEvent(path: alternateRoot + "/Photos/Generated", flags: UInt32(kFSEventStreamEventFlagItemIsDir))
+        await reader.changed([rename("DerivedData/Index"), direct])
+        XCTAssertEqual(changes, 1)
+    }
+
+    func testReadRechecksShortWikiTargetsOncePerFolderMoveBatch() async throws {
+        let base = try makeTempDirectory()
+        let root = base.appendingPathComponent("Library")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Maps", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        var changes = 0
+        let reader = WikiImages(context) { _ in changes += 1 }
+        let href = try XCTUnwrap(WikiLink.matches("![[Map.png]]").first).href
+        let missing = await reader.display(href)
+        XCTAssertEqual(missing?.status, "File not found")
+        let rename = UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemRenamed)
+        for (name, expected) in [("Unrelated", 0), ("A", 1), ("B", 2)] {
+            let staging = base.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            try writePNG(to: staging.appendingPathComponent(expected == 0 ? "Other.png" : "Map.png"), width: 40, height: 20)
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.moveItem(at: staging, to: folder)
+            let event = RawFileSystemEvent(path: folder.path, flags: rename)
+            await reader.changed([event, event])
+            XCTAssertEqual(changes, expected)
+            let current = await reader.display(href)
+            if expected == 1 { XCTAssertEqual(current?.image?.width, 40) }
+            if expected == 2 { XCTAssertEqual(current?.status, "Choose a file") }
+        }
+        let removed = root.appendingPathComponent("B")
+        try FileManager.default.moveItem(at: removed, to: base.appendingPathComponent("B"))
+        await reader.changed([RawFileSystemEvent(path: removed.path, flags: rename)])
+        XCTAssertEqual(changes, 3)
+        let restored = await reader.display(href)
+        XCTAssertEqual(restored?.image?.width, 40)
+    }
+
+    func testLiveRechecksPlaceholderOnParentMoveAndCoalescedEvent() async throws {
+        let root = try makeTempDirectory()
+        let folder = root.appendingPathComponent("assets")
+        let moved = root.appendingPathComponent("archive")
+        try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
+        try Data().write(to: moved.appendingPathComponent(".Trail.png.icloud"))
+        let library = LibraryRecord(displayName: "Maps", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) },
+                                startDownload: { _ in XCTFail("Preview must not download") })
+        var invalidated: [String] = []
+        let monitor = ICloudDrive.$current.withValue(drive) {
+            LivePreviewImageMonitor(document: root.appendingPathComponent("Trip.md"), root: root, wiki: context, watch: false) { _, lines in
+                invalidated.append(contentsOf: lines)
+            }
+        }
+        let href = "assets/Trail.png"
+        await monitor.observe(href, line: href)
+        await monitor.observe("Other.png", line: "Other.png")
+        try FileManager.default.moveItem(at: moved, to: folder)
+        let rename = UInt32(kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemRenamed)
+        await monitor.changed([RawFileSystemEvent(path: folder.path, flags: rename)])
+        XCTAssertEqual(invalidated, [href])
+        await monitor.observe(href, line: href)
+        try FileManager.default.moveItem(at: folder, to: moved)
+        await monitor.changed([RawFileSystemEvent(path: root.path, flags: UInt32(kFSEventStreamEventFlagMustScanSubDirs))])
+        XCTAssertEqual(invalidated, [href, href])
+        for flag in [kFSEventStreamEventFlagItemIsDir, kFSEventStreamEventFlagItemIsSymlink, kFSEventStreamEventFlagRootChanged] {
+            let before = invalidated.count
+            await monitor.observe(href, line: href)
+            try FileManager.default.moveItem(at: moved, to: folder)
+            let mixed = UInt32(kFSEventStreamEventFlagItemIsFile | flag)
+            await monitor.changed([RawFileSystemEvent(path: folder.path, flags: mixed)])
+            XCTAssertEqual(invalidated.count, before + 1)
+            XCTAssertEqual(invalidated.last, href)
+            try FileManager.default.moveItem(at: folder, to: moved)
+        }
+    }
+
+    func testPlaceholderArrivalAndRemovalRefreshLiveWithoutDownloading() async throws {
+        let root = try makeTempDirectory()
+        let placeholder = root.appendingPathComponent(".Trail.png.icloud")
+        let library = LibraryRecord(displayName: "Maps", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) },
+                                startDownload: { _ in XCTFail("Preview must not download") })
+        try await ICloudDrive.$current.withValue(drive) {
+            let media = LivePreviewMedia(document: root.appendingPathComponent("Trip.md"), libraryRoot: root, theme: .lightDefault)
+            media.wikiImages = WikiImages(context)
+            defer { media.detach() }
+            let line = "![Trail](Trail.png)"
+            let storage = NSTextStorage(string: line)
+            let range = NSRange(location: 0, length: storage.length)
+            @MainActor func label() -> String? {
+                media.paragraph(line, range: range, storage: storage, active: NSNotFound)?.attributedString.attribute(.toolTip, at: 0, effectiveRange: nil) as? String
+            }
+            try await waitForMedia { label()?.contains("File not found") == true }
+            let monitor = try XCTUnwrap(media.imageMonitor)
+            try Data().write(to: placeholder)
+            await monitor.changed([RawFileSystemEvent(path: placeholder.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemCreated))])
+            try await waitForMedia { label()?.contains("Download") == true }
+            try FileManager.default.removeItem(at: placeholder)
+            await monitor.changed([RawFileSystemEvent(path: placeholder.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemRemoved))])
+            try await waitForMedia { label()?.contains("File not found") == true }
+        }
+    }
+
+    func testImageObservationLimitAfterBurstAndExplicitRefresh() async throws {
+        let root = try makeTempDirectory()
+        let media = LivePreviewMedia(document: root.appendingPathComponent("Trip.md"), libraryRoot: root, theme: .lightDefault)
+        defer { media.detach() }
+        let lines = (0..<120).map { "![Map](Map\($0).png)\n" }
+        let storage = NSTextStorage(string: lines.joined())
+        func request(_ line: String) {
+            _ = media.paragraph(line, range: storage.mutableString.range(of: line), storage: storage, active: NSNotFound)
+        }
+        for line in lines { request(line) }
+        XCTAssertTrue(media.isLoadingImages)
+        try await waitForMedia { !media.isLoadingImages }
+        let monitor = try XCTUnwrap(media.imageMonitor)
+        let count = await monitor.observationCount
+        XCTAssertEqual(count, 96)
+        media.refreshAttachments()
+        request(lines[0])
+        try await waitForMedia { !media.isLoadingImages }
+        let refreshed = try XCTUnwrap(media.imageMonitor)
+        let remaining = await refreshed.observationCount
+        XCTAssertEqual(remaining, 1)
+    }
+
+    func testTransferCompletingOutsideSheetRefreshesReadAndLiveWithoutChangingSource() async throws {
+        let root = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let url = root.appendingPathComponent("Map.png")
         try writePNG(to: url, width: 40, height: 20)
         let lib = LibraryRecord(displayName: "Maps", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
@@ -685,7 +1005,7 @@ final class LivePreviewMediaTests: XCTestCase {
     }
 
     private func checkImageUpdates(fileName: String, source: String) async throws {
-        let root = try makeTempDirectory()
+        let root = try makeAutoCleaningTempDirectory(prefix: "LivePreviewMediaTests")
         let image = root.appendingPathComponent(fileName)
         let replacement = root.appendingPathComponent("new.png")
         let document = root.appendingPathComponent("notes.md")
@@ -753,16 +1073,6 @@ final class LivePreviewMediaTests: XCTestCase {
         let root = URL(fileURLWithPath: "/tmp/neonink-test-library", isDirectory: true)
         let doc = root.appendingPathComponent("doc.md")
         return LivePreviewMedia(document: doc, libraryRoot: root, theme: theme, renderer: renderer)
-    }
-
-    private func makeTempDirectory() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("LivePreviewMediaTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock {
-            try? FileManager.default.removeItem(at: dir)
-        }
-        return dir
     }
 
     private func writePNG(to url: URL, width: Int, height: Int) throws {

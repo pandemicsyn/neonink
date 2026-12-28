@@ -40,6 +40,7 @@ public struct DocumentChangesView: View {
     public let alternateComparison: (title: String, open: () -> Void)?
     @State private var displayStyle: DocumentChangesDisplayStyle
     @State private var diffResult: DocumentDiffResult?
+    private let diffTaskKey: DiffInputKey
     @State private var computedInputKey: DiffInputKey?
 
     private static let synchronousDiffByteThreshold: Int = 256 * 1024
@@ -56,8 +57,6 @@ public struct DocumentChangesView: View {
         currentLabel: String = "Current Revision",
         themeSnapshot: ResolvedThemeSnapshot,
         limits: DocumentDiffLimits = .default,
-        initialStyle: DocumentChangesDisplayStyle = .unified,
-        precomputedDiff: DocumentDiffResult? = nil,
         onJumpToCurrentLine: ((Int, Int?) -> Void)? = nil,
         pair: DocumentComparisonPair = .lastRead,
         alternateComparison: (title: String, open: () -> Void)? = nil,
@@ -78,21 +77,12 @@ public struct DocumentChangesView: View {
         self.onClose = onClose
         self.pair = pair
         self.alternateComparison = alternateComparison
-        self._displayStyle = State(initialValue: initialStyle)
+        self._displayStyle = State(initialValue: .unified)
 
-        let initialKey = DiffInputKey(
-            priorHash: priorText.hashValue,
-            priorLength: priorText.utf8.count,
-            currentHash: currentText.hashValue,
-            currentLength: currentText.utf8.count,
-            format: format,
-            limits: limits
-        )
+        let initialKey = DiffInputKey(prior: priorText, current: currentText, format: format, limits: limits)
+        self.diffTaskKey = initialKey
 
-        if let precomputedDiff {
-            self._diffResult = State(initialValue: precomputedDiff)
-            self._computedInputKey = State(initialValue: initialKey)
-        } else if priorText.utf8.count + currentText.utf8.count <= Self.synchronousDiffByteThreshold {
+        if initialKey.priorBytes + initialKey.currentBytes <= Self.synchronousDiffByteThreshold {
             let computed = DocumentDiffEngine.diff(
                 prior: priorText,
                 current: currentText,
@@ -123,17 +113,6 @@ public struct DocumentChangesView: View {
         max(11, min(18, CGFloat(themeSnapshot.typography.fontSize) * 0.84))
     }
 
-    private var diffTaskKey: DiffInputKey {
-        DiffInputKey(
-            priorHash: priorText.hashValue,
-            priorLength: priorText.utf8.count,
-            currentHash: currentText.hashValue,
-            currentLength: currentText.utf8.count,
-            format: format,
-            limits: limits
-        )
-    }
-
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
@@ -143,7 +122,7 @@ public struct DocumentChangesView: View {
                 .frame(height: 1)
 
             if let result = diffResult {
-                if let bannerMessage = result.fallbackMessage {
+                if let bannerMessage = result.comparisonBanner(showReportSource: showReportSource) {
                     infoBanner(
                         message: bannerMessage,
                         isWarning: result.isTruncated || result.isBoundedFallback
@@ -403,7 +382,7 @@ public struct DocumentChangesView: View {
             emptyUnchangedState
         } else if result.hunks.isEmpty {
             if result.summary.hasLineEndingOnlyChanges {
-                lineEndingOnlyState(summary: result.summary)
+                lineEndingOnlyState
             } else {
                 boundedSummaryOnlyState(result: result)
             }
@@ -417,7 +396,7 @@ public struct DocumentChangesView: View {
                         }
                         Spacer()
                         if let onJumpToCurrentLine {
-                            Button(format == .html ? "Show in Source" : "Show in Reader", systemImage: "arrow.up.right.square") {
+                            Button("Show in \(format.changeJumpDestination)", systemImage: "arrow.up.right.square") {
                                 let hunk = result.hunks[cursor.clamped(to: result.hunks.count)]
                                 onJumpToCurrentLine(hunk.jumpTargetCurrentLineNumber, hunk.jumpTargetCurrentUTF16Offset)
                             }.controlSize(.small)
@@ -477,11 +456,11 @@ public struct DocumentChangesView: View {
                 }
 
                 if let onJumpToCurrentLine {
-                    Button(format == .html ? "Show in Source" : "Show in Reader", systemImage: "arrow.up.right.square") {
+                    Button("Show in \(format.changeJumpDestination)", systemImage: "arrow.up.right.square") {
                         onJumpToCurrentLine(hunk.jumpTargetCurrentLineNumber, hunk.jumpTargetCurrentUTF16Offset)
                     }.labelStyle(.iconOnly).buttonStyle(.plain)
-                        .help("Show in Reader · line \(hunk.jumpTargetCurrentLineNumber)")
-                        .accessibilityLabel("Show line \(hunk.jumpTargetCurrentLineNumber) in Reader")
+                        .help("Show in \(format.changeJumpDestination) · line \(hunk.jumpTargetCurrentLineNumber)")
+                        .accessibilityLabel("Show line \(hunk.jumpTargetCurrentLineNumber) in \(format.changeJumpDestination)")
                 }
             }
             .padding(.horizontal, 12)
@@ -544,18 +523,7 @@ public struct DocumentChangesView: View {
                 .padding(.vertical, 3)
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(
-                    DiffInlineHighlightRenderer.attributedText(
-                        for: line,
-                        addedHighlight: diffPalette.addedInlineHighlight,
-                        removedHighlight: diffPalette.removedInlineHighlight
-                    )
-                )
-                .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                diffText(for: line)
 
                 if line.isClipped {
                     Text("clipped")
@@ -575,6 +543,21 @@ public struct DocumentChangesView: View {
         .background(rowBg)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Self.accessibilityDescription(for: line, lineNumber: line.currentLineNumber ?? line.priorLineNumber))
+    }
+
+    private func diffText(for line: DiffLine) -> some View {
+        Text(
+            DiffInlineHighlightRenderer.attributedText(
+                for: line,
+                addedHighlight: diffPalette.addedInlineHighlight,
+                removedHighlight: diffPalette.removedInlineHighlight
+            )
+        )
+        .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
+        .foregroundStyle(colors.text.swiftUIColor)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Split (Side-by-Side) Body
@@ -615,20 +598,9 @@ public struct DocumentChangesView: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
 
-                Text(
-                    DiffInlineHighlightRenderer.attributedText(
-                        for: line,
-                        addedHighlight: diffPalette.addedInlineHighlight,
-                        removedHighlight: diffPalette.removedInlineHighlight
-                    )
-                )
-                .font(.system(size: codeFontSize, weight: .regular, design: .monospaced))
-                .foregroundStyle(colors.text.swiftUIColor)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 8)
-                .padding(.vertical, 3)
+                diffText(for: line)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 3)
             }
             .background(backgroundColor(for: line.kind))
             .accessibilityElement(children: .combine)
@@ -676,7 +648,7 @@ public struct DocumentChangesView: View {
         }.frame(maxWidth: .infinity)
     }
 
-    private func lineEndingOnlyState(summary: DocumentChangeSummary) -> some View {
+    private var lineEndingOnlyState: some View {
         VStack(spacing: 10) {
             Spacer()
             Image(systemName: "arrow.left.arrow.right.circle")
@@ -688,7 +660,7 @@ public struct DocumentChangesView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(colors.text.swiftUIColor)
 
-            Text("All \(summary.currentLineCount) lines have identical text; only CRLF / LF line endings differ.")
+            Text("The text on each line is the same.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)
@@ -830,23 +802,33 @@ public struct DocumentChangesView: View {
         }
 
         cursor = ChangeCursor()
-        let prior = priorText
-        let current = currentText
-        let fmt = format
-        let lim = limits
-
-        let computed = await Task.detached(priority: .userInitiated) {
-            DocumentDiffEngine.diff(
-                prior: prior,
-                current: current,
-                format: fmt,
-                limits: lim
-            )
-        }.value
-
-        guard !Task.isCancelled else { return }
+        guard let computed = try? await DocumentDiffResult.computeDiff(
+            prior: priorText, current: currentText, format: format, limits: limits
+        ), !Task.isCancelled else { return }
         diffResult = computed
         computedInputKey = key
+    }
+}
+
+extension DocumentFormat {
+    var changeJumpDestination: String { self == .html ? "Source" : "Reader" }
+}
+
+extension DocumentDiffResult {
+    /// Stay in the view task so dismissal and input changes cancel the edit search.
+    @concurrent
+    static func computeDiff(
+        prior: String, current: String, format: DocumentFormat, limits: DocumentDiffLimits
+    ) async throws -> DocumentDiffResult {
+        try DocumentDiffEngine.diff(
+            prior: prior, current: current, format: format, limits: limits,
+            checkCancellation: Task.checkCancellation
+        )
+    }
+
+    func comparisonBanner(showReportSource: Bool) -> String? {
+        let rendered = format == .html && summary.hasChanges && !showReportSource
+        return rendered || !hunks.isEmpty ? fallbackMessage : nil
     }
 }
 
@@ -930,13 +912,38 @@ enum DiffInlineHighlightRenderer {
 
 // MARK: - Supporting Internal Types
 
-private struct DiffInputKey: Hashable {
-    let priorHash: Int
-    let priorLength: Int
-    let currentHash: Int
-    let currentLength: Int
-    let format: DocumentFormat
-    let limits: DocumentDiffLimits
+/// SwiftUI reuses this key across redraws. Hash only small fields, then compare
+/// exact source bytes if a different input pair has the same sizes and settings.
+final class DiffInputKey: Hashable, Sendable {
+    private let prior: String
+    private let current: String
+    let priorBytes: Int
+    let currentBytes: Int
+    private let format: DocumentFormat
+    private let limits: DocumentDiffLimits
+
+    init(prior: String, current: String, format: DocumentFormat, limits: DocumentDiffLimits) {
+        self.prior = prior
+        self.current = current
+        self.priorBytes = prior.utf8.count
+        self.currentBytes = current.utf8.count
+        self.format = format
+        self.limits = limits
+    }
+
+    static func == (lhs: DiffInputKey, rhs: DiffInputKey) -> Bool {
+        lhs === rhs || (lhs.format == rhs.format && lhs.limits == rhs.limits
+            && lhs.priorBytes == rhs.priorBytes && lhs.currentBytes == rhs.currentBytes
+            && SourceTextCodec.utf8BytesEqual(lhs.prior, rhs.prior)
+            && SourceTextCodec.utf8BytesEqual(lhs.current, rhs.current))
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(format)
+        hasher.combine(limits)
+        hasher.combine(priorBytes)
+        hasher.combine(currentBytes)
+    }
 }
 
 private struct AdaptiveDiffPalette {

@@ -12,9 +12,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NeonInkHumanIOAndWriteTxTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let base = try makeAutoCleaningTempDirectory(prefix: "NeonInkHumanIOAndWriteTxTests")
         tempRoot = base
 
         libraryRoot = base.appendingPathComponent("Library", isDirectory: true)
@@ -34,20 +32,13 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         try persistLibraries([library])
     }
 
-    override func tearDownWithError() throws {
-        if let tempRoot {
-            try? FileManager.default.removeItem(at: tempRoot)
-        }
-        try super.tearDownWithError()
-    }
-
     // MARK: - Helpers
 
     private func persistLibraries(_ libraries: [LibraryRecord]) throws {
         try PersistenceStore(fileURL: stateURL).save(AppStateSnapshot(libraries: libraries))
     }
 
-    private func lstatIdentityAndMtime(at url: URL) throws -> (identity: FilesystemIdentity, modifiedAt: Date) {
+    private static func lstatIdentityAndMtime(at url: URL) throws -> (identity: FilesystemIdentity, modifiedAt: Date) {
         var st = stat()
         guard Darwin.lstat(url.path, &st) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -84,10 +75,10 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
 
         let pastDate = Date(timeIntervalSince1970: 1_700_000_000)
         try setMtime(pastDate, at: fileURL)
-        let originalStat = try lstatIdentityAndMtime(at: fileURL)
+        let originalStat = try Self.lstatIdentityAndMtime(at: fileURL)
 
         let callCount = OSAllocatedUnfairLock(initialState: 0)
-        let replacementStatBox = OSAllocatedUnfairLock<(FilesystemIdentity, Date)?>(initialState: nil)
+        let replacementStatBox = OSAllocatedUnfairLock<(identity: FilesystemIdentity, modifiedAt: Date)?>(initialState: nil)
 
         let readResult = try HumanMarkdownReadService.read(
             library: lib,
@@ -109,35 +100,25 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
                     guard Darwin.rename(tempURL.path, fileURL.path) == 0 else {
                         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     }
-                    var st = stat()
-                    if Darwin.lstat(fileURL.path, &st) == 0 {
-                        let identity = FilesystemIdentity(
-                            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-                            fileNumber: UInt64(st.st_ino)
-                        )
-                        let modifiedAt = Date(
-                            timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
-                                + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
-                        )
-                        replacementStatBox.withLock { $0 = (identity, modifiedAt) }
-                    }
+                    let replacement = try? Self.lstatIdentityAndMtime(at: fileURL)
+                    replacementStatBox.withLock { $0 = replacement }
                 }
                 return lib
             }
         )
 
         let replacementStat = try XCTUnwrap(replacementStatBox.withLock { $0 })
-        XCTAssertNotEqual(originalStat.identity, replacementStat.0)
+        XCTAssertNotEqual(originalStat.identity, replacementStat.identity)
 
         // Bytes, revision, inode identity, and mtime must all match the original read descriptor.
         XCTAssertEqual(readResult.data, originalBytes)
         XCTAssertEqual(readResult.revision, DocumentRevisionHasher.sha256Hex(data: originalBytes))
         XCTAssertEqual(readResult.filesystemIdentity, originalStat.identity)
-        XCTAssertNotEqual(readResult.filesystemIdentity, replacementStat.0)
+        XCTAssertNotEqual(readResult.filesystemIdentity, replacementStat.identity)
 
         let returnedMtime = try XCTUnwrap(readResult.modifiedAt)
         XCTAssertEqual(returnedMtime.timeIntervalSince1970, originalStat.modifiedAt.timeIntervalSince1970, accuracy: 0.001)
-        XCTAssertNotEqual(returnedMtime.timeIntervalSince1970, replacementStat.1.timeIntervalSince1970, accuracy: 1.0)
+        XCTAssertNotEqual(returnedMtime.timeIntervalSince1970, replacementStat.modifiedAt.timeIntervalSince1970, accuracy: 1.0)
     }
 
     // MARK: - F46: Lightweight State Registration Reauthorizer & Fresh In-Lock Checks
@@ -366,14 +347,14 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         }
     }
 
-    // MARK: - F47: Committed File Identity Returned Directly Without Post-Save Lookup Race
+    // MARK: - F47: Committed File Identity
 
     func testSaveReturnsCommittedFilesystemIdentityForModifiedAndNoOpSavesAndOmitsFromWireJSON() throws {
         let lib = library!
         let initialBytes = Data("# Plan\n\n## Rollout\nStep 1.\n".utf8)
         let humanBytes = Data("# Plan\n\n## Rollout\nStep 1 (human).\n".utf8)
         let fileURL = try writeBytes(initialBytes, to: "docs/plan.md", in: libraryRoot)
-        let initialIdentity = try lstatIdentityAndMtime(at: fileURL).identity
+        let initialIdentity = try Self.lstatIdentityAndMtime(at: fileURL).identity
         let initialRevision = DocumentRevisionHasher.sha256Hex(data: initialBytes)
 
         // 1. No-op human save preserves existing inode and returns it directly.
@@ -398,12 +379,11 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
             reauthorize: { lib }
         )
         let committedHumanIdentity = try XCTUnwrap(humanResult.filesystemIdentity)
-        let onDiskAfterHuman = try lstatIdentityAndMtime(at: fileURL).identity
+        let onDiskAfterHuman = try Self.lstatIdentityAndMtime(at: fileURL).identity
         XCTAssertEqual(committedHumanIdentity, onDiskAfterHuman)
         XCTAssertNotEqual(committedHumanIdentity, initialIdentity)
 
-        // 3. A subsequent competing save creates a different inode; our prior humanResult still
-        //    carries our committed file's identity rather than substituting the competitor's.
+        // 3. An agent save returns its own identity too, and that identity stays out of its wire JSON.
         let outline = try MCPReadService.outline(library: lib, path: "docs/plan.md")
         let rolloutID = try XCTUnwrap(outline.sections.first { $0.title == "Rollout" }?.sectionID)
 
@@ -432,7 +412,7 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
             reauthorize: { lib }
         )
         let committedAgentIdentity = try XCTUnwrap(agentResult.filesystemIdentity)
-        let onDiskAfterAgent = try lstatIdentityAndMtime(at: fileURL).identity
+        let onDiskAfterAgent = try Self.lstatIdentityAndMtime(at: fileURL).identity
         XCTAssertEqual(committedAgentIdentity, onDiskAfterAgent)
         XCTAssertNotEqual(committedHumanIdentity, committedAgentIdentity)
 
@@ -446,6 +426,38 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         let decoded = try JSONDecoder().decode(MCPWriteResult.self, from: encoded)
         XCTAssertNil(decoded.filesystemIdentity)
         XCTAssertEqual(decoded.revision, agentResult.revision)
+    }
+
+    func testSaveKeepsItsOwnIdentityWhenAnotherAppReplacesTheFileBeforeItReturns() throws {
+        let lib = library!
+        let original = Data("# Plan\n".utf8)
+        let fileURL = try writeBytes(original, to: "docs/plan.md", in: libraryRoot)
+        let competitor = tempRoot.appendingPathComponent("competitor.md")
+        try Data("# Someone else\n".utf8).write(to: competitor)
+        let competitorIdentity = try Self.lstatIdentityAndMtime(at: competitor).identity
+
+        let committed = OSAllocatedUnfairLock<FilesystemIdentity?>(initialState: nil)
+        var hooks = DocumentWriteHooks()
+        hooks.afterCommit = { _ in
+            let live = try? Self.lstatIdentityAndMtime(at: fileURL).identity
+            committed.withLock { $0 = live }
+            _ = Darwin.rename(competitor.path, fileURL.path)
+        }
+        let result = try HumanMarkdownSaveService.saveInternal(
+            library: lib,
+            path: "docs/plan.md",
+            expectedRevision: DocumentRevisionHasher.sha256Hex(data: original),
+            data: Data("# Plan\n\nMine.\n".utf8),
+            stateURL: stateURL,
+            limits: .default,
+            hooks: hooks,
+            reauthorize: { lib }
+        )
+
+        let committedIdentity = try XCTUnwrap(committed.withLock { $0 })
+        XCTAssertNotEqual(committedIdentity, competitorIdentity)
+        XCTAssertEqual(try Self.lstatIdentityAndMtime(at: fileURL).identity, competitorIdentity)
+        XCTAssertEqual(result.filesystemIdentity, committedIdentity)
     }
 
     // MARK: - F74: Shared Revision & Zero-Copy UTF-8 Validators
@@ -475,6 +487,58 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         XCTAssertFalse(UTF8Validation.isValid(Data([0xC0, 0xAF])))
         XCTAssertFalse(UTF8Validation.isValid(Data([0xED, 0xA0, 0x80])))
         XCTAssertFalse(UTF8Validation.isValid(Data([0xFF, 0xFE])))
+    }
+
+    // MARK: - Shared Diff Notes & Created Directory Cleanup
+
+    func testNoteOnlyDiffsKeepTheirCountsAndTruncation() {
+        func diff(_ prior: Data, _ new: Data, maxDiffBytes: Int = 4096) -> DocumentWriteDiff {
+            DocumentWriteDiffBuilder.buildDiff(
+                priorData: prior, newData: new, relativePath: "n.md", format: .markdown, isCreate: false, maxDiffBytes: maxDiffBytes
+            )
+        }
+        func expected(_ text: String, truncated: Bool, prior: Data, new: Data, summary: DocumentChangeSummary? = nil) -> DocumentWriteDiff {
+            DocumentWriteDiff(
+                unifiedDiff: text, truncated: truncated, addedLines: summary?.addedLines ?? 0, removedLines: summary?.removedLines ?? 0,
+                totalHunks: summary?.totalHunks ?? 0, hasChanges: true, priorBytes: prior.count, newBytes: new.count
+            )
+        }
+        let header = "--- a/n.md\n+++ b/n.md\n"
+
+        let lf = Data("a\nb\n".utf8), crlf = Data("a\r\nb\r\n".utf8)
+        XCTAssertEqual(diff(lf, crlf), expected(header + "# Only line endings changed\n", truncated: false, prior: lf, new: crlf))
+        XCTAssertEqual(diff(lf, crlf, maxDiffBytes: 8), expected("--- a/n.", truncated: true, prior: lf, new: crlf))
+
+        // Different invalid bytes decode to the same replacement character.
+        let before = Data([0xFF, 0x0A]), after = Data([0xFE, 0x0A])
+        let encoding = header + "# Document metadata or byte encoding changed\n"
+        XCTAssertEqual(diff(before, after), expected(encoding, truncated: false, prior: before, new: after))
+        XCTAssertEqual(diff(before, after, maxDiffBytes: 8), expected("--- a/n.", truncated: true, prior: before, new: after))
+
+        // The fallback is always marked truncated, even when its whole note fits.
+        let long = String(repeating: "x\n", count: DocumentDiffLimits.default.maxLinesPerSide + 1)
+        let prior = Data(long.utf8), new = Data((long + "y\n").utf8)
+        let engine = DocumentDiffEngine.diff(prior: long, current: long + "y\n")
+        XCTAssertTrue(engine.isBoundedFallback)
+        let fallback = header + "# Diff preview truncated (document exceeds inline diff budget)\n"
+        XCTAssertEqual(diff(prior, new), expected(fallback, truncated: true, prior: prior, new: new, summary: engine.summary))
+    }
+
+    func testRejectedCreatedDirectoryIsRemovedWithItsNewParents() throws {
+        let rootFD = Darwin.open(libraryRoot.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(rootFD, 0)
+        defer { if rootFD >= 0 { _ = Darwin.close(rootFD) } }
+        let existing = libraryRoot.appendingPathComponent("Existing", isDirectory: true)
+        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
+
+        // The package check runs after the directory exists, so it must already be recorded for cleanup.
+        XCTAssertThrowsError(try DocumentWritePathGuard.walkToParentDirectory(
+            rootFD: rootFD, directoryComponents: ["Existing", "New", "Bundle.app"], relativePath: "Existing/New/Bundle.app/Note.md",
+            createMissing: true, stopOnMissingForPreview: false
+        )) { error in
+            XCTAssertEqual(error as? DocumentWriteError, .excludedPath(path: "Existing/New/Bundle.app/Note.md"))
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: existing.path), [])
     }
 
     // MARK: - F75: Single Canonical Bound Root Identity Matcher

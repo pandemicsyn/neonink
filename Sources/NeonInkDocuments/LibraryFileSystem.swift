@@ -24,8 +24,7 @@ public enum LibraryFileSystem {
     public static func pathComponentsContain(root: URL, candidate: URL) -> Bool {
         let rootParts = canonicalDirectoryURL(for: root).pathComponents
         let candidateParts = candidate.standardizedFileURL.pathComponents
-        guard candidateParts.count >= rootParts.count else { return false }
-        return Array(candidateParts.prefix(rootParts.count)) == rootParts
+        return candidateParts.starts(with: rootParts)
     }
 
     /// Strictly resolves a document relative path within `libraryRoot`.

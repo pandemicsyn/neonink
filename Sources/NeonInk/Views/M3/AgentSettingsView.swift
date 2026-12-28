@@ -670,7 +670,7 @@ struct AgentSettingsView: View {
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
-                .accessibilityLabel("Manage Agent Access for \(library.displayName)")
+                .accessibilityLabel("Manage Agent Access for \(store.libraryLabel(for: library.id))")
             }
             if let folderNote {
                 rowNote(folderNote, systemImage: "exclamationmark.triangle")
@@ -683,7 +683,7 @@ struct AgentSettingsView: View {
                 Button("Review Research Access", action: openResearch)
                     .buttonStyle(.link)
                     .padding(.leading, 28)
-                    .accessibilityLabel("Review Research Access for \(library.displayName)")
+                    .accessibilityLabel("Review Research Access for \(store.libraryLabel(for: library.id))")
             }
         }
         .padding(.horizontal, 12)

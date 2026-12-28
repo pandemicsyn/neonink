@@ -78,12 +78,26 @@ def parse_version_key(text):
     )
 
 
+def _next_fence(line, fence):
+    marker = _FENCE_RE.match(line)
+    if marker:
+        run, rest = marker.groups()
+        if fence is None:
+            if run.startswith("~") or "`" not in rest:
+                fence = run
+        elif run.startswith(fence) and not rest.strip():
+            fence = None
+    return fence
+
+
 def rewrite_doc_links(markdown, source_path="docs/releases.md"):
     """Turn repo-relative Markdown links into live neonink.app or GitHub URLs."""
     source_dir = posixpath.dirname(source_path)
 
     def replace(match):
-        label, target = match.group(1), match.group(2)
+        if match["code"] or match["escape"]:
+            return match.group()
+        label, target = match["label"], match["target"]
         if re.match(r"^(?:[a-z][a-z0-9+.-]*:|#|/)", target, re.IGNORECASE):
             return match.group(0)
         path, _, fragment = target.partition("#")
@@ -93,7 +107,41 @@ def rewrite_doc_links(markdown, source_path="docs/releases.md"):
             return f"[{label}]({SITE_URL}{DOC_ROUTES[repo_path]}{suffix})"
         return f"[{label}](https://github.com/{REPO}/blob/main/{repo_path}{suffix})"
 
-    return re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", replace, markdown)
+    # Consume code spans with equal-length backtick runs before matching links.
+    inline = re.compile(
+        r"(?P<escape>\\[\\`\[])|(?P<code>(?<!`)(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`))"
+        r"|\[(?P<label>[^\]]+)\]\((?P<target>[^)\s]+)\)", re.DOTALL
+    )
+    result = []
+    prose = []
+    fence = None
+    # Content columns of enclosing list items, rooted at the document margin.
+    columns = [0]
+    for line in markdown.splitlines(keepends=True):
+        previous = fence
+        fence = _next_fence(line, fence)
+        literal = previous is not None or not line.strip()
+        heading = False
+        if not literal:
+            expanded = line.expandtabs(4)
+            indent = len(expanded) - len(expanded.lstrip(" "))
+            # An opening fence can end a list. Its contents cannot.
+            while indent < columns[-1]:
+                columns.pop()
+            # Indented code cannot interrupt an open paragraph.
+            literal = fence is not None or (not prose and indent >= columns[-1] + 4)
+            if not literal and (marker := re.match(r" *(?:[-+*]|\d+[.)]) +", expanded)):
+                columns.append(marker.end())
+            heading = not literal and re.match(r" {0,3}#{1,6}(?: |$)", expanded[columns[-1]:])
+        if literal or heading:
+            if prose:
+                result.append(inline.sub(replace, "".join(prose)))
+                prose.clear()
+            result.append(line if literal else inline.sub(replace, line))
+        else:
+            prose.append(line)
+    result.append(inline.sub(replace, "".join(prose)))
+    return "".join(result)
 
 
 def extract_release_notes(version, notes_path=RELEASE_NOTES):
@@ -109,14 +157,7 @@ def extract_release_notes(version, notes_path=RELEASE_NOTES):
     collecting = False
     fence = None
     for line in lines:
-        marker = _FENCE_RE.match(line)
-        if marker:
-            run, rest = marker.groups()
-            if fence is None:
-                if run.startswith("~") or "`" not in rest:
-                    fence = run
-            elif run.startswith(fence) and not rest.strip():
-                fence = None
+        fence = _next_fence(line, fence)
         heading = None if fence else _HEADING_RE.match(line)
         if heading:
             if collecting:
@@ -125,11 +166,11 @@ def extract_release_notes(version, notes_path=RELEASE_NOTES):
                 collecting = True
                 matched_body = []
             continue
-        if collecting:
+        if collecting and (matched_body or line.strip()):
             matched_body.append(line)
     if matched_body is None:
         raise SystemExit(f"Missing release notes section for {version} in {path}.")
-    body = "\n".join(matched_body).strip()
+    body = "\n".join(matched_body).rstrip()
     if not body:
         raise SystemExit(f"Release notes section for {version} in {path} is empty.")
     return rewrite_doc_links(body)

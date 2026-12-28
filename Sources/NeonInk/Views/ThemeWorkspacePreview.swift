@@ -31,7 +31,7 @@ struct ThemeWorkspacePreview: View {
     let role: ThemeColorRole?
 
     private enum Surface {
-        case window, sidebar, list, selected, reader, code
+        case window, sidebar, list, selected, completed, reader, code
     }
 
     private var activeSurface: Surface? {
@@ -40,7 +40,8 @@ struct ThemeWorkspacePreview: View {
         case .windowBackground, .border: .window
         case .sidebarBackground: .sidebar
         case .listBackground: .list
-        case .selection, .accent: .selected
+        case .selection: .selected
+        case .accent: .completed
         case .codeBackground, .codeText, .inlineCodeBackground, .inlineCodeText, .syntaxKeyword,
              .syntaxString, .syntaxType, .syntaxCall, .syntaxNumber, .syntaxComment, .syntaxProperty, .syntaxPreprocessing: .code
         default: .reader
@@ -63,11 +64,16 @@ struct ThemeWorkspacePreview: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Documents").font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                     .padding(.leading, 6)
-                Text("Aurora").fontWeight(.semibold).foregroundStyle(colors.accent.swiftUIColor)
+                Text("Aurora").fontWeight(.semibold)
                     .padding(6).frame(maxWidth: .infinity, alignment: .leading)
                     .background(colors.selection.swiftUIColor, in: .rect(cornerRadius: 5))
                     .overlay { outline(.selected) }
-                Text("Lagoon").padding(.horizontal, 6)
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle").foregroundStyle(colors.accent.swiftUIColor)
+                    Text("Lagoon")
+                }
+                .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+                .overlay { outline(.completed) }
                 Text("Shoot-Plan").padding(6)
                 Spacer(minLength: 0)
             }
@@ -79,7 +85,7 @@ struct ThemeWorkspacePreview: View {
                 Text("Blue hour").font(.title3.bold())
                     .foregroundStyle((extended ? colors.heading1 : colors.text).swiftUIColor)
                 Text("A ribbon of light curved over the ridge.")
-                Text("Open Lagoon").underline().foregroundStyle(colors.link.swiftUIColor)
+                Text("Open Lagoon").underline().foregroundStyle(colors.readerLink(useExtendedPalette: extended).swiftUIColor)
                 Text("20 mm · f/1.8 · 3 sec")
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle((isInline ? colors.inlineCodeText : colors.codeText).swiftUIColor)

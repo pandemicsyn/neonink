@@ -8,7 +8,8 @@ import XCTest
 private extension ReviewInboxStore {
     func pausePositionLookups(entered: AsyncStream<Void>.Continuation, until release: DispatchSemaphore) {
         entered.yield()
-        _ = release.wait(timeout: .now() + 5)
+        // Outlast the callers' bounded waits so an expired gate is a test failure.
+        XCTAssertEqual(release.wait(timeout: .now() + 60), .success, "The test never released the Inbox.")
     }
 }
 
@@ -31,8 +32,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         defer { store.shutdownMonitoring() }
         func id(_ name: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: name + ".md") }
         let a = id("A"), b = id("B"), c = id("C")
-        var previous = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(previous, reconciliation: nil, isInitialBaseline: true)
+        var previous = try await reconcileLibrary(library, into: store)
         let saved = ReadingAnchor(snippet: "Paragraph 24", characterOffset: 510)
         try await store.readingPositions.database.save([a: saved])
         _ = try await store.editorDraftStore.save(EditorDraft(documentID: a, baseRawData: Data(), editedText: "A draft", version: 1))
@@ -73,8 +73,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         let a = id("A"), b = id("B"), c = id("C")
         let saved = ReadingAnchor(snippet: "Paragraph 31", characterOffset: 710)
         try await store.readingPositions.database.save([a: saved])
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let initial = try await reconcileLibrary(library, into: store)
         var previous = initial
         for (source, target) in [(a, b), (b, c)] {
             store.readingPositions.beginMove([source: target], in: library.id)
@@ -116,8 +115,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         let saved = ReadingAnchor(snippet: "Paragraph", characterOffset: 120)
         let unrelated = ReadingAnchor(snippet: "separate", characterOffset: 2)
         try await store.readingPositions.database.save([a: saved, other: unrelated])
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let initial = try await reconcileLibrary(library, into: store)
         try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(a.relativePath),
                                          to: library.rootURL.appendingPathComponent(b.relativePath))
         let after = try await scanSnapshot(for: library)
@@ -150,8 +148,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         defer { store.shutdownMonitoring() }
         let a = DocumentID(libraryID: library.id, relativePath: "A.md")
         let b = DocumentID(libraryID: library.id, relativePath: "B.md")
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let initial = try await reconcileLibrary(library, into: store)
         store.openDocument(a, recordHistory: false, userInitiated: false)
         await flushDocumentWork(store)
         _ = try await store.editorDraftStore.save(EditorDraft(documentID: a, baseRawData: Data(), editedText: "A draft", version: 1))
@@ -159,7 +156,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         let release = DispatchSemaphore(value: 0)
         await store.editorDraftStore.setBeforeRenameUnlinkForTesting {
             paused.withLock { $0 = true }
-            _ = release.wait(timeout: .now() + 10)
+            XCTAssertEqual(release.wait(timeout: .now() + 60), .success, "The test never released the draft rename.")
         }
         defer { release.signal() }
         try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(a.relativePath),
@@ -191,8 +188,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         defer { store.shutdownMonitoring() }
         let a = DocumentID(libraryID: library.id, relativePath: "A.md")
         let b = DocumentID(libraryID: library.id, relativePath: "B.md")
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let initial = try await reconcileLibrary(library, into: store)
         let before = ReadingAnchor(snippet: "Original A")
         try await store.readingPositions.database.save([a: before])
         try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(a.relativePath),
@@ -236,14 +232,14 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         let saved = ReadingAnchor(snippet: "Paragraph 42", characterOffset: 1000)
         let positions = store.readingPositions
         try await positions.database.save([a: saved])
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        _ = try await reconcileLibrary(library, into: store)
         try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(a.relativePath),
                                          to: library.rootURL.appendingPathComponent(b.relativePath))
         let after = try await scanSnapshot(for: library)
         try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: after), stageRenames: true)
         let entered = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let blocker = Task { await inbox.pausePositionLookups(entered: entered.continuation, until: release) }
         var waiting = entered.stream.makeAsyncIterator()
         _ = await waiting.next()
@@ -301,8 +297,7 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         let a = DocumentID(libraryID: library.id, relativePath: "A.md")
         let b = DocumentID(libraryID: library.id, relativePath: "B.md")
         let original = ReadingAnchor(snippet: "Original paragraph", characterOffset: 400)
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let initial = try await reconcileLibrary(library, into: store)
         try await store.readingPositions.database.save([a: original])
         try FileManager.default.moveItem(at: library.rootURL.appending(path: a.relativePath), to: library.rootURL.appending(path: b.relativePath))
         let moved = try await scanSnapshot(for: library)
@@ -361,14 +356,14 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         let (store, persistence, inbox, library) = try workspace()
         func id(_ name: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: name + ".md") }
         let a = id("A"), b = id("B"), c = id("C")
-        let initial = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(initial, reconciliation: nil, isInitialBaseline: true)
+        let initial = try await reconcileLibrary(library, into: store)
         try await store.readingPositions.database.save([a: ReadingAnchor(snippet: "Earlier visit")])
         try FileManager.default.moveItem(at: library.rootURL.appending(path: a.relativePath), to: library.rootURL.appending(path: b.relativePath))
         let moved = try await scanSnapshot(for: library)
         let delta = LibraryReconciler.reconcile(previous: initial, current: moved)
         let entered = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         let blocker = Task { await inbox.pausePositionLookups(entered: entered.continuation, until: release) }
         var waiting = entered.stream.makeAsyncIterator()
         _ = await waiting.next()
@@ -448,6 +443,71 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         }
     }
 
+    func testRelaunchAppliesAFailedSwapFromTheInboxOnceBeforeALaterMove() async throws {
+        let (store, persistence, inbox, library) = try workspace()
+        func id(_ name: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: name + ".md") }
+        func rename(_ source: String, _ target: String) throws {
+            try FileManager.default.moveItem(at: library.rootURL.appending(path: source), to: library.rootURL.appending(path: target))
+        }
+        let a = id("A"), b = id("Other"), c = id("C")
+        let original = ReadingAnchor(snippet: "Original Other")
+        let latest = ReadingAnchor(snippet: "After the swap")
+        let initial = try await reconcileLibrary(library, into: store)
+        let positions = store.readingPositions
+        try await positions.database.save([a: ReadingAnchor(snippet: "Original A"), b: original])
+
+        try rename("A.md", "temporary")
+        try rename("Other.md", "A.md")
+        try rename("temporary", "Other.md")
+        let swapped = try await scanSnapshot(for: library)
+        let swap = LibraryReconciler.reconcile(previous: initial, current: swapped)
+        XCTAssertEqual(swap.renamed, [a: b, b: a])
+        positions.beginMove(swap.renamed, in: library.id)
+        let first = try await inbox.reconcile(
+            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: swapped, reconciliation: swap), stageRenames: true
+        )
+        let sql = try SearchDatabase(url: persistence.positionsDatabaseURL)
+        try sql.run("CREATE TRIGGER interrupt BEFORE DELETE ON positions BEGIN SELECT RAISE(ABORT, 'test'); END")
+        do {
+            try await positions.recoverIfNeeded(in: library.id, inbox: inbox, reconciling: first)
+            XCTFail("The swap should still need recovery.")
+        } catch is SearchDatabaseError {}
+        positions.endMove(in: library.id)
+        positions.record(latest, for: b)
+        store.shutdownMonitoring()
+        let protected = try await positions.database.anchor(for: b)
+        XCTAssertEqual(protected, original)
+        try sql.run("DROP TRIGGER interrupt")
+
+        try rename("Other.md", "C.md")
+        let moved = try await scanSnapshot(for: library)
+        let next = LibraryReconciler.reconcile(previous: swapped, current: moved)
+        XCTAssertEqual(next.renamed, [b: c])
+        let second = try await inbox.reconcile(
+            ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: moved, reconciliation: next), stageRenames: true
+        )
+        let operations = await inbox.pendingRenames(for: library.id).map(\.renameOperationID)
+        XCTAssertEqual(operations, [first.renameOperationID, second.renameOperationID])
+
+        // A publication drains the older receipt before its own, then a further launch replays both.
+        let resumed = ReadingPositions(persistence: persistence)
+        resumed.beginMove(next.renamed, in: library.id, operationID: second.renameOperationID)
+        try await resumed.recoverIfNeeded(in: library.id, inbox: inbox, reconciling: first, recovering: true)
+        resumed.endMove(in: library.id)
+        let replayed = ReadingPositions(persistence: persistence)
+        try await replayed.recoverIfNeeded(in: library.id, inbox: inbox)
+        for reader in [resumed, replayed] {
+            let carried = try await reader.anchor(for: c)
+            let vacated = try await reader.anchor(for: b)
+            let other = try await reader.anchor(for: a)
+            let held = try await reader.database.heldMoves(in: library.id)
+            XCTAssertEqual(carried, latest)
+            XCTAssertNil(vacated)
+            XCTAssertEqual(other, original)
+            XCTAssertTrue(held.isEmpty)
+        }
+    }
+
     func testTwoQuitsWithAReusedPathKeepBothVisitsUntilTheirOwnMoveCommits() async throws {
         let (store, persistence, inbox, library) = try workspace()
         func id(_ name: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: name + ".md") }
@@ -502,17 +562,20 @@ final class ReadingPositionRecoveryTests: XCTestCase, AppStoreFactoryTestSupport
         try await store.readingPositions.database.save([b: original])
         let move = [b: a]
         store.readingPositions.beginMove(move, in: library.id)
-        store.openDocument(a, recordHistory: false, userInitiated: false)
-        let opened = await waitUntil { store.currentDocumentID == a && store.isLoadingDocument }
-        XCTAssertTrue(opened)
-        let oldLoad = store.loadTask
+        defer { store.readingPositions.endMove(in: library.id) }
+        let oldLoad = try await openBlockedByMove(a, in: store)
         store.openDocument(other, userInitiated: false)
         await flushDocumentWork(store)
         XCTAssertEqual(store.backHistory.last?.documentID, a)
         XCTAssertNil(store.backHistory.last?.anchor)
+        XCTAssertEqual(store.loadedDocument?.id, other)
+        let otherAnchor = store.currentLiveAnchor
+        XCTAssertEqual(try lookupsWaitingForMove(in: store), 1, "The cancelled lookup must still be waiting for the move.")
         try await store.readingPositions.applyRenames(move, in: library.id, operationID: UUID(), stagedAt: Date())
         store.readingPositions.endMove(in: library.id)
-        await oldLoad?.value
+        await oldLoad.value
+        XCTAssertEqual(store.loadedDocument?.id, other)
+        XCTAssertEqual(store.currentLiveAnchor, otherAnchor)
         store.goBack()
         await flushDocumentWork(store)
         XCTAssertEqual(store.loadedDocument?.id, a)

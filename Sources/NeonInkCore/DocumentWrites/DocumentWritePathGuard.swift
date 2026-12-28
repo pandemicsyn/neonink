@@ -178,10 +178,7 @@ enum DocumentWritePathGuard {
             throw DocumentWriteError.libraryUnavailable(libraryID: library.id)
         }
 
-        let identity = FilesystemIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
-        )
+        let identity = statIdentity(st)
         return OpenedRootDirectory(
             fd: fd,
             canonicalRootURL: canonicalRoot,
@@ -216,16 +213,20 @@ enum DocumentWritePathGuard {
         return reopened
     }
 
+    private static func statIdentity(_ st: stat) -> FilesystemIdentity {
+        FilesystemIdentity(
+            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
+            fileNumber: UInt64(st.st_ino)
+        )
+    }
+
     static func directoryIdentity(of fd: Int32) -> FilesystemIdentity? {
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFDIR else {
             return nil
         }
-        return FilesystemIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
-        )
+        return statIdentity(st)
     }
 
     static func regularFileIdentity(of fd: Int32) -> FilesystemIdentity? {
@@ -234,10 +235,7 @@ enum DocumentWritePathGuard {
               (st.st_mode & S_IFMT) == S_IFREG else {
             return nil
         }
-        return FilesystemIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
-        )
+        return statIdentity(st)
     }
 
     /// Walks directory components from `rootFD` strictly with `O_NOFOLLOW | O_DIRECTORY`.
@@ -292,6 +290,46 @@ enum DocumentWritePathGuard {
             }
         }
 
+        // Validates an opened child and makes it the current directory, consuming `nextFD`.
+        func advance(to nextFD: Int32, named dirComponent: String, createdByUs: Bool) throws {
+            guard let nextIdentity = directoryIdentity(of: nextFD) else {
+                _ = Darwin.close(nextFD)
+                cleanupOnFailure()
+                throw DocumentWriteError.invalidFileType(path: relativePath)
+            }
+            // Record before any later check can fail, while the parent is still current,
+            // so cleanup also removes this directory.
+            if createdByUs {
+                createdDirectories.append(
+                    CreatedDirectoryRecord(
+                        parentRelativePath: parentPrefix,
+                        parentIdentity: currentIdentity,
+                        name: dirComponent,
+                        createdIdentity: nextIdentity
+                    )
+                )
+            }
+            guard let nextRealPath = DocumentPathUtilities.realPathForFD(nextFD) else {
+                let err = errno
+                _ = Darwin.close(nextFD)
+                cleanupOnFailure()
+                throw DocumentWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
+            }
+            if !DocumentPathUtilities.isFinderVisible(directoryFD: nextFD) ||
+                DocumentPathUtilities.isPackageDirectory(atRealPath: nextRealPath) {
+                _ = Darwin.close(nextFD)
+                cleanupOnFailure()
+                throw DocumentWriteError.excludedPath(path: relativePath)
+            }
+            if ownsCurrentFD {
+                _ = Darwin.close(currentFD)
+            }
+            currentFD = nextFD
+            currentIdentity = nextIdentity
+            ownsCurrentFD = true
+            parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
+        }
+
         for dirComponent in directoryComponents {
             let nextFD = LocalFileAccess.openat(
                 currentFD,
@@ -299,30 +337,7 @@ enum DocumentWritePathGuard {
                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
             )
             if nextFD >= 0 {
-                guard let nextIdentity = directoryIdentity(of: nextFD) else {
-                    _ = Darwin.close(nextFD)
-                    cleanupOnFailure()
-                    throw DocumentWriteError.invalidFileType(path: relativePath)
-                }
-                guard let nextRealPath = DocumentPathUtilities.realPathForFD(nextFD) else {
-                    let err = errno
-                    _ = Darwin.close(nextFD)
-                    cleanupOnFailure()
-                    throw DocumentWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
-                }
-                if !DocumentPathUtilities.isFinderVisible(directoryFD: nextFD) ||
-                    DocumentPathUtilities.isPackageDirectory(atRealPath: nextRealPath) {
-                    _ = Darwin.close(nextFD)
-                    cleanupOnFailure()
-                    throw DocumentWriteError.excludedPath(path: relativePath)
-                }
-                if ownsCurrentFD {
-                    _ = Darwin.close(currentFD)
-                }
-                currentFD = nextFD
-                currentIdentity = nextIdentity
-                ownsCurrentFD = true
-                parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
+                try advance(to: nextFD, named: dirComponent, createdByUs: false)
                 continue
             }
 
@@ -389,43 +404,7 @@ enum DocumentWritePathGuard {
                     throw DocumentWriteError.ioFailure(operation: "openat", errno: retryErr)
                 }
 
-                guard let createdIdentity = directoryIdentity(of: openedCreatedFD) else {
-                    _ = Darwin.close(openedCreatedFD)
-                    cleanupOnFailure()
-                    throw DocumentWriteError.invalidFileType(path: relativePath)
-                }
-
-                if createdByUs {
-                    createdDirectories.append(
-                        CreatedDirectoryRecord(
-                            parentRelativePath: parentPrefix,
-                            parentIdentity: currentIdentity,
-                            name: dirComponent,
-                            createdIdentity: createdIdentity
-                        )
-                    )
-                }
-
-                guard let createdRealPath = DocumentPathUtilities.realPathForFD(openedCreatedFD) else {
-                    let err = errno
-                    _ = Darwin.close(openedCreatedFD)
-                    cleanupOnFailure()
-                    throw DocumentWriteError.ioFailure(operation: "fcntl(F_GETPATH)", errno: err)
-                }
-                if !DocumentPathUtilities.isFinderVisible(directoryFD: openedCreatedFD) ||
-                    DocumentPathUtilities.isPackageDirectory(atRealPath: createdRealPath) {
-                    _ = Darwin.close(openedCreatedFD)
-                    cleanupOnFailure()
-                    throw DocumentWriteError.excludedPath(path: relativePath)
-                }
-
-                if ownsCurrentFD {
-                    _ = Darwin.close(currentFD)
-                }
-                currentFD = openedCreatedFD
-                currentIdentity = createdIdentity
-                ownsCurrentFD = true
-                parentPrefix = parentPrefix.isEmpty ? dirComponent : "\(parentPrefix)/\(dirComponent)"
+                try advance(to: openedCreatedFD, named: dirComponent, createdByUs: createdByUs)
                 continue
             }
 
@@ -453,10 +432,7 @@ enum DocumentWritePathGuard {
               (st.st_mode & S_IFMT) == S_IFREG else {
             return
         }
-        let observed = FilesystemIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
-        )
+        let observed = statIdentity(st)
         guard observed == expectedIdentity else {
             return
         }
@@ -507,10 +483,7 @@ enum DocumentWritePathGuard {
                   (st.st_mode & S_IFMT) == S_IFDIR else {
                 continue
             }
-            let observedTargetIdentity = FilesystemIdentity(
-                systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-                fileNumber: UInt64(st.st_ino)
-            )
+            let observedTargetIdentity = statIdentity(st)
             guard observedTargetIdentity == record.createdIdentity else {
                 continue
             }
@@ -547,8 +520,8 @@ enum DocumentWritePathGuard {
         guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
             throw DocumentWriteError.excludedPath(path: relativePath)
         }
-        // All callers are checking for exclusive creation. An offloaded item owns
-        // the name even though a revision for the conflict cannot be read locally.
+        // An offloaded item owns its name even though we can't read a conflict
+        // revision locally. Attachment insertion also requires a local note.
         if st.st_flags & UInt32(SF_DATALESS) != 0 {
             throw DocumentWriteError.ioFailure(operation: "create", errno: EEXIST)
         }
@@ -559,20 +532,13 @@ enum DocumentWritePathGuard {
         return .regularFile
     }
 
-    /// Opens an existing regular file strictly with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
-    /// verifies descriptor containment and canonical on-disk spelling via `F_GETPATH` before
-    /// and after reading, checks size before allocating, and reads up to `maxBytes` into memory.
-    static func readRegularFileBounded(
+    /// Opens a visible regular file without following symlinks and closes it after `body`.
+    private static func withOpenedRegularFile<T>(
         in parentFD: Int32,
         fileName: String,
         relativePath: String,
-        root: OpenedRootDirectory,
-        libraryID: UUID,
-        exclusions: [String],
-        caseInsensitive: Bool,
-        expectedFormat: DocumentFormat,
-        maxBytes: Int
-    ) throws -> VerifiedRegularFileRead {
+        _ body: (_ fd: Int32, _ st: stat) throws -> T
+    ) throws -> T {
         let fd = LocalFileAccess.openat(parentFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         if fd < 0 {
             let err = errno
@@ -599,60 +565,75 @@ enum DocumentWritePathGuard {
         guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
             throw DocumentWriteError.excludedPath(path: relativePath)
         }
+        return try body(fd, st)
+    }
 
-        // Verify descriptor containment, exclusions, package policy, and canonical on-disk
-        // spelling before checking size or allocating memory.
-        _ = try verifyOpenedRegularFileWithinRoot(
-            fd: fd,
-            parentFD: parentFD,
-            requestedPath: relativePath,
-            root: root,
-            libraryID: libraryID,
-            exclusions: exclusions,
-            caseInsensitive: caseInsensitive,
-            expectedFormat: expectedFormat
-        )
+    /// Opens an existing regular file strictly with `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`,
+    /// verifies descriptor containment and canonical on-disk spelling via `F_GETPATH` before
+    /// and after reading, checks size before allocating, and reads up to `maxBytes` into memory.
+    static func readRegularFileBounded(
+        in parentFD: Int32,
+        fileName: String,
+        relativePath: String,
+        root: OpenedRootDirectory,
+        libraryID: UUID,
+        exclusions: [String],
+        caseInsensitive: Bool,
+        expectedFormat: DocumentFormat,
+        maxBytes: Int
+    ) throws -> VerifiedRegularFileRead {
+        try withOpenedRegularFile(in: parentFD, fileName: fileName, relativePath: relativePath) { fd, st in
+            // Verify descriptor containment, exclusions, package policy, and canonical on-disk
+            // spelling before checking size or allocating memory.
+            _ = try verifyOpenedRegularFileWithinRoot(
+                fd: fd,
+                parentFD: parentFD,
+                requestedPath: relativePath,
+                root: root,
+                libraryID: libraryID,
+                exclusions: exclusions,
+                caseInsensitive: caseInsensitive,
+                expectedFormat: expectedFormat
+            )
 
-        if st.st_size > Int64(maxBytes) {
-            throw DocumentWriteError.inputTooLarge(
-                actualBytes: Int(min(st.st_size, Int64(Int.max))),
-                limitBytes: maxBytes
+            if st.st_size > Int64(maxBytes) {
+                throw DocumentWriteError.inputTooLarge(
+                    actualBytes: Int(min(st.st_size, Int64(Int.max))),
+                    limitBytes: maxBytes
+                )
+            }
+
+            let result = try LocalFileAccess.withContents(of: fd, or: DocumentWriteError.ioFailure(operation: "read", errno: EIO)) {
+                try readLocalBytes(fd: fd, size: st.st_size, maxBytes: maxBytes)
+            }
+
+            // Re-verify descriptor containment and canonical on-disk spelling after reading.
+            let verifiedPath = try verifyOpenedRegularFileWithinRoot(
+                fd: fd,
+                parentFD: parentFD,
+                requestedPath: relativePath,
+                root: root,
+                libraryID: libraryID,
+                exclusions: exclusions,
+                caseInsensitive: caseInsensitive,
+                expectedFormat: expectedFormat
+            )
+
+            let filesystemIdentity = statIdentity(st)
+            let modifiedAt = Date(
+                timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
+                    + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+            )
+
+            return VerifiedRegularFileRead(
+                data: result,
+                mode: st.st_mode & 0o777,
+                filesystemIdentity: filesystemIdentity,
+                modifiedAt: modifiedAt,
+                canonicalRelativePath: verifiedPath.canonicalRelativePath,
+                onDiskFileName: verifiedPath.onDiskFileName
             )
         }
-
-        let result = try LocalFileAccess.withContents(of: fd, or: DocumentWriteError.ioFailure(operation: "read", errno: EIO)) {
-            try readLocalBytes(fd: fd, size: st.st_size, maxBytes: maxBytes)
-        }
-
-        // Re-verify descriptor containment and canonical on-disk spelling after reading.
-        let verifiedPath = try verifyOpenedRegularFileWithinRoot(
-            fd: fd,
-            parentFD: parentFD,
-            requestedPath: relativePath,
-            root: root,
-            libraryID: libraryID,
-            exclusions: exclusions,
-            caseInsensitive: caseInsensitive,
-            expectedFormat: expectedFormat
-        )
-
-        let filesystemIdentity = FilesystemIdentity(
-            systemNumber: UInt64(bitPattern: Int64(st.st_dev)),
-            fileNumber: UInt64(st.st_ino)
-        )
-        let modifiedAt = Date(
-            timeIntervalSince1970: Double(st.st_mtimespec.tv_sec)
-                + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
-        )
-
-        return VerifiedRegularFileRead(
-            data: result,
-            mode: st.st_mode & 0o777,
-            filesystemIdentity: filesystemIdentity,
-            modifiedAt: modifiedAt,
-            canonicalRelativePath: verifiedPath.canonicalRelativePath,
-            onDiskFileName: verifiedPath.onDiskFileName
-        )
     }
 
     static func readLocalBytes(fd: Int32, size: off_t, maxBytes: Int) throws -> Data {
@@ -664,31 +645,20 @@ enum DocumentWritePathGuard {
         var buffer = [UInt8](repeating: 0, count: chunkSize)
 
         while true {
-            let outcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, err: Int32) in
-                guard let base = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let count = Darwin.read(fd, base, rawBuffer.count)
-                    if count < 0 {
-                        let err = errno
-                        if err == EINTR { continue }
-                        return (-1, err)
-                    }
-                    return (count, 0)
-                }
-            }
-            if outcome.bytesRead < 0 {
+            let outcome = AppStateFileStorage.readChunk(from: fd, into: &buffer)
+            if outcome.count < 0 {
                 throw DocumentWriteError.ioFailure(operation: "read", errno: outcome.err)
             }
-            if outcome.bytesRead == 0 {
+            if outcome.count == 0 {
                 break
             }
-            if result.count + outcome.bytesRead > maxBytes {
+            if result.count + outcome.count > maxBytes {
                 throw DocumentWriteError.inputTooLarge(
-                    actualBytes: result.count + outcome.bytesRead,
+                    actualBytes: result.count + outcome.count,
                     limitBytes: maxBytes
                 )
             }
-            result.append(buffer, count: outcome.bytesRead)
+            result.append(buffer, count: outcome.count)
         }
         return result
     }
@@ -814,39 +784,14 @@ enum DocumentWritePathGuard {
         fileName: String,
         relativePath: String
     ) throws -> String {
-        let fd = LocalFileAccess.openat(parentFD, fileName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        if fd < 0 {
-            let err = errno
-            if err == ELOOP {
-                throw DocumentWriteError.symlinkNotAllowed(path: relativePath)
+        try withOpenedRegularFile(in: parentFD, fileName: fileName, relativePath: relativePath) { fd, st in
+            do {
+                return try DocumentRevisionHasher.sha256Hex(fileDescriptor: fd)
+            } catch {
+                let nsErr = error as NSError
+                let code = nsErr.domain == NSPOSIXErrorDomain ? Int32(nsErr.code) : EIO
+                throw DocumentWriteError.ioFailure(operation: "read", errno: code)
             }
-            if err == ENOENT {
-                throw DocumentWriteError.fileNotFound(path: relativePath)
-            }
-            if err == EISDIR {
-                throw DocumentWriteError.invalidFileType(path: relativePath)
-            }
-            throw DocumentWriteError.ioFailure(operation: "openat", errno: err)
-        }
-        defer { _ = Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0 else {
-            throw DocumentWriteError.ioFailure(operation: "fstat", errno: errno)
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            throw DocumentWriteError.invalidFileType(path: relativePath)
-        }
-        guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
-            throw DocumentWriteError.excludedPath(path: relativePath)
-        }
-
-        do {
-            return try DocumentRevisionHasher.sha256Hex(fileDescriptor: fd)
-        } catch {
-            let nsErr = error as NSError
-            let code = nsErr.domain == NSPOSIXErrorDomain ? Int32(nsErr.code) : EIO
-            throw DocumentWriteError.ioFailure(operation: "read", errno: code)
         }
     }
 }

@@ -119,10 +119,6 @@ async function exec(
   return output.stdoutText({ full: true }).trim();
 }
 
-export async function prepare(box: Box, signal: AbortSignal) {
-  await exec(box, "prepare", ["/bin/sh", "-c", install], signal);
-}
-
 // Grant variables are scoped to this command. Finish all Git network access before starting fx.
 export const checkout = `set -eu
 cd work
@@ -225,7 +221,7 @@ async function timed<T>(
 }
 
 export async function draft(box: Box, broker: Broker, target: Target, signal: AbortSignal) {
-  await timed("prepare", () => prepare(box, signal));
+  await timed("prepare", () => exec(box, "prepare", ["/bin/sh", "-c", install], signal));
 
   const git = await timed(
     "checkout_grant",

@@ -113,13 +113,17 @@ final class LibraryLaunchSyncTests: XCTestCase, BoolWaitUntilTestSupport {
         if scanNoticesFirst { store.recoverSearchIndex() }
         store.restoreOnLaunch()
         await store.restoreOnLaunchTask?.value
-        await store.lastSearchSyncTask?.value
-        let deadline = Date().addingTimeInterval(10)
-        while Date() < deadline {
-            let working = await store.searchCoordinator.hasPendingWork()
-            if !working, !store.isRebuildingSearchIndex { break }
-            try await Task.sleep(for: .milliseconds(10))
+        // Scans publish separately from launch, and a late one could start another rebuild.
+        let published = await waitUntil(timeout: 10) {
+            libraries.allSatisfy { store.latestSnapshotsByLibrary[$0.id] != nil && !store.isPublishingSnapshot(for: $0.id) }
         }
+        XCTAssertTrue(published)
+        await store.lastSearchSyncTask?.value
+        let settled = await waitUntil(timeout: 10) {
+            let working = await store.searchCoordinator.hasPendingWork()
+            return !working && !store.isRebuildingSearchIndex
+        }
+        XCTAssertTrue(settled)
         XCTAssertEqual(rebuilds.withLock { $0 }, 1)
         let hits = try await store.searchCoordinator.searchWithSnippets("Lighthouse", in: libraries)
         XCTAssertEqual(hits.count, folders.count)
@@ -190,7 +194,10 @@ final class LibraryLaunchSyncTests: XCTestCase, BoolWaitUntilTestSupport {
         let second = try await launch()
         XCTAssertEqual(hashes.withLock { $0.sorted() }, withoutCounters)
         checkSearchActivity()
-        let stillApproved = await second.revisionReviewStore?.currentApprovalStatus(for: originalState)
+        let relaunched = await second.reviewInboxStore?.documentState(for: plan)
+        let relaunchedState = try XCTUnwrap(relaunched)
+        XCTAssertEqual(DocumentRevisionAuthority(reviewState: relaunchedState), authority)
+        let stillApproved = await second.revisionReviewStore?.currentApprovalStatus(for: relaunchedState)
         XCTAssertEqual(stillApproved?.isApproved, true)
 
         // Rewrite the link in place and restore its exact mtime while the app is closed.

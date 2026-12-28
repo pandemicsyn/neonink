@@ -179,7 +179,7 @@ public struct RevisionBaselineComparison: Equatable, Sendable {
     public var revertedToBaselineContent: Bool {
         guard let baseline else { return false }
         return baseline.authority.revision == current.revision
-            && baseline.authority.revisionGeneration != current.revisionGeneration
+            && baseline.authority.revisionGeneration < current.revisionGeneration
     }
 
     public init(
@@ -276,7 +276,7 @@ public struct DocumentRevisionReviewSnapshot: Equatable, Hashable, Sendable {
     public var hasRevertedToBaselineContent: Bool {
         guard let baseline else { return false }
         return baseline.authority.revision == currentAuthority.revision
-            && baseline.authority.revisionGeneration != currentAuthority.revisionGeneration
+            && baseline.authority.revisionGeneration < currentAuthority.revisionGeneration
     }
 
     public init(
@@ -382,16 +382,19 @@ public enum RevisionReviewStoreError: Error, LocalizedError, Equatable, Sendable
     case unsupportedSchemaVersion(found: Int, supported: Int)
     case corruptedStateFile(path: String, underlyingDescription: String)
     case storageIOFailure(operation: String, path: String, underlyingDescription: String)
+    case duplicateRenameDestination
     case crossLibraryRenameNotAllowed(from: DocumentID, to: DocumentID)
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedSchemaVersion(let found, let supported):
             return "Unsupported revision review store schema version \(found) (supported up to \(supported))."
-        case .corruptedStateFile(let path, let detail):
-            return "Revision review state file at \(path) could not be decoded: \(detail)"
-        case .storageIOFailure(let operation, let path, let detail):
-            return "Revision review store \(operation) failed at \(path): \(detail)"
+        case .corruptedStateFile:
+            return "Neon Ink couldn’t read your review history. Restore it from a backup and try again."
+        case .storageIOFailure:
+            return "Neon Ink couldn’t access your review history. Check disk space and permissions, then try again."
+        case .duplicateRenameDestination:
+            return "Two files would share the same review history. Choose a different name for one file."
         case .crossLibraryRenameNotAllowed(let from, let to):
             return "Cannot rename review state across libraries (\(from.libraryID) -> \(to.libraryID))."
         }

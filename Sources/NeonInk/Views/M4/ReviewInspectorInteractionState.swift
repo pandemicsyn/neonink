@@ -56,8 +56,15 @@ public enum ReviewInspectorPresentation {
         }
     }
 
+    static func comparisonLabel(for version: ReviewVersionSummary, hasMenu: Bool) -> String? {
+        if let baseline = version.baseline, !hasMenu || baseline.revision.revision != version.currentRevision.revision {
+            return "\(baseline.label) · \(baseline.revision.displayLabel)"
+        }
+        return hasMenu ? "Comparison options" : nil
+    }
+
     static func hasBaselineMenuChoices(document: ReviewDocumentContext, canAdvanceBaseline: Bool, canCompareLastRead: Bool) -> Bool {
-        canCompareLastRead || !document.version.baselineOptions.isEmpty || canAdvanceBaseline
+        canCompareLastRead || canAdvanceBaseline || document.version.baselineOptions.contains { $0.canSelect && !$0.isSelected }
     }
 
     public static func effectiveFilter(
@@ -80,20 +87,11 @@ public enum ReviewInspectorPresentation {
 
         for item in document.items {
             switch resolvedFilter {
-            case .all:
+            case .all, .shared:
                 switch item {
                 case .privateNote:
-                    active.append(item)
+                    if resolvedFilter == .all { active.append(item) }
                 case .sharedThread(let thread):
-                    if thread.isResolved {
-                        resolved.append(thread)
-                    } else {
-                        active.append(item)
-                    }
-                }
-
-            case .shared:
-                if case .sharedThread(let thread) = item {
                     if thread.isResolved {
                         resolved.append(thread)
                     } else {
@@ -123,43 +121,29 @@ public enum ReviewInspectorPresentation {
         if shouldTruncate {
             result.reserveCapacity(min(raw.utf8.count, maxCharacters))
         }
-        var count = 0
+        var upperBound = 0
         var pendingSpace = false
-        var truncated = false
-
         for character in raw {
             if character.isWhitespace || character.isNewline {
-                if count > 0 {
-                    pendingSpace = true
-                }
+                pendingSpace = !result.isEmpty
                 continue
             }
-
             if pendingSpace {
-                if shouldTruncate, count == maxCharacters {
-                    truncated = true
-                    break
-                }
                 result.append(" ")
-                count += 1
+                upperBound += 1
                 pendingSpace = false
             }
-
-            if shouldTruncate, count == maxCharacters {
-                truncated = true
-                break
-            }
             result.append(character)
-            count += 1
+            upperBound += 1
+            // A combining mark after a normalized newline can join the inserted space.
+            if shouldTruncate, upperBound > maxCharacters {
+                upperBound = result.count
+                if upperBound > maxCharacters {
+                    return result.prefix(maxCharacters - 1).trimmingCharacters(in: .whitespaces) + "…"
+                }
+            }
         }
-
-        guard truncated else {
-            return result
-        }
-
-        let endIndex = result.index(result.startIndex, offsetBy: maxCharacters - 1)
-        let prefix = result[..<endIndex].trimmingCharacters(in: .whitespaces)
-        return "\(prefix)…"
+        return result
     }
 
     // MARK: - Sharing
@@ -204,7 +188,7 @@ public enum ReviewInspectorPresentation {
             document: document,
             operations: operations,
             pendingVersionOperationID: pendingVersionOperationID,
-            condition: document.version.canApproveCurrentRevision && document.version.approval.allowsFreshApproval
+            condition: document.version.approval.allowsFreshApproval
         )
     }
 
@@ -270,7 +254,7 @@ public enum ReviewInspectorPresentation {
             document: document,
             operations: operations,
             pendingVersionOperationID: pendingVersionOperationID,
-            condition: document.version.canMarkRead && document.version.readingStatus == .unread
+            condition: document.version.readingStatus == .unread
         )
     }
 
@@ -283,7 +267,7 @@ public enum ReviewInspectorPresentation {
             document: document,
             operations: operations,
             pendingVersionOperationID: pendingVersionOperationID,
-            condition: document.version.canMarkInboxReviewed && document.version.inboxReviewStatus == .pendingReview
+            condition: document.version.inboxReviewStatus == .pendingReview
         )
     }
 
@@ -296,7 +280,7 @@ public enum ReviewInspectorPresentation {
             document: document,
             operations: operations,
             pendingVersionOperationID: pendingVersionOperationID,
-            condition: document.version.canReopenInboxReview && document.version.inboxReviewStatus == .reviewed
+            condition: document.version.inboxReviewStatus == .reviewed
         )
     }
 
@@ -308,16 +292,12 @@ public enum ReviewInspectorPresentation {
         if operations.isInFlight(pendingVersionOperationID) {
             return "Updating revision review status…"
         }
-        if !document.availability.isAvailable {
-            return document.availability.bannerMessage ?? "Document is currently unavailable."
-        }
+        if let message = document.availability.bannerMessage { return message }
         switch document.version.approval {
         case .approved(let rev, _, _):
             return "Revision \(rev.displayLabel) is already approved."
         case .notApproved:
-            return document.version.canApproveCurrentRevision
-                ? "Approve only version \(document.version.currentRevision.displayLabel). A later edit needs new approval."
-                : "Approval is currently disabled for this document."
+            return "Approve only version \(document.version.currentRevision.displayLabel). A later edit needs new approval."
         case .invalidatedByChange:
             return "Approve revision \(document.version.currentRevision.displayLabel) after reviewing the latest changes."
         case .staleRevision(let detail):
@@ -328,9 +308,7 @@ public enum ReviewInspectorPresentation {
     }
 
     public static func compareHelpText(document: ReviewDocumentContext) -> String {
-        if !document.availability.isAvailable {
-            return document.availability.bannerMessage ?? "Document is currently unavailable."
-        }
+        if let message = document.availability.bannerMessage { return message }
         guard let baseline = document.version.baseline else {
             return "Use the current version to compare it with later edits."
         }
@@ -366,6 +344,12 @@ public struct ReviewComposerDraft: Equatable, Sendable {
         self.body = body
         self.capturedQuote = capturedQuote
         self.pendingOperationID = pendingOperationID
+    }
+
+    fileprivate mutating func invalidatePassage() {
+        capturedSelection = nil
+        anchor = nil
+        keepOriginal = false
     }
 
     fileprivate mutating func capture(_ selection: ReviewSelectionContext) {
@@ -430,6 +414,8 @@ public enum ReviewVersionActionKind: Sendable, Equatable {
 public struct ReviewDocumentDraftBucket: Equatable, Sendable {
     public var composer: ReviewComposerDraft
     var discardedComposer: ReviewComposerDraft?
+    // Never attach an earlier occupant’s drafts to the incoming file.
+    var displacedText: [String] = []
     public var noteEdits: [UUID: ReviewNoteEditDraft]
     public var replies: [UUID: ReviewReplyDraft]
     public var activeReattach: ReviewReattachDraft?
@@ -457,7 +443,7 @@ public struct ReviewDocumentDraftBucket: Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        discardedComposer == nil && !composer.isExpanded
+        displacedText.isEmpty && discardedComposer == nil && !composer.isExpanded
             && composer.audience == .privateNote
             && composer.body.isEmpty
             && composer.pendingOperationID == nil
@@ -492,6 +478,33 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
     }
 
     // MARK: - Document Switching
+
+    mutating func remap(_ moves: [DocumentID: DocumentID]) {
+        guard !buckets.isEmpty else { return }
+        // Stage every source before writing destinations so chains and swaps work.
+        var incoming: [String: ReviewDocumentDraftBucket] = [:]
+        for (from, to) in moves {
+            let source = DocumentReviewFormatting.documentKey(for: from)
+            let target = DocumentReviewFormatting.documentKey(for: to)
+            guard buckets[source] != nil || buckets[target] != nil else { continue }
+            var draft = buckets.removeValue(forKey: source) ?? ReviewDocumentDraftBucket()
+            draft.composer.invalidatePassage()
+            draft.discardedComposer?.invalidatePassage()
+            if draft.activeReattach?.pendingOperationID == nil { draft.activeReattach = nil }
+            if draft.pendingDelete?.pendingOperationID == nil { draft.pendingDelete = nil }
+            incoming[target] = draft
+        }
+        for (target, var draft) in incoming {
+            if let displaced = buckets[target] {
+                draft.displacedText += displaced.displacedText
+                if displaced.composer.hasUnsentText { draft.displacedText.append(displaced.composer.body) }
+                if let discarded = displaced.discardedComposer { draft.displacedText.append(discarded.body) }
+                draft.displacedText += displaced.noteEdits.values.filter(\.hasUnsavedChanges).map(\.body)
+                draft.displacedText += displaced.replies.values.filter(\.hasUnsentText).map(\.body)
+            }
+            storeBucket(draft, for: target)
+        }
+    }
 
     /// Clears non-in-flight transient confirmation panels on the outgoing document while preserving
     /// any unsent text drafts safely under `oldDocumentID`.
@@ -723,7 +736,6 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
     ) -> Bool {
         guard let document = state.document,
               document.availability.isAvailable,
-              note.canEdit,
               let edit = bucket(for: document.documentID).noteEdits[note.id],
               !state.operations.isInFlight(edit.pendingOperationID) else {
             return false
@@ -800,7 +812,6 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
     ) -> Bool {
         guard let document = state.document,
               document.availability.isAvailable,
-              thread.canReply,
               let reply = bucket(for: document.documentID).replies[thread.id],
               reply.isExpanded,
               reply.hasUnsentText,
@@ -846,8 +857,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         state: ReviewInspectorState
     ) -> Bool {
         guard let document = state.document,
-              document.availability.isAvailable,
-              thread.canToggleResolution else {
+              document.availability.isAvailable else {
             return false
         }
         let pendingOp = bucket(for: document.documentID).pendingResolutionOperationIDs[thread.id]
@@ -993,7 +1003,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
               let confirmation = bucket(for: document.documentID).pendingDelete,
               confirmation.target == target,
               !state.operations.isInFlight(confirmation.pendingOperationID),
-              canDeleteItem(target, in: document) else {
+              document.items.contains(where: { $0.id == target }) else {
             return false
         }
         return true
@@ -1157,7 +1167,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 operationID: opID,
                 documentID: document.documentID,
                 revision: document.version.currentRevision,
-                submittedGeneration: document.version.submittedGeneration
+                submittedGeneration: document.version.submittedGeneration, submissionID: document.version.submissionID
             )
         }
     }
@@ -1176,7 +1186,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 operationID: opID,
                 documentID: document.documentID,
                 revision: document.version.currentRevision,
-                submittedGeneration: document.version.submittedGeneration
+                submittedGeneration: document.version.submittedGeneration, submissionID: document.version.submissionID
             )
         }
     }
@@ -1191,10 +1201,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         let completed = state.operations.completedOperationIDs
         let failedOpID = state.operations.failure?.operationID
 
-        let documentIDs = Array(buckets.keys)
-        for documentID in documentIDs {
-            guard var current = buckets[documentID] else { continue }
-
+        for (documentID, var current) in buckets {
             // 1. Composer
             if let opID = current.composer.pendingOperationID {
                 if completed.contains(opID) {
@@ -1210,7 +1217,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 if let opID = edit.pendingOperationID {
                     if completed.contains(opID) {
                         current.noteEdits.removeValue(forKey: noteID)
-                    } else if failedOpID == opID {
+                    } else if !state.operations.isInFlight(opID) {
                         edit.pendingOperationID = nil
                         current.noteEdits[noteID] = edit
                     }
@@ -1222,7 +1229,7 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 if let opID = reply.pendingOperationID {
                     if completed.contains(opID) {
                         current.replies.removeValue(forKey: threadID)
-                    } else if failedOpID == opID {
+                    } else if !state.operations.isInFlight(opID) {
                         reply.pendingOperationID = nil
                         current.replies[threadID] = reply
                     }
@@ -1236,6 +1243,8 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 } else if failedOpID == opID {
                     reattach.pendingOperationID = nil
                     current.activeReattach = reattach
+                } else if !state.operations.isInFlight(opID) {
+                    current.activeReattach = nil
                 }
             }
 
@@ -1253,19 +1262,21 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
                 } else if failedOpID == opID {
                     delete.pendingOperationID = nil
                     current.pendingDelete = delete
+                } else if !state.operations.isInFlight(opID) {
+                    current.pendingDelete = nil
                 }
             }
 
             // 6. Thread resolution operations
             for (threadID, opID) in current.pendingResolutionOperationIDs {
-                if completed.contains(opID) || failedOpID == opID {
+                if !state.operations.isInFlight(opID) {
                     current.pendingResolutionOperationIDs.removeValue(forKey: threadID)
                 }
             }
 
             // 7. Version header operation
             if let opID = current.pendingVersionOperationID {
-                if completed.contains(opID) || failedOpID == opID {
+                if !state.operations.isInFlight(opID) {
                     current.pendingVersionOperationID = nil
                     current.pendingVersionAction = nil
                 }
@@ -1333,16 +1344,6 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
             cancelComposer(for: documentID, operations: operations)
         }
         return .editor
-    }
-
-    private func canDeleteItem(_ target: ReviewAnnotationTarget, in document: ReviewDocumentContext) -> Bool {
-        for item in document.items where item.id == target {
-            switch item {
-            case .privateNote(let note): return note.canDelete
-            case .sharedThread(let thread): return thread.canDelete
-            }
-        }
-        return false
     }
 }
 

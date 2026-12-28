@@ -17,13 +17,40 @@ public enum PassageParagraphResolver {
 
     private static let breakRegex = try! NSRegularExpression(pattern: #"(?i)(?<!\\)<br(?: ?/)?>"#)
 
-    private static let markdownImageRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"!\[([^\]]*)\]\([^)]*\)"#, options: [])
-    }()
-
-    private static let markdownLinkRegex: NSRegularExpression = {
-        try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#, options: [])
-    }()
+    /// Match parentheses once, including nested destinations, without backtracking
+    /// over the rest of the line for each malformed link.
+    private static func stripLinkDestinations(_ line: String) -> String {
+        guard line.contains("](") else { return line }
+        var stack: [String.Index] = []
+        var ends: [String.Index: String.Index] = [:]
+        var escaped = false
+        for i in line.indices {
+            if escaped { escaped = false; continue }
+            switch line[i] {
+            case "\\": escaped = true
+            case "(": stack.append(i)
+            case ")":
+                if let open = stack.popLast() { ends[open] = line.index(after: i) }
+            default: break
+            }
+        }
+        var result = ""
+        var start = line.startIndex
+        var label: String.Index?
+        for i in line.indices where i >= start {
+            if line[i] == "[" { label = i }
+            if line[i] == "]", let open = label {
+                label = nil
+                guard let end = ends[line.index(after: i)] else { continue }
+                let image = open > start && line[line.index(before: open)] == "!"
+                result += line[start..<(image ? line.index(before: open) : open)]
+                result += line[line.index(after: open)..<i]
+                start = end
+            }
+        }
+        result += line[start...]
+        return result
+    }
 
     private static let markdownInlineEmphasisRegexes: [NSRegularExpression] = {
         let patterns = [
@@ -49,7 +76,7 @@ public enum PassageParagraphResolver {
         let primaryLineQuery: String
         let paragraphQuery: String
         let headingPath: [String]
-        let headingOccurrenceIndex: Int
+        let headingOccurrenceIndex: Int?
         let isHeadingLine: Bool
         let scrollFraction: Double
     }
@@ -143,7 +170,7 @@ public enum PassageParagraphResolver {
         // 1. Identify matching heading sections (preferring exact normalized heading path).
         let headingMatch = matchingHeadingIndices(
             for: query.headingPath,
-            preferredOccurrence: query.headingOccurrenceIndex,
+            preferredOccurrence: query.headingOccurrenceIndex ?? 0,
             in: renderedSnapshot
         )
         let matchedHeadingIndices = headingMatch?.indices ?? []
@@ -181,81 +208,84 @@ public enum PassageParagraphResolver {
             .map { UTF16TextUtilities.tokens(fromNormalized: $0) }
             .filter { !$0.isEmpty }
 
+        // Tries exact, normalized, then fuzzy matches. `blockIndices` runs only when no exact match exists.
+        func findParagraph(
+            in searchRanges: [NSRange],
+            preferredSection: NSRange? = nil,
+            blockIndices: () -> some Collection<Int>,
+            strategies: (
+                exact: PassageParagraphResolution.Strategy,
+                normalized: PassageParagraphResolution.Strategy,
+                fuzzy: PassageParagraphResolution.Strategy
+            ),
+            exactConfidence: Double,
+            normalizedConfidence: Double
+        ) -> PassageParagraphResolution? {
+            for ranges in [preferredSection.map { [$0] }, searchRanges].compactMap({ $0 }) {
+                if let exact = findExactMatch(
+                    queries: candidateQueries,
+                    in: renderedNS,
+                    searchRanges: ranges,
+                    blocks: blocks,
+                    preferredOffset: preferredOffset,
+                    strategy: strategies.exact,
+                    confidence: exactConfidence
+                ) {
+                    return exact
+                }
+            }
+
+            let indices = blockIndices()
+            return findNormalizedBlockMatch(
+                normalizedQueries: normalizedQueries,
+                blockIndices: indices,
+                cache: blockCache,
+                preferredSection: preferredSection,
+                preferredOffset: preferredOffset,
+                strategy: strategies.normalized,
+                confidence: normalizedConfidence
+            ) ?? findFuzzyBlockMatch(
+                queryTokenLists: queryTokenLists,
+                blockIndices: indices,
+                cache: blockCache,
+                preferredSection: preferredSection,
+                preferredOffset: preferredOffset,
+                strategy: strategies.fuzzy
+            )
+        }
+
         // 3. Search within matched heading section(s) first to disambiguate repeated paragraphs.
         if !matchedHeadingIndices.isEmpty && !candidateQueries.isEmpty {
             let sectionRanges = matchedHeadingIndices.map { renderedSnapshot.immediateSectionRange(forHeadingAt: $0) }
             let subtreeRanges = matchedHeadingIndices.map { renderedSnapshot.subtreeSectionRange(forHeadingAt: $0) }
             let rangePasses = (subtreeRanges == sectionRanges) ? [sectionRanges] : [sectionRanges, subtreeRanges]
 
+            let preferOccurrence = matchedHeadingIndices.count > 1 && headingMatch?.kind == .exactPath
+                && renderedSnapshot.headings[matchedHeadingIndices[0]].pathOccurrenceIndex == query.headingOccurrenceIndex
             for searchRanges in rangePasses {
-                if let exact = findExactMatch(
-                    queries: candidateQueries,
-                    in: renderedNS,
-                    searchRanges: searchRanges,
-                    blocks: blocks,
-                    preferredOffset: preferredOffset,
-                    strategy: .exactInSection,
-                    confidence: 0.98
+                if let match = findParagraph(
+                    in: searchRanges,
+                    preferredSection: preferOccurrence ? searchRanges.first : nil,
+                    blockIndices: { blockCache.indicesIntersecting(searchRanges) },
+                    strategies: (.exactInSection, .normalizedInSection, .fuzzyBlockInSection),
+                    exactConfidence: 0.98,
+                    normalizedConfidence: 0.92
                 ) {
-                    return exact
-                }
-
-                let sectionBlockIndices = blockCache.indicesIntersecting(searchRanges)
-                if let normalized = findNormalizedBlockMatch(
-                    normalizedQueries: normalizedQueries,
-                    blockIndices: sectionBlockIndices,
-                    cache: blockCache,
-                    preferredOffset: preferredOffset,
-                    strategy: .normalizedInSection,
-                    confidence: 0.92
-                ) {
-                    return normalized
-                }
-                if let fuzzy = findFuzzyBlockMatch(
-                    queryTokenLists: queryTokenLists,
-                    blockIndices: sectionBlockIndices,
-                    cache: blockCache,
-                    preferredOffset: preferredOffset,
-                    strategy: .fuzzyBlockInSection
-                ) {
-                    return fuzzy
+                    return match
                 }
             }
         }
 
         // 4. Search document-wide if section match didn't locate the paragraph (e.g. heading renamed).
         if !candidateQueries.isEmpty {
-            let fullRange = [NSRange(location: 0, length: totalLength)]
-            if let exact = findExactMatch(
-                queries: candidateQueries,
-                in: renderedNS,
-                searchRanges: fullRange,
-                blocks: blocks,
-                preferredOffset: preferredOffset,
-                strategy: .exactInDocument,
-                confidence: 0.90
+            if let match = findParagraph(
+                in: [NSRange(location: 0, length: totalLength)],
+                blockIndices: { 0..<blockCache.limit },
+                strategies: (.exactInDocument, .normalizedInDocument, .fuzzyBlockInDocument),
+                exactConfidence: 0.90,
+                normalizedConfidence: 0.84
             ) {
-                return exact
-            }
-            let allBlockIndices = 0..<blockCache.limit
-            if let normalized = findNormalizedBlockMatch(
-                normalizedQueries: normalizedQueries,
-                blockIndices: allBlockIndices,
-                cache: blockCache,
-                preferredOffset: preferredOffset,
-                strategy: .normalizedInDocument,
-                confidence: 0.84
-            ) {
-                return normalized
-            }
-            if let fuzzy = findFuzzyBlockMatch(
-                queryTokenLists: queryTokenLists,
-                blockIndices: allBlockIndices,
-                cache: blockCache,
-                preferredOffset: preferredOffset,
-                strategy: .fuzzyBlockInDocument
-            ) {
-                return fuzzy
+                return match
             }
         }
 
@@ -419,14 +449,7 @@ public enum PassageParagraphResolver {
             }
             // Strip repeated leading blockquote / list / heading prefixes.
             for _ in 0..<4 {
-                let ns = line as NSString
-                let range = NSRange(location: 0, length: ns.length)
-                let replaced = leadingBlockMarkerRegex.stringByReplacingMatches(
-                    in: line,
-                    options: [],
-                    range: range,
-                    withTemplate: ""
-                )
+                let replaced = replaceRegex(leadingBlockMarkerRegex, in: line, template: "")
                 if replaced == line {
                     break
                 }
@@ -458,8 +481,9 @@ public enum PassageParagraphResolver {
                 line = maskedLine.replacingOccurrences(of: "\\|", with: "|")
             }
             line = replaceRegex(breakRegex, in: line, template: " ")
-            line = replaceRegex(markdownImageRegex, in: line, template: "$1")
-            line = replaceRegex(markdownLinkRegex, in: line, template: "$1")
+            // A linked image has two destinations. Strip the inner one first.
+            if line.contains("![") { line = stripLinkDestinations(line) }
+            line = stripLinkDestinations(line)
             for regex in markdownInlineEmphasisRegexes {
                 line = replaceRegex(regex, in: line, template: "$1")
             }
@@ -592,6 +616,7 @@ public enum PassageParagraphResolver {
             var paragraphText = ""
             var anchorLineIndex = 0
             var anchorLine: SourceLineSlice?
+            var prefixEnd = safeOffset
 
             if let initialLine = lineSlice(atUTF16Offset: safeOffset, in: nsSource) {
                 // If cursor landed on a blank line, nudge toward the nearest non-blank neighboring line.
@@ -606,6 +631,7 @@ public enum PassageParagraphResolver {
                     }
                 }
                 anchorLine = resolvedLine
+                prefixEnd = NSMaxRange(resolvedLine.contentRange)
                 lineText = resolvedLine.text
 
                 // Expand upward and downward locally around the cursor without splitting the entire document.
@@ -622,12 +648,17 @@ public enum PassageParagraphResolver {
                 }
 
                 var followingLines: [String] = []
+                var foundUnderline = SourceHeadingExtractor.setextUnderlineLevel(lineText) != nil
                 cursorLine = resolvedLine
                 for _ in 0..<maxParagraphExpansionLines {
                     guard let next = nextLineSlice(after: cursorLine, in: nsSource) else { break }
                     let nextTrimmed = next.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if nextTrimmed.isEmpty || nextTrimmed.hasPrefix("```") || nextTrimmed.hasPrefix("~~~") {
                         break
+                    }
+                    if !foundUnderline, SourceHeadingExtractor.setextUnderlineLevel(next.text) != nil {
+                        prefixEnd = NSMaxRange(next.contentRange)
+                        foundUnderline = true
                     }
                     followingLines.append(next.text)
                     cursorLine = next
@@ -642,47 +673,44 @@ public enum PassageParagraphResolver {
                 paragraphText = paragraphLines.joined(separator: "\n")
             }
 
-            let prefixEnd: Int
-            if let anchorLine {
-                prefixEnd = min(totalLength, NSMaxRange(anchorLine.contentRange))
-            } else {
-                prefixEnd = min(totalLength, safeOffset)
-            }
             let activeHeading: AnchorHeadingEntry?
+            let fence: MarkdownContainerFence?
             if prefixEnd > 0 {
                 let sourcePrefix = prefixEnd < totalLength
                     ? nsSource.substring(with: NSRange(location: 0, length: prefixEnd))
                     : sourceText
-                activeHeading = SourceHeadingExtractor.extractMarkdownHeadings(from: sourcePrefix).last
+                let context = SourceHeadingExtractor.markdownPrefixContext(
+                    sourcePrefix, includeSetext: true, throughLineAt: anchorLine?.contentRange.location ?? safeOffset
+                )
+                activeHeading = context.headings.last
+                fence = context.fence
+                isHeadingLine = context.isHeadingLine
             } else {
                 activeHeading = nil
+                fence = nil
             }
             let headingPath = target.headingPath.isEmpty
                 ? (activeHeading?.headingPath ?? [])
                 : target.headingPath
-            let headingOccurrenceIndex = activeHeading?.pathOccurrenceIndex ?? 0
-
-            if let anchorLine,
-               let activeHeading,
-               activeHeading.utf16Range.location == anchorLine.contentRange.location {
-                isHeadingLine = true
-            }
+            let headingOccurrenceIndex = headingPath == activeHeading?.headingPath ? activeHeading?.pathOccurrenceIndex : nil
 
             // If caller passed a non-empty selection range inside sourceText, prefer that exact text as primary query.
-            let tableLines = tableLineIndices(in: paragraphText)
-            let anchorTableLines: IndexSet = tableLines.contains(anchorLineIndex) ? [0] : []
-            let selectedSnippet: String
-            if rawRange.length > 0 {
-                let rawSelected = UTF16TextUtilities.safeSubstring(in: nsSource, range: rawRange)
-                selectedSnippet = rawSelected.contains(where: \.isNewline)
-                    ? stripMarkdownSyntax(rawSelected)
-                    : stripMarkdownSyntax(rawSelected, tableLines: anchorTableLines)
+            let selected = rawRange.length > 0 ? UTF16TextUtilities.safeSubstring(in: nsSource, range: rawRange) : ""
+            let cleanedLine: String
+            let cleanedParagraph: String
+            if let fence {
+                let literal = fence.contentAfterQuotes(lineText).map(String.init) ?? lineText
+                cleanedLine = selected.isEmpty ? literal : selected
+                cleanedParagraph = paragraphText
             } else {
-                selectedSnippet = ""
+                let tableLines = tableLineIndices(in: paragraphText)
+                let anchorTableLines: IndexSet = tableLines.contains(anchorLineIndex) ? [0] : []
+                let snippet = selected.contains(where: \.isNewline)
+                    ? stripMarkdownSyntax(selected)
+                    : stripMarkdownSyntax(selected, tableLines: anchorTableLines)
+                cleanedLine = snippet.isEmpty ? stripMarkdownSyntax(lineText, tableLines: anchorTableLines) : snippet
+                cleanedParagraph = stripMarkdownSyntax(paragraphText, tableLines: tableLines)
             }
-
-            let cleanedLine = selectedSnippet.isEmpty ? stripMarkdownSyntax(lineText, tableLines: anchorTableLines) : selectedSnippet
-            let cleanedParagraph = stripMarkdownSyntax(paragraphText, tableLines: tableLines)
             let fallbackFraction = target.fallbackScrollFraction ?? (
                 totalLength > 0 ? min(max(0, Double(safeOffset) / Double(totalLength)), 1) : 0
             )
@@ -702,7 +730,7 @@ public enum PassageParagraphResolver {
             primaryLineQuery: cleanedExplicit,
             paragraphQuery: cleanedExplicit,
             headingPath: target.headingPath,
-            headingOccurrenceIndex: 0,
+            headingOccurrenceIndex: nil,
             isHeadingLine: false,
             scrollFraction: min(max(0, target.fallbackScrollFraction ?? 0), 1)
         )
@@ -826,26 +854,27 @@ public enum PassageParagraphResolver {
         confidence: Double
     ) -> PassageParagraphResolution? {
         for query in queries {
-            var matches: [NSRange] = []
+            var best: NSRange?
+            let preferredBoundary = UTF16TextUtilities.snapToInsertionBoundary(preferredOffset, in: renderedNS)
             for rawSearchRange in searchRanges {
                 let bounded = UTF16TextUtilities.safeRange(rawSearchRange, in: renderedNS)
                 guard bounded.length > 0 else { continue }
-                var cursor = bounded.location
-                let maxPos = NSMaxRange(bounded)
-                while cursor < maxPos && matches.count < 64 {
-                    let found = renderedNS.range(
-                        of: query,
-                        options: [.caseInsensitive, .diacriticInsensitive],
-                        range: NSRange(location: cursor, length: maxPos - cursor)
-                    )
-                    if found.location == NSNotFound || found.length == 0 {
-                        break
-                    }
-                    matches.append(found)
-                    cursor = found.location + max(1, found.length)
+                let end = NSMaxRange(bounded)
+                let pivot = min(end, max(bounded.location, preferredBoundary))
+                // Exclude only the final character of the forward hit. A closer
+                // hit can start before the caret and overlap the forward hit.
+                let forward = renderedNS.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                               range: NSRange(location: pivot, length: end - pivot))
+                let limit = forward.location == NSNotFound || forward.length == 0 ? end
+                    : max(bounded.location, UTF16TextUtilities.snapToInsertionBoundary(NSMaxRange(forward) - 1, in: renderedNS))
+                let backward = renderedNS.range(of: query, options: [.backwards, .caseInsensitive, .diacriticInsensitive],
+                                                range: NSRange(location: bounded.location, length: limit - bounded.location))
+                for hit in [backward, forward] where hit.location != NSNotFound && hit.length > 0 {
+                    if let best, abs(best.location - preferredOffset) <= abs(hit.location - preferredOffset) { continue }
+                    best = hit
                 }
             }
-            if let best = matches.min(by: { abs($0.location - preferredOffset) < abs($1.location - preferredOffset) }) {
+            if let best {
                 let bIdx = blockIndex(containing: best.location, in: blocks)
                 let resolvedRange = bIdx.map {
                     UTF16TextUtilities.safeRange(blocks[$0].utf16Range, in: renderedNS)
@@ -861,17 +890,25 @@ public enum PassageParagraphResolver {
         return nil
     }
 
+    /// Prefer the matching occurrence only among equally good candidates.
+    /// A weak fuzzy match must never preempt an exact match in another section.
+    private static func blockDistance(_ range: NSRange, from offset: Int, in section: NSRange?) -> (Int, Int) {
+        let outside = section.map { NSIntersectionRange(range, $0).length == 0 } ?? false
+        return (outside ? 1 : 0, abs(range.location - offset))
+    }
+
     private static func findNormalizedBlockMatch(
         normalizedQueries: [String],
         blockIndices: some Collection<Int>,
         cache: PreparedBlockCache,
+        preferredSection: NSRange? = nil,
         preferredOffset: Int,
         strategy: PassageParagraphResolution.Strategy,
         confidence: Double
     ) -> PassageParagraphResolution? {
         guard !normalizedQueries.isEmpty, !blockIndices.isEmpty else { return nil }
 
-        var bestMatch: (index: Int, range: NSRange, exactness: Int, distance: Int)?
+        var bestMatch: (index: Int, range: NSRange, exactness: Int, distance: (Int, Int))?
 
         for idx in blockIndices {
             let safeRange = cache.safeRange(at: idx)
@@ -890,7 +927,7 @@ public enum PassageParagraphResolver {
                 } else {
                     continue
                 }
-                let distance = abs(safeRange.location - preferredOffset)
+                let distance = blockDistance(safeRange, from: preferredOffset, in: preferredSection)
                 if let current = bestMatch {
                     if exactness > current.exactness || (exactness == current.exactness && distance < current.distance) {
                         bestMatch = (idx, safeRange, exactness, distance)
@@ -914,12 +951,13 @@ public enum PassageParagraphResolver {
         queryTokenLists: [[String]],
         blockIndices: some Collection<Int>,
         cache: PreparedBlockCache,
+        preferredSection: NSRange? = nil,
         preferredOffset: Int,
         strategy: PassageParagraphResolution.Strategy
     ) -> PassageParagraphResolution? {
         guard !queryTokenLists.isEmpty, !blockIndices.isEmpty else { return nil }
 
-        var best: (index: Int, range: NSRange, score: Double, distance: Int)?
+        var best: (index: Int, range: NSRange, score: Double, distance: (Int, Int))?
 
         for idx in blockIndices {
             let safeRange = cache.safeRange(at: idx)
@@ -933,7 +971,7 @@ public enum PassageParagraphResolver {
             }
             guard topSimilarity >= 0.30 else { continue }
 
-            let distance = abs(safeRange.location - preferredOffset)
+            let distance = blockDistance(safeRange, from: preferredOffset, in: preferredSection)
             if let current = best {
                 if topSimilarity > current.score + 0.04 ||
                     (abs(topSimilarity - current.score) <= 0.04 && distance < current.distance) {

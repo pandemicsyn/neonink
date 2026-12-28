@@ -358,9 +358,7 @@ extension SearchIndex {
         let tagColumn = required.isEmpty ? "NULL" : "(SELECT group_concat(tag, ' ') FROM document_tags WHERE source = d.id)"
         var rows: [SearchSnippetResult] = []
         try database.readCancellable("SELECT d.library, d.path, d.revision, d.title, " + tagColumn + ", d.task, d.modified " + plan.sql, bindings: plan.bindings) { row in
-            guard let library = UUID(uuidString: SearchDatabase.text(row, 0)) else { return }
-            let result = SearchResult(libraryID: library, relativePath: SearchDatabase.text(row, 1),
-                                      revision: SearchDatabase.text(row, 2), title: SearchDatabase.text(row, 3))
+            guard let result = Self.searchResult(from: row) else { return }
             let filters = plan.query
             var evidence: [SearchEvidence] = []
             if filters.predicates.contains(.task(true)) { evidence.append(.task(SearchDatabase.text(row, 5))) }

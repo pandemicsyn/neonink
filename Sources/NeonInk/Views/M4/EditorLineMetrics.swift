@@ -17,8 +17,8 @@ public struct EditorCursorMetrics: Equatable, Sendable {
     }
 }
 
-/// Lightweight UTF-16 line-start index for O(log L) cursor line/column lookups
-/// without rescanning the full document on selection changes.
+/// UTF-16 line-start index with O(log L) line lookup. Computing the
+/// column and selection count also scans the line prefix and selection.
 public struct EditorLineIndex: Equatable, Sendable {
     /// Sorted 0-based UTF-16 starting offsets for each line (`lineStarts[0] == 0`).
     public let lineStarts: [Int]
@@ -84,10 +84,7 @@ public struct EditorLineIndex: Equatable, Sendable {
     /// using only the indexed line start and the active line/selection slice.
     public func cursorMetrics(in text: String, selection: EditorSelection) -> EditorCursorMetrics {
         let nsString = text as NSString
-        let safeSelection = EditorSelection.safeRange(
-            selection.clamped(toUTF16Length: nsString.length).nsRange,
-            in: nsString
-        )
+        let safeSelection = selection.clamped(to: text).nsRange
 
         let lineIndex = lineNumber(at: safeSelection.location)
         let lineStart = lineStarts[lineIndex]

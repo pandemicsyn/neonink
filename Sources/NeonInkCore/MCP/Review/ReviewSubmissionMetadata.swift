@@ -91,27 +91,10 @@ public struct ReviewSessionReference: Codable, Equatable, Hashable, Sendable {
     }
 
     private static func canonicalUUID(from value: String) -> String? {
-        let bytes = Array(value.utf8)
-        guard bytes.count == 36 else {
-            return nil
-        }
-        var lowercased: [UInt8] = []
-        lowercased.reserveCapacity(36)
-        for (index, byte) in bytes.enumerated() {
-            if index == 8 || index == 13 || index == 18 || index == 23 {
-                guard byte == 45 else { return nil } // '-'
-                lowercased.append(45)
-            } else if byte >= 48 && byte <= 57 { // '0'...'9'
-                lowercased.append(byte)
-            } else if byte >= 97 && byte <= 102 { // 'a'...'f'
-                lowercased.append(byte)
-            } else if byte >= 65 && byte <= 70 { // 'A'...'F'
-                lowercased.append(byte + 32)
-            } else {
-                return nil
-            }
-        }
-        return String(decoding: lowercased, as: UTF8.self)
+        // Foundation parses the digits. The round trip accepts only the hyphenated spelling.
+        guard value.utf8.count == 36, let uuid = UUID(uuidString: value) else { return nil }
+        let canonical = uuid.uuidString.lowercased()
+        return canonical == value.lowercased() ? canonical : nil
     }
 }
 

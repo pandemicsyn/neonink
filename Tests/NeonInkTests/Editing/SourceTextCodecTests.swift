@@ -301,6 +301,20 @@ final class SourceTextCodecTests: XCTestCase {
         XCTAssertEqual(rewrittenEncoded, Data(rewrittenLines.joined(separator: "\r\n").appending("\r\n").utf8))
     }
 
+    func testRewriteBeyondTheEditBudgetKeepsUntouchedLineEndings() throws {
+        func document(_ middle: [String]) -> Data {
+            Data(("Top LF\nTop CR\r" + middle.map { $0 + "\r\n" }.joined() + "End CR\rEnd LF\n").utf8)
+        }
+        let raw = document((0..<4_000).map { "Line \($0)" })
+        let decoded = try XCTUnwrap(SourceTextCodec.decode(raw))
+        let rewritten = (0..<2_600).map { "Rewritten \($0)" }
+        let edited = (["Top LF", "Top CR"] + rewritten + ["End CR", "End LF"]).joined(separator: "\n") + "\n"
+        let encoded = SourceTextCodec.encode(
+            editedText: edited, baseEditorText: decoded.editorText, baseRawData: raw, profile: decoded.profile
+        )
+        XCTAssertEqual(encoded, document(rewritten))
+    }
+
     func testSourceEncodingProfileNormalizesMixedFlagAndDecodesMinimalAndFullV1Payloads() throws {
         // Explicit init cannot produce inconsistent hasMixedLineEndings with zero or single-style counts.
         let zeroCountProfile = SourceEncodingProfile(
@@ -349,7 +363,12 @@ final class SourceTextCodecTests: XCTestCase {
         XCTAssertEqual(decodedMinimal.crCount, 0)
 
         // Negative line-ending counts are rejected fail-closed on decode.
-        let negativeCountJSON = Data(#"{"hasUTF8BOM":false,"preferredLineEnding":"lf","lfCount":-1}"#.utf8)
-        XCTAssertThrowsError(try JSONDecoder().decode(SourceEncodingProfile.self, from: negativeCountJSON))
+        for field in ["lfCount", "crlfCount", "crCount"] {
+            let json = Data(#"{"hasUTF8BOM":false,"preferredLineEnding":"lf","\#(field)":-1}"#.utf8)
+            XCTAssertThrowsError(try JSONDecoder().decode(SourceEncodingProfile.self, from: json)) { error in
+                guard case DecodingError.dataCorrupted(let context) = error else { return XCTFail("\(error)") }
+                XCTAssertEqual(context.debugDescription, "SourceEncodingProfile \(field) must be non-negative.")
+            }
+        }
     }
 }

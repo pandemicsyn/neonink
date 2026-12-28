@@ -59,6 +59,8 @@ struct DocumentLocations {
                 let shortest = parts.map(\.count).min() ?? 0
                 let commonTail = counts.prefix(max(0, shortest - 1)).prefix { $0.count == 1 }.count
                 let directoryCounts = Dictionary(grouping: ids, by: { $0.directoryPath.lowercased() })
+                var directoriesByLabel: [String: String] = [:]
+                var ambiguous = false
                 for (index, id) in ids.enumerated() {
                     let path = parts[index]
                     var suffix = ""
@@ -75,6 +77,12 @@ struct DocumentLocations {
                             needsExtension.insert(id)
                         }
                     }
+                    if let label = distinct[id], let previous = directoriesByLabel.updateValue(id.directoryPath, forKey: label.lowercased()),
+                       previous != id.directoryPath { ambiguous = true }
+                }
+                // Folder names can include the breadcrumb separator or equal “Library root”.
+                if ambiguous {
+                    for id in ids { distinct[id] = id.relativePath }
                 }
             }
         }
@@ -138,7 +146,23 @@ extension AppStore {
             }
             if !ambiguous { return suffix }
         }
-        return library.rootPath
+        // Even an absolute path can be someone else's alias. Keep numbering
+        // independent of sidebar order, including on case-sensitive volumes.
+        let peers = libraries.filter { $0.rootPath.caseInsensitiveCompare(library.rootPath) == .orderedSame }
+        if peers.count == 1, !libraries.contains(where: { $0.displayName.caseInsensitiveCompare(library.rootPath) == .orderedSame }) {
+            return library.rootPath
+        }
+        var number = 1
+        var candidate: String
+        var remaining = peers.filter { $0.id.uuidString < id.uuidString }.count
+        repeat {
+            number += 1
+            candidate = "\(library.rootPath) (\(number))"
+            if !libraries.contains(where: {
+                $0.displayName.caseInsensitiveCompare(candidate) == .orderedSame || $0.rootPath.caseInsensitiveCompare(candidate) == .orderedSame
+            }) { remaining -= 1 }
+        } while remaining >= 0
+        return candidate
     }
 
     func displayLocation(_ id: DocumentID) -> String {

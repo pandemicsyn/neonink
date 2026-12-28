@@ -564,7 +564,22 @@ public struct FullTextSearchView: View {
 
     @ViewBuilder
     private func contentArea(results: [SearchResultRowItem]) -> some View {
-        if case .noText = store?.restingReader {
+        if let store, let offline = store.offlineSearchLibraries {
+            M2EmptyStateView(
+                systemImage: "folder.badge.questionmark",
+                title: offline.single == nil ? "All libraries are offline" : offline.title,
+                message: offline.guidance,
+                colors: colors
+            ) {
+                VStack(spacing: 8) {
+                    OfflineLibraryActions(store: store, libraries: offline)
+                    if libraries.contains(where: { !$0.isOffline }) {
+                        Button("Search All Libraries") { scope = .allLibraries }
+                            .buttonStyle(.link)
+                    }
+                }
+            }
+        } else if case .noText = store?.restingReader {
             // The footer already shows the match count.
             Spacer()
         } else if let emptyKind = emptyStateKind {
@@ -680,17 +695,7 @@ public struct FullTextSearchView: View {
             .padding(20)
 
         case .searching:
-            VStack(spacing: 10) {
-                Spacer()
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Searching…")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(20)
+            M2ProgressStateView(label: Text("Searching…"), colors: colors)
 
         case .noMatches(let canBroadenToAllLibraries):
             let scopeName = scopedLibrary.map { "“\($0.displayName)”" } ?? "your libraries"
@@ -762,7 +767,7 @@ public struct FullTextSearchView: View {
     }
 
     private var resultCountLabel: String? {
-        guard !completing, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
+        guard !completing, store?.offlineSearchLibraries == nil, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, case .results = state,
               !results.isEmpty || indexingProgress == nil else { return nil }
         return Self.resultCount(shown: results.count, total: store == nil ? results.count : store?.searchTotal)
     }

@@ -115,25 +115,16 @@ final class PrivateNoteStoreTests: XCTestCase {
             let fetched = try await store.notes(for: wrongDoc).first { $0.id == created.id }
             XCTAssertNil(fetched)
 
-            do {
+            await assertThrowsError(.noteNotFound(created.id)) {
                 _ = try await store.updateNote(documentID: wrongDoc, noteID: created.id, body: "Hijack", updatedAt: t2)
-                XCTFail("Expected noteNotFound")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .noteNotFound(created.id))
             }
 
-            do {
+            await assertThrowsError(.noteNotFound(created.id)) {
                 _ = try await store.reattachAnchor(documentID: wrongDoc, noteID: created.id, anchor: anchorV2, updatedAt: t2)
-                XCTFail("Expected noteNotFound")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .noteNotFound(created.id))
             }
 
-            do {
+            await assertThrowsError(.noteNotFound(created.id)) {
                 try await store.deleteNote(documentID: wrongDoc, noteID: created.id)
-                XCTFail("Expected noteNotFound")
-            } catch {
-                XCTAssertEqual(error as? AnnotationStoreError, .noteNotFound(created.id))
             }
         }
 
@@ -172,11 +163,8 @@ final class PrivateNoteStoreTests: XCTestCase {
         let remaining = try await store.notes(for: docA)
         XCTAssertTrue(remaining.isEmpty)
 
-        do {
+        await assertThrowsError(.noteNotFound(created.id), "Expected noteNotFound on second delete") {
             try await store.deleteNote(documentID: docA, noteID: created.id)
-            XCTFail("Expected noteNotFound on second delete")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .noteNotFound(created.id))
         }
     }
 
@@ -202,11 +190,8 @@ final class PrivateNoteStoreTests: XCTestCase {
         let otherLibNote = try await store.createNote(documentID: otherLibDoc, anchor: anchor, body: "Keep lib B")
 
         // Cross-library rename is rejected.
-        do {
+        await assertThrowsError(.invalidDocumentRename) {
             _ = try await store.applyReconciliation(renames: [oldDoc: otherLibDoc])
-            XCTFail("Expected invalidDocumentRename")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidDocumentRename)
         }
 
         // Self-rename is a safe no-op.
@@ -265,43 +250,28 @@ final class PrivateNoteStoreTests: XCTestCase {
         }
 
         // NUL byte in body rejected.
-        do {
+        await assertThrowsError(.invalidBody) {
             _ = try await store.createNote(documentID: doc, anchor: anchor, body: "hello\0world")
-            XCTFail("Expected invalidBody")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .invalidBody)
         }
 
         // Oversized body rejected even if whitespace.
         let tooLong = String(repeating: " ", count: AnnotationLimits.maxBodyCharacters + 1)
-        do {
+        await assertThrowsError(.bodyTooLong(maxCharacters: AnnotationLimits.maxBodyCharacters)) {
             _ = try await store.createNote(documentID: doc, anchor: anchor, body: tooLong)
-            XCTFail("Expected bodyTooLong")
-        } catch {
-            XCTAssertEqual(
-                error as? AnnotationStoreError,
-                .bodyTooLong(maxCharacters: AnnotationLimits.maxBodyCharacters)
-            )
         }
 
         // Per-document capacity limit enforced.
         _ = try await store.createNote(documentID: doc, anchor: anchor, body: "One")
         _ = try await store.createNote(documentID: doc, anchor: anchor, body: "Two")
-        do {
+        await assertThrowsError(.capacityExceeded(limit: 2), "Expected per-document capacityExceeded") {
             _ = try await store.createNote(documentID: doc, anchor: anchor, body: "Three")
-            XCTFail("Expected per-document capacityExceeded")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .capacityExceeded(limit: 2))
         }
 
         // Total capacity limit enforced across documents.
         let doc2 = DocumentID(libraryID: libID, relativePath: "notes/other.md")
         _ = try await store.createNote(documentID: doc2, anchor: anchor, body: "Third overall")
-        do {
+        await assertThrowsError(.capacityExceeded(limit: 3), "Expected total capacityExceeded") {
             _ = try await store.createNote(documentID: doc2, anchor: anchor, body: "Fourth overall")
-            XCTFail("Expected total capacityExceeded")
-        } catch {
-            XCTAssertEqual(error as? AnnotationStoreError, .capacityExceeded(limit: 3))
         }
     }
 }

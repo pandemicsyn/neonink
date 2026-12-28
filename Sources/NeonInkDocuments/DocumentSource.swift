@@ -54,11 +54,21 @@ public struct DocumentSource: Sendable {
     package static func load(documentID: DocumentID, fileURL: URL, handle: FileHandle, maxRenderBytes: Int) throws -> DocumentSource {
         let fileSize = try handle.seekToEnd()
         try handle.seek(toOffset: 0)
+        return try read(documentID: documentID, fileURL: fileURL, handle: handle, initialSize: fileSize, maxRenderBytes: maxRenderBytes)
+    }
 
-        // Check the size before allocating, then defend against concurrent growth.
-        let oversized = fileSize > UInt64(maxRenderBytes)
-        let data = try handle.read(upToCount: oversized ? fallbackExcerptBytes : maxRenderBytes + 1) ?? Data()
-        let size = oversized ? Int64(fileSize) : Int64(data.count)
+    package static func read(documentID: DocumentID, fileURL: URL, handle: FileHandle, initialSize: UInt64, maxRenderBytes: Int) throws -> DocumentSource {
+        let maxRenderBytes = max(0, maxRenderBytes)
+        // Limit each allocation even when a caller sets an effectively unlimited budget.
+        let oversized = initialSize > UInt64(maxRenderBytes)
+        let readLimit = oversized ? fallbackExcerptBytes : min(maxRenderBytes, Int.max - 1) + 1
+        let chunkSize = defaultMaxRenderBytes + 1
+        var data = try handle.read(upToCount: min(readLimit, chunkSize)) ?? Data()
+        while data.count < readLimit, UInt64(data.count) < initialSize || data.count >= chunkSize {
+            guard let chunk = try handle.read(upToCount: min(readLimit - data.count, chunkSize)), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        let size = Int64(data.count)
 
         func excerpt(_ reason: DocumentFallbackReason, revision: String, bytes: Int64) -> DocumentSource {
             DocumentSource(
@@ -74,11 +84,21 @@ public struct DocumentSource: Sendable {
         }
 
         if oversized || data.count > maxRenderBytes {
-            return try excerpt(
-                .fileTooLarge(actualBytes: size, limitBytes: maxRenderBytes),
-                revision: sha256Hex(initialChunk: data, continuingFrom: handle),
-                bytes: size
-            )
+            let digest = try sha256Hex(initialChunk: data, continuingFrom: handle)
+            if digest.bytes > maxRenderBytes {
+                return excerpt(
+                    .fileTooLarge(actualBytes: digest.bytes, limitBytes: maxRenderBytes),
+                    revision: digest.revision,
+                    bytes: digest.bytes
+                )
+            }
+            // The file shrank after the size probe. If some bytes were only hashed,
+            // read the same descriptor once in render mode, still bounded against growth.
+            if digest.bytes > size {
+                try handle.seek(toOffset: 0)
+                return try read(documentID: documentID, fileURL: fileURL, handle: handle,
+                                initialSize: UInt64(digest.bytes), maxRenderBytes: maxRenderBytes)
+            }
         }
 
         let revision = DocumentRevisionHasher.sha256Hex(data: data)
@@ -101,7 +121,8 @@ public struct DocumentSource: Sendable {
         initialChunk: Data,
         continuingFrom handle: FileHandle,
         chunkSize: Int = DocumentRevisionHasher.defaultChunkSize
-    ) throws -> String {
+    ) throws -> (revision: String, bytes: Int64) {
+        var bytes = Int64(initialChunk.count)
         var hasher = SHA256()
         if !initialChunk.isEmpty {
             hasher.update(data: initialChunk)
@@ -111,6 +132,7 @@ public struct DocumentSource: Sendable {
                 guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else {
                     return true
                 }
+                bytes += Int64(chunk.count)
                 hasher.update(data: chunk)
                 return false
             }
@@ -118,6 +140,6 @@ public struct DocumentSource: Sendable {
                 break
             }
         }
-        return DocumentRevisionHasher.hexString(for: hasher.finalize())
+        return (DocumentRevisionHasher.hexString(for: hasher.finalize()), bytes)
     }
 }

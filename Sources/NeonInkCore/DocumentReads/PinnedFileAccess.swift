@@ -6,6 +6,7 @@ import Foundation
 /// Never reads app state or caches, and never exposes host filesystem paths in errors.
 enum PinnedFileAccess {
     struct TestHooks: Sendable {
+        var readGeneration: (@Sendable () throws(POSIXError) -> UInt32?)?
         var afterOpenDirectory: (@Sendable (String) -> Void)?
         var afterOpenFile: (@Sendable (String) -> Void)?
         var realPathForFD: (@Sendable (Int32) -> String?)?
@@ -401,6 +402,8 @@ enum PinnedFileAccess {
         let canonicalPath: String
         let format: DocumentFormat
         let fileGeneration: String
+        let fileIdentity: String
+        let counterUnavailable: Bool
         let byteCount: Int64
         let modifiedAt: Date
     }
@@ -431,17 +434,17 @@ enum PinnedFileAccess {
 
         let maxAttempts = 2
         var digest = ""
-        let snapshot: (generation: String, byteCount: Int64, modifiedAt: Date)
+        let snapshot: FileSnapshot
         var attempt = 0
         while true {
             attempt += 1
-            let generationBefore = try fileGenerationIdentity(forFD: opened.fd, path: path)
+            let generationBefore = try fileGenerationIdentity(forFD: opened.fd, path: path, hooks: hooks)
             do {
                 digest = try DocumentRevisionHasher.sha256Hex(fileDescriptor: opened.fd)
             } catch {
                 throw DocumentReadError.unreadableDocument(path: path)
             }
-            let generationAfter = try fileGenerationIdentity(forFD: opened.fd, path: path)
+            let generationAfter = try fileGenerationIdentity(forFD: opened.fd, path: path, hooks: hooks)
             if generationBefore == generationAfter {
                 snapshot = generationAfter
                 break
@@ -467,70 +470,106 @@ enum PinnedFileAccess {
             revision: digest,
             canonicalPath: canonicalPath,
             format: format,
-            fileGeneration: snapshot.generation, byteCount: snapshot.byteCount, modifiedAt: snapshot.modifiedAt
+            fileGeneration: snapshot.generation,
+            fileIdentity: snapshot.identity,
+            counterUnavailable: snapshot.writeCount == .unavailable,
+            byteCount: snapshot.byteCount, modifiedAt: snapshot.modifiedAt
         )
     }
 
-    private static func fileGenerationIdentity(forFD fd: Int32, path: String) throws -> (generation: String, byteCount: Int64, modifiedAt: Date) {
+    private struct FileSnapshot: Equatable {
+        let base: String
+        let writeCount: WriteGeneration
+        let byteCount: Int64
+        let modifiedAt: Date
+
+        // Keep both v2 fingerprints compatible with existing requests and receipts.
+        var identity: String { fingerprint(base) }
+        var generation: String {
+            guard case .available(let writeCount) = writeCount else { return identity }
+            return fingerprint("\(base):g\(writeCount)")
+        }
+
+        private func fingerprint(_ payload: String) -> String {
+            String(DocumentRevisionHasher.sha256Hex(data: Data("file_gen\0\(payload)".utf8)).prefix(16))
+        }
+    }
+
+    private static func fileGenerationIdentity(forFD fd: Int32, path: String, hooks: TestHooks) throws -> FileSnapshot {
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG else {
             throw DocumentReadError.unreadableDocument(path: path)
         }
-
-        let payload: String
-        if let writeGenCount = dataWriteGenerationCount(forFD: fd) {
-            payload = "v2:\(st.st_dev):\(st.st_ino):\(st.st_gen):g\(writeGenCount)"
-        } else {
-            payload = "v2:\(st.st_dev):\(st.st_ino):\(st.st_gen)"
-        }
-        let digest = DocumentRevisionHasher.sha256Hex(data: Data("file_gen\0\(payload)".utf8))
-        return (String(digest.prefix(16)), Int64(st.st_size), modificationDate(from: st))
+        return FileSnapshot(base: "v2:\(st.st_dev):\(st.st_ino):\(st.st_gen)",
+                            writeCount: writeGeneration(forFD: fd, hooks: hooks),
+                            byteCount: Int64(st.st_size), modifiedAt: modificationDate(from: st))
     }
 
-    /// Reads the volume's non-zero data write generation count (`ATTR_CMN_GEN_COUNT`) for `fd`.
-    /// Returns `nil` when the volume does not support write generation counts or the file is
-    /// currently `mmap`'d (kernel reports `0`).
+    private enum WriteGeneration: Equatable {
+        case available(UInt32)
+        case unsupported
+        case unavailable
+    }
+
     static func dataWriteGenerationCount(forFD fd: Int32) -> UInt32? {
+        guard case .available(let count) = writeGeneration(forFD: fd, hooks: TestHooks()) else { return nil }
+        return count
+    }
+
+    /// Only unsupported volumes can safely fall back to inode identity. A
+    /// writable mapping returns zero and a failed read supplies no proof.
+    private static func writeGeneration(forFD fd: Int32, hooks: TestHooks) -> WriteGeneration {
+        while true {
+            do throws(POSIXError) {
+                let count: UInt32?
+                if let read = hooks.readGeneration {
+                    count = try read()
+                } else {
+                    count = try rawWriteGenerationCount(forFD: fd)
+                }
+                guard let count else { return .unsupported }
+                return count == 0 ? .unavailable : .available(count)
+            } catch {
+                switch error.code {
+                case .EINTR: continue
+                case .ENOTSUP, .EOPNOTSUPP, .EINVAL: return .unsupported
+                default: return .unavailable
+                }
+            }
+        }
+    }
+
+    private static func rawWriteGenerationCount(forFD fd: Int32) throws(POSIXError) -> UInt32? {
         var attrList = attrlist()
         attrList.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
         attrList.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(ATTR_CMN_GEN_COUNT)
 
         var buffer = [UInt8](repeating: 0, count: 64)
-        let status = buffer.withUnsafeMutableBytes { rawBuffer -> Int32 in
-            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return Darwin.fgetattrlist(
+        let failure = buffer.withUnsafeMutableBytes { rawBuffer -> Int32 in
+            guard let baseAddress = rawBuffer.baseAddress else { return EIO }
+            let status = Darwin.fgetattrlist(
                 fd,
                 &attrList,
                 baseAddress,
                 rawBuffer.count,
                 UInt32(FSOPT_ATTR_CMN_EXTENDED)
             )
+            return status == 0 ? 0 : errno
         }
-        guard status == 0 else {
-            return nil
+        guard failure == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)
         }
 
-        return buffer.withUnsafeBytes { rawBuffer -> UInt32? in
-            let headerSize = MemoryLayout<UInt32>.size + MemoryLayout<attribute_set_t>.size
-            let minimumSize = headerSize + MemoryLayout<UInt32>.size
-            guard rawBuffer.count >= minimumSize else {
-                return nil
-            }
-            let returnedLength = rawBuffer.loadUnaligned(fromByteOffset: 0, as: UInt32.self)
-            guard Int(returnedLength) >= minimumSize else {
-                return nil
-            }
-            let returnedCommon = rawBuffer.loadUnaligned(
-                fromByteOffset: MemoryLayout<UInt32>.size,
-                as: attrgroup_t.self
-            )
-            guard (returnedCommon & attrgroup_t(ATTR_CMN_GEN_COUNT)) != 0 else {
-                return nil
-            }
-            let genCount = rawBuffer.loadUnaligned(fromByteOffset: headerSize, as: UInt32.self)
-            return genCount == 0 ? nil : genCount
+        let headerSize = MemoryLayout<UInt32>.size + MemoryLayout<attribute_set_t>.size
+        let length = buffer.withUnsafeBytes { Int($0.loadUnaligned(as: UInt32.self)) }
+        guard (headerSize...buffer.count).contains(length) else { throw POSIXError(.EIO) }
+        let returnedCommon = buffer.withUnsafeBytes {
+            $0.loadUnaligned(fromByteOffset: MemoryLayout<UInt32>.size, as: attrgroup_t.self)
         }
+        guard (returnedCommon & attrgroup_t(ATTR_CMN_GEN_COUNT)) != 0 else { return nil }
+        guard length >= headerSize + MemoryLayout<UInt32>.size else { throw POSIXError(.EIO) }
+        return buffer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: headerSize, as: UInt32.self) }
     }
 
     // MARK: - Fail-Closed Containment Verification
@@ -1007,29 +1046,16 @@ enum PinnedFileAccess {
         var data = Data()
 
         while true {
-            let outcome = buffer.withUnsafeMutableBytes { rawBuffer -> (bytesRead: Int, err: Int32) in
-                guard let base = rawBuffer.baseAddress else { return (0, 0) }
-                while true {
-                    let count = Darwin.read(fd, base, rawBuffer.count)
-                    if count < 0 {
-                        let err = errno
-                        if err == EINTR {
-                            continue
-                        }
-                        return (-1, err)
-                    }
-                    return (count, 0)
-                }
-            }
+            let outcome = AppStateFileStorage.readChunk(from: fd, into: &buffer)
 
-            if outcome.bytesRead < 0 {
+            if outcome.count < 0 {
                 throw DocumentReadError.unreadableDocument(path: path)
             }
-            if outcome.bytesRead == 0 {
+            if outcome.count == 0 {
                 break
             }
 
-            let nextCount = data.count + outcome.bytesRead
+            let nextCount = data.count + outcome.count
             if nextCount > maxBytes {
                 throw DocumentReadError.fileTooLarge(
                     path: path,
@@ -1037,7 +1063,7 @@ enum PinnedFileAccess {
                     maxBytes: maxBytes
                 )
             }
-            data.append(buffer, count: outcome.bytesRead)
+            data.append(buffer, count: outcome.count)
         }
 
         return data

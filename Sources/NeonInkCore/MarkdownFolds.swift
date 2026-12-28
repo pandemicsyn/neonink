@@ -43,7 +43,7 @@ public struct MarkdownFolds: Sendable {
         try Task.checkCancellation()
         guard text.utf8.count <= DocumentSource.defaultMaxRenderBytes else { return Self(regions: []) }
         var parser = try FoldParser(text)
-        try parser.collect(original: originalUTF8Offset)
+        try parser.collect()
         return try Self(regions: parser.regions(bytes: originalUTF8Offset, units: originalUTF16Range))
     }
 
@@ -98,17 +98,7 @@ extension MarkdownProjection {
     /// At a join the default mapping skips the entire gap. The exclusive end
     /// instead needs the first original position at that visible boundary.
     func originalFoldRange(_ visible: Range<Int>) -> Range<Int> {
-        let start = originalUTF16Offset(forVisible: visible.lowerBound)
-        guard !visible.isEmpty else { return start..<start }
-        var high = originalUTF16Offset(forVisible: visible.upperBound)
-        if visibleUTF16Offset(forOriginal: high - 1) < visible.upperBound { return start..<high }
-        var low = start
-        while high - low > 1 {
-            let mid = low + (high - low) / 2
-            if visibleUTF16Offset(forOriginal: mid) < visible.upperBound { low = mid }
-            else { high = mid }
-        }
-        return start..<high
+        MarkdownFolds.original(visible, map: originalUTF16Offset(forVisible:))
     }
 }
 
@@ -188,7 +178,7 @@ private struct FoldParser {
         identityBytes = normalize ? normalized : bytes
     }
 
-    mutating func collect(original: (Int) -> Int) throws {
+    mutating func collect() throws {
         guard lines.count > 1 else { return }
         try Task.checkCancellation()
         // Walk the native block tree directly. Converting even the inline descendants
@@ -211,7 +201,7 @@ private struct FoldParser {
         }
         guard let document = cmark_parser_finish(parser) else { return }
         defer { cmark_node_free(document) }
-        try visit(document, end: lines.count - 1, path: Data(), depth: 0, original: original)
+        try visit(document, end: lines.count - 1, path: Data(), depth: 0)
     }
 
     typealias Node = UnsafeMutablePointer<cmark_node>
@@ -258,7 +248,7 @@ private struct FoldParser {
     }
 
     /// Each block quote and list item owns a separate heading stack.
-    mutating func visit(_ container: Node, end: Int, path: Data, depth: Int, original: (Int) -> Int) throws {
+    mutating func visit(_ container: Node, end: Int, path: Data, depth: Int) throws {
         guard depth < MarkdownParser.ResourceLimits.default.maximumNestingDepth else { return }
         var headings: [(level: Int, start: Int, body: Int, path: Data)] = []
         var next = cmark_node_first_child(container)
@@ -271,12 +261,6 @@ private struct FoldParser {
             guard start >= 0, start < limit else { continue }
             if type == CMARK_NODE_HEADING {
                 let start = try headingStart(child, start: start, end: limit)
-                // Read emits no block when projection removes the entire
-                // title. Keep literal empty headings in unprojected Markdown.
-                if cmark_node_first_child(child) == nil {
-                    let a = lines[start].byte, b = lines[limit].byte
-                    if b > a, original(b - 1) - original(a) > b - 1 - a { continue }
-                }
                 let level = Int(cmark_node_get_heading_level(child))
                 while let last = headings.last, last.level >= level {
                     headings.removeLast()
@@ -296,7 +280,7 @@ private struct FoldParser {
                         add(.listItem, start, body, limit, parent)
                     }
                 }
-                try visit(child, end: limit, path: parent, depth: depth + 1, original: original)
+                try visit(child, end: limit, path: parent, depth: depth + 1)
             }
         }
         for heading in headings {

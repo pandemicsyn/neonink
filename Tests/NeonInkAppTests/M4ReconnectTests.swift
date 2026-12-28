@@ -77,6 +77,16 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         XCTAssertEqual(try Data(contentsOf: persistence.fileURL), before)
     }
 
+    /// Waits for the first scan and for Inbox to know the note.
+    private func waitForInitialReview(
+        of id: DocumentID, in store: AppStore, _ reviewStore: ReviewInboxStore,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        await store.lastMonitoringTask?.value
+        let indexed = await waitUntil { await reviewStore.documentState(for: id) != nil }
+        XCTAssertTrue(indexed, file: file, line: line)
+    }
+
     // MARK: - 1. Safe Real Moved Root Across Relaunch
 
     func testSafeRealMovedRootPreservesM4DataAcrossRelaunchAndRevokesMCPGrant() async throws {
@@ -108,11 +118,7 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             extraDocID = DocumentID(libraryID: libID, relativePath: "extra.md")
             XCTAssertEqual(lib.rootIdentity, originalIdentity)
 
-            await store.lastMonitoringTask?.value
-            let indexed = await waitUntil {
-                await reviewStore.documentState(for: planDocID) != nil
-            }
-            XCTAssertTrue(indexed)
+            await waitForInitialReview(of: planDocID, in: store, reviewStore)
 
             let planAnchor = try captureAnchor(in: planText, quote: "snapshot restore", surface: .markdownSource, revision: sha256(planText))
             let extraAnchor = try captureAnchor(in: extraText, quote: "private checklist", surface: .markdownSource, revision: sha256(extraText))
@@ -148,9 +154,11 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         // Move folder on disk while app is closed so old root is unavailable on relaunch.
         try FileManager.default.moveItem(at: dirA, to: dirAMoved)
 
-        let (relaunched, persistence, _) = try makeStore(appSupportDir: appSupport)
+        let (relaunched, persistence, relaunchedReviews) = try makeStore(appSupportDir: appSupport)
         defer { relaunched.shutdownMonitoring() }
 
+        let savedReconcile = await relaunchedReviews.libraryState(for: libID)?.lastReconciledAt
+        XCTAssertNotNil(savedReconcile)
         relaunched.reconnectLibrary(id: libID, to: dirAMoved)
         await relaunched.lastMonitoringTask?.value
         let reconciled = await waitUntil {
@@ -182,7 +190,15 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         let revisionStore = try XCTUnwrap(relaunched.revisionReviewStore)
         let baseline = await revisionStore.baseline(for: planDocID)
         XCTAssertEqual(baseline?.authority.revision, sha256(planText))
-        let approvalStatus = await revisionStore.currentApprovalStatus(for: planDocID, current: approvedAuthority)
+        // The approval has to match the note Inbox knows now, not only the authority saved before the move.
+        let reviewed = await waitUntil {
+            await relaunchedReviews.libraryState(for: libID)?.lastReconciledAt != savedReconcile
+        }
+        XCTAssertTrue(reviewed, "Inbox never read the moved folder")
+        let liveState = await relaunchedReviews.documentState(for: planDocID)
+        let reviewState = try XCTUnwrap(liveState)
+        XCTAssertEqual(DocumentRevisionAuthority(reviewState: reviewState), approvedAuthority)
+        let approvalStatus = await revisionStore.currentApprovalStatus(for: reviewState)
         XCTAssertTrue(approvalStatus.isApproved)
 
         let draft = await relaunched.editorDraftStore.loadDraft(for: planDocID)
@@ -227,11 +243,7 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             libID = lib.id
             planDocID = DocumentID(libraryID: libID, relativePath: "plan.md")
             extraDocID = DocumentID(libraryID: libID, relativePath: "extra.md")
-            await store.lastMonitoringTask?.value
-            let indexed = await waitUntil {
-                await reviewStore.documentState(for: planDocID) != nil
-            }
-            XCTAssertTrue(indexed)
+            await waitForInitialReview(of: planDocID, in: store, reviewStore)
 
             let planAnchor = try captureAnchor(in: planAText, quote: "Confidential architecture", surface: .markdownSource, revision: sha256(planAText))
             let extraAnchor = try captureAnchor(in: extraAText, quote: "Only exists in DirA", surface: .markdownSource, revision: sha256(extraAText))
@@ -330,11 +342,7 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             let libA = try XCTUnwrap(store.addLibrary(url: dirA))
             libAID = libA.id
             docAID = DocumentID(libraryID: libAID, relativePath: "plan.md")
-            await store.lastMonitoringTask?.value
-            let indexed = await waitUntil {
-                await reviewStore.documentState(for: docAID) != nil
-            }
-            XCTAssertTrue(indexed)
+            await waitForInitialReview(of: docAID, in: store, reviewStore)
 
             let anchorA = try captureAnchor(in: planAText, quote: "Internal rollback", surface: .markdownSource, revision: sha256(planAText))
             _ = try await store.privateNoteStore.createNote(documentID: docAID, anchor: anchorA, body: "Private secret note")
@@ -521,8 +529,12 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             (libApproval, dirApproval),
             (libDraft, dirDraft)
         ] {
+            let previousWarning = store.statusBanner?.id
             store.reconnectLibrary(id: lib.id, to: dirUnrelated)
-            XCTAssertEqual(store.statusBanner?.kind, .warning, "Expected warning for \(lib.displayName)")
+            let warning = try XCTUnwrap(store.statusBanner)
+            XCTAssertNotEqual(warning.id, previousWarning, "\(lib.displayName) needs its own warning")
+            XCTAssertEqual(warning.kind, .warning)
+            XCTAssertTrue(warning.message.contains("“\(lib.displayName)”"), warning.message)
             XCTAssertEqual(
                 store.library(for: lib.id)?.rootPath,
                 LibraryFileSystem.canonicalDirectoryURL(for: originalDir).path
@@ -741,10 +753,15 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
             await store.loadTask?.value
             XCTAssertNil(store.loadedDocument)
 
+            // Rename the note too. Only the saved baseline can connect the old path to the new one.
+            let renamedID = DocumentID(libraryID: legacyLib.id, relativePath: "Renamed.md")
+            try FileManager.default.moveItem(
+                at: movedRoot.appendingPathComponent("guide.md"), to: movedRoot.appendingPathComponent("Renamed.md")
+            )
             store.reconnectLibrary(id: legacyLib.id, to: movedRoot)
             await store.lastMonitoringTask?.value
-            await store.loadTask?.value
-            await store.renderTask?.value
+            let reopened = await waitUntil { store.loadedDocument?.id == renamedID }
+            XCTAssertTrue(reopened)
 
             XCTAssertEqual(
                 store.library(for: legacyLib.id)?.rootPath,
@@ -754,8 +771,7 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
                 store.library(for: legacyLib.id)?.rootIdentity,
                 LibraryRootIdentity.capture(at: movedRoot)
             )
-            XCTAssertEqual(store.currentDocumentID, guideID)
-            XCTAssertEqual(store.loadedDocument?.id, guideID)
+            XCTAssertEqual(store.currentDocumentID, renamedID)
             XCTAssertEqual(store.loadedDocument?.sourceText, guideText)
         }
 
@@ -913,8 +929,9 @@ final class M4ReconnectTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUn
         // AppStore.init must not synchronously stat/resolve legacy library roots on the main thread.
         XCTAssertNil(store.library(for: legacyLib.id)?.rootIdentity)
 
-        // restoreOnLaunch captures missing legacy identities off-main before monitoring settles.
+        // Launch must return before it reads the folder. The identity arrives while the restore task runs.
         store.restoreOnLaunch()
+        XCTAssertNil(store.library(for: legacyLib.id)?.rootIdentity)
         await store.restoreOnLaunchTask?.value
         XCTAssertEqual(store.library(for: legacyLib.id)?.rootIdentity, expectedIdentity)
     }

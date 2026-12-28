@@ -25,10 +25,10 @@ class ScreenshotTests(unittest.TestCase):
         Path(args[-1]).write_bytes(b"test")
 
     def invoke(self, *args):
-        out = io.StringIO()
+        out, self.errors = io.StringIO(), io.StringIO()
         with patch("time.sleep"), patch("subprocess.check_output", return_value=json.dumps(self.state)), \
                 patch("subprocess.run", side_effect=self.capture), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(self.errors):
             main(list(args))
         return out.getvalue().strip()
 
@@ -87,7 +87,9 @@ class ScreenshotTests(unittest.TestCase):
             self.invoke(str(self.output))
         self.assertEqual(self.output.read_bytes(), b"original")
         self.output.unlink()
-        self.capture = lambda *args, **kwargs: None
-        with self.assertRaises(SystemExit):
-            self.invoke(str(self.output))
-        self.assertFalse(self.output.exists())
+        for capture in (lambda *_, **__: None, lambda args, **_: Path(args[-1]).touch()):
+            self.capture = capture
+            with self.assertRaises(SystemExit):
+                self.invoke(str(self.output))
+            self.assertIn("no image captured", self.errors.getvalue())
+            self.assertFalse(self.output.exists())

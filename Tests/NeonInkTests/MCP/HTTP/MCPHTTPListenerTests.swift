@@ -26,7 +26,6 @@ final class MCPHTTPListenerTests: XCTestCase {
 
     private func waitUntil(
         timeout: Duration = .seconds(5),
-        pollInterval: Duration = .milliseconds(10),
         condition: @Sendable () -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock.now + timeout
@@ -34,7 +33,7 @@ final class MCPHTTPListenerTests: XCTestCase {
             if condition() {
                 return true
             }
-            try? await Task.sleep(for: pollInterval)
+            try? await Task.sleep(for: .milliseconds(10))
         }
         return condition()
     }
@@ -142,6 +141,25 @@ final class MCPHTTPListenerTests: XCTestCase {
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
             }
+        }
+
+        /// Collects exactly `count` bytes across short reads and leaves the rest unread.
+        /// One deadline covers every read, so slow fragments cannot extend the wait.
+        func readPrefix(count: Int, timeout: Duration = .seconds(5)) throws -> Data {
+            let deadline = ContinuousClock.now + timeout
+            var collected = Data()
+            while collected.count < count {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                guard remaining > .zero else { throw POSIXError(.ETIMEDOUT) }
+                var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&descriptor, 1, Int32((remaining / .milliseconds(1)).rounded(.up)))
+                if ready < 0, errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                guard ready > 0 else { continue }
+                let chunk = try readSome(maxBytes: count - collected.count)
+                if chunk.isEmpty { break }
+                collected.append(chunk)
+            }
+            return collected
         }
 
         func readUntilMarker(_ marker: Data) throws -> Data {
@@ -484,6 +502,27 @@ final class MCPHTTPListenerTests: XCTestCase {
         await listener.stop()
     }
 
+    /// Addresses of this process's listening sockets on `port`, read from the kernel.
+    private static func listeningAddresses(port: Int) -> [String] {
+        (0..<getdtablesize()).compactMap { fd -> String? in
+            // macOS does not support reading SO_ACCEPTCONN with getsockopt.
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(getpid(), fd, PROC_PIDFDSOCKETINFO, &info, size) == size,
+                  Int32(info.psi.soi_options) & SO_ACCEPTCONN != 0 else { return nil }
+            // The port has the same offset in IPv4 and IPv6 addresses.
+            var address = sockaddr_in()
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let status = withUnsafeMutablePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+            }
+            guard status == 0, Int(UInt16(bigEndian: address.sin_port)) == port else { return nil }
+            guard address.sin_family == sa_family_t(AF_INET) else { return "address family \(address.sin_family)" }
+            let host = UInt32(bigEndian: address.sin_addr.s_addr)
+            return [24, 16, 8, 0].map { String((host >> $0) & 0xFF) }.joined(separator: ".")
+        }
+    }
+
     func testSSEBackpressureThrottlesSlowConsumerAndDeliversAllBytes() async throws {
         let totalChunks = 64
         let chunkSize = 64 * 1024 // 4 MiB total across stream
@@ -525,9 +564,17 @@ final class MCPHTTPListenerTests: XCTestCase {
                 "Content-Length: 0\r\n\r\n"
             try socket.sendAll(req)
 
-            // Wait briefly without calling recv() so TCP window fills up.
-            usleep(200_000)
-            let pulledWhileBlocked = chunksPulled.withLock { $0 }
+            // Without calling recv(), wait until pulling has started and then stopped for 200 ms.
+            var pulledWhileBlocked = 0
+            var unchangedReadings = 0
+            let deadline = ContinuousClock.now + .seconds(5)
+            while unchangedReadings < 10, ContinuousClock.now < deadline {
+                usleep(20000)
+                let current = chunksPulled.withLock { $0 }
+                unchangedReadings = current > 0 && current == pulledWhileBlocked ? unchangedReadings + 1 : 0
+                pulledWhileBlocked = current
+            }
+            guard unchangedReadings == 10 else { throw POSIXError(.ETIMEDOUT) }
 
             // Now drain the entire response and verify all bytes arrive intact.
             let fullResponse = try socket.readAllUntilEOF()
@@ -535,15 +582,75 @@ final class MCPHTTPListenerTests: XCTestCase {
         }
 
         let (pulledWhileBlocked, receivedBytes) = try await clientTask.value
+        // The kernel held about 10 chunks for a stalled loopback client when measured on macOS 27.
+        // Half the stream leaves room for other versions and still catches a writer that waits only occasionally.
+        XCTAssertGreaterThan(pulledWhileBlocked, 0)
         XCTAssertLessThan(
             pulledWhileBlocked,
-            totalChunks,
-            "Expected backpressure to pause pulling chunks before all \(totalChunks) chunks were emitted."
+            totalChunks / 2,
+            "Expected backpressure to pause pulling long before all \(totalChunks) chunks were emitted."
         )
         XCTAssertEqual(chunksPulled.withLock { $0 }, totalChunks)
         XCTAssertGreaterThanOrEqual(receivedBytes, totalChunks * chunkSize)
 
         await listener.stop()
+    }
+
+    func testStalledResponseWriteTimesOutAndFreesItsConnection() async throws {
+        let chunk = Data(repeating: UInt8(ascii: "A"), count: 64 * 1024)
+        let producerCancelled = Mutex(false)
+        let producer = Mutex<AsyncThrowingStream<Data, any Error>.Continuation?>(nil)
+        let listener = MCPHTTPListener(
+            configuration: .init(maxConcurrentConnections: 1, writeTimeout: .milliseconds(200))
+        )
+        let port = try await listener.start(port: 0) { request, _ in
+            guard request.value(forHeader: "X-Stall") == "1" else { return .data(Data("served".utf8), statusCode: 200) }
+            // 16 MiB is far more than the kernel buffers for a client that never reads.
+            // It never finishes by itself, so only the listener can end it.
+            let (stream, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+            continuation.onTermination = { reason in
+                if case .cancelled = reason { producerCancelled.withLock { $0 = true } }
+            }
+            for _ in 0..<256 { continuation.yield(chunk) }
+            producer.withLock { $0 = continuation }
+            return MCP.HTTPResponse.stream(stream, headers: ["Content-Type": "text/event-stream"])
+        }
+
+        // End the open stream first so a failed check cannot leave the listener waiting on it.
+        func cleanUp() async {
+            producer.withLock { $0 }?.finish()
+            await listener.stop()
+        }
+
+        do {
+            let stalled = try RawLoopbackSocket(port: port, receiveBufferSize: 8192)
+            defer { stalled.close() }
+            try stalled.sendAll(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nX-Stall: 1\r\nContent-Length: 0\r\n\r\n"
+            )
+            // Seeing the response start proves this client holds the only connection.
+            let status = "HTTP/1.1 200"
+            let head = try await Task.detached { try stalled.readPrefix(count: status.utf8.count) }.value
+            XCTAssertEqual(String(decoding: head, as: UTF8.self), status)
+
+            // The stalled socket stays open here, so only the write timeout can free its slot.
+            var reply = ""
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !reply.contains("served"), ContinuousClock.now < deadline {
+                reply = await (try? sendRawRequestAndReadAll(
+                    port: port,
+                    rawHTTP: "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                )) ?? ""
+                if !reply.contains("served") { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            XCTAssertTrue(reply.contains("served"), "A new client must be served after the stalled write times out.")
+            let didCancel = await waitUntil { producerCancelled.withLock { $0 } }
+            XCTAssertTrue(didCancel, "The write timeout must cancel the response's producer.")
+        } catch {
+            await cleanUp()
+            throw error
+        }
+        await cleanUp()
     }
 
     func testSSEStreamFailureClosesWithoutCleanChunkTerminator() async throws {
@@ -795,10 +902,13 @@ final class MCPHTTPListenerTests: XCTestCase {
             XCTAssertEqual(error, .portInUse(port: boundPort))
         }
 
+        // Connecting to 127.0.0.1 also works with a wildcard bind, so check the bound address itself.
+        XCTAssertEqual(Self.listeningAddresses(port: boundPort), ["127.0.0.1"])
+
         // Verify IPv6 loopback (::1) is NOT bound (127.0.0.1 ONLY).
-        let ipv6Connected = await Task.detached { () -> Bool in
+        let ipv6Connected = try await Task.detached { () throws -> Bool in
             let fd = Darwin.socket(AF_INET6, SOCK_STREAM, 0)
-            guard fd >= 0 else { return false }
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             defer { Darwin.close(fd) }
             var addr = sockaddr_in6()
             addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
@@ -967,6 +1077,15 @@ final class MCPHTTPListenerTests: XCTestCase {
         await listener.stop()
     }
 
+    func testAmbiguousSensitiveHeadersIncludeConflictingFraming() {
+        for names in [["Content-Length", "transfer-encoding"], ["TRANSFER-ENCODING", "Host", "content-length"], ["Host", "HOST"]] {
+            XCTAssertTrue(MCPHTTPListener.hasAmbiguousSensitiveHeaders(names), "\(names)")
+        }
+        for names in [["Host", "Content-Length"], ["Host", "Transfer-Encoding"], ["Accept", "accept"]] {
+            XCTAssertFalse(MCPHTTPListener.hasAmbiguousSensitiveHeaders(names), "\(names)")
+        }
+    }
+
     // MARK: - Keep-Alive vs Connection: Close
 
     func testHTTP11KeepAliveReuseAndConnectionCloseHandling() async throws {
@@ -1029,7 +1148,13 @@ final class MCPHTTPListenerTests: XCTestCase {
         XCTAssertTrue(responses[0].contains("reply-1"))
         XCTAssertTrue(responses[1].contains("reply-2"))
         XCTAssertTrue(responses[2].contains("data: ping"))
-        XCTAssertTrue(responses[2].lowercased().contains("connection: close"))
+        let closingHead = try XCTUnwrap(responses[2].components(separatedBy: "\r\n\r\n").first)
+        let connectionValues = closingHead.components(separatedBy: "\r\n").compactMap { line -> String? in
+            let field = line.split(separator: ":", maxSplits: 1)
+            guard field.count == 2, field[0].lowercased() == "connection" else { return nil }
+            return field[1].trimmingCharacters(in: .whitespaces).lowercased()
+        }
+        XCTAssertEqual(connectionValues, ["close"], "The handler's keep-alive value must be replaced, not joined.")
         XCTAssertTrue(responses[2].hasSuffix("\r\n0\r\n\r\n"))
 
         await listener.stop()
@@ -1093,6 +1218,43 @@ final class MCPHTTPListenerTests: XCTestCase {
         }
 
         await listener.stop()
+    }
+
+    func testIdleAndHeadTimeoutsApplyToTheirOwnPhase() async throws {
+        func startListener(head: Duration, idle: Duration) async throws -> (MCPHTTPListener, Int) {
+            let listener = MCPHTTPListener(configuration: .init(requestHeadTimeout: head, keepAliveIdleTimeout: idle))
+            let port = try await listener.start(port: 0) { _, _ in .data(Data("ok".utf8), statusCode: 200) }
+            return (listener, port)
+        }
+
+        let (patientIdle, patientPort) = try await startListener(head: .milliseconds(500), idle: .seconds(10))
+        let (patientHead, impatientPort) = try await startListener(head: .seconds(10), idle: .milliseconds(250))
+        do {
+            // An idle connection outlives the shorter head timeout and still serves a second request.
+            async let reused: Bool = Self.withBlockingSocket(port: patientPort, timeoutSeconds: 3) { socket in
+                let request = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(patientPort)\r\nContent-Length: 0\r\n\r\n"
+                let marker = Data("\r\n\r\nok".utf8)
+                try socket.sendAll(request)
+                guard try socket.readUntilMarker(marker).range(of: marker) != nil else { return false }
+                usleep(1_000_000)
+                try socket.sendAll(request)
+                return try socket.readUntilMarker(marker).range(of: marker) != nil
+            }
+            // With the settings reversed, the server closes the idle connection within the 3 second read limit.
+            async let closed: Bool = Self.withBlockingSocket(port: impatientPort, timeoutSeconds: 3) { socket in
+                try socket.sendAll("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(impatientPort)\r\nContent-Length: 0\r\n\r\n")
+                return try socket.readAllUntilEOF().range(of: Data("\r\n\r\nok".utf8)) != nil
+            }
+            let (wasReused, wasClosed) = try await (reused, closed)
+            XCTAssertTrue(wasReused, "The head timeout must not close an idle connection.")
+            XCTAssertTrue(wasClosed, "The idle timeout must close a connection after its first request.")
+        } catch {
+            await patientIdle.stop()
+            await patientHead.stop()
+            throw error
+        }
+        await patientIdle.stop()
+        await patientHead.stop()
     }
 
     func testMaxConcurrentConnectionsEnforcedAndRecovers() async throws {

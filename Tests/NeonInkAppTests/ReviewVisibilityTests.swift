@@ -25,25 +25,42 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         hostingView.layoutSubtreeIfNeeded()
     }
 
+    private static func host<V: View>(_ rootView: V, size: NSSize) -> (window: NSWindow, hostingView: NSHostingView<V>) {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        return (window, hostingView)
+    }
+
     private func assertAppSupportOmitsDraftStrings(
         _ forbiddenStrings: [String],
         in appSupportDir: URL,
+        libraries: [LibraryRecord],
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
-        let enumerator = FileManager.default.enumerator(
-            at: appSupportDir,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: []
+        let files = try directorySnapshot(at: appSupportDir)
+        // Finding this profile’s own state proves the search looked in the right place.
+        let state = try XCTUnwrap(
+            files["state.json"],
+            "The saved app state wasn’t searched", file: file, line: line
         )
-        while let fileURL = enumerator?.nextObject() as? URL {
-            let values = try fileURL.resourceValues(forKeys: [.isRegularFileKey])
-            guard values.isRegularFile == true else { continue }
-            let contents = String(decoding: try Data(contentsOf: fileURL), as: UTF8.self)
+        let savedLibraries = try JSONDecoder().decode(AppStateSnapshot.self, from: state).libraries.map(\.id)
+        XCTAssertEqual(savedLibraries, libraries.map(\.id), file: file, line: line)
+        for (path, data) in files {
+            let contents = String(decoding: data, as: UTF8.self)
             for forbidden in forbiddenStrings {
                 XCTAssertFalse(
                     contents.contains(forbidden),
-                    "Unsent draft string '\(forbidden)' leaked to disk at \(fileURL.path)",
+                    "Unsent draft string '\(forbidden)' leaked to disk at \(path)",
                     file: file,
                     line: line
                 )
@@ -73,14 +90,6 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
             try? FileManager.default.removeItem(at: tempRoot)
         }
 
-        func awaitMainQueueTurn() async {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                DispatchQueue.main.async {
-                    continuation.resume()
-                }
-            }
-        }
-
         func waitUntil(
             timeout: TimeInterval = 5.0,
             condition: @MainActor () async -> Bool
@@ -93,7 +102,7 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
                     return true
                 }
                 await Task.yield()
-                await awaitMainQueueTurn()
+                await mainQueueTurn()
                 if fastTurns < 16 {
                     fastTurns += 1
                 } else {
@@ -104,13 +113,14 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
             return await condition()
         }
 
-        func settleUI(turns: Int = 2) async {
+        func settleUI(turns: Int = 2, file: StaticString = #filePath, line: UInt = #line) async {
             await ReviewVisibilityTests.settleHostingView(hostingView, store: store, turns: turns)
             if store.documentReview.state.isLoading {
-                _ = await waitUntil {
+                let loaded = await waitUntil {
                     await store.documentReview.waitForPendingTasks()
                     return !store.documentReview.state.isLoading
                 }
+                XCTAssertTrue(loaded, "Review is still loading", file: file, line: line)
                 hostingView.layoutSubtreeIfNeeded()
             }
         }
@@ -192,17 +202,7 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
 
             let draftSession = ReviewInspectorDraftSession()
             let rootView = buildRootView(store, draftSession)
-            let window = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .resizable],
-                backing: .buffered,
-                defer: false
-            )
-            window.isReleasedWhenClosed = false
-            let hostingView = NSHostingView(rootView: rootView)
-            hostingView.frame = NSRect(origin: .zero, size: size)
-            window.contentView = hostingView
-            hostingView.layoutSubtreeIfNeeded()
+            let (window, hostingView) = Self.host(rootView, size: size)
 
             return HostedFixture(
                 tempRoot: tempRoot,
@@ -380,6 +380,14 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         let pinned = await fixture.waitForBaselinePin()
         XCTAssertTrue(pinned, "Revealing Review via ⌥⌘N must verify disk and pin baseline.")
 
+        // The command also opens a private note on the selected passage.
+        let docKey = DocumentReviewFormatting.documentKey(for: fixture.documentID)
+        let composerOpened = await fixture.waitUntil { fixture.draftSession.draftStore.bucket(for: docKey).composer.isExpanded }
+        XCTAssertTrue(composerOpened)
+        let composer = fixture.draftSession.draftStore.bucket(for: docKey).composer
+        XCTAssertEqual(composer.audience, .privateNote)
+        XCTAssertEqual(composer.capturedSelection?.quote, "Verify rollback steps")
+
         let loadedRevision = try XCTUnwrap(fixture.store.loadedDocument?.contentRevision)
         XCTAssertEqual(fixture.store.documentReview.state.document?.version.baseline?.revision.revision, loadedRevision)
         let verifyCount = await fixture.diskCounter.count
@@ -524,6 +532,8 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         )
         defer { fixture.tearDown() }
 
+        let libraryBefore = try directorySnapshot(at: fixture.libraryDir)
+        XCTAssertEqual(Set(libraryBefore.keys), ["plan-a.md", "plan-b.md"])
         let docB = DocumentID(libraryID: fixture.library.id, relativePath: "plan-b.md")
         let docAKey = DocumentReviewFormatting.documentKey(for: fixture.documentID)
         let docBKey = DocumentReviewFormatting.documentKey(for: docB)
@@ -607,6 +617,7 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         // Review drafts stay strictly in memory (never written into library or appSupport).
         let libraryContents = try FileManager.default.contentsOfDirectory(atPath: fixture.libraryDir.path)
         XCTAssertEqual(Set(libraryContents), Set(["plan-a.md", "plan-b.md"]))
+        XCTAssertEqual(try directorySnapshot(at: fixture.libraryDir), libraryBefore)
         try assertAppSupportOmitsDraftStrings(
             [
                 "Unsent private note on Plan A",
@@ -614,7 +625,8 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
                 "Unsent reply on Plan A",
                 "Unsent shared comment on Plan B"
             ],
-            in: fixture.appSupportDir
+            in: fixture.appSupportDir,
+            libraries: [fixture.library]
         )
     }
 
@@ -670,11 +682,34 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         fixture.draftSession.draftStore.openComposer(for: docKey, selection: freshSelV1)
         fixture.draftSession.draftStore.updateComposerBody("Keep this private note safe across rev2", for: docKey)
 
+        // The file changes before this save, so it fails while Review is hidden.
+        // Only the parent view can unlock the draft.
+        let updatedText = "# Safety Plan\n\nPreserve private note across revision changes (v2).\n"
+        _ = try writeUTF8(updatedText, to: "safety.md", in: fixture.libraryDir)
+        XCTAssertFalse(fixture.store.showOutline)
+        let hiddenFailureOp = UUID()
+        let failingAction = try XCTUnwrap(
+            fixture.draftSession.draftStore.prepareCreateAnnotationAction(
+                state: fixture.store.documentReview.state,
+                operationID: hiddenFailureOp
+            )
+        )
+        XCTAssertEqual(fixture.draftSession.draftStore.bucket(for: docKey).composer.pendingOperationID, hiddenFailureOp)
+        fixture.store.documentReview.send(failingAction)
+        let unlockedWhileHidden = await fixture.waitUntil {
+            await fixture.store.documentReview.waitForPendingTasks()
+            return fixture.store.documentReview.state.operations.failure?.operationID == hiddenFailureOp
+                && fixture.draftSession.draftStore.bucket(for: docKey).composer.pendingOperationID == nil
+        }
+        XCTAssertTrue(unlockedWhileHidden, "A save that fails while Review is hidden must unlock its draft.")
+        let unlocked = fixture.draftSession.draftStore.bucket(for: docKey).composer
+        XCTAssertTrue(unlocked.isExpanded)
+        XCTAssertEqual(unlocked.audience, .privateNote)
+        XCTAssertEqual(unlocked.body, "Keep this private note safe across rev2")
+
         fixture.store.selectedInspectorTab = .backlinks
         await fixture.settleUI()
 
-        let updatedText = "# Safety Plan\n\nPreserve private note across revision changes (v2).\n"
-        _ = try writeUTF8(updatedText, to: "safety.md", in: fixture.libraryDir)
         _ = try await reconcileLibrary(fixture.library, into: fixture.store, previousSnapshot: fixture.initialSnapshot)
         await flushDocumentWork(fixture.store)
         await fixture.store.documentReview.waitForPendingTasks()
@@ -747,6 +782,9 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         _ = try writeUTF8("# Library A Plan\n\nAlpha rollback checklist.\n", to: "plan.md", in: libraryADir)
         _ = try writeUTF8("# Library B Plan\n\nBeta rollback checklist.\n", to: "plan.md", in: libraryBDir)
 
+        let librariesBefore = try [libraryADir, libraryBDir].map(directorySnapshot(at:))
+        XCTAssertEqual(librariesBefore.map { Array($0.keys) }, [["plan.md"], ["plan.md"]])
+
         let libraryA = LibraryRecord(displayName: "Library A", rootPath: libraryADir.path)
         let libraryB = LibraryRecord(displayName: "Library B", rootPath: libraryBDir.path)
         let docA = DocumentID(libraryID: libraryA.id, relativePath: "plan.md")
@@ -777,18 +815,7 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
                 reviewDraftSession: appDraftSession,
                 onEnsureDelegateConfigured: {}
             )
-            let window = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .resizable],
-                backing: .buffered,
-                defer: false
-            )
-            window.isReleasedWhenClosed = false
-            let hostingView = NSHostingView(rootView: rootView)
-            hostingView.frame = NSRect(origin: .zero, size: size)
-            window.contentView = hostingView
-            hostingView.layoutSubtreeIfNeeded()
-            return (window, hostingView)
+            return Self.host(rootView, size: size)
         }
 
         // 1. Open initial main window and create unsent drafts in Library A and Library B.
@@ -839,6 +866,9 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
         // Queue a pending transient confirmation on Library B to verify document-switch cleanup after reopen.
         let transientTarget = ReviewAnnotationTarget(id: UUID(), kind: .privateNote)
         appDraftSession.draftStore.requestDeleteConfirmation(target: transientTarget, documentID: docBKey)
+        let pendingDelete = try XCTUnwrap(appDraftSession.draftStore.bucket(for: docBKey).pendingDelete)
+        XCTAssertEqual(pendingDelete.target, transientTarget)
+        XCTAssertNil(pendingDelete.pendingOperationID)
 
         // 2. Close and tear down the first main window (app stays running in menu bar).
         firstWindow.contentView = nil
@@ -883,6 +913,7 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
             Set(try FileManager.default.contentsOfDirectory(atPath: libraryBDir.path)),
             Set(["plan.md"])
         )
+        XCTAssertEqual(try [libraryADir, libraryBDir].map(directorySnapshot(at:)), librariesBefore)
         try assertAppSupportOmitsDraftStrings(
             [
                 "Unsent private draft in Library A",
@@ -890,7 +921,8 @@ final class ReviewVisibilityTests: XCTestCase, DocumentReviewStoreTestSupport {
                 "Unsent reply in Library A",
                 "Unsent shared draft in Library B"
             ],
-            in: appSupportDir
+            in: appSupportDir,
+            libraries: [libraryA, libraryB]
         )
     }
 }

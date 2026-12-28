@@ -48,7 +48,11 @@ extension SelectableReaderView.Coordinator {
             return
         }
         var range = projection.displayed(heading.range)
-        guard range.length > 0, NSMaxRange(range) <= storage.length else { return }
+        guard range.length > 0 else {
+            endArrival()
+            return
+        }
+        guard NSMaxRange(range) <= storage.length else { return }
         while range.length > 1, CharacterSet.newlines.contains(UnicodeScalar(storage.mutableString.character(at: NSMaxRange(range) - 1)) ?? " ") {
             range.length -= 1
         }

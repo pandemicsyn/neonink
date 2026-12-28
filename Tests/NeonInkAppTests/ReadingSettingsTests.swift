@@ -14,16 +14,15 @@ final class ReadingSettingsTests: XCTestCase {
     }
 
     func testExactColorEntryDoesNotApplyPartialInput() {
-        XCTAssertEqual(ThemeColorSection.parseValue("  00b5D8 "), HexColor("#00B5D8"))
-        XCTAssertEqual(ThemeColorSection.parseValue("#FFFF0033"), HexColor("#FFFF0033"))
+        XCTAssertEqual(ThemeColorSection.parseValue("  00b5D8 ")?.hex, "#00B5D8")
+        XCTAssertEqual(ThemeColorSection.parseValue("#FFFF0033")?.hex, "#FFFF0033")
         for partial in ["", "#", "#000", "FFFFFFF", "#nothex", "##AAAAAA"] {
             XCTAssertNil(ThemeColorSection.parseValue(partial))
         }
     }
 
     func testReadingMeasureRespectsNarrowInspectorLayoutsAndCapsWideOnes() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
         let desired = store.activeThemeSnapshot.typography.layoutWidth
@@ -32,11 +31,15 @@ final class ReadingSettingsTests: XCTestCase {
             store.lastReaderContentWidth = metrics.effectiveTextWidth
             XCTAssertEqual(store.effectiveRenderWidth, min(desired, metrics.effectiveTextWidth))
         }
+        // Column metrics already clamp both ends, so check the store's own limits directly.
+        store.lastReaderContentWidth = desired + 200
+        XCTAssertEqual(store.effectiveRenderWidth, desired)
+        store.lastReaderContentWidth = 110
+        XCTAssertEqual(store.effectiveRenderWidth, 120)
     }
 
     func testReadingAndPreviewPreserveTheSelectedPair() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")),
                              changeMonitor: LibraryChangeMonitor(), autoLaunchRestore: false)

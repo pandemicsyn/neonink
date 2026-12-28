@@ -154,7 +154,7 @@ public struct LibraryItemPlan: Sendable {
     }
 
     private static func validate(_ path: String) throws {
-        if path.unicodeScalars.contains(":") || path.unicodeScalars.contains("\\") || path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+        if path.unicodeScalars.contains("\\") || path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
             throw ItemOperationError.invalid(.forbiddenCharacters)
         }
         let components = path.itemComponents
@@ -208,6 +208,10 @@ public struct LibraryItemPlan: Sendable {
         guard (action == .trash) == (destination == nil) else { throw ItemOperationError.invalid(.other) }
         if let destination {
             try Self.validate(destination)
+            // Finder stores slashes as colons in existing names, including parent folders.
+            if destination.itemName.unicodeScalars.contains(":") {
+                throw ItemOperationError.invalid(.forbiddenCharacters)
+            }
             guard !Self.isDescendant(destination, of: source, caseSensitive: root.isCaseSensitiveVolume) else {
                 throw ItemOperationError.invalid(.insideSelf(source.itemName))
             }

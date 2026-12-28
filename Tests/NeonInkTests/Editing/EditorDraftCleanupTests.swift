@@ -15,24 +15,6 @@ final class EditorDraftCleanupTests: XCTestCase {
         return Darwin.lstat(url.path, &st) == 0
     }
 
-    private actor CleanupTestGate {
-        private var continuation: CheckedContinuation<Void, Never>?
-        private var isReleased = false
-
-        func wait() async {
-            if isReleased { return }
-            await withCheckedContinuation { continuation in
-                self.continuation = continuation
-            }
-        }
-
-        func release() {
-            isReleased = true
-            continuation?.resume()
-            continuation = nil
-        }
-    }
-
     private func isSymlink(_ url: URL) -> Bool {
         var st = stat()
         guard Darwin.lstat(url.path, &st) == 0 else { return false }
@@ -518,7 +500,10 @@ final class EditorDraftCleanupTests: XCTestCase {
             XCTFail("Expected unsafeTargetFile when canonical symlink/directory slots exist")
         } catch let error as EditorDraftStoreError {
             if case .unsafeTargetFile(let path) = error {
-                XCTAssertTrue(path == purgeSymlinkSlot.path || path == purgeDirSlot.path)
+                // Cleanup reports the first unsafe name. Here that is the link, and in the prune below the folder,
+                // so silently skipping either kind changes one of the two errors.
+                XCTAssertLessThan(purgeSymlinkSlot.lastPathComponent, purgeDirSlot.lastPathComponent)
+                XCTAssertEqual(path, purgeSymlinkSlot.path)
             } else {
                 XCTFail("Expected unsafeTargetFile, got \(error)")
             }
@@ -554,7 +539,8 @@ final class EditorDraftCleanupTests: XCTestCase {
             XCTFail("Expected unsafeTargetFile on prune when canonical symlink/directory slots exist")
         } catch let error as EditorDraftStoreError {
             if case .unsafeTargetFile(let path) = error {
-                XCTAssertTrue(path == pruneSymlinkSlot.path || path == pruneDirSlot.path)
+                XCTAssertLessThan(pruneDirSlot.lastPathComponent, pruneSymlinkSlot.lastPathComponent)
+                XCTAssertEqual(path, pruneDirSlot.path)
             } else {
                 XCTFail("Expected unsafeTargetFile, got \(error)")
             }
@@ -590,13 +576,10 @@ final class EditorDraftCleanupTests: XCTestCase {
 
         // 1. Pre-cancelled task throws CancellationError before touching disk or reading files.
         let coldStore = EditorDraftStore(stateURL: stateURL)
-        let purgeGate = CleanupTestGate()
         let cancelledPurge = Task {
-            await purgeGate.wait()
+            withUnsafeCurrentTask { $0?.cancel() }
             return try await coldStore.purgeLibrary(libTarget)
         }
-        cancelledPurge.cancel()
-        await purgeGate.release()
         do {
             _ = try await cancelledPurge.value
             XCTFail("Expected CancellationError from cancelled purgeLibrary task")
@@ -604,13 +587,10 @@ final class EditorDraftCleanupTests: XCTestCase {
             // Expected.
         }
 
-        let pruneGate = CleanupTestGate()
         let cancelledPrune = Task {
-            await pruneGate.wait()
+            withUnsafeCurrentTask { $0?.cancel() }
             return try await coldStore.pruneLibraries(keeping: [libRetained])
         }
-        cancelledPrune.cancel()
-        await pruneGate.release()
         do {
             _ = try await cancelledPrune.value
             XCTFail("Expected CancellationError from cancelled pruneLibraries task")

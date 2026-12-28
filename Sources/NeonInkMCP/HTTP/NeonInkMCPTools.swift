@@ -33,10 +33,12 @@ enum NeonInkMCPTools {
             guard let toolName = MCPToolName(rawValue: tool.name) else {
                 throw MCP.MCPError.internalError("Unrecognized catalog tool '\(tool.name)'.")
             }
+            let allowedKeys = try closedPropertyNames(of: tool)
             await server.addTool(tool) { rawArguments, _ in
                 try await executeTool(
                     toolName,
                     rawArguments: rawArguments,
+                    allowedKeys: allowedKeys,
                     handler: handler,
                     limits: limits
                 )
@@ -82,14 +84,29 @@ enum NeonInkMCPTools {
 
     // MARK: - Tool Dispatch & Strict Validation
 
+    /// The discovery schema is the only list of top-level arguments a tool accepts.
+    private static func closedPropertyNames(of tool: MCP.Tool) throws -> Set<String> {
+        guard let schema = tool.inputSchema.objectValue,
+              schema["additionalProperties"] == .bool(false),
+              let properties = schema["properties"]?.objectValue else {
+            throw MCP.MCPError.internalError("Catalog tool '\(tool.name)' must declare a closed object schema.")
+        }
+        return Set(properties.keys)
+    }
+
     private static func executeTool(
         _ tool: MCPToolName,
         rawArguments: [String: MCP.Value],
+        allowedKeys: Set<String>,
         handler: any MCPToolHandler,
         limits: MCPInputLimits
     ) async throws -> MCP.CallTool.Result {
         do {
             try MCPArgumentValidator.validateTree(rawArguments, maxDepth: limits.maxJSONDepth)
+            // Web research rejects unknown keys itself without repeating their names.
+            if tool != .researchWeb {
+                try MCPArgumentValidator.validateAllowedKeys(rawArguments, allowed: allowedKeys)
+            }
             return try await dispatchTool(tool, arguments: rawArguments, handler: handler, limits: limits)
         } catch let error as CancellationError {
             throw error
@@ -122,15 +139,10 @@ enum NeonInkMCPTools {
     ) async throws -> MCP.CallTool.Result {
         switch tool {
         case .listLibraries:
-            try MCPArgumentValidator.validateAllowedKeys(arguments, allowed: [])
             let response = try await handler.listLibraries(MCPListLibrariesRequest())
             return try makeToolSuccessResult(response)
 
         case .listDocuments:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path_prefix", "format", "limit", "offset"]
-            )
             let request = MCPListDocumentsRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 pathPrefix: try MCPArgumentValidator.optionalPathPrefix(
@@ -156,7 +168,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .listTags:
-            try MCPArgumentValidator.validateAllowedKeys(arguments, allowed: ["library_id", "prefix", "limit", "offset"])
             var prefix: String?
             if let value = arguments["prefix"], value != .null {
                 prefix = try MCPArgumentValidator.requiredNonEmptyString("prefix", in: arguments, maxBytes: limits.maxQueryBytes)
@@ -174,10 +185,6 @@ enum NeonInkMCPTools {
             return try await makeToolSuccessResult(handler.listTags(request))
 
         case .search:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["query", "library_id", "path_prefix", "format", "limit"]
-            )
             let request = MCPSearchRequest(
                 query: try MCPArgumentValidator.requiredNonEmptyString(
                     "query",
@@ -207,10 +214,6 @@ enum NeonInkMCPTools {
             return try await makeToolSuccessResult(handler.researchWeb(libraryID: libraryID, query: query, objective: objective))
 
         case .getMetadata, .getOutline:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path"]
-            )
             let libraryID = try MCPArgumentValidator.requiredUUID("library_id", in: arguments)
             let path = try MCPArgumentValidator.requiredDocumentPath(
                 "path",
@@ -226,10 +229,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .readDocument:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "max_bytes"]
-            )
             let request = MCPReadDocumentRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -248,10 +247,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .readSection:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "section_id"]
-            )
             let request = MCPReadSectionRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -270,10 +265,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .getBacklinks:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "limit"]
-            )
             let request = MCPGetBacklinksRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -293,10 +284,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .createDocument:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "content", "preview", "meta"]
-            )
             let request = MCPCreateDocumentRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -325,10 +312,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .updateSection:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "section_id", "content", "preview", "meta"]
-            )
             let request = MCPUpdateSectionRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -362,10 +345,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .replaceReport:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "expected_revision", "content", "preview", "meta"]
-            )
             let request = MCPReplaceReportRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -398,10 +377,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .requestReview:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: ["library_id", "path", "expected_revision", "meta"]
-            )
             let request = MCPRequestReviewRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(
@@ -424,17 +399,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .getComments:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: [
-                    "library_id",
-                    "path",
-                    "include_resolved",
-                    "limit",
-                    "offset",
-                    "max_messages_per_thread"
-                ]
-            )
             let defaultLimit = limits.defaultCommentsPageLimit
             let request = MCPGetCommentsRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
@@ -471,16 +435,6 @@ enum NeonInkMCPTools {
             return try makeToolSuccessResult(response)
 
         case .replyToComment:
-            try MCPArgumentValidator.validateAllowedKeys(
-                arguments,
-                allowed: [
-                    "library_id",
-                    "path",
-                    "expected_revision",
-                    "thread_id",
-                    "body"
-                ]
-            )
             let request = MCPReplyToCommentRequest(
                 libraryID: try MCPArgumentValidator.requiredUUID("library_id", in: arguments),
                 path: try MCPArgumentValidator.requiredDocumentPath(

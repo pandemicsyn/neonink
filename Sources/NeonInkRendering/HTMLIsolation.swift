@@ -199,14 +199,11 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
     }
 
     public func attach(webView: WKWebView) {
-        if self.webView === webView {
-            webView.navigationDelegate = self
-            webView.uiDelegate = self
-            syncWebViewPreferences(on: webView)
-            return
+        // Attaching the same view again keeps its active load.
+        if self.webView !== webView {
+            invalidate()
+            self.webView = webView
         }
-        invalidate()
-        self.webView = webView
         webView.navigationDelegate = self
         webView.uiDelegate = self
         syncWebViewPreferences(on: webView)
@@ -277,7 +274,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         // under the same root. All on-disk pages share the guarded loader.
         let guarded = navigationLoadHandler == nil
         if guarded {
-            guard let page = LocalHTMLPage(target: target, library: library, drive: .current) else {
+            guard let page = LocalHTMLPage(target: target, library: library, drive: .current, contentRevision: contentRevision) else {
                 unloadActivePageIfNeeded(in: webView)
                 transition(to: .failed(.documentOutsideAllowedRoot))
                 return true

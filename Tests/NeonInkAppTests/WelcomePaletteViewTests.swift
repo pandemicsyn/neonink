@@ -33,6 +33,13 @@ final class WelcomePaletteViewTests: XCTestCase {
             XCTAssertEqual(store.activeColors, ThemeCatalog.resolveColors(for: theme))
             XCTAssertEqual(persistence.load().appearance, store.appearance)
             XCTAssertNil(store.themes.livePreviewOverride)
+
+            // Current keeps a theme chosen by hand.
+            let chosen = store.appearance
+            XCTAssertNotEqual(chosen.mode, .system)
+            WelcomePaletteView.apply(0, to: store)
+            XCTAssertEqual(store.appearance, chosen)
+            XCTAssertEqual(persistence.load().appearance, chosen)
         }
     }
 }

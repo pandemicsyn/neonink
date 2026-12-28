@@ -6,6 +6,28 @@ import XCTest
 
 @MainActor
 final class ReaderWorkspaceTests: XCTestCase {
+    /// A draft flush that ignores cancellation until the test completes it.
+    @MainActor
+    private final class SuspendedFlush {
+        private var continuation: CheckedContinuation<Bool, Never>?
+
+        func wait(entered: XCTestExpectation) async -> Bool {
+            await withCheckedContinuation {
+                continuation = $0
+                entered.fulfill()
+            }
+        }
+
+        /// Returns false when no flush is waiting.
+        @discardableResult
+        func resume(returning succeeded: Bool) -> Bool {
+            guard let pending = continuation else { return false }
+            continuation = nil
+            pending.resume(returning: succeeded)
+            return true
+        }
+    }
+
     // MARK: - Responsive Layout
 
     func testInspectorWidthsPreserveReviewRailAndNarrowWindowReadability() {
@@ -64,6 +86,25 @@ final class ReaderWorkspaceTests: XCTestCase {
             ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities),
             "HTML files are read-only"
         )
+
+        // Not editing, so the format alone must hold back editing and recovery.
+        for (format, allowed) in [(DocumentFormat.html, false), (.markdown, true)] {
+            let reading = ReaderWorkspaceCapabilities(
+                hasDocument: true,
+                documentFormat: format,
+                isEditing: false,
+                canBeginEditing: true,
+                canReturnToReaderState: true,
+                hasRecoverableDraft: true,
+                isDistractionFree: false,
+                showInspector: false,
+                isReviewTabSelected: false,
+                hasActionableSelection: false,
+                hasActiveReviewSelection: false
+            )
+            XCTAssertEqual(reading.canStartEditing, allowed, "\(format)")
+            XCTAssertEqual(reading.showsRecoverableDraftCue, allowed, "\(format)")
+        }
     }
 
     func testEditingModeSuppressesReaderOnlyControlsAndRespectsConflictSaveGuard() {
@@ -117,37 +158,25 @@ final class ReaderWorkspaceTests: XCTestCase {
                 .contains("You have unsaved changes")
         )
 
-        let readerWithVisibleReviewAndSyncedSelection = ReaderWorkspaceCapabilities(
-            hasDocument: true,
-            documentFormat: .markdown,
-            isEditing: false,
-            canBeginEditing: true,
-            canReturnToReaderState: true,
-            hasRecoverableDraft: false,
-            isDistractionFree: false,
-            showInspector: true,
-            isReviewTabSelected: true,
-            hasActionableSelection: true,
-            hasActiveReviewSelection: true
-        )
-
-        XCTAssertFalse(readerWithVisibleReviewAndSyncedSelection.showsPassageCaptureBar)
-
-        let readerWithVisibleReviewAwaitingCapture = ReaderWorkspaceCapabilities(
-            hasDocument: true,
-            documentFormat: .html,
-            isEditing: false,
-            canBeginEditing: false,
-            canReturnToReaderState: true,
-            hasRecoverableDraft: false,
-            isDistractionFree: false,
-            showInspector: true,
-            isReviewTabSelected: true,
-            hasActionableSelection: true,
-            hasActiveReviewSelection: false
-        )
-
-        XCTAssertTrue(readerWithVisibleReviewAwaitingCapture.showsPassageCaptureBar)
+        // With Review open, only a selection it already shows hides the bar.
+        for format in [DocumentFormat.markdown, .html] {
+            for synced in [true, false] {
+                let readerWithVisibleReview = ReaderWorkspaceCapabilities(
+                    hasDocument: true,
+                    documentFormat: format,
+                    isEditing: false,
+                    canBeginEditing: format == .markdown,
+                    canReturnToReaderState: true,
+                    hasRecoverableDraft: false,
+                    isDistractionFree: false,
+                    showInspector: true,
+                    isReviewTabSelected: true,
+                    hasActionableSelection: true,
+                    hasActiveReviewSelection: synced
+                )
+                XCTAssertEqual(readerWithVisibleReview.showsPassageCaptureBar, !synced, "\(format), synced \(synced)")
+            }
+        }
     }
 
     // MARK: - Review Summary & Copy
@@ -178,21 +207,37 @@ final class ReaderWorkspaceTests: XCTestCase {
             isResolved: false,
             updatedAtLabel: "2m ago"
         )
+        let attached = ReviewSharedThreadItem(
+            id: UUID(),
+            quote: "Release step",
+            messages: [
+                ReviewThreadMessageItem(
+                    id: UUID(),
+                    author: .human,
+                    body: "Who signs off?",
+                    timestampLabel: "1m ago"
+                )
+            ],
+            anchorStatus: .attached(),
+            isResolved: false,
+            updatedAtLabel: "1m ago"
+        )
         let document = ReviewDocumentContext(
             documentID: "lib:plan.md",
             title: "Plan",
             version: ReviewVersionSummary(currentRevision: token),
-            items: [.privateNote(note), .sharedThread(thread)]
+            items: [.privateNote(note), .sharedThread(thread), .sharedThread(attached)]
         )
         let summary = ReaderWorkspaceReviewSummary(state: ReviewInspectorState(document: document))
 
-        XCTAssertEqual(summary.itemCount, 2)
+        XCTAssertEqual(summary.itemCount, 3)
+        XCTAssertEqual(summary.openCommentCount, 2)
         XCTAssertEqual(summary.needsAttentionCount, 2)
         XCTAssertTrue(summary.hasAttentionNeeded)
-        XCTAssertEqual(summary.pendingCount, 2, "A comment that also lost its place counts once")
+        XCTAssertEqual(summary.pendingCount, 3, "A comment that also lost its place counts once")
         XCTAssertEqual(
             ReaderWorkspaceCopy.reviewAccessibilityLabel(summary: summary),
-            "Review, 2 items, 1 open comment, 2 passages need attention"
+            "Review, 3 items, 2 open comments, 2 passages need attention"
         )
 
         XCTAssertEqual(ReaderWorkspaceCopy.boundedSelectionPreview("   \n\t  "), "Selected passage")
@@ -443,16 +488,11 @@ final class ReaderWorkspaceTests: XCTestCase {
         let quitCoordinator = ReaderWorkspaceQuitCoordinator()
         var failureCallbacks = 0
         var replies: [Bool] = []
-        var lateFlushContinuation: CheckedContinuation<Bool, Never>?
+        let lateFlush = SuspendedFlush()
         let flushEntered = expectation(description: "flush entered non-cooperative wait")
         let timedOutReply = expectation(description: "timeout cancels quit once")
         let lateFlushCompleted = expectation(description: "late non-cooperative flush completed")
-        defer {
-            if let pending = lateFlushContinuation {
-                lateFlushContinuation = nil
-                pending.resume(returning: false)
-            }
-        }
+        defer { lateFlush.resume(returning: false) }
 
         let result = quitCoordinator.handleApplicationShouldTerminate(
             sceneCoordinator: sceneCoordinator,
@@ -460,10 +500,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             draftFlushTimeout: .milliseconds(25),
             flushDraft: {
                 // Non-cooperative hang that ignores cancellation and resolves only after the timeout fires.
-                let succeeded = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                    lateFlushContinuation = continuation
-                    flushEntered.fulfill()
-                }
+                let succeeded = await lateFlush.wait(entered: flushEntered)
                 lateFlushCompleted.fulfill()
                 return succeeded
             },
@@ -487,12 +524,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertTrue(quitCoordinator.hasInFlightDraftFlush)
 
         // Deterministically deliver the late non-cooperative completion and verify it produces no second reply.
-        guard let continuation = lateFlushContinuation else {
-            XCTFail("Expected non-cooperative flush continuation to be waiting")
-            return
-        }
-        lateFlushContinuation = nil
-        continuation.resume(returning: true)
+        guard lateFlush.resume(returning: true) else { return XCTFail("Expected non-cooperative flush continuation to be waiting") }
         await fulfillment(of: [lateFlushCompleted], timeout: 1.0)
         await Task.yield()
 
@@ -510,16 +542,11 @@ final class ReaderWorkspaceTests: XCTestCase {
         var prepareCalls = 0
         var shutdownCalls = 0
         var replies: [Bool] = []
-        var firstFlushContinuation: CheckedContinuation<Bool, Never>?
+        let firstFlush = SuspendedFlush()
         let flushEntered = expectation(description: "first flush entered")
         let firstTimeoutReply = expectation(description: "first quit timed out")
         let secondQuitReply = expectation(description: "retry quit succeeded using in-flight flush")
-        defer {
-            if let pending = firstFlushContinuation {
-                firstFlushContinuation = nil
-                pending.resume(returning: false)
-            }
-        }
+        defer { firstFlush.resume(returning: false) }
 
         let firstResult = quitCoordinator.handleApplicationShouldTerminate(
             sceneCoordinator: sceneCoordinator,
@@ -528,10 +555,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             shutdownTimeout: .seconds(2),
             flushDraft: {
                 flushStarts += 1
-                return await withCheckedContinuation { continuation in
-                    firstFlushContinuation = continuation
-                    flushEntered.fulfill()
-                }
+                return await firstFlush.wait(entered: flushEntered)
             },
             onDraftFlushFailed: { failureCallbacks += 1 },
             prepareShutdown: {
@@ -585,12 +609,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertEqual(quitCoordinator.phase, .flushingDraft)
         XCTAssertEqual(flushStarts, 1)
 
-        guard let continuation = firstFlushContinuation else {
-            XCTFail("Expected in-flight flush continuation")
-            return
-        }
-        firstFlushContinuation = nil
-        continuation.resume(returning: true)
+        guard firstFlush.resume(returning: true) else { return XCTFail("Expected in-flight flush continuation") }
 
         await fulfillment(of: [secondQuitReply], timeout: 1.0)
         await Task.yield()
@@ -611,18 +630,13 @@ final class ReaderWorkspaceTests: XCTestCase {
         var failureCallbacks = 0
         var prepareCalls = 0
         var replies: [Bool] = []
-        var firstFlushContinuation: CheckedContinuation<Bool, Never>?
+        let firstFlush = SuspendedFlush()
         let flushEntered = expectation(description: "first flush entered")
         let firstTimeoutReply = expectation(description: "first timeout reply")
         let secondTimeoutReply = expectation(description: "second timeout reply")
         let lateFlushFinished = expectation(description: "first flush finished late")
         let thirdQuitReply = expectation(description: "third quit succeeded")
-        defer {
-            if let pending = firstFlushContinuation {
-                firstFlushContinuation = nil
-                pending.resume(returning: false)
-            }
-        }
+        defer { firstFlush.resume(returning: false) }
 
         _ = quitCoordinator.handleApplicationShouldTerminate(
             sceneCoordinator: sceneCoordinator,
@@ -630,10 +644,7 @@ final class ReaderWorkspaceTests: XCTestCase {
             draftFlushTimeout: .milliseconds(25),
             flushDraft: {
                 flushStarts += 1
-                let result = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                    firstFlushContinuation = continuation
-                    flushEntered.fulfill()
-                }
+                let result = await firstFlush.wait(entered: flushEntered)
                 lateFlushFinished.fulfill()
                 return result
             },
@@ -673,12 +684,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertTrue(quitCoordinator.hasInFlightDraftFlush)
 
         // Late failure from the first flush while idle must be ignored cleanly.
-        guard let continuation = firstFlushContinuation else {
-            XCTFail("Expected in-flight flush continuation")
-            return
-        }
-        firstFlushContinuation = nil
-        continuation.resume(returning: false)
+        guard firstFlush.resume(returning: false) else { return XCTFail("Expected in-flight flush continuation") }
         await fulfillment(of: [lateFlushFinished], timeout: 1.0)
         await Task.yield()
 
@@ -719,26 +725,18 @@ final class ReaderWorkspaceTests: XCTestCase {
     func testQuitWhileWindowCloseFlushInFlightAwaitsExistingFlushWithoutOverlap() async {
         let sceneCoordinator = AppSceneCoordinator()
         let quitCoordinator = ReaderWorkspaceQuitCoordinator()
-        var windowFlushContinuation: CheckedContinuation<Bool, Never>?
+        let windowFlush = SuspendedFlush()
         var windowCloseFailures = 0
         var quitFlushStarts = 0
         var prepareCalls = 0
         var replies: [Bool] = []
         let windowFlushEntered = expectation(description: "window close flush entered")
         let quitReply = expectation(description: "quit completed after window close flush")
-        defer {
-            if let pending = windowFlushContinuation {
-                windowFlushContinuation = nil
-                pending.resume(returning: false)
-            }
-        }
+        defer { windowFlush.resume(returning: false) }
 
         quitCoordinator.scheduleWindowCloseDraftFlush(
             flush: {
-                await withCheckedContinuation { continuation in
-                    windowFlushContinuation = continuation
-                    windowFlushEntered.fulfill()
-                }
+                await windowFlush.wait(entered: windowFlushEntered)
             },
             onFailure: { windowCloseFailures += 1 }
         )
@@ -771,12 +769,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertEqual(result, .terminateLater)
         XCTAssertEqual(quitCoordinator.phase, .flushingDraft)
 
-        guard let continuation = windowFlushContinuation else {
-            XCTFail("Expected window-close flush continuation")
-            return
-        }
-        windowFlushContinuation = nil
-        continuation.resume(returning: true)
+        guard windowFlush.resume(returning: true) else { return XCTFail("Expected window-close flush continuation") }
 
         await fulfillment(of: [quitReply], timeout: 1.0)
         await Task.yield()
@@ -793,26 +786,18 @@ final class ReaderWorkspaceTests: XCTestCase {
     func testQuitAdoptingWindowCloseFlushSuppressesLateWindowCloseFailureAfterTimeout() async {
         let sceneCoordinator = AppSceneCoordinator()
         let quitCoordinator = ReaderWorkspaceQuitCoordinator()
-        var windowFlushContinuation: CheckedContinuation<Bool, Never>?
+        let windowFlush = SuspendedFlush()
         var windowCloseFailures = 0
         var quitFailures = 0
         var replies: [Bool] = []
         let windowFlushEntered = expectation(description: "window close flush entered")
         let timeoutReply = expectation(description: "quit timed out waiting for window close flush")
         let windowFlushFinished = expectation(description: "late window close flush finished")
-        defer {
-            if let pending = windowFlushContinuation {
-                windowFlushContinuation = nil
-                pending.resume(returning: false)
-            }
-        }
+        defer { windowFlush.resume(returning: false) }
 
         quitCoordinator.scheduleWindowCloseDraftFlush(
             flush: {
-                let succeeded = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                    windowFlushContinuation = continuation
-                    windowFlushEntered.fulfill()
-                }
+                let succeeded = await windowFlush.wait(entered: windowFlushEntered)
                 windowFlushFinished.fulfill()
                 return succeeded
             },
@@ -845,12 +830,7 @@ final class ReaderWorkspaceTests: XCTestCase {
         XCTAssertEqual(quitFailures, 1)
         XCTAssertEqual(windowCloseFailures, 0)
 
-        guard let continuation = windowFlushContinuation else {
-            XCTFail("Expected window-close flush continuation")
-            return
-        }
-        windowFlushContinuation = nil
-        continuation.resume(returning: false)
+        guard windowFlush.resume(returning: false) else { return XCTFail("Expected window-close flush continuation") }
         await fulfillment(of: [windowFlushFinished], timeout: 1.0)
         await Task.yield()
 

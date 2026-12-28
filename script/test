@@ -267,17 +267,12 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
             if interrupted_code:
                 return interrupted_code[0]
 
-            groups: list[str] = []
             by_group: dict[str, list[JobResult]] = {}
             for res in results:
-                if res.job.group not in by_group:
-                    groups.append(res.job.group)
-                    by_group[res.job.group] = []
-                by_group[res.job.group].append(res)
+                by_group.setdefault(res.job.group, []).append(res)
 
             exit_code = 0
-            for group in groups:
-                group_results = by_group[group]
+            for group, group_results in by_group.items():
                 failed = [r for r in group_results if r.returncode != 0]
                 if failed:
                     if exit_code == 0:
@@ -325,12 +320,13 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                 else:
                     text = group_results[0].log_path.read_text(encoding="utf-8", errors="replace")
                     total_st = parse_swift_testing_totals(text)
-                    if total_st is not None:
-                        print(f"PASS {group} ({total_st} tests in {max_dur:.2f}s)")
-                    else:
-                        print(f"PASS {group} ({max_dur:.2f}s)")
-                        if text.strip():
-                            sys.stdout.write(text)
+                    if not total_st:
+                        reason = "missing Swift Testing summary" if total_st is None else "ran no tests"
+                        print(f"FAIL {group} {reason}", file=sys.stderr)
+                        sys.stderr.write(text)
+                        exit_code = exit_code or 1
+                        continue
+                    print(f"PASS {group} ({total_st} tests in {max_dur:.2f}s)")
 
             if exit_code == 0:
                 print("All tests passed.")

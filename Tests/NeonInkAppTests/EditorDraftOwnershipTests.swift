@@ -480,20 +480,28 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
         try FileManager.default.moveItem(at: folder.appendingPathComponent(id.relativePath), to: folder.appendingPathComponent(destination.relativePath))
         _ = await editor.handleExternalRenames([id: destination])
         _ = await editor.flushDraft()
+        XCTAssertEqual(editor.documentID, destination)
         XCTAssertTrue(editor.hasRecoverableDraft)
         let saved = await editor.draftStore.loadDraft(for: destination)
         XCTAssertEqual(saved?.editedText, "Other")
+        let source = await editor.draftStore.loadResult(for: id)
+        XCTAssertEqual(source, .missing)
     }
 
     func testOpenIgnoresRenameHintFromAnotherLibrary() async throws {
         let (editor, id, library) = try await openEditor()
-        _ = await editor.close()
+        let closed = await editor.close()
+        XCTAssertTrue(closed)
         let unrelated = DocumentID(libraryID: UUID(), relativePath: id.relativePath)
         try await editor.draftStore.save(EditorDraft(documentID: unrelated, baseRawData: Data("Original".utf8), editedText: "Private", version: 1))
         let document = try DocumentLoader.load(documentID: id, in: library)
-        _ = await editor.open(document: document, in: library, renamedFrom: unrelated)
+        let opened = await editor.open(document: document, in: library, renamedFrom: unrelated)
+        XCTAssertEqual(opened, .opened(documentID: id, revision: document.contentRevision, hasRecoverableDraft: false))
+        XCTAssertEqual(editor.text, "Original")
+        XCTAssertTrue(editor.isEditable)
         XCTAssertFalse(editor.hasRecoverableDraft)
-        _ = await editor.discardDraft()
+        let discarded = await editor.discardDraft()
+        XCTAssertEqual(discarded, .nothingToDiscard)
         let preserved = await editor.draftStore.loadDraft(for: unrelated)
         XCTAssertEqual(preserved?.editedText, "Private")
     }
@@ -513,18 +521,24 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
             let saved = await editor.draftStore.loadDraft(for: doc(path))
             XCTAssertEqual(saved?.editedText, expected)
         }
+        let movedSource = await editor.draftStore.loadResult(for: doc("b.md"))
+        XCTAssertEqual(movedSource, .missing)
     }
 
     func testInvalidRenameNeverMovesRecoveryBeforeValidation() async throws {
         let (editor, id, _) = try await openEditor()
         editor.updateText("Mine")
-        _ = await editor.flushDraft()
+        let flushed = await editor.flushDraft()
+        XCTAssertTrue(flushed)
+        let drafts = try directorySnapshot(at: editor.draftStore.draftsDirectoryURL)
+        XCTAssertFalse(drafts.isEmpty)
         for destination in [DocumentID(libraryID: id.libraryID, relativePath: "a.html"), DocumentID(libraryID: UUID(), relativePath: "b.md")] {
             let moved = await editor.handleExternalRenames([id: destination])
             XCTAssertFalse(moved)
             XCTAssertEqual(editor.documentID, id)
             let saved = await editor.draftStore.loadDraft(for: id)
             XCTAssertEqual(saved?.editedText, "Mine")
+            XCTAssertEqual(try directorySnapshot(at: editor.draftStore.draftsDirectoryURL), drafts)
         }
     }
 
@@ -546,6 +560,8 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(editor.text, "My latest edit")
         let saved = await editor.draftStore.loadDraft(for: destination)
         XCTAssertEqual(saved?.editedText, "Other")
+        let source = await editor.draftStore.loadResult(for: id)
+        XCTAssertEqual(source, .missing)
     }
 
     func testUndoDuringConflictRestoresLatestBufferOnReopen() async throws {

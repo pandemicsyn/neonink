@@ -2,24 +2,19 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
+    paths-ignore: &content-only
       - '*.md'
       - 'docs/**'
       - 'demo/**'
       - '.agents/skills/**'
   push:
     branches: [main]
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
-      - 'demo/**'
-      - '.agents/skills/**'
+    paths-ignore: *content-only
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to the same branch or pull request cancels the run it replaces.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

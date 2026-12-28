@@ -87,13 +87,16 @@ final class TagLinkTests: XCTestCase {
         let source = "🌊 \\#literal #travel/iceland `#code` [#label](a.md) [[Note#Heading]] **#東京** #123 C#sharp"
         let escaped = ##"🌊 #foo\_bar #foo\-bar #foo\/bar \#plain"##
         let combined = #"It&#39;s #foo\_bar &num;fake"#
-        let full = source + "\n\n" + escaped + "\n\n" + combined + "\n\nIt&#39;s #light &num;fake #tra&#118;el [[Note]]#skip #dark\n| Place |\n| --- |\n| #coast |"
+        let full = source + "\n\n" + escaped + "\n\n" + combined + "\n\nIt&#39;s #light &num;fake #tra&#118;el [[Note]]#skip #dark\n| Place |\n| --- |\n| [link](?neonink-tag=Y29hc3Q=) `#coast` |\n| #coast |"
         try full.write(to: root.appendingPathComponent(id.relativePath), atomically: true, encoding: .utf8)
         let loaded = try DocumentLoader.load(documentID: id, in: library)
         let theme = AppearancePreferences.default.snapshot(for: .light)
         let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: 600)
         let text = rendered.attributedString
         XCTAssertTrue(text.string.contains("#literal #travel/iceland"))
+        let code = (text.string as NSString).range(of: "#coast")
+        XCTAssertNotEqual(code.location, (text.string as NSString).range(of: "#coast", options: .backwards).location)
+        if code.location != NSNotFound { XCTAssertNil(text.attribute(.link, at: code.location, effectiveRange: nil)) }
         let labels = tagLabels(in: text)
         let decoded = ["foo_bar", "foo-bar", "foo/bar"]
         XCTAssertEqual(labels, ["travel/iceland", "東京"] + decoded + ["foo_bar", "light", "travel", "dark", "coast"])

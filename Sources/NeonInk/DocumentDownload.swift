@@ -15,6 +15,7 @@ struct DocumentOpenRequest {
     var userInitiated = true
     var passage: SearchResultRowItem?
     var navigation: NavigationEntry?
+    var diagram: DiagramWindowOrigin?
     var direction: Direction?
     var steps = 1
     var adjacent = false
@@ -96,7 +97,8 @@ extension AppStore {
                 return false
             }
         }
-        guard request.userInitiated, request.confirmed || (request.external != .noteLink && !request.adjacent) else {
+        let needsConfirmation = request.external == .noteLink || request.adjacent || request.diagram != nil
+        guard request.userInitiated, request.confirmed || !needsConfirmation else {
             if request.external == .noteLink {
                 guard canFollowNoteLink else { return false }
                 closeWhatsNew()

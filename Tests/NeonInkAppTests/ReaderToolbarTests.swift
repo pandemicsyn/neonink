@@ -1,9 +1,25 @@
 import AppKit
 @testable import NeonInk
 @testable import NeonInkCore
-import NeonInkKit
+@testable import NeonInkKit
 import SwiftUI
 import XCTest
+
+private actor ResearchKeys: ExaKeyStore {
+    private var key: String?
+    func load() -> String? { key }
+    func replace(with key: String?) { self.key = key }
+}
+
+private actor ResearchProvider {
+    private(set) var queries: [String] = []
+
+    func send(_ request: URLRequest) -> (Data, Int) {
+        let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        queries.append(body?["query"] as? String ?? "unreadable request")
+        return (Data(#"{"results":[{"title":"Aurora","url":"https://example.com/aurora","highlights":["Oxygen"]}]}"#.utf8), 200)
+    }
+}
 
 /// Hosts the workspace in a window with its real toolbar and checks the frames AppKit chose.
 @MainActor
@@ -52,14 +68,17 @@ final class ReaderToolbarTests: XCTestCase {
         }
 
         /// Sidebar and toolbar changes animate. Wait for several identical layouts.
-        func settle() async throws {
-            var last: [NSRect] = [], stable = 0
-            for _ in 0..<80 where stable < 6 {
+        func settle(file: StaticString = #filePath, line: UInt = #line) async throws {
+            var last: [NSRect?] = [], stable = 0
+            for _ in 0..<200 {
                 root.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(15))
-                stable = groups == last ? stable + 1 : 0
-                last = groups
+                let frames = groups + [title]
+                stable = frames == last ? stable + 1 : 0
+                if stable == 6 { return }
+                last = frames
             }
+            XCTFail("The toolbar never stopped moving: \(last)", file: file, line: line)
         }
 
         func waitFor(_ message: String, file: StaticString = #filePath, line: UInt = #line, _ ready: @MainActor () -> Bool) async throws {
@@ -155,6 +174,10 @@ final class ReaderToolbarTests: XCTestCase {
                         let context = "\(name), inspector \(inspector), \(width) pt"
                         assertGaps(workspace, context)
                         XCTAssertEqual(workspace.views(named: "NSToolbarClippedItemsIndicator").count, 0, "Nothing needs to overflow. \(context)")
+                        let items = workspace.window.toolbar?.visibleItems ?? []
+                        let labels = Set(items.map { $0.label })
+                        XCTAssertTrue(labels.isSuperset(of: ["Find in Document", "Review", inspector ? "Hide Inspector" : "Show Inspector"]), "\(context): \(labels)")
+                        XCTAssertTrue(items.contains { Self.modes.contains($0.menuFormRepresentation?.title ?? "") }, "No mode menu. \(context)")
                     }
                 }
             }
@@ -196,7 +219,7 @@ final class ReaderToolbarTests: XCTestCase {
             XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
 
             for (index, mode) in [(2, MarkdownWorkspaceMode.source), (0, .read), (1, .live)] {
-                let item = try choices()[index]
+                let item = try XCTUnwrap(choices().dropFirst(index).first, Self.modes[index])
                 let menu = try XCTUnwrap(item.menu)
                 menu.performActionForItem(at: index)
                 try await workspace.waitFor("Choosing \(item.title) did not switch modes") {
@@ -206,7 +229,7 @@ final class ReaderToolbarTests: XCTestCase {
             }
 
             // Choosing the current mode again leaves it alone.
-            try choices()[1].menu?.performActionForItem(at: 1)
+            try XCTUnwrap(choices().dropFirst().first?.menu).performActionForItem(at: 1)
             try await workspace.settle()
             XCTAssertEqual(store.sourceEditor.mode, .live)
             XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
@@ -252,8 +275,21 @@ final class ReaderToolbarTests: XCTestCase {
         try await withWorkspace { workspace in
             try await workspace.open(Self.note)
             let store = workspace.store
+            // A key and a folder with access, so only the reader's choice holds back a request.
+            let provider = ResearchProvider()
+            let library = try XCTUnwrap(store.library(for: workspace.library))
+            let identity = try XCTUnwrap(LibraryRootIdentity.capture(at: library.rootURL))
+            let settings = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: settings) }
+            store.researchService = ExaResearchService(
+                stateURL: settings.appendingPathComponent("state.json"), keys: ResearchKeys(),
+                registeredRoot: { _ in identity }, root: { _, _ in identity },
+                client: ExaClient(checkAddresses: { _ in }, transport: { await provider.send($0) }), now: Date.init
+            )
+            try await store.researchService.replaceKey(with: "synthetic-secret")
+            XCTAssertTrue(store.canSearchExa(for: workspace.library))
             store.hideInspector()
-            for mode in [MarkdownWorkspaceMode.live, .source] {
+            for (searches, mode) in [MarkdownWorkspaceMode.live, .source].enumerated() {
                 store.sourceEditor.selectMode(mode)
                 try await workspace.settle()
                 let editor = try XCTUnwrap(store.sourceEditor.readingPosition.view)
@@ -281,15 +317,31 @@ final class ReaderToolbarTests: XCTestCase {
                 XCTAssertEqual(research.query, "auroras green")
                 XCTAssertFalse(research.searching, "Opening Research must not send the passage")
                 XCTAssertNil(research.results)
+                research.query = "aurora altitude"
+                try await workspace.settle()
+                let unasked = await provider.queries
+                XCTAssertEqual(unasked.count, searches, "Research sent a request before the reader asked")
+                store.submitResearch()
+                try await workspace.waitFor("Research did not finish") { research.results != nil || research.message != nil }
+                XCTAssertNil(research.message)
+                let asked = await provider.queries
+                XCTAssertEqual(asked, Array(repeating: "aurora altitude", count: searches + 1))
+
+                editor.setSelectedRange(NSRange(location: 0, length: 0))
+                XCTAssertEqual(editor.selectedRange().length, 0)
                 store.closeResearch()
+                XCTAssertNil(store.passageResearch)
                 try await workspace.waitFor("Closing Research did not restore the selection") { editor.selectedRange() == range }
             }
         }
     }
 
     func testSaveControlsStayInsideTheEditorRowWithTextSelected() {
-        // The editor column can be 220 points wide with the inspector open.
-        let widths: [CGFloat] = [220, 304, 305, 339, 340, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
+        // Review leaves the narrowest column, beside a one-point divider.
+        let container: CGFloat = 490
+        let narrowest = container - ReaderWorkspaceLayout.inspectorWidth(isReviewTab: true, containerWidth: container) - 1
+        XCTAssertEqual(narrowest, 193)
+        let widths: [CGFloat] = [narrowest, 220, 304, 305, 339, 340, 349, 350, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
         for save in [EditorSaveState.clean, .dirty, .saving, .saved(nil), .failed("Check write permissions.")] {
             for automatic in [true, false] {
                 let pane = EditorPane(

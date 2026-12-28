@@ -12,6 +12,8 @@ final class FileOpenQueue {
     private var queuedLinks = 0
     private var handler: ((URL) async -> Void)?
     private var draining = false
+    /// Finishes once the queue is empty or waiting for an import or quit.
+    private(set) var drainTask: Task<Void, Never>?
 
     private var isReady: () -> Bool = { true }
 
@@ -36,7 +38,7 @@ final class FileOpenQueue {
     private func drain() {
         guard let handler, !draining, !pending.isEmpty else { return }
         draining = true
-        Task {
+        drainTask = Task {
             while !pending.isEmpty {
                 // Keep the head of the queue during an import or a deferred quit.
                 // Retest on the next actor turn, after the change is committed.

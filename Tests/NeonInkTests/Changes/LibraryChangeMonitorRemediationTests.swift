@@ -70,6 +70,14 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         )
     }
 
+    private func ingestModifiedFile(_ url: URL, into monitor: LibraryChangeMonitor, libraryID: UUID) async {
+        let event = RawFileSystemEvent(
+            path: FSEventsEventClassifier.realPath(of: url.path),
+            flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
+        )
+        await monitor.ingestRawFSEventsForTesting([event], libraryID: libraryID)
+    }
+
     private func collectEvents(
         count: Int,
         from stream: AsyncStream<LibraryChangeEvent>,
@@ -317,7 +325,10 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         // Late global subscriber must receive all three latest events in deterministic chronological order.
         let globalStream = await monitor.events()
         let replayedAll = await collectEvents(count: 3, from: globalStream, timeout: .seconds(2))
-        XCTAssertEqual(replayedAll.count, 3)
+        guard replayedAll.count == 3 else {
+            await monitor.shutdown()
+            return XCTFail("Expected three replayed events, got \(replayedAll.count)")
+        }
         XCTAssertEqual(replayedAll[0], .baseline(emptyOutcome.snapshot))
         XCTAssertEqual(
             replayedAll[1],
@@ -358,9 +369,14 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         )
 
         let postStopStream = await monitor.events(for: emptyLib.id)
+        let ended = expectation(description: "Shutdown ends the stopped library's stream")
+        let drain = Task {
+            for await event in postStopStream { XCTFail("Stopped library must not replay to new late subscribers: \(event)") }
+            ended.fulfill()
+        }
         await monitor.shutdown()
-        let postStopEvent = await nextLibraryEvent(from: postStopStream, timeout: .seconds(2))
-        XCTAssertNil(postStopEvent, "Stopped library must not replay to new late subscribers")
+        await fulfillment(of: [ended], timeout: 2)
+        drain.cancel()
     }
 
     func testConcurrentStartupAndSubscriptionNeverDropsOrDuplicatesBaselineAcross25Iterations() async throws {
@@ -470,16 +486,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let updates = await monitor.events(for: library.id, replayLatest: false)
 
         // Queue a dirty-path FSEvent before debounce fires. The path is pending once this call returns.
-        let canonicalDocPath = FSEventsEventClassifier.realPath(of: docURL.path)
-        await monitor.ingestRawFSEventsForTesting(
-            [
-                RawFileSystemEvent(
-                    path: canonicalDocPath,
-                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
-                )
-            ],
-            libraryID: library.id
-        )
+        await ingestModifiedFile(docURL, into: monitor, libraryID: library.id)
 
         // Calling rescan(forceFullHash: false) must preserve the queued dirty path and rehash Doc.md.
         let rescanOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
@@ -592,10 +599,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         }, readWriteGeneration: { _ in 42 })
         let monitor = LibraryChangeMonitor(
             configuration: LibraryChangeMonitorConfiguration(
-                debounceInterval: .milliseconds(20),
-                fsEventsLatency: 0.05,
-                hashChunkSize: 4096,
-                eventBufferLimit: 16
+                debounceInterval: .milliseconds(20)
             ),
             scanner: scanner,
             deliverLiveEvents: false
@@ -609,16 +613,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let debounced = expectation(description: "Debounced scan entered scanner")
         nextPause.withLock { $0 = debounced }
 
-        let canonicalDocPath = FSEventsEventClassifier.realPath(of: docURL.path)
-        await monitor.ingestRawFSEventsForTesting(
-            [
-                RawFileSystemEvent(
-                    path: canonicalDocPath,
-                    flags: UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemModified)
-                )
-            ],
-            libraryID: library.id
-        )
+        await ingestModifiedFile(docURL, into: monitor, libraryID: library.id)
 
         await fulfillment(of: [debounced], timeout: 5)
         let supersededOutcome = try await monitor.rescan(libraryID: library.id, forceFullHash: false).get()
@@ -669,7 +664,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
         let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
-        let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
 
         let swap = MidScanSwap()
         let scanner = LibrarySnapshotScanner(
@@ -686,8 +680,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let snapshot = try await scanner.scanSnapshot(for: library).get()
         try swap.requireCompletedOnce()
         try assertSymbolicLink(at: targetNote, pointsTo: outsideSecret)
-        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
-        XCTAssertNil(snapshot.documents[noteID], "Leaf symlink swapped mid-scan must be skipped")
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID], "Leaf symlink swapped mid-scan must be skipped")
         let outsideHash = DocumentRevisionHasher.sha256Hex(data: Data("TOP-SECRET-OUTSIDE-CONTENT".utf8))
         XCTAssertFalse(snapshot.documents.values.contains { $0.revision == outsideHash })
     }
@@ -706,7 +699,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let nestedDir = libRoot.appendingPathComponent("nested", isDirectory: true)
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
         let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
-        let nestedID = DocumentID(libraryID: library.id, relativePath: "nested/Note.md")
 
         let swap = MidScanSwap()
         let scanner = LibrarySnapshotScanner(
@@ -723,8 +715,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let snapshot = try await scanner.scanSnapshot(for: library).get()
         try swap.requireCompletedOnce()
         try assertSymbolicLink(at: nestedDir, pointsTo: outsideDir)
-        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
-        XCTAssertNil(snapshot.documents[nestedID], "Intermediate directory symlink swapped mid-scan must be skipped")
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID], "Intermediate directory symlink swapped mid-scan must be skipped")
         let outsideHash = DocumentRevisionHasher.sha256Hex(data: Data("ESCAPED-DIRECTORY-SECRET".utf8))
         XCTAssertFalse(snapshot.documents.values.contains { $0.revision == outsideHash })
     }
@@ -766,7 +757,6 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
         let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
-        let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
 
         let swap = MidScanSwap()
         let scanner = LibrarySnapshotScanner(
@@ -804,8 +794,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         var info = stat()
         XCTAssertEqual(Darwin.lstat(targetNote.path, &info), 0)
         XCTAssertEqual(info.st_mode & S_IFMT, S_IFIFO)
-        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
-        XCTAssertNil(snapshot.documents[noteID], "FIFO swapped mid-scan must be skipped")
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID], "FIFO swapped mid-scan must be skipped")
     }
 
     func testScannerBindsStatAndHashToSameOpenedFileDescriptorWhenReplacedBeforeOpen() async throws {

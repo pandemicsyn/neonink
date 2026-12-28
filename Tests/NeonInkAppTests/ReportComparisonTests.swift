@@ -8,6 +8,57 @@ import XCTest
 
 @MainActor
 final class ReportComparisonTests: XCTestCase {
+    func testComparisonIdentitySeparatesEqualLengthCanonicalEditsEvenWithMatchingHashes() {
+        let a = "a\u{301}\u{323}"
+        let b = "a\u{323}\u{301}"
+        func key(_ prior: String, _ current: String) -> DiffInputKey {
+            DiffInputKey(prior: prior, current: current, format: .html, limits: .default)
+        }
+        let original = key(a, a)
+        XCTAssertEqual(original, key(a, a))
+        XCTAssertEqual(original.hashValue, key(a, b).hashValue)
+        XCTAssertEqual(Set([original, key(a, b), key(b, a)]).count, 3)
+    }
+
+    func testChangeNavigationNamesDestinationAndLineOnce() {
+        XCTAssertEqual(DocumentFormat.html.changeJumpDestination, "Source")
+        XCTAssertEqual(DocumentFormat.markdown.changeJumpDestination, "Reader")
+        let body = "\n" + String(repeating: "same\n", count: 8) + "# Rollout\n"
+        let result = DocumentDiffEngine.diff(prior: "old" + body + "before", current: "new" + body + "after")
+        XCTAssertEqual(result.hunks.map(\.changeTitle), ["Line 1", "Rollout"])
+        XCTAssertEqual(result.hunks.first?.changeMenuTitle(number: 1), "1. Line 1")
+        XCTAssertEqual(result.hunks.last?.changeMenuTitle(number: 2), "2. Rollout · line 11")
+    }
+
+    func testOnlyRenderedReportsNeedBannerWhenSourceAlreadyExplainsEmptyDiff() {
+        let tail = String(repeating: "x", count: 2_000)
+        let limits = DocumentDiffLimits(maxInputBytes: 1_024, fallbackPreviewBytes: 1_024)
+        for format in [DocumentFormat.markdown, .html] {
+            for (before, after) in [("a\n", "a\r\n"), (tail + "a", tail + "b")] {
+                let result = DocumentDiffEngine.diff(prior: before, current: after, format: format, limits: limits)
+                XCTAssertTrue(result.hunks.isEmpty)
+                XCTAssertNotNil(result.fallbackMessage)
+                XCTAssertNil(result.comparisonBanner(showReportSource: true))
+                XCTAssertEqual(result.comparisonBanner(showReportSource: false), format == .html ? result.fallbackMessage : nil)
+            }
+            let preview = DocumentDiffEngine.diff(prior: "a\n" + tail, current: "b\n" + tail, format: format, limits: limits)
+            XCTAssertNotNil(preview.comparisonBanner(showReportSource: true))
+            XCTAssertNotNil(preview.comparisonBanner(showReportSource: false))
+        }
+    }
+
+    func testCancelledComparisonTaskThrowsInsideBackgroundDiff() async throws {
+        let body = String(repeating: "a", count: 150_000)
+        let task = Task { @MainActor in
+            try await DocumentDiffResult.computeDiff(prior: body, current: body + "b", format: .markdown, limits: .default)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("The worker lost the comparison task’s cancellation")
+        } catch is CancellationError {}
+    }
+
     func testLinkedRevisionsUseIndependentIsolatedPagesWithoutWritingFiles() async throws {
         try await checkRevisions(scripts: false)
         try await checkRevisions(scripts: true)
@@ -58,7 +109,7 @@ final class ReportComparisonTests: XCTestCase {
         try await settle(1040)
         let pair = try XCTUnwrap(descendants(host).compactMap { $0 as? ReportPairHost }.first)
         let pages = pair.subviews.compactMap { $0 as? WKWebView }
-        XCTAssertEqual(pages.count, 2)
+        guard pages.count == 2 else { return XCTFail("Expected two comparison panes, found \(pages.count)") }
         for page in pages {
             XCTAssertEqual(page.frame.width, 520, accuracy: 1)
             XCTAssertFalse(page.isHidden)
@@ -136,36 +187,115 @@ final class ReportComparisonTests: XCTestCase {
         XCTAssertEqual(result.hunks.first?.lines.last?.displayText, current)
     }
 
-    private func checkRevisions(scripts: Bool) async throws {
-        let policy = HTMLPreviewJavaScriptPolicy(isEnabled: scripts)
-        func preview(_ name: String) -> ReportRevisionPreview {
-            ReportRevisionPreview(source: """
-            <!DOCTYPE html><html><body style="height:4000px">
-            <h1>\(name)</h1>
-            <script>document.querySelector("h1").textContent += " active"</script>
-            </body></html>
-            """, revision: name, policy: policy)
+    /// Keeps a synthetic wheel event away from WebKit after the app's monitors see it.
+    private final class WheelSinkWindow: NSWindow {
+        override func sendEvent(_ event: NSEvent) {
+            if event.type != .scrollWheel { super.sendEvent(event) }
         }
-        let prior = preview("Earlier")
-        let current = preview("Later")
+    }
+
+    func testWheelOverOnePageMovesTheOtherOnlyWhileLinked() async throws {
+        let prior = preview("Earlier", scripts: false)
+        let current = preview("Later", scripts: false)
         let host = ReportPairHost(prior: prior, current: current)
         host.frame = NSRect(x: 0, y: 0, width: 920, height: 440)
+        let window = WheelSinkWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: host.frame)
+        window.contentView = content
+        content.addSubview(host)
+        defer { window.close() }
+        defer { host.stop() }
+        try await load(host, [prior, current])
+
+        func turnWheel(over pane: ReportRevisionPreview) throws {
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0))
+            // The window number. Without it the event belongs to no window.
+            try wheel.setIntegerValueField(XCTUnwrap(CGEventField(rawValue: 51)), value: Int64(window.windowNumber))
+            let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
+            XCTAssertEqual(event.type, .scrollWheel)
+            guard event.window === window else {
+                XCTFail("AppKit did not deliver the wheel event to the test window")
+                throw CancellationError()
+            }
+            // AppKit picks the event's place in the window, so bring the page to it.
+            let page = pane.webView
+            let center = page.convert(NSPoint(x: page.bounds.midX, y: page.bounds.midY), to: nil)
+            host.setFrameOrigin(NSPoint(x: host.frame.minX + event.locationInWindow.x - center.x,
+                                        y: host.frame.minY + event.locationInWindow.y - center.y))
+            XCTAssertTrue(page.bounds.contains(page.convert(event.locationInWindow, from: nil)))
+            NSApplication.shared.sendEvent(event)
+        }
+
+        try await scroll(prior, to: 640)
+        let untouched = try await offset(current)
+        XCTAssertEqual(untouched, 0, "The other page moved before any input")
+        try turnWheel(over: prior)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while try await abs(offset(current) - 640) > 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let linked = try await offset(current)
+        XCTAssertEqual(linked, 640, accuracy: 2, "The wheel did not move the linked page")
+
+        host.preferences.linked = false
+        host.update(singleSide: nil, linked: false)
+        try await scroll(prior, to: 1200)
+        try turnWheel(over: prior)
+        // Linked scrolling follows for 350 ms after the last input.
+        try await Task.sleep(for: .milliseconds(500))
+        let source = try await offset(prior)
+        let unlinked = try await offset(current)
+        XCTAssertEqual(source, 1200, accuracy: 2)
+        XCTAssertEqual(unlinked, 640, accuracy: 2)
+    }
+
+    private func preview(_ name: String, scripts: Bool) -> ReportRevisionPreview {
+        ReportRevisionPreview(source: """
+        <!DOCTYPE html><html><body style="height:4000px">
+        <h1>\(name)</h1>
+        <script>document.querySelector("h1").textContent += " active"</script>
+        </body></html>
+        """, revision: name, policy: HTMLPreviewJavaScriptPolicy(isEnabled: scripts))
+    }
+
+    private func load(_ host: ReportPairHost, _ panes: [ReportRevisionPreview]) async throws {
         host.layoutSubtreeIfNeeded()
         var completed = Set<String>()
         var failed = false
-        for pane in [prior, current] {
+        for pane in panes {
             pane.isolation.onDocumentNavigationDidFinish = { _, revision in
                 if let revision { completed.insert(revision) }
             }
         }
         host.start { failed = true }
-        defer { host.stop() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(7))
         while completed.count < 2, !failed, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(25))
         }
         XCTAssertFalse(failed)
-        XCTAssertEqual(completed, ["Earlier", "Later"])
+        XCTAssertEqual(completed, Set(panes.map(\.revision)))
+    }
+
+    private func offset(_ pane: ReportRevisionPreview) async throws -> Double {
+        try await pane.webView.callAsyncJavaScript(
+            "return document.scrollingElement.scrollTop", arguments: [:], in: nil, contentWorld: .defaultClient
+        ) as? Double ?? -1
+    }
+
+    private func scroll(_ pane: ReportRevisionPreview, to offset: Int) async throws {
+        _ = try await pane.webView.callAsyncJavaScript(
+            "window.scrollTo(0, y)", arguments: ["y": offset], in: nil, contentWorld: .defaultClient
+        )
+    }
+
+    private func checkRevisions(scripts: Bool) async throws {
+        let prior = preview("Earlier", scripts: scripts)
+        let current = preview("Later", scripts: scripts)
+        let host = ReportPairHost(prior: prior, current: current)
+        host.frame = NSRect(x: 0, y: 0, width: 920, height: 440)
+        defer { host.stop() }
+        try await load(host, [prior, current])
         XCTAssertEqual(prior.webView.frame.width, current.webView.frame.width)
         XCTAssertFalse(prior.webView.isHidden)
         for pane in [prior, current] {
@@ -177,21 +307,32 @@ final class ReportComparisonTests: XCTestCase {
             )
             XCTAssertEqual(heading as? String, pane.revision + (scripts ? " active" : ""))
         }
-        func offset(_ pane: ReportRevisionPreview) async throws -> Double {
-            try await pane.webView.callAsyncJavaScript(
-                "return document.scrollingElement.scrollTop", arguments: [:], in: nil, contentWorld: .defaultClient
-            ) as? Double ?? -1
-        }
-        _ = try await prior.webView.callAsyncJavaScript("window.scrollTo(0, 640)", arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await scroll(prior, to: 640)
         await host.synchronize(from: .prior)
         let linked = try await offset(current)
         XCTAssertEqual(linked, 640, accuracy: 2)
+        let fits = try await prior.webView.callAsyncJavaScript("""
+        document.body.style.height = "auto";
+        return document.scrollingElement.scrollHeight <= document.scrollingElement.clientHeight;
+        """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        XCTAssertEqual(fits as? Bool, true)
+        await host.synchronize(from: .prior)
+        let preserved = try await offset(current)
+        XCTAssertEqual(preserved, linked, accuracy: 2)
+        _ = try await prior.webView.callAsyncJavaScript("""
+        document.body.style.height = "4000px";
+        window.scrollTo(0, 0);
+        """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        await host.synchronize(from: .prior)
+        let reset = try await offset(current)
+        XCTAssertEqual(reset, 0)
+        _ = try await prior.webView.callAsyncJavaScript("window.scrollTo(0, 640)", arguments: [:], in: nil, contentWorld: .defaultClient)
         host.preferences.linked = false
         host.update(singleSide: .current, linked: false)
         host.layoutSubtreeIfNeeded()
         XCTAssertTrue(prior.webView.isHidden)
         XCTAssertEqual(current.webView.frame.width, host.bounds.width)
-        _ = try await current.webView.callAsyncJavaScript("window.scrollTo(0, 100)", arguments: [:], in: nil, contentWorld: .defaultClient)
+        try await scroll(current, to: 100)
         await host.synchronize(from: .current)
         let unlinked = try await offset(prior)
         XCTAssertEqual(unlinked, 640, accuracy: 2)

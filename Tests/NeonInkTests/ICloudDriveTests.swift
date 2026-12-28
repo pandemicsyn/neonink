@@ -120,9 +120,11 @@ struct ICloudDriveTests {
         let f = try Fixture()
         defer { f.remove() }
         try f.make("note.md")
-        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .downloading) })
+        // Leave time to join and poll. An expired deadline would time out before any restart.
+        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .downloading) },
+                                startDownload: { _ in Issue.record("Restarted a download already in progress") })
         await #expect(throws: ICloudDownloadError.timedOut) {
-            try await drive.download(in: f.library, relativePath: "note.md", timeout: .zero, isAuthorized: { true })
+            try await drive.download(in: f.library, relativePath: "note.md", timeout: .milliseconds(500), isAuthorized: { true })
         }
     }
 

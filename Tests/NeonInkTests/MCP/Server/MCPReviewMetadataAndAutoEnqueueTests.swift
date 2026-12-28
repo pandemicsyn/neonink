@@ -27,12 +27,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
     // MARK: - Helpers
 
     private func makeFixture(prefix: String = "MCPMetaAutoEnqueue", automaticReview: Bool? = true) throws -> WorkspaceFixture {
-        let rootDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        let (rootDir, stateURL) = try makeWorkspace(prefix: prefix)
         let readWriteRoot = rootDir.appendingPathComponent("ReadWriteLib", isDirectory: true)
         let readOnlyRoot = rootDir.appendingPathComponent("ReadOnlyLib", isDirectory: true)
         let privateRoot = rootDir.appendingPathComponent("PrivateLib", isDirectory: true)
-        let appSupport = rootDir.appendingPathComponent("AppSupport", isDirectory: true)
+        let appSupport = stateURL.deletingLastPathComponent()
 
         for dir in [readWriteRoot, readOnlyRoot, privateRoot, appSupport] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -42,14 +41,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let roLibrary = LibraryRecord(displayName: "Reference Notes", rootPath: readOnlyRoot.path)
         let privLibrary = LibraryRecord(displayName: "Private Diary", rootPath: privateRoot.path)
 
-        let stateURL = appSupport.appendingPathComponent("state.json", isDirectory: false)
         let persistence = PersistenceStore(fileURL: stateURL)
         try persistence.save(
             AppStateSnapshot(
                 libraries: [rwLibrary, roLibrary, privLibrary],
-                selectedSidebar: .library(rwLibrary.id),
-                currentDocument: nil,
-                appearance: .default
+                selectedSidebar: .library(rwLibrary.id)
             )
         )
 
@@ -70,6 +66,37 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             accessStore: accessStore,
             reviewQueue: reviewQueue,
             handler: handler
+        )
+    }
+
+    private func toolRequest(id: Int, name: String, arguments: [String: Any]) throws -> MCP.HTTPRequest {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": CallTool.name,
+            "params": [
+                "name": name,
+                "arguments": arguments,
+                "_meta": [
+                    MetaKey.protocolVersion: Version.v2026_07_28,
+                    MetaKey.clientCapabilities: [:],
+                    MetaKey.clientInfo: ["name": "codex", "version": "1.0.0"]
+                ]
+            ]
+        ])
+        return MCP.HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)"),
+                (HTTPHeaderName.authorization, "Bearer \(Self.validToken)"),
+                (HTTPHeaderName.accept, "application/json, text/event-stream"),
+                (HTTPHeaderName.contentType, "application/json"),
+                (HTTPHeaderName.protocolVersion, Version.v2026_07_28),
+                (HTTPHeaderName.mcpMethod, CallTool.name),
+                (HTTPHeaderName.mcpName, name)
+            ],
+            body: body,
+            path: "/mcp"
         )
     }
 
@@ -97,7 +124,16 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(edited.reviewQueued, false)
         XCTAssertNil(edited.reviewWarning)
         XCTAssertEqual(try Data(contentsOf: url), bytes)
-        XCTAssertEqual(try MCPReviewQueue(stateURL: fixture.stateURL).pendingRequests().map(\.revision), [saved.resultingRevision])
+        let restarted = try MCPReviewQueue(stateURL: fixture.stateURL).pendingRequests()
+        XCTAssertEqual(restarted.count, 1)
+        let restored = try XCTUnwrap(restarted.first)
+        XCTAssertEqual(restored.id, request.id)
+        XCTAssertEqual(restored.libraryID, id)
+        XCTAssertEqual(restored.path, path)
+        XCTAssertEqual(restored.revision, saved.resultingRevision)
+        XCTAssertFalse(restored.isAutomatic, "A request saved before the flag existed was explicit.")
+        XCTAssertNil(restored.attemptID)
+        XCTAssertNil(restored.fileGeneration)
     }
 
     func testActivityFailureDoesNotAffectEitherSaveOutcome() async throws {
@@ -159,8 +195,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             let edits = AgentEditStore(stateURL: fixture.stateURL)
             func register(_ libraries: [LibraryRecord]) throws {
                 try PersistenceStore(fileURL: fixture.stateURL).save(AppStateSnapshot(
-                    libraries: libraries, selectedSidebar: .library(fixture.readWriteLibrary.id), currentDocument: nil,
-                    appearance: .default
+                    libraries: libraries, selectedSidebar: .library(fixture.readWriteLibrary.id)
                 ))
             }
             func write(_ path: String) throws -> (LibraryRecord, DocumentWriteResult) {
@@ -246,7 +281,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(try activity.records().map(\.previousRevision), [revisions[0], revisions[1]])
         XCTAssertEqual(try activity.records().map(\.resultingRevision), [revisions[1], revisions[2]])
         let saved = try XCTUnwrap(activity.records().last?.savedFile)
-        XCTAssertEqual(saved.version, DocumentFileStat.verifiable(at: file)?.version)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let current = try XCTUnwrap(DocumentFileStat.read(handle.fileDescriptor))
+        XCTAssertEqual(saved.fileNumber, current.identity.fileNumber)
+        XCTAssertEqual(saved.version, current.version)
     }
 
     func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
@@ -311,15 +350,16 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pendingAfterCreate = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingAfterCreate.count, 1)
-        XCTAssertEqual(pendingAfterCreate[0].path, "Plans/Migration.md")
-        XCTAssertEqual(pendingAfterCreate[0].revision, planRev1)
-        XCTAssertTrue(pendingAfterCreate[0].isAutomatic)
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.title, "Draft migration plan")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.message, "Initial draft ready for review.")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.agent, "Codex")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.provider, "codex")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.id, codexUUID)
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.codexURL?.absoluteString, codexURL)
+        let createdRequest = try XCTUnwrap(pendingAfterCreate.first)
+        XCTAssertEqual(createdRequest.path, "Plans/Migration.md")
+        XCTAssertEqual(createdRequest.revision, planRev1)
+        XCTAssertTrue(createdRequest.isAutomatic)
+        XCTAssertEqual(createdRequest.metadata?.title, "Draft migration plan")
+        XCTAssertEqual(createdRequest.metadata?.message, "Initial draft ready for review.")
+        XCTAssertEqual(createdRequest.metadata?.agent, "Codex")
+        XCTAssertEqual(createdRequest.metadata?.session?.provider, "codex")
+        XCTAssertEqual(createdRequest.metadata?.session?.id, codexUUID)
+        XCTAssertEqual(createdRequest.metadata?.session?.codexURL?.absoluteString, codexURL)
 
         // 2. Committed create_document for an empty file also enqueues (created bytes on disk).
         let createEmpty = try await client.callTool(name: "create_document", arguments: [
@@ -661,10 +701,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pendingBeforeExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingBeforeExplicit.count, 1)
-        XCTAssertEqual(pendingBeforeExplicit[0].path, "Plans/Rollout.md")
-        XCTAssertEqual(pendingBeforeExplicit[0].revision, rev1)
-        XCTAssertTrue(pendingBeforeExplicit[0].isAutomatic)
-        XCTAssertNil(pendingBeforeExplicit[0].metadata)
+        let automaticRequest = try XCTUnwrap(pendingBeforeExplicit.first)
+        XCTAssertEqual(automaticRequest.path, "Plans/Rollout.md")
+        XCTAssertEqual(automaticRequest.revision, rev1)
+        XCTAssertTrue(automaticRequest.isAutomatic)
+        XCTAssertNil(automaticRequest.metadata)
 
         // 2. Explicit request_review on the same revision (with case variant on case-insensitive APFS)
         // enriches metadata and promotes automatic -> explicit without creating a duplicate pending request.
@@ -695,13 +736,14 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pendingAfterExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingAfterExplicit.count, 1, "Explicit review on same revision must not duplicate pending queue entry.")
-        XCTAssertEqual(pendingAfterExplicit[0].path, "Plans/Rollout.md")
-        XCTAssertEqual(pendingAfterExplicit[0].revision, rev1)
-        XCTAssertFalse(pendingAfterExplicit[0].isAutomatic)
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.title, "Explicit Rollout Review")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.message, "Please confirm rollback timing window.")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.agent, "Codex")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.session?.codexURL?.absoluteString, codexURL)
+        let explicitRequest = try XCTUnwrap(pendingAfterExplicit.first)
+        XCTAssertEqual(explicitRequest.path, "Plans/Rollout.md")
+        XCTAssertEqual(explicitRequest.revision, rev1)
+        XCTAssertFalse(explicitRequest.isAutomatic)
+        XCTAssertEqual(explicitRequest.metadata?.title, "Explicit Rollout Review")
+        XCTAssertEqual(explicitRequest.metadata?.message, "Please confirm rollback timing window.")
+        XCTAssertEqual(explicitRequest.metadata?.agent, "Codex")
+        XCTAssertEqual(explicitRequest.metadata?.session?.codexURL?.absoluteString, codexURL)
 
         // Repeated identical explicit request_review deduplicates with created: false.
         let duplicateExplicit = try await client.callTool(name: "request_review", arguments: explicitArgs)
@@ -867,6 +909,7 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
                         XCTAssertEqual(error.code, .accessDenied)
                         XCTAssertNil(error.currentRevision)
                         XCTAssertFalse(error.message.contains(revision))
+                        XCTAssertFalse(error.message.contains(sha256("New")))
                         XCTAssertFalse(error.message.contains(path))
                         XCTAssertEqual(error.message.contains("were saved"), saved)
                     }
@@ -1035,8 +1078,9 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pending.count, 1)
-        XCTAssertEqual(pending[0].path, "Plans/Recovery.md")
-        XCTAssertEqual(pending[0].revision, resultingRevision)
+        let pendingRequest = try XCTUnwrap(pending.first)
+        XCTAssertEqual(pendingRequest.path, "Plans/Recovery.md")
+        XCTAssertEqual(pendingRequest.revision, resultingRevision)
     }
 
     // MARK: - HTTP Router Event Hygiene
@@ -1060,49 +1104,21 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let codexUUID = "880e8400-e29b-41d4-a716-446655440033"
         let codexURL = "codex://threads/\(codexUUID)"
 
-        let createBody = try JSONSerialization.data(withJSONObject: [
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": CallTool.name,
-            "params": [
-                "name": "create_document",
-                "arguments": [
-                    "library_id": rwID,
-                    "path": "plans/http-plan.md",
-                    "content": secretDocContent,
-                    "preview": false,
-                    "meta": [
-                        "title": secretMetaTitle,
-                        "message": secretMetaMessage,
-                        "agent": "Codex",
-                        "session": [
-                            "provider": "codex",
-                            "id": codexUUID
-                        ]
-                    ]
-                ],
-                "_meta": [
-                    MetaKey.protocolVersion: Version.v2026_07_28,
-                    MetaKey.clientCapabilities: [:],
-                    MetaKey.clientInfo: ["name": "codex", "version": "1.0.0"]
+        let createRequest = try toolRequest(id: 1, name: "create_document", arguments: [
+            "library_id": rwID,
+            "path": "plans/http-plan.md",
+            "content": secretDocContent,
+            "preview": false,
+            "meta": [
+                "title": secretMetaTitle,
+                "message": secretMetaMessage,
+                "agent": "Codex",
+                "session": [
+                    "provider": "codex",
+                    "id": codexUUID
                 ]
             ]
         ])
-
-        let createRequest = MCP.HTTPRequest(
-            method: "POST",
-            headerFields: [
-                (HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)"),
-                (HTTPHeaderName.authorization, "Bearer \(Self.validToken)"),
-                (HTTPHeaderName.accept, "application/json, text/event-stream"),
-                (HTTPHeaderName.contentType, "application/json"),
-                (HTTPHeaderName.protocolVersion, Version.v2026_07_28),
-                (HTTPHeaderName.mcpMethod, CallTool.name),
-                (HTTPHeaderName.mcpName, "create_document")
-            ],
-            body: createBody,
-            path: "/mcp"
-        )
 
         struct ToolCallJSONRPCEnvelope: Decodable {
             let result: MCP.CallTool.Result?
@@ -1125,43 +1141,15 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         let rev = try XCTUnwrap(createStructured["resulting_revision"]?.stringValue)
         XCTAssertEqual(rev, sha256(secretDocContent))
 
-        let reviewBody = try JSONSerialization.data(withJSONObject: [
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": CallTool.name,
-            "params": [
-                "name": "request_review",
-                "arguments": [
-                    "library_id": rwID,
-                    "path": "plans/http-plan.md",
-                    "expected_revision": rev,
-                    "meta": [
-                        "title": secretMetaTitle,
-                        "message": secretMetaMessage
-                    ]
-                ],
-                "_meta": [
-                    MetaKey.protocolVersion: Version.v2026_07_28,
-                    MetaKey.clientCapabilities: [:],
-                    MetaKey.clientInfo: ["name": "codex", "version": "1.0.0"]
-                ]
+        let reviewRequest = try toolRequest(id: 2, name: "request_review", arguments: [
+            "library_id": rwID,
+            "path": "plans/http-plan.md",
+            "expected_revision": rev,
+            "meta": [
+                "title": secretMetaTitle,
+                "message": secretMetaMessage
             ]
         ])
-
-        let reviewRequest = MCP.HTTPRequest(
-            method: "POST",
-            headerFields: [
-                (HTTPHeaderName.host, "127.0.0.1:\(Self.testPort)"),
-                (HTTPHeaderName.authorization, "Bearer \(Self.validToken)"),
-                (HTTPHeaderName.accept, "application/json, text/event-stream"),
-                (HTTPHeaderName.contentType, "application/json"),
-                (HTTPHeaderName.protocolVersion, Version.v2026_07_28),
-                (HTTPHeaderName.mcpMethod, CallTool.name),
-                (HTTPHeaderName.mcpName, "request_review")
-            ],
-            body: reviewBody,
-            path: "/mcp"
-        )
 
         let reviewResponse = await router.handle(reviewRequest, port: Self.testPort)
         XCTAssertEqual(reviewResponse.statusCode, 200)
@@ -1181,22 +1169,18 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let deliveredPending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(deliveredPending.count, 1)
-        XCTAssertEqual(deliveredPending[0].path, "plans/http-plan.md")
-        XCTAssertEqual(deliveredPending[0].revision, rev)
-        XCTAssertFalse(deliveredPending[0].isAutomatic)
-        XCTAssertEqual(deliveredPending[0].metadata?.title, secretMetaTitle)
-        XCTAssertEqual(deliveredPending[0].metadata?.message, secretMetaMessage)
-        XCTAssertEqual(deliveredPending[0].metadata?.agent, "Codex")
-        XCTAssertEqual(deliveredPending[0].metadata?.session?.codexURL?.absoluteString, codexURL)
+        let deliveredRequest = try XCTUnwrap(deliveredPending.first)
+        XCTAssertEqual(deliveredRequest.path, "plans/http-plan.md")
+        XCTAssertEqual(deliveredRequest.revision, rev)
+        XCTAssertFalse(deliveredRequest.isAutomatic)
+        XCTAssertEqual(deliveredRequest.metadata?.title, secretMetaTitle)
+        XCTAssertEqual(deliveredRequest.metadata?.message, secretMetaMessage)
+        XCTAssertEqual(deliveredRequest.metadata?.agent, "Codex")
+        XCTAssertEqual(deliveredRequest.metadata?.session?.codexURL?.absoluteString, codexURL)
 
-        XCTAssertEqual(recorder.recorded.count, 2)
-        XCTAssertEqual(
-            recorder.recorded[0],
-            .request(method: CallTool.name, tool: "create_document", client: "codex", status: 200, outcome: .saved)
-        )
-        XCTAssertEqual(
-            recorder.recorded[1],
+        XCTAssertEqual(recorder.recorded, [
+            .request(method: CallTool.name, tool: "create_document", client: "codex", status: 200, outcome: .saved),
             .request(method: CallTool.name, tool: "request_review", client: "codex", status: 200, outcome: .requested)
-        )
+        ])
     }
 }

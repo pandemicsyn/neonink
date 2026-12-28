@@ -44,7 +44,8 @@ enum PassageHTMLBridgeScripts {
       const elemGetBoundingClientRect = Element.prototype.getBoundingClientRect;
       const getComputedStyleFn = window.getComputedStyle;
       const MAX_NATIVE_HIGHLIGHT_RECTS = 512;
-      const MAX_TEXT_RANGES_PER_SPEC = 2048;
+      // A supported quote can contain one text node per UTF-16 unit.
+      const MAX_TEXT_RANGES_PER_SPEC = 16 * 1024;
       const MAX_SYNC_OCCLUSION_RECTS = 32;
       const MAX_SETTLE_OCCLUSION_RECTS = 128;
       const getDocBody = protoGetter(Document.prototype, "body", HTMLDocument.prototype);
@@ -74,7 +75,7 @@ enum PassageHTMLBridgeScripts {
       const getElemChildren = protoGetter(Element.prototype, "children");
       const getShadowRoot = protoGetter(Element.prototype, "shadowRoot");
       const TRUSTED_GESTURE_WINDOW_MS = 350;
-      const MUTATION_RECONCILE_DEBOUNCE_MS = 80;
+      const MUTATION_RECONCILE_INTERVAL_MS = 80;
       const OBSERVED_ATTRIBUTES = ["style", "class", "hidden", "open"];
       function getDocRoot() { return getDocBody(document) || getDocElement(document); }
 
@@ -100,6 +101,8 @@ enum PassageHTMLBridgeScripts {
         lastNonEmptyRange: null,
         lastSelectedText: "",
         lastPreview: "",
+        rangeVersion: 0,
+        lastPostedRangeVersion: 0,
         lastPostedKind: "",
         lastPostedPreview: "",
         debounceTimer: null,
@@ -108,7 +111,6 @@ enum PassageHTMLBridgeScripts {
         reconciledDomMutationVersion: 0,
         dirtyTargets: [],
         dirtyGlobalMutation: false,
-        dirtyLayout: false,
         ownedHighlightKeys: [],
         activeHighlightSpecs: [],
         highlightMode: "none",
@@ -138,12 +140,21 @@ enum PassageHTMLBridgeScripts {
         resizeObserver: null
       };
 
+      const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+      function selectionPreview(raw, limit) {
+        if (raw.length <= limit) return raw;
+        // Two extra UTF-16 units include the next scalar without segmenting the whole selection.
+        const boundary = graphemes.segment(raw.slice(0, limit + 2)).containing(limit).index;
+        return raw.slice(0, boundary);
+      }
+
       function postSelectionMessage(kind, preview) {
         if (!state.token) return;
         const safePreview = typeof preview === "string" ? preview : "";
-        if (state.lastPostedKind === kind && state.lastPostedPreview === safePreview) {
+        if (state.lastPostedKind === kind && state.lastPostedPreview === safePreview && state.lastPostedRangeVersion === state.rangeVersion) {
           return;
         }
+        state.lastPostedRangeVersion = state.rangeVersion;
         state.lastPostedKind = kind;
         state.lastPostedPreview = safePreview;
         try {
@@ -151,6 +162,7 @@ enum PassageHTMLBridgeScripts {
             window.webkit.messageHandlers.neonInkPassageSelection.postMessage({
               token: state.token,
               kind: kind,
+              rangeVersion: state.rangeVersion,
               preview: safePreview
             });
           }
@@ -216,6 +228,14 @@ enum PassageHTMLBridgeScripts {
         } catch (_) {
           return false;
         }
+      }
+
+      function rememberTrustedRange(range, text) {
+        if (!rangesEqual(range, state.lastNonEmptyRange) || text !== state.lastSelectedText) {
+          state.rangeVersion += 1;
+        }
+        state.lastNonEmptyRange = range.cloneRange();
+        state.lastSelectedText = text;
       }
 
       function hasRecentTrustedGesture() {
@@ -330,14 +350,13 @@ enum PassageHTMLBridgeScripts {
           ) {
             if (isSelectionTrusted(range)) {
               try {
-                state.lastNonEmptyRange = range.cloneRange();
-                state.lastSelectedText = state.lastNonEmptyRange.toString();
+                rememberTrustedRange(range, rangeText);
               } catch (_) {
                 state.lastNonEmptyRange = null;
                 state.lastSelectedText = "";
               }
               const limit = Math.max(16, state.maxPreviewLength || 240);
-              const preview = raw.length > limit ? raw.slice(0, limit) : raw;
+              const preview = selectionPreview(raw, limit);
               state.lastPreview = preview;
               postSelectionMessage("selected", preview);
               return;
@@ -418,7 +437,7 @@ enum PassageHTMLBridgeScripts {
         }
       }
 
-      function reconcileHighlightsAfterMutation(dirtyTargets, dirtyGlobal, dirtyLayout) {
+      function reconcileHighlightsAfterMutation(dirtyTargets, dirtyGlobal) {
         if (state.activeHighlightSpecs.length === 0) {
           return;
         }
@@ -435,6 +454,9 @@ enum PassageHTMLBridgeScripts {
           }
           if (!isHighlightSpecValid(spec)) {
             specsNeedingRemap.push(spec);
+          } else if (state.highlightMode !== "css" && spec.range.startContainer !== spec.range.endContainer) {
+            // Previously hidden interior nodes may now be visible again.
+            spec.textRanges = [];
           }
         }
 
@@ -496,14 +518,7 @@ enum PassageHTMLBridgeScripts {
           if (!anyChanged) {
             return;
           }
-          if (typeof CSS !== "undefined" && CSS.highlights) {
-            for (let i = 0; i < state.ownedHighlightKeys.length; i += 1) {
-              try {
-                CSS.highlights.delete(state.ownedHighlightKeys[i]);
-              } catch (_) {}
-            }
-          }
-          state.ownedHighlightKeys = [];
+          removeOwnedHighlightKeys();
           if (activeSpecs.length === 0) {
             return;
           }
@@ -536,9 +551,6 @@ enum PassageHTMLBridgeScripts {
           refreshSpecTextEntries(activeSpecs);
           postNativeHighlightRects(activeSpecs, false, true);
         } else if (state.highlightMode === "overlay") {
-          if (!anyChanged && !dirtyLayout) {
-            return;
-          }
           if (activeSpecs.length === 0) {
             removeOwnedOverlay();
             return;
@@ -578,23 +590,19 @@ enum PassageHTMLBridgeScripts {
         }
         const dirtyTargets = state.dirtyTargets;
         const dirtyGlobal = state.dirtyGlobalMutation;
-        const dirtyLayout = state.dirtyLayout;
         state.dirtyTargets = [];
         state.dirtyGlobalMutation = false;
-        state.dirtyLayout = false;
         state.reconciledDomMutationVersion = state.domMutationVersion;
         if (!state.token) return;
         state.reconcileCount += 1;
         reconcileSelectionAfterMutation(dirtyTargets, dirtyGlobal);
-        reconcileHighlightsAfterMutation(dirtyTargets, dirtyGlobal, dirtyLayout);
+        reconcileHighlightsAfterMutation(dirtyTargets, dirtyGlobal);
       }
 
       function scheduleMutationReconciliation() {
-        if (!state.token) return;
-        if (state.mutationReconcileTimer !== null) {
-          clearTimeout(state.mutationReconcileTimer);
-        }
-        state.mutationReconcileTimer = setTimeout(reconcileAfterDOMMutation, MUTATION_RECONCILE_DEBOUNCE_MS);
+        // Keep the first deadline so continuous updates cannot starve reconciliation.
+        if (!state.token || state.mutationReconcileTimer !== null) return;
+        state.mutationReconcileTimer = setTimeout(reconcileAfterDOMMutation, MUTATION_RECONCILE_INTERVAL_MS);
       }
 
       function isOwnedNodeList(nodeList) {
@@ -649,7 +657,6 @@ enum PassageHTMLBridgeScripts {
             continue;
           }
           sawRelevantMutation = true;
-          state.dirtyLayout = true;
           if ((rec.type === "attributes" && rec.attributeName === "class") || isStyleElementMutation(rec)) {
             state.dirtyGlobalMutation = true;
           } else if (!state.dirtyGlobalMutation) {
@@ -676,7 +683,6 @@ enum PassageHTMLBridgeScripts {
           } catch (_) {
             invalidateWalkCache();
             state.dirtyGlobalMutation = true;
-            state.dirtyLayout = true;
             state.domMutationVersion += 1;
           }
         }
@@ -917,7 +923,8 @@ enum PassageHTMLBridgeScripts {
           }
 
           if (isStartNode && selStart === null && targetRange.startOffset >= len) {
-            selStart = visLen;
+            if (pendingSpace) pendingElementStart = true;
+            else selStart = visLen;
           }
           if (isEndNode && selEnd === null && targetRange.endOffset >= len) {
             selEnd = visLen;
@@ -964,33 +971,25 @@ enum PassageHTMLBridgeScripts {
           const isStartEl = !!(targetRange && node === targetRange.startContainer);
           const isEndEl = !!(targetRange && node === targetRange.endContainer);
 
-          if (tag === "DETAILS" && !elemHasAttribute.call(node, "open")) {
-            let summaryIndex = -1;
+          // Closed details show only their first summary, but a selection can end at any child.
+          const isClosedDetails = tag === "DETAILS" && !elemHasAttribute.call(node, "open");
+          let summaryIndex = -1;
+          if (isClosedDetails) {
             for (let k = 0; k < children.length; k += 1) {
               if (getNodeType(children[k]) === Node.ELEMENT_NODE && getTagName(children[k]) === "SUMMARY") {
                 summaryIndex = k;
                 break;
               }
             }
-            for (let k = 0; k < children.length; k += 1) {
-              if (isStartEl && selStart === null && targetRange.startOffset === k) {
-                pendingElementStart = true;
-              }
-              if (isEndEl && selEnd === null && targetRange.endOffset === k) {
-                selEnd = visLen;
-              }
-              if (k === summaryIndex) {
-                visitNode(children[k], nextPre);
-              }
+          }
+          for (let k = 0; k < children.length; k += 1) {
+            if (isStartEl && selStart === null && targetRange.startOffset === k) {
+              pendingElementStart = true;
             }
-          } else {
-            for (let k = 0; k < children.length; k += 1) {
-              if (isStartEl && selStart === null && targetRange.startOffset === k) {
-                pendingElementStart = true;
-              }
-              if (isEndEl && selEnd === null && targetRange.endOffset === k) {
-                selEnd = visLen;
-              }
+            if (isEndEl && selEnd === null && targetRange.endOffset === k) {
+              selEnd = visLen;
+            }
+            if (!isClosedDetails || k === summaryIndex) {
               visitNode(children[k], nextPre);
             }
           }
@@ -1134,16 +1133,10 @@ enum PassageHTMLBridgeScripts {
           startNodeOffset = startSeg.nodeStart;
         }
 
-        if (end <= start) {
-          const collapsed = docCreateRange.call(document);
-          collapsed.setStart(startSeg.node, startNodeOffset);
-          collapsed.setEnd(startSeg.node, startNodeOffset);
-          return { range: collapsed };
-        }
-
-        // Binary search for the last segment starting strictly before `end`.
+        // Binary search for the last segment starting strictly before `end`. An empty
+        // request skips the search and collapses, like one that covers only a separator.
         let endLo = startSegIndex;
-        let endHi = segments.length;
+        let endHi = end <= start ? startSegIndex : segments.length;
         while (endLo < endHi) {
           const mid = (endLo + endHi) >>> 1;
           if (segments[mid].visStart < end) {
@@ -1334,6 +1327,10 @@ enum PassageHTMLBridgeScripts {
         }
       }
 
+      function userScrollable(overflow) {
+        return overflow === "auto" || overflow === "scroll" || overflow === "overlay";
+      }
+
       function collectClipAncestors(startEl) {
         const clips = [];
         if (!startEl) return clips;
@@ -1351,7 +1348,7 @@ enum PassageHTMLBridgeScripts {
               const clipX = (ox !== "visible");
               const clipY = (oy !== "visible");
               if (clipX || clipY) {
-                clips.push({ el: current, clipX: clipX, clipY: clipY });
+                clips.push({ el: current, clipX, clipY, scrollX: userScrollable(ox), scrollY: userScrollable(oy) });
               }
             }
             if (style.position === "fixed") {
@@ -1361,6 +1358,127 @@ enum PassageHTMLBridgeScripts {
           current = getParentElement(current);
         }
         return clips;
+      }
+
+      function clientBox(el) {
+        const rect = elemGetBoundingClientRect.call(el);
+        const left = rect.left + getElemClientLeft(el);
+        const top = rect.top + getElemClientTop(el);
+        return { left, top, right: left + getElemClientWidth(el), bottom: top + getElemClientHeight(el) };
+      }
+
+      function clipBounds(clips, cache, width, height) {
+        let minX = width === Infinity ? -Infinity : 0;
+        let minY = height === Infinity ? -Infinity : 0;
+        let maxX = width, maxY = height;
+        for (const clip of clips) {
+          let box = cache.get(clip.el);
+          if (!box) {
+            box = clientBox(clip.el);
+            cache.set(clip.el, box);
+          }
+          if (clip.clipX) {
+            minX = Math.max(minX, box.left);
+            maxX = Math.min(maxX, box.right);
+          }
+          if (clip.clipY) {
+            minY = Math.max(minY, box.top);
+            maxY = Math.min(maxY, box.bottom);
+          }
+          if (maxX <= minX || maxY <= minY) break;
+        }
+        return { minX, minY, maxX, maxY };
+      }
+
+      function revealRange(range, isCaretTarget) {
+        // Separators map to the start of the following text node, EOF to
+        // the end of the last one. Measure a character without changing selection.
+        const caret = isCaretTarget || range.collapsed;
+        const parent = getParentElement(range.startContainer);
+        if (range.collapsed && getNodeType(range.startContainer) === Node.TEXT_NODE) {
+          range = range.cloneRange();
+          if (range.startOffset > 0) {
+            range.setStart(range.startContainer, range.startOffset - 1);
+          } else if (getNodeValue(range.startContainer)) {
+            range.setEnd(range.startContainer, 1);
+          }
+        }
+        function firstLine() {
+          const rects = rangeGetClientRects.call(range);
+          for (let i = 0; i < rects.length; i += 1) {
+            if (rects[i].width > 0 && rects[i].height > 0) return rects[i];
+          }
+          // A zero-size inline token at the caret may have no glyph box.
+          // Stop at its containing block rather than jumping to an unrelated ancestor.
+          if (caret) {
+            let el = parent;
+            while (el && el !== getDocRoot()) {
+              const rect = elemGetBoundingClientRect.call(el);
+              if (rect.width > 0 && rect.height > 0) return rect;
+              if (getComputedStyleFn.call(window, el).display !== "inline") break;
+              el = getParentElement(el);
+            }
+          }
+          return null;
+        }
+        function revealed(start, end, low, high) {
+          if (high <= low) return false;
+          if (end - start > high - low) return start < high && end > low;
+          // WebKit may round a fractional scroll offset to a whole pixel.
+          return start >= low - 1 && end <= high + 1;
+        }
+        function offset(start, end, low, high) {
+          if (start >= low && end <= high) return 0;
+          return start - low - Math.max(0, (high - low - (end - start)) / 2);
+        }
+        // Only the portion inside fixed clips can ever be revealed. Scroll
+        // outer panels to that portion and remeasure it after each movement.
+        const fixedClips = [];
+        function intersect(line, box, clipX, clipY) {
+          const left = clipX ? Math.max(line.left, box.left) : line.left;
+          const right = clipX ? Math.min(line.right, box.right) : line.right;
+          const top = clipY ? Math.max(line.top, box.top) : line.top;
+          const bottom = clipY ? Math.min(line.bottom, box.bottom) : line.bottom;
+          return left < right && top < bottom ? { left, right, top, bottom } : null;
+        }
+        function visibleLine() {
+          let line = firstLine();
+          for (const clip of fixedClips) {
+            if (!line) break;
+            line = intersect(line, clientBox(clip.el), clip.clipX, clip.clipY);
+          }
+          return line;
+        }
+        let line = firstLine();
+        if (!line) return false;
+        const clips = collectClipAncestors(parent);
+        for (const clip of clips) {
+          const box = clientBox(clip.el);
+          const clipX = clip.clipX && !clip.scrollX;
+          const clipY = clip.clipY && !clip.scrollY;
+          if (clipX || clipY) {
+            fixedClips.push({ el: clip.el, clipX, clipY });
+            line = intersect(line, box, clipX, clipY);
+            if (!line) return false;
+          }
+          const left = clip.scrollX ? offset(line.left, line.right, box.left, box.right) : 0;
+          const top = clip.scrollY ? offset(line.top, line.bottom, box.top, box.bottom) : 0;
+          if (left || top) {
+            Element.prototype.scrollBy.call(clip.el, { left, top, behavior: "instant" });
+            line = visibleLine();
+            if (!line) return false;
+          }
+        }
+        const vp = getViewportSize();
+        window.scrollBy({
+          left: offset(line.left, line.right, 0, vp.width),
+          top: line.top - Math.round(vp.height * 0.25),
+          behavior: "instant"
+        });
+        const bounds = clipBounds(clips, new Map(), vp.width, vp.height);
+        const result = visibleLine();
+        return result !== null && revealed(result.top, result.bottom, bounds.minY, bounds.maxY) &&
+          revealed(result.left, result.right, bounds.minX, bounds.maxX);
       }
 
       function refreshSpecTextEntries(specs) {
@@ -1533,41 +1651,7 @@ enum PassageHTMLBridgeScripts {
             if (!entries || entries.length === 0) continue;
             for (let e = 0; e < entries.length && candidates.length < MAX_NATIVE_HIGHLIGHT_RECTS; e += 1) {
               const entry = entries[e];
-              let minX = 0, minY = 0, maxX = vw, maxY = vh;
-              const clips = entry.clips;
-              if (clips && clips.length > 0) {
-                for (let c = 0; c < clips.length; c += 1) {
-                  const clip = clips[c];
-                  let box = clipBoxCache.get(clip.el);
-                  if (box === undefined) {
-                    box = null;
-                    try {
-                      const br = elemGetBoundingClientRect.call(clip.el);
-                      if (br && Number.isFinite(br.left) && Number.isFinite(br.top)) {
-                        const cl = br.left + (getElemClientLeft(clip.el) || 0);
-                        const ct = br.top + (getElemClientTop(clip.el) || 0);
-                        box = {
-                          left: cl,
-                          top: ct,
-                          right: cl + (getElemClientWidth(clip.el) || 0),
-                          bottom: ct + (getElemClientHeight(clip.el) || 0)
-                        };
-                      }
-                    } catch (_) {}
-                    clipBoxCache.set(clip.el, box);
-                  }
-                  if (!box) continue;
-                  if (clip.clipX) {
-                    if (box.left > minX) minX = box.left;
-                    if (box.right < maxX) maxX = box.right;
-                  }
-                  if (clip.clipY) {
-                    if (box.top > minY) minY = box.top;
-                    if (box.bottom < maxY) maxY = box.bottom;
-                  }
-                  if (maxX <= minX || maxY <= minY) break;
-                }
-              }
+              const { minX, minY, maxX, maxY } = clipBounds(entry.clips, clipBoxCache, vw, vh);
               if (maxX <= minX || maxY <= minY) continue;
               let clientRects;
               try { clientRects = rangeGetClientRects.call(entry.range); } catch (_) { continue; }
@@ -1663,7 +1747,7 @@ enum PassageHTMLBridgeScripts {
         const fromScroll = state.nativePendingFromScroll;
         cancelNativeHighlightSync();
         if (!state.token || state.highlightMode !== "native") return;
-        if (state.nativeNeedsValidation) { state.nativeNeedsValidation = false; reconcileHighlightsAfterMutation([], true, true); return; }
+        if (state.nativeNeedsValidation) { state.nativeNeedsValidation = false; reconcileHighlightsAfterMutation([], true); return; }
         const res = postNativeHighlightRects(state.activeHighlightSpecs, false, !fromScroll);
         if (fromScroll && res.deferredOcclusion) {
           scheduleNativeHighlightSettle();
@@ -1682,11 +1766,7 @@ enum PassageHTMLBridgeScripts {
         state.nativeSyncTimer = setTimeout(flushNativeHighlightRects, 24);
       }
 
-      function clearHighlightsInternal(removeStyleElement) {
-        cancelNativeHighlightSync();
-        state.nativeNeedsValidation = false;
-        state.nativeRectsSequence = 0;
-        state.lastPostedNativeRectsSignature = "";
+      function removeOwnedHighlightKeys() {
         if (state.ownedHighlightKeys.length > 0 && typeof CSS !== "undefined" && CSS.highlights) {
           for (let i = 0; i < state.ownedHighlightKeys.length; i += 1) {
             try {
@@ -1695,6 +1775,14 @@ enum PassageHTMLBridgeScripts {
           }
         }
         state.ownedHighlightKeys = [];
+      }
+
+      function clearHighlightsInternal(removeStyleElement) {
+        cancelNativeHighlightSync();
+        state.nativeNeedsValidation = false;
+        state.nativeRectsSequence = 0;
+        state.lastPostedNativeRectsSignature = "";
+        removeOwnedHighlightKeys();
         state.activeHighlightSpecs = [];
         state.highlightMode = "none";
         state.appliedPalette = {};
@@ -1738,30 +1826,35 @@ enum PassageHTMLBridgeScripts {
         }
         state.overlayContainer = container;
 
-        const scrollX = window.scrollX || 0;
-        const scrollY = window.scrollY || 0;
+        const origin = elemGetBoundingClientRect.call(container);
+        const clipCache = new Map();
+        refreshSpecTextEntries(specs);
 
         for (let i = 0; i < specs.length; i += 1) {
           const spec = specs[i];
           const color = palette[spec.bucket] || "rgba(255, 77, 184, 0.24)";
-          const subRanges = (spec.textRanges && spec.textRanges.length > 0) ? spec.textRanges : [spec.range];
-          for (let s = 0; s < subRanges.length; s += 1) {
+          for (const entry of spec.textRangeEntries) {
+            const bounds = clipBounds(entry.clips, clipCache, Infinity, Infinity);
             let rects = [];
             try {
-              rects = rangeGetClientRects.call(subRanges[s]);
+              rects = rangeGetClientRects.call(entry.range);
             } catch (_) {
               continue;
             }
             for (let j = 0; j < rects.length; j += 1) {
               const r = rects[j];
-              if (r.width <= 0 || r.height <= 0) continue;
+              const left = Math.max(r.left, bounds.minX);
+              const top = Math.max(r.top, bounds.minY);
+              const width = Math.min(r.right, bounds.maxX) - left;
+              const height = Math.min(r.bottom, bounds.maxY) - top;
+              if (!(width > 0 && height > 0)) continue;
               const box = docCreateElement.call(document, "div");
               state.ownedNodes.add(box);
               box.style.position = "absolute";
-              box.style.left = (r.left + scrollX) + "px";
-              box.style.top = (r.top + scrollY) + "px";
-              box.style.width = r.width + "px";
-              box.style.height = r.height + "px";
+              box.style.left = (left - origin.left) + "px";
+              box.style.top = (top - origin.top) + "px";
+              box.style.width = width + "px";
+              box.style.height = height + "px";
               box.style.backgroundColor = color;
               box.style.borderRadius = "2px";
               box.style.pointerEvents = "none";
@@ -1833,12 +1926,8 @@ enum PassageHTMLBridgeScripts {
       function handleTrustedPointerUp(event) {
         if (event && event.isTrusted) {
           state.trustedPointerDown = false;
-          state.lastTrustedGestureAt = Date.now();
-          flushImmediatelyIfPending();
-          state.lastTrustedGestureAt = 0;
-        } else if (!state.pageScriptsEnabled) {
-          flushImmediatelyIfPending();
         }
+        handleTrustedKeyUp(event);
       }
 
       function handleTrustedGestureStart(event) {
@@ -1849,9 +1938,7 @@ enum PassageHTMLBridgeScripts {
 
       function handleTrustedKeyUp(event) {
         if (event && event.isTrusted) {
-          state.lastTrustedGestureAt = Date.now();
-          flushImmediatelyIfPending();
-          state.lastTrustedGestureAt = 0;
+          handleTrustedSelectionGesture(event);
         } else if (!state.pageScriptsEnabled) {
           flushImmediatelyIfPending();
         }
@@ -1871,9 +1958,11 @@ enum PassageHTMLBridgeScripts {
         flushImmediatelyIfPending();
       }
 
-      function handleScroll() {
+      function handleScroll(event) {
         if (state.highlightMode === "native" && state.activeHighlightSpecs.length > 0) {
           scheduleNativeHighlightSync(true);
+        } else if (state.highlightMode === "overlay" && event.target !== document) {
+          scheduleMutationReconciliation();
         }
       }
 
@@ -1884,16 +1973,12 @@ enum PassageHTMLBridgeScripts {
           }
           scheduleNativeHighlightSync(false);
         } else if (needsValidation && state.highlightMode === "overlay" && state.activeHighlightSpecs.length > 0) {
-          reconcileHighlightsAfterMutation([], true, true);
+          reconcileHighlightsAfterMutation([], true);
         }
       }
 
       function handlePassiveLayoutEvent() {
         handleLayoutChange(false);
-      }
-
-      function handleValidatingLayoutEvent() {
-        handleLayoutChange(true);
       }
 
       function handleCacheInvalidatingLayoutEvent() {
@@ -1912,9 +1997,7 @@ enum PassageHTMLBridgeScripts {
         stopResizeObserver();
         if (typeof ResizeObserver !== "function") return;
         try {
-          const observer = new ResizeObserver(function() {
-            handleLayoutChange(false);
-          });
+          const observer = new ResizeObserver(handlePassiveLayoutEvent);
           const docEl = getDocElement(document);
           const docBody = getDocBody(document);
           if (docEl) observer.observe(docEl);
@@ -1940,10 +2023,10 @@ enum PassageHTMLBridgeScripts {
         eventAddListener.call(document, "change", invalidateWalkCache, true);
         eventAddListener.call(document, "toggle", handleCacheInvalidatingLayoutEvent, true);
         eventAddListener.call(document, "load", handlePassiveLayoutEvent, true);
-        eventAddListener.call(document, "transitionend", handleValidatingLayoutEvent, true);
-        eventAddListener.call(document, "transitioncancel", handleValidatingLayoutEvent, true);
-        eventAddListener.call(document, "animationend", handleValidatingLayoutEvent, true);
-        eventAddListener.call(document, "animationcancel", handleValidatingLayoutEvent, true);
+        eventAddListener.call(document, "transitionend", handleCacheInvalidatingLayoutEvent, true);
+        eventAddListener.call(document, "transitioncancel", handleCacheInvalidatingLayoutEvent, true);
+        eventAddListener.call(document, "animationend", handleCacheInvalidatingLayoutEvent, true);
+        eventAddListener.call(document, "animationcancel", handleCacheInvalidatingLayoutEvent, true);
         eventAddListener.call(window, "blur", handleBlur, false);
         eventAddListener.call(window, "hashchange", invalidateWalkCache, { passive: true });
         eventAddListener.call(window, "scroll", handleScroll, { capture: true, passive: true });
@@ -1970,10 +2053,10 @@ enum PassageHTMLBridgeScripts {
         eventRemoveListener.call(document, "change", invalidateWalkCache, true);
         eventRemoveListener.call(document, "toggle", handleCacheInvalidatingLayoutEvent, true);
         eventRemoveListener.call(document, "load", handlePassiveLayoutEvent, true);
-        eventRemoveListener.call(document, "transitionend", handleValidatingLayoutEvent, true);
-        eventRemoveListener.call(document, "transitioncancel", handleValidatingLayoutEvent, true);
-        eventRemoveListener.call(document, "animationend", handleValidatingLayoutEvent, true);
-        eventRemoveListener.call(document, "animationcancel", handleValidatingLayoutEvent, true);
+        eventRemoveListener.call(document, "transitionend", handleCacheInvalidatingLayoutEvent, true);
+        eventRemoveListener.call(document, "transitioncancel", handleCacheInvalidatingLayoutEvent, true);
+        eventRemoveListener.call(document, "animationend", handleCacheInvalidatingLayoutEvent, true);
+        eventRemoveListener.call(document, "animationcancel", handleCacheInvalidatingLayoutEvent, true);
         eventRemoveListener.call(window, "blur", handleBlur, false);
         eventRemoveListener.call(window, "hashchange", invalidateWalkCache, false);
         eventRemoveListener.call(window, "scroll", handleScroll, true);
@@ -1985,38 +2068,45 @@ enum PassageHTMLBridgeScripts {
         state.listenersAttached = false;
       }
 
+      function stopPendingWork() {
+        if (state.debounceTimer !== null) {
+          clearTimeout(state.debounceTimer);
+          state.debounceTimer = null;
+        }
+        if (state.mutationReconcileTimer !== null) {
+          clearTimeout(state.mutationReconcileTimer);
+          state.mutationReconcileTimer = null;
+        }
+        clearHighlightsInternal(true);
+        invalidateWalkCache();
+      }
+
+      function resetTransientState() {
+        state.dirtyTargets = [];
+        state.dirtyGlobalMutation = false;
+        state.trustedPointerDown = false;
+        state.lastTrustedGestureAt = 0;
+        state.hasShadowDOM = false;
+        clearPreservedSelectionState();
+        state.lastPostedKind = "";
+        state.lastPostedPreview = "";
+      }
+
       globalThis.__neonInkPassageBridge = {
         installed: true,
         activate: function(token, maxPreviewLength, pageScriptsEnabled) {
-          if (state.debounceTimer !== null) {
-            clearTimeout(state.debounceTimer);
-            state.debounceTimer = null;
-          }
-          if (state.mutationReconcileTimer !== null) {
-            clearTimeout(state.mutationReconcileTimer);
-            state.mutationReconcileTimer = null;
-          }
-          clearHighlightsInternal(true);
-          invalidateWalkCache();
+          stopPendingWork();
           state.walkCount = 0;
           state.reconcileCount = 0;
           state.styleRewriteCount = 0;
           state.domMutationVersion = 0;
           state.reconciledDomMutationVersion = 0;
           state.highlightRevision = 0;
-          state.dirtyTargets = [];
-          state.dirtyGlobalMutation = false;
-          state.dirtyLayout = false;
-          state.trustedPointerDown = false;
-          state.lastTrustedGestureAt = 0;
-          state.hasShadowDOM = false;
           state.token = token || "";
           state.highlightPrefix = makeOpaqueHighlightPrefix();
           state.maxPreviewLength = maxPreviewLength || 240;
           state.pageScriptsEnabled = !!pageScriptsEnabled;
-          clearPreservedSelectionState();
-          state.lastPostedKind = "";
-          state.lastPostedPreview = "";
+          resetTransientState();
           attachDocumentListeners();
           startMutationObserver();
           startResizeObserver();
@@ -2027,29 +2117,12 @@ enum PassageHTMLBridgeScripts {
           if (!state.token || tokenList.indexOf(state.token) === -1) {
             return { stale: true };
           }
-          if (state.debounceTimer !== null) {
-            clearTimeout(state.debounceTimer);
-            state.debounceTimer = null;
-          }
-          if (state.mutationReconcileTimer !== null) {
-            clearTimeout(state.mutationReconcileTimer);
-            state.mutationReconcileTimer = null;
-          }
-          clearHighlightsInternal(true);
-          invalidateWalkCache();
+          stopPendingWork();
           detachDocumentListeners();
           stopMutationObserver();
           stopResizeObserver();
           state.token = "";
-          state.dirtyTargets = [];
-          state.dirtyGlobalMutation = false;
-          state.dirtyLayout = false;
-          state.trustedPointerDown = false;
-          state.lastTrustedGestureAt = 0;
-          state.hasShadowDOM = false;
-          clearPreservedSelectionState();
-          state.lastPostedKind = "";
-          state.lastPostedPreview = "";
+          resetTransientState();
           return { ok: true };
         },
         captureSnapshot: function(token, includeSelection) {
@@ -2077,8 +2150,7 @@ enum PassageHTMLBridgeScripts {
                 targetRange = liveRange;
                 selectionSource = "live";
                 try {
-                  state.lastNonEmptyRange = liveRange.cloneRange();
-                  state.lastSelectedText = state.lastNonEmptyRange.toString();
+                  rememberTrustedRange(liveRange, liveRangeText);
                 } catch (_) {}
               }
             }
@@ -2120,6 +2192,7 @@ enum PassageHTMLBridgeScripts {
           return {
             visibleText: walked.visibleText,
             selectionSource: selectionSource,
+            rangeVersion: state.rangeVersion,
             rangeStart: walked.rangeStart,
             rangeLength: walked.rangeEnd - walked.rangeStart
           };
@@ -2131,13 +2204,14 @@ enum PassageHTMLBridgeScripts {
           const useNative = !!nativeOverlay;
           flushPendingMutationReconciliation();
           clearHighlightsInternal(useNative);
+          // Check every time because the environment can change between calls.
+          const cssSupported = !useNative && (typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight !== "undefined");
 
           if (!Array.isArray(highlights) || highlights.length === 0) {
             if (useNative) {
               state.highlightRevision = typeof highlightRevision === "number" ? highlightRevision : 0;
               return { mode: "overlay", appliedCount: 0, skippedOutOfBoundsCount: 0, rects: [] };
             }
-            const cssSupported = (typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight !== "undefined");
             return {
               mode: cssSupported ? "css" : "overlay",
               appliedCount: 0,
@@ -2149,8 +2223,7 @@ enum PassageHTMLBridgeScripts {
           const totalLen = walked.utf16Length;
           const byBucket = {};
           const resolvedSpecs = [];
-          let appliedCount = 0;
-          let skippedCount = 0;
+          let lastHighlightApplied = false;
 
           for (let i = 0; i < highlights.length; i += 1) {
             const item = highlights[i];
@@ -2160,32 +2233,28 @@ enum PassageHTMLBridgeScripts {
             const slot = typeof item.slot === "number" ? item.slot : 0;
             const expectedText = typeof item.expectedText === "string" ? item.expectedText : null;
             if (start < 0 || length <= 0 || start >= totalLen) {
-              skippedCount += 1;
               continue;
             }
             if (expectedText !== null) {
               if (start + length > totalLen || walked.visibleText.slice(start, start + length) !== expectedText) {
-                skippedCount += 1;
                 continue;
               }
             }
             const clampedLen = Math.min(length, totalLen - start);
             const mapped = domRangeForUTF16(walked.segments, totalLen, start, clampedLen);
             if (!mapped || !mapped.range) {
-              skippedCount += 1;
               continue;
             }
             let expectedRangeText = "";
             try {
               expectedRangeText = mapped.range.toString();
             } catch (_) {
-              skippedCount += 1;
               continue;
             }
             const expectedVisibleText = expectedText !== null
               ? expectedText
               : walked.visibleText.slice(start, start + clampedLen);
-            appliedCount += 1;
+            lastHighlightApplied = i === highlights.length - 1;
             if (!useNative) {
               if (!byBucket[bucket]) {
                 byBucket[bucket] = [];
@@ -2212,6 +2281,8 @@ enum PassageHTMLBridgeScripts {
               expectedRangeText: expectedRangeText
             });
           }
+          const appliedCount = resolvedSpecs.length;
+          const skippedCount = highlights.length - appliedCount;
 
           if (useNative) {
             state.highlightRevision = typeof highlightRevision === "number" ? highlightRevision : 0;
@@ -2224,6 +2295,7 @@ enum PassageHTMLBridgeScripts {
             state.nativeRectsSequence += 1;
             return {
               mode: "overlay",
+              lastHighlightApplied: lastHighlightApplied,
               appliedCount: appliedCount,
               skippedOutOfBoundsCount: skippedCount,
               rects: computed.rects,
@@ -2232,7 +2304,6 @@ enum PassageHTMLBridgeScripts {
           }
 
           if (appliedCount === 0) {
-            const cssSupported = (typeof CSS !== "undefined" && !!CSS.highlights && typeof Highlight !== "undefined");
             return {
               mode: cssSupported ? "css" : "overlay",
               appliedCount: 0,
@@ -2240,14 +2311,7 @@ enum PassageHTMLBridgeScripts {
             };
           }
 
-          const canUseCSSHighlight = (
-            typeof CSS !== "undefined" &&
-            !!CSS.highlights &&
-            typeof Highlight !== "undefined" &&
-            ensureHighlightStyleSheet(palette)
-          );
-
-          if (canUseCSSHighlight) {
+          if (cssSupported && ensureHighlightStyleSheet(palette)) {
             const buckets = Object.keys(byBucket);
             for (let i = 0; i < buckets.length; i += 1) {
               const bucket = buckets[i];
@@ -2260,6 +2324,7 @@ enum PassageHTMLBridgeScripts {
             state.appliedPalette = palette || {};
             return {
               mode: "css",
+              lastHighlightApplied: lastHighlightApplied,
               appliedCount: appliedCount,
               skippedOutOfBoundsCount: skippedCount
             };
@@ -2272,6 +2337,7 @@ enum PassageHTMLBridgeScripts {
             state.appliedPalette = palette || {};
             return {
               mode: "overlay",
+              lastHighlightApplied: lastHighlightApplied,
               appliedCount: appliedCount,
               skippedOutOfBoundsCount: skippedCount
             };
@@ -2331,23 +2397,7 @@ enum PassageHTMLBridgeScripts {
             return { error: "outOfBounds", documentUTF16Length: totalLen };
           }
 
-          let didScroll = false;
-          const rect = mapped.range.getBoundingClientRect();
-          if (rect && (rect.width > 0 || rect.height > 0)) {
-            const viewportHeight = window.innerHeight || 600;
-            const targetY = Math.max(0, (window.scrollY || 0) + rect.top - Math.round(viewportHeight * 0.25));
-            window.scrollTo({ top: targetY, behavior: "auto" });
-            didScroll = true;
-          } else {
-            const container = mapped.range.startContainer;
-            const el = container && getNodeType(container) === Node.ELEMENT_NODE
-              ? container
-              : (container && getParentElement(container));
-            if (el && typeof el.scrollIntoView === "function") {
-              el.scrollIntoView({ block: "center", inline: "nearest" });
-              didScroll = true;
-            }
-          }
+          const didScroll = revealRange(mapped.range, effectiveLen === 0);
           if (didScroll && state.highlightMode === "native" && state.activeHighlightSpecs.length > 0) {
             scheduleNativeHighlightSync(false);
           }
@@ -2403,38 +2453,31 @@ enum PassageHTMLBridgeScripts {
     static let activateDocumentScript: String = bootstrapUserScript
         + "\nreturn globalThis.__neonInkPassageBridge.activate(token, maxPreviewLength, pageScriptsEnabled);"
 
-    static let captureSnapshotScript: String = """
+    /// Report a missing bridge as stale instead of throwing.
+    private static let missingBridgeGuard = """
     if (!globalThis.__neonInkPassageBridge) {
       return { stale: true };
     }
+
+    """
+
+    static let captureSnapshotScript: String = missingBridgeGuard + """
     return globalThis.__neonInkPassageBridge.captureSnapshot(token, includeSelection);
     """
 
-    static let applyHighlightsScript: String = """
-    if (!globalThis.__neonInkPassageBridge) {
-      return { stale: true };
-    }
+    static let applyHighlightsScript: String = missingBridgeGuard + """
     return globalThis.__neonInkPassageBridge.applyHighlights(token, highlights, palette, nativeOverlay, highlightRevision);
     """
 
-    static let jumpToRangeScript: String = """
-    if (!globalThis.__neonInkPassageBridge) {
-      return { stale: true };
-    }
+    static let jumpToRangeScript: String = missingBridgeGuard + """
     return globalThis.__neonInkPassageBridge.jumpToRange(token, start, length, expectedText, expectedContext, expectedContextOffset);
     """
 
-    static let clearSelectionScript: String = """
-    if (!globalThis.__neonInkPassageBridge) {
-      return { stale: true };
-    }
+    static let clearSelectionScript: String = missingBridgeGuard + """
     return globalThis.__neonInkPassageBridge.clearSelection(token);
     """
 
-    static let invalidateBridgeScript: String = """
-    if (!globalThis.__neonInkPassageBridge) {
-      return { stale: true };
-    }
+    static let invalidateBridgeScript: String = missingBridgeGuard + """
     return globalThis.__neonInkPassageBridge.invalidate(tokens);
     """
 }

@@ -3,6 +3,85 @@ import NeonInkCore
 import XCTest
 
 final class ThemeAndCodecTests: XCTestCase {
+    func testImportContrastFollowsReaderLayersAndExtendedLinkChoice() throws {
+        var theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper"))
+        let white = try XCTUnwrap(HexColor("#FFFFFF"))
+        let black = try XCTUnwrap(HexColor("#000000"))
+        let clear = try XCTUnwrap(HexColor("#00000000"))
+        theme.overrides = [.windowBackground: white, .readerBackground: clear, .text: clear, .mutedText: clear,
+                           .accent: white, .link: clear, .codeBackground: clear, .codeText: black]
+        let data = try ThemeJSONCodec.exportJSON(theme: theme)
+        let preview = try ThemeJSONCodec.validateAndPreview(data: data, existingCustomThemes: []).get()
+        let report = preview.contrastReport
+        XCTAssertEqual(report.textContrast, 1)
+        XCTAssertEqual(report.linkContrast, 1)
+        XCTAssertEqual(report.mutedContrast, 1)
+        XCTAssertEqual(report.codeContrast, 21, accuracy: 0.001)
+        XCTAssertTrue(report.issues.contains { $0.id == "link" })
+
+        var colors = preview.resolvedColors
+        colors.codeText = clear
+        colors.link = black
+        XCTAssertEqual(colors.contrastReport().codeContrast, 1)
+        XCTAssertEqual(colors.contrastReport(useExtendedPalette: false).linkContrast, 1)
+        XCTAssertEqual(colors.contrastReport(useExtendedPalette: true).linkContrast, 21, accuracy: 0.001)
+        XCTAssertEqual(colors.link, black)
+
+        colors.readerBackground = try XCTUnwrap(HexColor("#00000080"))
+        colors.codeBackground = try XCTUnwrap(HexColor("#FFFFFF80"))
+        colors.codeText = try XCTUnwrap(HexColor("#00000080"))
+        let gray = 127.0 / 255
+        let surface = 1 - (1 - gray) * gray
+        let ink = surface * gray
+        let expected = HexColor(red: ink, green: ink, blue: ink)
+            .contrastRatio(with: HexColor(red: surface, green: surface, blue: surface))
+        XCTAssertEqual(colors.contrastReport().codeContrast, expected, accuracy: 0.001)
+    }
+
+    func testBlankThemeNameGivesTheSameGuidanceOnImportAndExport() throws {
+        let json = #"{"schemaVersion":1,"name":" ","appearance":"light","basePalette":"paper","colors":{}}"#
+        let expected = ThemeImportError.invalidName("Enter a theme name.")
+        XCTAssertEqual(ThemeJSONCodec.validateAndPreview(data: Data(json.utf8), existingCustomThemes: []), .failure(expected))
+        var theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper"))
+        theme.name = " "
+        XCTAssertThrowsError(try ThemeJSONCodec.exportJSON(theme: theme)) { error in
+            XCTAssertEqual(error as? ThemeImportError, expected)
+        }
+    }
+
+    func testDuplicateNamesFitImportLimitsAndInvalidNamesCannotExport() throws {
+        var theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper"))
+        theme.name = String(repeating: "é", count: 80)
+        let data = try ThemeJSONCodec.exportJSON(theme: theme)
+        let preview = try ThemeJSONCodec.validateAndPreview(data: data, existingCustomThemes: [theme]).get()
+        XCTAssertEqual(preview.suggestedName, String(theme.name.prefix(78)) + " 2")
+        let existing = [theme.name] + (2...9).map { String(theme.name.prefix(78)) + " \($0)" }
+        theme.name = ThemeCatalog.uniqueCustomName(basedOn: theme.name, existingNames: existing)
+        XCTAssertEqual(theme.name.count, 80)
+        XCTAssertTrue(theme.name.hasSuffix(" 10"))
+        let copy = try ThemeJSONCodec.exportJSON(theme: theme)
+        XCTAssertEqual(try ThemeJSONCodec.validateAndPreview(data: copy, existingCustomThemes: []).get().theme.name, theme.name)
+
+        for invalid in [" ", "DaTa:blue", "Line\nBreak", theme.name + "x"] {
+            theme.name = invalid
+            XCTAssertNotNil(ThemeJSONCodec.nameProblem(invalid))
+            XCTAssertThrowsError(try ThemeJSONCodec.exportJSON(theme: theme))
+            XCTAssertNil(ThemeJSONCodec.nameProblem(ThemeCatalog.uniqueCustomName(basedOn: invalid, existingNames: [])))
+        }
+    }
+
+    func testMalformedTypographyRestoresOnlyInvalidFields() throws {
+        let valid = ReadingTypographySettings(typeface: .classicSerif, fontSize: 19, lineSpacingMultiple: 1.7, columnWidth: 625.5)
+        let fields: [WritableKeyPath<ReadingTypographySettings, Double>] = [\.fontSize, \.columnWidth, \.lineSpacingMultiple]
+        for key in fields {
+            var settings = valid
+            settings[keyPath: key] = 1e20
+            let data = try JSONEncoder().encode(settings)
+            settings[keyPath: key] = ReadingTypographySettings.default[keyPath: key]
+            XCTAssertEqual(try JSONDecoder().decode(ReadingTypographySettings.self, from: data), settings)
+        }
+    }
+
     func testAutomaticAndHandpickedLandscapeRoundTrips() throws {
         var theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "midnight"))
         let automatic = try ThemeJSONCodec.exportJSON(theme: theme)
@@ -154,16 +233,14 @@ final class ThemeAndCodecTests: XCTestCase {
         let report = resolved.contrastReport()
 
         XCTAssertTrue(report.hasWarnings)
-        XCTAssertEqual(Set(report.issues.map(\.id)), ["text", "link", "code", "muted", "list", "hover", "selection"])
+        XCTAssertEqual(report.issues.map(\.id), ["text", "link", "code", "muted", "list", "hover", "selection"])
+        XCTAssertEqual(report.issues.map(\.minimumRecommended), [4.5, 4.5, 4.5, 3.0, 4.5, 4.5, 4.5])
 
-        // Verify computed ratios match exact WCAG luminance formula
-        XCTAssertEqual(report.textContrast, resolved.text.contrastRatio(with: resolved.readerBackground), accuracy: 0.0001)
-        XCTAssertEqual(report.linkContrast, resolved.link.contrastRatio(with: resolved.readerBackground), accuracy: 0.0001)
-        XCTAssertEqual(report.codeContrast, resolved.codeText.contrastRatio(with: resolved.codeBackground), accuracy: 0.0001)
-        XCTAssertEqual(report.mutedContrast, resolved.mutedText.contrastRatio(with: resolved.readerBackground), accuracy: 0.0001)
-
-        // #CCCCCC on #FFFFFF has WCAG contrast ~1.61
-        XCTAssertEqual(report.textContrast, 1.605, accuracy: 0.02)
+        // WCAG 2 ratios worked out separately from the sRGB values above
+        XCTAssertEqual(report.textContrast, 1.605929, accuracy: 0.0001)
+        XCTAssertEqual(report.linkContrast, 1.358247, accuracy: 0.0001)
+        XCTAssertEqual(report.codeContrast, 1.289569, accuracy: 0.0001)
+        XCTAssertEqual(report.mutedContrast, 1.160230, accuracy: 0.0001)
         XCTAssertLessThan(report.textContrast, 4.5)
         XCTAssertLessThan(report.linkContrast, 4.5)
         XCTAssertLessThan(report.codeContrast, 4.5)
@@ -414,30 +491,29 @@ final class ThemeAndCodecTests: XCTestCase {
             .failure(.unknownBasePalette("solarized-dark"))
         )
 
-        // 5. Oversized payload (> 64 KiB)
-        let oversized = Data(repeating: 0x20, count: ThemeJSONCodec.maxPayloadBytes + 1)
+        // 5. A valid theme may use exactly 64 KiB, but not one byte more
+        var padded = Data(#"{"schemaVersion":1,"name":"Paper","appearance":"light","basePalette":"paper","colors":{}}"#.utf8)
+        padded.append(Data(repeating: 0x20, count: 65_536 - padded.count))
+        XCTAssertNoThrow(try ThemeJSONCodec.validateAndPreview(data: padded, existingCustomThemes: []).get())
+        padded.append(0x20)
         XCTAssertEqual(
-            ThemeJSONCodec.validateAndPreview(data: oversized, existingCustomThemes: []),
+            ThemeJSONCodec.validateAndPreview(data: padded, existingCustomThemes: []),
             .failure(.payloadTooLarge)
         )
 
         // 6. Unsafe content patterns (<script>, javascript:, https://, file://, ../)
-        let unsafePayloads: [String] = [
+        let unsafeNames = [
+            "<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "Remote https://evil.example/a.css",
+            "Local file:///etc/passwd",
+            "../secrets.json"
+        ]
+        let unsafePayloads = unsafeNames.map { name in
             """
-            { "schemaVersion": 1, "name": "<script>alert(1)</script>", "appearance": "light", "basePalette": "paper", "colors": {} }
-            """,
+            { "schemaVersion": 1, "name": "\(name)", "appearance": "light", "basePalette": "paper", "colors": {} }
             """
-            { "schemaVersion": 1, "name": "javascript:alert(1)", "appearance": "light", "basePalette": "paper", "colors": {} }
-            """,
-            """
-            { "schemaVersion": 1, "name": "Remote https://evil.example/a.css", "appearance": "light", "basePalette": "paper", "colors": {} }
-            """,
-            """
-            { "schemaVersion": 1, "name": "Local file:///etc/passwd", "appearance": "light", "basePalette": "paper", "colors": {} }
-            """,
-            """
-            { "schemaVersion": 1, "name": "../secrets.json", "appearance": "light", "basePalette": "paper", "colors": {} }
-            """,
+        } + [
             """
             { "schemaVersion": 1, "name": "Extra Key", "appearance": "light", "basePalette": "paper", "colors": {}, "customCSS": "body { color: red; }" }
             """

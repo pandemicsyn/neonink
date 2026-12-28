@@ -54,7 +54,7 @@ struct QuickOpenSheet: View {
                         Button(libraryLabel(library)) { search.scope = .local }
                         Button("All Libraries") { search.scope = .all }
                     } label: {
-                        Label(searchLocation, systemImage: isCloudLibrary(library) ? "icloud" : "folder")
+                        Label(searchLocation, systemImage: search.scope.symbol(isCloud: isCloudLibrary(library)))
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 300, alignment: .leading)

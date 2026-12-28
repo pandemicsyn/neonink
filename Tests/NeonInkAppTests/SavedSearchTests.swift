@@ -78,7 +78,10 @@ final class SavedSearchTests: XCTestCase {
         b.name = "Iceland"
         XCTAssertEqual(store.savedSearches, [b])
         XCTAssertThrowsError(try store.saveCollection(b, replacing: a))
+        let films = SavedSearch(name: "Films", query: "tag:film")
+        try store.saveCollection(films)
         try store.removeCollection(a.id)
-        XCTAssertTrue(persistence.load().savedSearches.isEmpty)
+        XCTAssertEqual(store.savedSearches, [films])
+        XCTAssertEqual(try savedRegistry(persistence).savedSearches, [films])
     }
 }

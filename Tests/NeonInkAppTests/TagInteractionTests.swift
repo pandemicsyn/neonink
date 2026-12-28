@@ -17,6 +17,8 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertTrue(scope(.idle, offline: [library.id, other.id]).isEmpty)
         XCTAssertTrue(scope(.idle, offline: [library.id], id: library.id).isEmpty)
         XCTAssertEqual(scope(.searching, offline: [library.id]).map(\.id), [other.id])
+        XCTAssertEqual(scope(.searching).map(\.id), [library.id, other.id])
+        XCTAssertEqual(scope(.searching, id: other.id).map(\.id), [other.id])
     }
 
     func testFilterChoicesRespectCaretNegationAndLiteralSearch() throws {
@@ -178,28 +180,35 @@ final class TagInteractionTests: XCTestCase {
     func testFocusedReaderActionKeepsSelectionAndRejectsStaleTarget() throws {
         let view = NeonInkTextView(frame: .zero)
         let href = try XCTUnwrap(TagLink.matches("#film").first).href
-        view.string = "Try #film"
+        view.string = "Try #film or #travel"
         let selection = NSRange(location: 4, length: 5)
         view.textStorage?.addAttribute(.link, value: href, range: selection)
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertTrue(view.selectTag(backwards: false))
-        var opened: String?
-        view.onLinkTap = { opened = $0 }
+        var opened: [String] = []
+        view.onLinkTap = { opened.append($0) }
         let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Find #film" })
         XCTAssertEqual(action.handler?(), true)
-        XCTAssertEqual(opened, href)
+        XCTAssertEqual(opened, [href])
         XCTAssertEqual(view.selectedRange(), selection)
         XCTAssertEqual((view.string as NSString).substring(with: selection), "#film")
+        // The saved action does nothing once the selection is plain text or another tag.
         view.setSelectedRange(NSRange(location: 0, length: 0))
         XCTAssertEqual(action.handler?(), false)
+        let travel = (view.string as NSString).range(of: "#travel")
+        view.textStorage?.addAttribute(.link, value: try XCTUnwrap(TagLink.matches("#travel").first).href, range: travel)
+        view.setSelectedRange(travel)
+        XCTAssertTrue(view.accessibilityCustomActions()?.contains { $0.name == "Find #travel" } == true)
+        XCTAssertEqual(action.handler?(), false)
+        XCTAssertEqual(opened, [href])
     }
 
     func testHoverNamesTagAndLibraryButKeepsOrdinaryAddresses() throws {
-        func reader(library: String?) -> SelectableReaderView {
+        func reader(library: String?, source: Bool = false) -> SelectableReaderView {
             SelectableReaderView(
-                renderedDocument: nil, sourceText: nil, sourceRevision: nil, documentFormat: .markdown, isSourceMode: false,
+                renderedDocument: nil, sourceText: source ? "#film" : nil, sourceRevision: nil, documentFormat: source ? .html : .markdown, isSourceMode: source,
                 themeSnapshot: AppearancePreferences.default.snapshot(for: .light), findMatches: [], activeFindMatchIndex: 0,
-                findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, tagLibrary: library,
+                findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, passageSelectionController: PassageSelectionController(), tagLibrary: library,
                 onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in }
             )
         }
@@ -228,11 +237,22 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(hover("#trip/north"), "Find #trip/north in Northlight")
         XCTAssertEqual(hover("site"), address)
         view.setSelectedRange(range("#travel"))
-        XCTAssertTrue(view.accessibilityCustomActions()?.contains { $0.name == "Find #travel in Northlight" } == true)
+        let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Find #travel in Northlight" })
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Control T") == true)
         // Release notes and standalone files have no library to search.
         coordinator.parent = reader(library: nil)
         XCTAssertNil(hover("#travel"))
+        XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name.hasPrefix("Find #") } == true)
+        XCTAssertEqual(action.handler?(), false)
         XCTAssertEqual(hover("site"), address)
+        coordinator.applyViewUpdate(reader(library: "Northlight", source: true))
+        XCTAssertFalse(view.accessibilityHelp()?.contains("Control T") == true)
+        XCTAssertFalse(view.selectTag(backwards: false))
+        coordinator.applyViewUpdate(reader(library: "Northlight"))
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Control T") == true)
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Review") == true)
+        coordinator.applyViewUpdate(reader(library: nil))
+        XCTAssertFalse(view.accessibilityHelp()?.contains("Control T") == true)
     }
 
     func testTagNavigationSpansStyleRunsAndStopsOnlyOnce() throws {
@@ -255,13 +275,18 @@ final class TagInteractionTests: XCTestCase {
     }
 
     func testReaderOpensTagInOriginatingLibraryWithoutChangingDocument() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        store.libraries = [library]
+        func makeLibrary(_ name: String) throws -> LibraryRecord {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return LibraryRecord(displayName: name, rootPath: folder.path)
+        }
+        // The note is in the second library, so opening its tag in the first would show.
+        let library = try makeLibrary("Studio")
+        store.libraries = [try makeLibrary("Field Notes"), library]
         let id = DocumentID(libraryID: library.id, relativePath: "Daybreak.md")
         store.currentDocumentID = id
         let link = try XCTUnwrap(TagLink.matches("#travel/iceland").first)

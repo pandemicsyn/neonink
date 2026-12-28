@@ -12,6 +12,13 @@ enum MermaidDiagramRenderState {
     var renderedImage: NSImage? { if case .rendered(let image) = self { image } else { nil } }
     var failureReason: MermaidFailureReason? { if case .failed(let reason) = self { reason } else { nil } }
     var isFailed: Bool { failureReason != nil }
+    var canRetry: Bool {
+        switch self {
+        case .failed(.emptySource), .failed(.sourceTooLarge): false
+        case .failed: true
+        default: false
+        }
+    }
 }
 
 // MARK: - Reader Controller
@@ -127,6 +134,7 @@ final class MermaidReaderController {
     private(set) var generation: UInt64 = 0
     private(set) var slots: [Slot] = []
     var onHeightChange: (() -> Void)?
+    var pasteboard = NSPasteboard.general
     var diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
     private var headings: [RenderedHeading] = []
     private(set) var zoomWindowController: MermaidDiagramZoomWindowController?
@@ -283,7 +291,7 @@ final class MermaidReaderController {
 
     func retryDiagram(for diagramID: String) {
         guard let i = slots.firstIndex(where: { $0.descriptor.id == diagramID }) else { return }
-        guard !slots[i].descriptor.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard slots[i].state.canRetry else { return }
         activeTasks.removeValue(forKey: diagramID)?.task.cancel()
         slots[i].state = .pending
         slots[i].showsSourceOverride = false
@@ -294,8 +302,8 @@ final class MermaidReaderController {
 
     func copySource(for diagramID: String) {
         guard let slot = slot(for: diagramID) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(slot.descriptor.source, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(slot.descriptor.source, forType: .string)
     }
 
     func openZoomViewer(for diagramID: String) {
@@ -582,14 +590,7 @@ final class MermaidReaderController {
             if let existing = slots[i].overlayView {
                 overlay = existing
             } else {
-                let created = NSHostingView(rootView: MermaidDiagramCardView(
-                    controller: self,
-                    diagramID: slots[i].descriptor.id,
-                    diagramNumber: slots[i].descriptor.index + 1,
-                    state: slots[i].state,
-                    showsSourceOverride: slots[i].showsSourceOverride,
-                    theme: theme
-                ))
+                let created = NSHostingView(rootView: card(at: i, theme: theme))
                 created.appearance = appearance
                 created.setAccessibilityRole(.group)
                 created.setAccessibilityLabel("Mermaid diagram \(slots[i].descriptor.index + 1)")
@@ -665,7 +666,7 @@ final class MermaidReaderController {
             openZoomViewer(for: diagramID)
             return true
         case .retry:
-            guard case .failed(let reason) = slot.state, reason != .emptySource else { return false }
+            guard slot.state.canRetry else { return false }
             retryDiagram(for: diagramID)
             return true
         case .copySource:
@@ -681,51 +682,30 @@ final class MermaidReaderController {
         for slot in slots where slot.overlayView != nil && slot.overlayView?.isHidden == false {
             let diagramID = slot.descriptor.id
             let labelPrefix = "Mermaid diagram \(slot.descriptor.index + 1)"
+            func append(_ name: String, _ kind: OverlayAccessibilityActionKind) {
+                actions.append(
+                    NSAccessibilityCustomAction(name: name) { [weak self] in
+                        self?.performOverlayAccessibilityAction(
+                            kind,
+                            for: diagramID,
+                            expectedGeneration: expectedGeneration
+                        ) ?? false
+                    }
+                )
+            }
             if slot.state.renderedImage != nil {
                 let toggleKind: OverlayAccessibilityActionKind = slot.showsSourceOverride ? .showDiagram : .showSource
                 let toggleName = slot.showsSourceOverride
                     ? "Show rendered \(labelPrefix)"
                     : "Show \(labelPrefix) source"
-                actions.append(
-                    NSAccessibilityCustomAction(name: toggleName) { [weak self] in
-                        self?.performOverlayAccessibilityAction(
-                            toggleKind,
-                            for: diagramID,
-                            expectedGeneration: expectedGeneration
-                        ) ?? false
-                    }
-                )
-                actions.append(
-                    NSAccessibilityCustomAction(name: "Zoom \(labelPrefix)") { [weak self] in
-                        self?.performOverlayAccessibilityAction(
-                            .zoom,
-                            for: diagramID,
-                            expectedGeneration: expectedGeneration
-                        ) ?? false
-                    }
-                )
+                append(toggleName, toggleKind)
+                append("Zoom \(labelPrefix)", .zoom)
             }
-            if case .failed(let reason) = slot.state, reason != .emptySource {
-                actions.append(
-                    NSAccessibilityCustomAction(name: "Retry \(labelPrefix)") { [weak self] in
-                        self?.performOverlayAccessibilityAction(
-                            .retry,
-                            for: diagramID,
-                            expectedGeneration: expectedGeneration
-                        ) ?? false
-                    }
-                )
+            if slot.state.canRetry {
+                append("Retry \(labelPrefix)", .retry)
             }
             if !slot.descriptor.source.isEmpty {
-                actions.append(
-                    NSAccessibilityCustomAction(name: "Copy \(labelPrefix) source") { [weak self] in
-                        self?.performOverlayAccessibilityAction(
-                            .copySource,
-                            for: diagramID,
-                            expectedGeneration: expectedGeneration
-                        ) ?? false
-                    }
-                )
+                append("Copy \(labelPrefix) source", .copySource)
             }
         }
         return actions
@@ -773,7 +753,11 @@ final class MermaidReaderController {
     private func refreshCard(at i: Int) {
         guard slots.indices.contains(i), let overlay = slots[i].overlayView, let theme = syncKey?.theme else { return }
         overlay.appearance = NSAppearance(named: theme.isDarkSurface ? .darkAqua : .aqua)
-        overlay.rootView = MermaidDiagramCardView(
+        overlay.rootView = card(at: i, theme: theme)
+    }
+
+    private func card(at i: Int, theme: ResolvedThemeSnapshot) -> MermaidDiagramCardView {
+        MermaidDiagramCardView(
             controller: self,
             diagramID: slots[i].descriptor.id,
             diagramNumber: slots[i].descriptor.index + 1,

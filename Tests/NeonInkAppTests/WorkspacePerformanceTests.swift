@@ -74,6 +74,12 @@ final class WorkspacePerformanceTests: XCTestCase {
             await store.applySuccessfulSnapshot(outcome.snapshot, reconciliation: outcome.reconciliation, isInitialBaseline: false)
             record("applySnapshotMs", since: applyStart)
             await store.lastSearchSyncTask?.value
+            // An unchanged catalog would be fast too. Check that the edit arrived.
+            let revision = DocumentRevisionHasher.sha256Hex(data: data)
+            XCTAssertEqual(store.latestSnapshotsByLibrary[library.id]?.documents[id]?.revision, revision)
+            let index = await store.searchCoordinator.currentIndex()
+            let indexed = try await XCTUnwrap(index).indexedRevisions(for: library.id)
+            XCTAssertEqual(indexed[path], revision)
             store.saveImmediately()
             XCTAssertEqual(store.documentsByLibrary[library.id]?.count, count)
         }

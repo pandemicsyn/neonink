@@ -239,7 +239,7 @@ import Testing
         """
         try put("Meadow.md", body)
         let plan = try await preview(source)
-        #expect(plan.warnings.count == 4)
+        try #require(plan.warnings.count == 4)
         #expect(plan.warnings[0].message == "“Meadow.md” links to a note we couldn’t find. We’ll leave the link as it is.")
         #expect(plan.warnings[0].details == ["Bear ID: 112233"])
         #expect(plan.warnings[1].message == "The link “Trail Plan” in “Meadow.md” points to a note we couldn’t find. We’ll leave the link as it is.")
@@ -454,13 +454,16 @@ import Testing
             let notice = BearConversionPlan.notice(for: failure)
             #expect(notice.message == "The import stopped. A hidden folder may still be in “\(root.lastPathComponent)”. Check it in Finder before trying again.")
             #expect(notice.details == ["Save location: \(root.path)", "Hidden folder: \(failure.stage.name)"])
-            let verifiedURL = try #require(BearImport.verifiedStageURL(for: failure.stage))
-            #expect(verifiedURL.lastPathComponent == failure.stage.name)
+            // Show in Finder reads the location from the notice, not the failure.
+            let stage = try #require(notice.stageLocation)
+            #expect(stage == failure.stage)
+            let verifiedURL = try #require(BearImport.verifiedStageURL(for: stage))
+            #expect(verifiedURL.lastPathComponent == stage.name)
 
             try FileManager.default.removeItem(at: verifiedURL)
-            #expect(BearImport.verifiedStageURL(for: failure.stage) == nil)
+            #expect(BearImport.verifiedStageURL(for: stage) == nil)
             try FileManager.default.createDirectory(at: verifiedURL, withIntermediateDirectories: false)
-            #expect(BearImport.verifiedStageURL(for: failure.stage) == nil)
+            #expect(BearImport.verifiedStageURL(for: stage) == nil)
         }
     }
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MCP
 @testable import NeonInk
@@ -288,6 +289,8 @@ final class MCPHTTPEndToEndTests: XCTestCase {
         let id = workspace.readOnlyLibrary.id
         let question = " Public rollback guide? "
         let objective = " Prefer official guides. "
+        // A reply that trims its input must not slip past the privacy checks.
+        let submitted = ["Public rollback guide", "Prefer official guides"]
         try await withHTTPService(stateURL: workspace.stateURL, agentSearch: fixture.agentSearch) { _, client, recorder, _ in
             let args: [String: MCP.Value] = ["library_id": .string(id.uuidString), "query": .string(question), "objective": .string(objective)]
             func denied(_ arguments: [String: MCP.Value], _ code: String) async throws {
@@ -295,8 +298,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 XCTAssertTrue(response.isError)
                 XCTAssertEqual(response.payload["error"]?.objectValue?["code"]?.stringValue, code)
                 XCTAssertFalse(response.rawText.contains("secret"))
-                XCTAssertFalse(response.rawText.contains(question))
-                XCTAssertFalse(response.rawText.contains(objective))
+                for text in submitted { XCTAssertFalse(response.rawText.contains(text), text) }
                 XCTAssertFalse(response.rawText.contains("example.org"))
             }
             try await denied(["query": .string(question), "objective": .string(objective)], "invalid_arguments")
@@ -315,7 +317,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let result = try await client.callTool("research_web", arguments: args)
             XCTAssertFalse(result.isError)
             XCTAssertFalse(result.rawText.contains("secret"))
-            XCTAssertFalse(result.rawText.contains(question))
+            for text in submitted { XCTAssertFalse(result.rawText.contains(text), text) }
             XCTAssertTrue(result.payload["warning"]?.stringValue?.contains("Untrusted") == true)
             XCTAssertEqual(result.payload["truncated"]?.boolValue, true)
             let sources = try XCTUnwrap(result.payload["sources"]?.arrayValue)
@@ -367,35 +369,60 @@ final class MCPHTTPEndToEndTests: XCTestCase {
         }
     }
 
+    func testConnectionCheckTellsASilentListenerFromAClosedOne() {
+        let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(listener, 0)
+        var open = true
+        defer { if open { Darwin.close(listener) } }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                XCTAssertEqual(Darwin.bind(listener, $0, length), 0)
+                XCTAssertEqual(Darwin.listen(listener, 1), 0)
+                XCTAssertEqual(getsockname(listener, $0, &length), 0)
+            }
+        }
+        let port = Int(UInt16(bigEndian: address.sin_port))
+        XCTAssertNil(loopbackConnectionError(port: port))
+        Darwin.close(listener)
+        open = false
+        XCTAssertEqual(loopbackConnectionError(port: port), .ECONNREFUSED)
+    }
+
     func testAuthDiscoveryStatelessProtocolObserverAndStop() async throws {
         let workspace = try makeTempWorkspace()
         defer { try? FileManager.default.removeItem(at: workspace.baseDir) }
 
-        let token = LoopbackMCPClient.makeBearerToken()
-        let recorder = EventRecorder()
-        let service = MCPHTTPService(
-            handler: MCPLiveToolHandler(stateURL: workspace.stateURL),
-            token: token
-        ) { event in
-            recorder.record(event)
-        }
-        let port = try await service.start(port: 0)
-        XCTAssertGreaterThan(port, 0)
-        let client = LoopbackMCPClient(port: port, token: token)
-        var serviceStopped = false
-
-        do {
+        try await withHTTPService(stateURL: workspace.stateURL) { service, client, recorder, token in
             // 1. Bearer auth is mandatory: missing and wrong tokens fail with 401 before invoking tools.
             let unauth = try await client.postRaw(method: "server/discover", includeDefaultAuth: false)
             XCTAssertEqual(unauth.statusCode, 401)
 
-            let wrongAuth = try await client.postRaw(
-                method: "tools/call",
-                toolName: "list_libraries",
-                params: ["name": .string("list_libraries"), "arguments": .object([:])],
-                authorization: "Bearer \(LoopbackMCPClient.makeBearerToken())"
-            )
-            XCTAssertEqual(wrongAuth.statusCode, 401)
+            // Use a write so running the tool before rejecting the request leaves a file behind.
+            let create: [String: MCP.Value] = [
+                "library_id": .string(workspace.readWriteLibrary.id.uuidString), "path": .string("auth-check.md"),
+                "content": .string("# Auth check\n"), "preview": .bool(false)
+            ]
+            let created = workspace.readWriteRoot.appendingPathComponent("auth-check.md")
+            for authorization in [nil, "Bearer \(LoopbackMCPClient.makeBearerToken())"] {
+                let rejected = try await client.postRaw(
+                    method: "tools/call",
+                    toolName: "create_document",
+                    params: ["name": .string("create_document"), "arguments": .object(create)],
+                    authorization: authorization,
+                    includeDefaultAuth: false
+                )
+                XCTAssertEqual(rejected.statusCode, 401)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: created.path))
+                XCTAssertTrue(try workspace.reviewQueue.pendingRequests().isEmpty)
+            }
+            let allowed = try await client.callTool("create_document", arguments: create)
+            XCTAssertFalse(allowed.isError, allowed.rawText)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: created.path))
 
             // 2. Stateless 2026-07-28 discovery succeeds with JSON response and serverInfo metadata.
             let discovery = try await client.discover()
@@ -436,22 +463,10 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             }
 
             // 6. Stopping the service closes the loopback listener cleanly.
+            let port = try XCTUnwrap(client.endpoint.port)
+            XCTAssertNil(loopbackConnectionError(port: port), "The running service accepts connections")
             await service.stop()
-            serviceStopped = true
-
-            do {
-                _ = try await client.postRaw(method: "server/discover")
-                XCTFail("Expected stopped MCPHTTPService to refuse new loopback connections.")
-            } catch is URLError {
-                // Expected connection refused / cannotConnectToHost after stop().
-            }
-            client.invalidate()
-        } catch {
-            client.invalidate()
-            if !serviceStopped {
-                await service.stop()
-            }
-            throw error
+            XCTAssertEqual(loopbackConnectionError(port: port), .ECONNREFUSED)
         }
     }
 
@@ -472,13 +487,12 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             let libEntries = try XCTUnwrap(libs.payload["libraries"]?.arrayValue)
             XCTAssertEqual(libEntries.count, 2)
-            let levelsByID = Dictionary(
-                uniqueKeysWithValues: libEntries.compactMap { entry -> (String, String)? in
-                    guard let id = entry.objectValue?["library_id"]?.stringValue,
-                          let level = entry.objectValue?["access_level"]?.stringValue else { return nil }
-                    return (id, level)
-                }
-            )
+            var levelsByID = [String: String]()
+            for entry in libEntries {
+                let id = try XCTUnwrap(entry.objectValue?["library_id"]?.stringValue)
+                let level = try XCTUnwrap(entry.objectValue?["access_level"]?.stringValue)
+                XCTAssertNil(levelsByID.updateValue(level, forKey: id), "Duplicate library ID: \(id)")
+            }
             XCTAssertEqual(levelsByID[workspace.readOnlyLibrary.id.uuidString.lowercased()], "read_only")
             XCTAssertEqual(levelsByID[workspace.readWriteLibrary.id.uuidString.lowercased()], "read_write")
             XCTAssertNil(levelsByID[workspace.privateLibrary.id.uuidString.lowercased()])
@@ -631,7 +645,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertFalse(backlinks.isError)
             let backlinkEntries = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
             XCTAssertEqual(backlinkEntries.count, 1)
-            XCTAssertEqual(backlinkEntries[0].objectValue?["source_path"]?.stringValue, "index.md")
+            XCTAssertEqual(backlinkEntries.first?.objectValue?["source_path"]?.stringValue, "index.md")
 
             // 2. Outline disambiguates repeated "### Rollout" headings under Phase 1 and Phase 2
             let outline = try await client.callTool("get_outline", arguments: [
@@ -645,15 +659,17 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let rolloutSections = sections.filter { $0.objectValue?["title"]?.stringValue == "Rollout" }
             XCTAssertEqual(rolloutSections.count, 2)
 
-            let phase1RolloutID = try XCTUnwrap(rolloutSections[0].objectValue?["section_id"]?.stringValue)
-            let phase2RolloutID = try XCTUnwrap(rolloutSections[1].objectValue?["section_id"]?.stringValue)
+            let phase1Rollout = try XCTUnwrap(rolloutSections.first?.objectValue)
+            let phase2Rollout = try XCTUnwrap(rolloutSections.dropFirst().first?.objectValue)
+            let phase1RolloutID = try XCTUnwrap(phase1Rollout["section_id"]?.stringValue)
+            let phase2RolloutID = try XCTUnwrap(phase2Rollout["section_id"]?.stringValue)
             XCTAssertNotEqual(phase1RolloutID, phase2RolloutID)
             XCTAssertEqual(
-                rolloutSections[0].objectValue?["heading_path"]?.arrayValue?.compactMap(\.stringValue),
+                phase1Rollout["heading_path"]?.arrayValue?.compactMap(\.stringValue),
                 ["Migration Plan", "Phase 1", "Rollout"]
             )
             XCTAssertEqual(
-                rolloutSections[1].objectValue?["heading_path"]?.arrayValue?.compactMap(\.stringValue),
+                phase2Rollout["heading_path"]?.arrayValue?.compactMap(\.stringValue),
                 ["Migration Plan", "Phase 2", "Rollout"]
             )
 
@@ -804,6 +820,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(createCommit.payload["applied"]?.boolValue, true)
             let rev1 = try XCTUnwrap(createCommit.payload["resulting_revision"]?.stringValue)
             let diskBytesV1 = try Data(contentsOf: reportURL)
+            XCTAssertEqual(diskBytesV1, Data(htmlV1.utf8))
             XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: diskBytesV1), rev1)
 
             // Creating same path again conflicts and preserves existing file
@@ -838,8 +855,9 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             let pendingAfterV1 = try workspace.reviewQueue.pendingRequests(forLibraryID: workspace.readWriteLibrary.id)
             XCTAssertEqual(pendingAfterV1.count, 1)
-            XCTAssertEqual(pendingAfterV1[0].path, reportPath)
-            XCTAssertEqual(pendingAfterV1[0].revision, rev1)
+            let pendingRequest = try XCTUnwrap(pendingAfterV1.first)
+            XCTAssertEqual(pendingRequest.path, reportPath)
+            XCTAssertEqual(pendingRequest.revision, rev1)
 
             // 4. replace_report previews by default, then commits complete HTML replacement with preview: false
             let replacePreview = try await client.callTool("replace_report", arguments: [
@@ -901,7 +919,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
                 XCTAssertFalse(entries.contains("MCP"))
                 XCTAssertFalse(entries.contains("Review"))
                 XCTAssertFalse(entries.contains("state.json"))
-                XCTAssertFalse(entries.contains(where: { $0.hasPrefix(".neonink-tmp-") }))
+                XCTAssertFalse(entries.contains(where: { $0.hasPrefix(".neonink-tmp-") || $0.hasSuffix(".lock") }))
             }
         }
     }
@@ -909,10 +927,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
     // MARK: - Helpers
 
     private func writeFile(at url: URL, contents: String) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try Data(contents.utf8).write(to: url, options: .atomic)
+        try writeUTF8(contents, to: url.lastPathComponent, in: url.deletingLastPathComponent())
     }
 }

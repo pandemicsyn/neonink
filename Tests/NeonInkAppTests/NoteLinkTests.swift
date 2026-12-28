@@ -36,7 +36,7 @@ final class NoteLinkTests: XCTestCase {
 
     func testInvalidURLs() throws {
         let id = UUID()
-        XCTAssertNil(NoteLink(try XCTUnwrap(URL(string: "neonink://open?file=x.md&library=\(id)&path=a.md"))))
+        XCTAssertNil(NoteLink(try XCTUnwrap(URL(string: "neonink://open?file=/x.md&library=\(id)&path=a.md"))))
         XCTAssertNil(NoteLink(library: id, path: "/\u{301}x.md", heading: nil).url)
         XCTAssertNotNil(NoteLink(library: id, path: "a/\u{301}x.md", heading: nil).url)
         for suffix in ["delete?file=/a.md", "open:12?file=/a.md", "a@open?file=/a.md", "open/a?file=/a.md",
@@ -103,19 +103,25 @@ final class NoteLinkTests: XCTestCase {
         await store.loadTask?.value
         await store.renderTask?.value
         XCTAssertEqual(store.pendingScrollTarget, .headingID(second.id))
+        store.pendingScrollTarget = .characterOffset(0)
         await store.openNoteLink(repeated)
         XCTAssertEqual(store.pendingScrollTarget, .headingID(second.id))
         for title in ["Route", "Removed"] {
             let ambiguous = try XCTUnwrap(NoteLink(library: library.id, path: path, heading: .init(title: title)).url)
+            store.banners.dismissBanner()
+            store.hideInspector()
+            store.selectedInspectorTab = .backlinks
             await store.openNoteLink(ambiguous)
-            XCTAssertEqual(store.statusBanner?.kind, .warning)
-            XCTAssertTrue(store.showOutline)
+            XCTAssertEqual(store.statusBanner?.kind, .warning, title)
+            XCTAssertTrue(store.showOutline, title)
+            XCTAssertEqual(store.selectedInspectorTab, .outline, title)
         }
         for path in [outside.path, root.appendingPathComponent("Escape.md").path, root.appendingPathComponent("Missing.md").path] {
             let invalid = try XCTUnwrap(NoteLink(library: nil, path: path, heading: nil).url)
+            store.banners.dismissBanner()
             await store.openNoteLink(invalid)
             XCTAssertEqual(store.currentDocumentID, id)
-            XCTAssertEqual(store.statusBanner?.kind, .warning)
+            XCTAssertEqual(store.statusBanner?.kind, .warning, path)
         }
         store.offlineLibraryIDs.insert(id.libraryID)
         await store.openNoteLink(copy)

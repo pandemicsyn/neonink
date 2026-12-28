@@ -61,6 +61,8 @@ public final class PassageSelectionController {
     public private(set) var lastNavigationResult: PassageNavigationResult?
     public private(set) var lastFailure: PassageBridgeFailure?
 
+    var hasPendingHighlightClear: Bool { transientHighlightClearTask != nil }
+
     public var activeHighlights: [PassageHighlight] {
         if let transientHighlight {
             return persistentHighlights + [transientHighlight]
@@ -121,7 +123,7 @@ public final class PassageSelectionController {
         eventHandlers.removeValue(forKey: id)
     }
 
-    /// Signals that the user invoked a passage action (note or share) from a toolbar,
+    /// Signals that the user invoked a passage action from a toolbar,
     /// menu, or keyboard shortcut while a selection is active or preserved across focus loss.
     @discardableResult
     public func requestSelectionAction(_ intent: PassageActionIntent) -> Bool {
@@ -180,58 +182,7 @@ public final class PassageSelectionController {
             let opToken = nextHighlightOperationToken()
             let combined = activeHighlights
             let result = await adapter.applyHighlights(combined, expectedGeneration: generation)
-            guard activeAdapter === adapter, documentGeneration == generation, isReady else {
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-            guard opToken == highlightOperationToken else {
-                if case .success = result {
-                    await reconcileHighlights(on: adapter, generation: generation)
-                }
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-            let validated = validateAsyncResult(
-                result,
-                from: adapter,
-                expectedGeneration: generation,
-                payloadGeneration: { $0.documentGeneration }
-            )
-            if case .success(let highlightResult) = validated {
-                handleAppliedHighlightResult(highlightResult, surface: adapter.surfaceKind, generation: generation)
-            }
-            return validated
-        }
-    }
-
-    /// Clears all persistent and transient highlights on the active reader surface.
-    public func clearHighlights() async -> Result<PassageHighlightResult, PassageBridgeFailure> {
-        clearTransientHighlightState()
-        persistentHighlights = []
-        let opToken = nextHighlightOperationToken()
-
-        switch ensureReadyAdapter() {
-        case .failure(let failure):
-            return .failure(failure)
-        case .success(let (adapter, generation)):
-            let result = await adapter.applyHighlights([], expectedGeneration: generation)
-            guard activeAdapter === adapter, documentGeneration == generation, isReady else {
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-            guard opToken == highlightOperationToken else {
-                if case .success = result {
-                    await reconcileHighlights(on: adapter, generation: generation)
-                }
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-            let validated = validateAsyncResult(
-                result,
-                from: adapter,
-                expectedGeneration: generation,
-                payloadGeneration: { $0.documentGeneration }
-            )
-            if case .success(let highlightResult) = validated {
-                handleAppliedHighlightResult(highlightResult, surface: adapter.surfaceKind, generation: generation)
-            }
-            return validated
+            return await finishHighlightUpdate(result, on: adapter, generation: generation, token: opToken)
         }
     }
 
@@ -254,21 +205,8 @@ public final class PassageSelectionController {
         case .success(let (adapter, generation)):
             let navToken = nextNavigationOperationToken()
             let navResult = await adapter.jump(to: range, expectedGeneration: generation)
-            guard activeAdapter === adapter,
-                  documentGeneration == generation,
-                  isReady,
-                  navToken == navigationOperationToken else {
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-
-            let validatedNav = validateAsyncResult(
-                navResult,
-                from: adapter,
-                expectedGeneration: generation,
-                payloadGeneration: { $0.documentGeneration }
-            )
             let nav: PassageNavigationResult
-            switch validatedNav {
+            switch validateNavigation(navResult, on: adapter, generation: generation, token: navToken) {
             case .success(let resolved):
                 nav = resolved
             case .failure(let failure):
@@ -298,24 +236,9 @@ public final class PassageSelectionController {
                 }
             }
 
-            guard activeAdapter === adapter,
-                  documentGeneration == generation,
-                  isReady,
-                  navToken == navigationOperationToken else {
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-
-            let combined = PassageNavigationResult(
-                documentGeneration: nav.documentGeneration,
-                surface: nav.surface,
-                resolvedRange: nav.resolvedRange,
-                didScroll: nav.didScroll,
-                highlightMode: highlightMode,
-                resolutionStrategy: nav.resolutionStrategy
+            return completeNavigation(
+                nav, highlightMode: highlightMode, on: adapter, generation: generation, token: navToken
             )
-            lastNavigationResult = combined
-            emit(.navigationCompleted(combined))
-            return .success(combined)
         }
     }
 
@@ -327,18 +250,7 @@ public final class PassageSelectionController {
         case .success(let (adapter, generation)):
             let navToken = nextNavigationOperationToken()
             let result = await adapter.jump(to: range, expectedGeneration: generation)
-            guard activeAdapter === adapter,
-                  documentGeneration == generation,
-                  isReady,
-                  navToken == navigationOperationToken else {
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-            let validated = validateAsyncResult(
-                result,
-                from: adapter,
-                expectedGeneration: generation,
-                payloadGeneration: { $0.documentGeneration }
-            )
+            let validated = validateNavigation(result, on: adapter, generation: generation, token: navToken)
             if case .success(let nav) = validated {
                 lastNavigationResult = nav
                 emit(.navigationCompleted(nav))
@@ -357,19 +269,7 @@ public final class PassageSelectionController {
         case .success(let (adapter, generation)):
             let navToken = nextNavigationOperationToken()
             let result = await adapter.jumpToRenderedParagraph(target, expectedGeneration: generation)
-            guard activeAdapter === adapter,
-                  documentGeneration == generation,
-                  isReady,
-                  navToken == navigationOperationToken else {
-                return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-            }
-            let validated = validateAsyncResult(
-                result,
-                from: adapter,
-                expectedGeneration: generation,
-                payloadGeneration: { $0.documentGeneration }
-            )
-            switch validated {
+            switch validateNavigation(result, on: adapter, generation: generation, token: navToken) {
             case .success(let nav):
                 var highlightMode = nav.highlightMode
                 if let role = target.highlightRole, nav.resolvedRange.length > 0 {
@@ -395,23 +295,9 @@ public final class PassageSelectionController {
                         break
                     }
                 }
-                guard activeAdapter === adapter,
-                      documentGeneration == generation,
-                      isReady,
-                      navToken == navigationOperationToken else {
-                    return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
-                }
-                let finalNav = PassageNavigationResult(
-                    documentGeneration: nav.documentGeneration,
-                    surface: nav.surface,
-                    resolvedRange: nav.resolvedRange,
-                    didScroll: nav.didScroll,
-                    highlightMode: highlightMode,
-                    resolutionStrategy: nav.resolutionStrategy
+                return completeNavigation(
+                    nav, highlightMode: highlightMode, on: adapter, generation: generation, token: navToken
                 )
-                lastNavigationResult = finalNav
-                emit(.navigationCompleted(finalNav))
-                return .success(finalNav)
             case .failure(let failure):
                 return .failure(failure)
             }
@@ -464,10 +350,7 @@ public final class PassageSelectionController {
     ) -> UInt64 {
         let isSwitchingAdapter = (activeAdapter !== adapter)
         let reason: PassageResetReason = isSwitchingAdapter ? .surfaceChanged : .documentReplaced
-        if let identity, let pending = pendingParagraphJump,
-           shouldCancelPendingJump(pending, forIncomingIdentity: identity) {
-            cancelPendingParagraphJump()
-        }
+        cancelPendingJumpIfMismatched(with: identity)
         activeAdapter = adapter
         let generation = advanceGenerationAndClearState(
             reason: reason,
@@ -509,10 +392,7 @@ public final class PassageSelectionController {
     ) -> UInt64 {
         guard activeAdapter === adapter else { return 0 }
         // Keep a scheduled post-edit paragraph jump ONLY if it matches this incoming document revision/URL.
-        if let pending = pendingParagraphJump,
-           shouldCancelPendingJump(pending, forIncomingIdentity: identity) {
-            cancelPendingParagraphJump()
-        }
+        cancelPendingJumpIfMismatched(with: identity)
 
         return advanceGenerationAndClearState(
             reason: .documentReplaced,
@@ -528,10 +408,7 @@ public final class PassageSelectionController {
         identity: PassageDocumentIdentity
     ) {
         guard activeAdapter === adapter, generation == documentGeneration else { return }
-        if let pending = pendingParagraphJump,
-           shouldCancelPendingJump(pending, forIncomingIdentity: identity) {
-            cancelPendingParagraphJump()
-        }
+        cancelPendingJumpIfMismatched(with: identity)
         activeSurface = adapter.surfaceKind
         activeDocumentIdentity = identity
         lastFailure = nil
@@ -552,19 +429,20 @@ public final class PassageSelectionController {
         generation: UInt64,
         utf16Range: NSRange?,
         previewText: String,
+        htmlRangeVersion: Int? = nil,
         source: PassageSelectionSource
     ) {
         guard activeAdapter === adapter, generation == documentGeneration, isReady else { return }
 
-        let boundedPreview = Self.truncateUTF16(previewText, limit: PassageSelectionSummary.maxPreviewUTF16Length)
+        let boundedPreview = PassageSelectionSummary.preview(in: previewText as NSString, range: NSRange(location: 0, length: previewText.utf16.count))
         let summary = PassageSelectionSummary(
             surface: adapter.surfaceKind,
             documentGeneration: generation,
             documentURL: activeDocumentIdentity?.documentURL,
             contentRevision: activeDocumentIdentity?.contentRevision,
-            hasSelection: source != .none,
             utf16Range: utf16Range,
             previewText: boundedPreview,
+            htmlRangeVersion: htmlRangeVersion,
             source: source
         )
         guard summary != selectionSummary else { return }
@@ -640,11 +518,6 @@ public final class PassageSelectionController {
         return highlightOperationToken
     }
 
-    private func nextTransientHighlightToken() -> UInt64 {
-        transientHighlightToken &+= 1
-        return transientHighlightToken
-    }
-
     private func clearTransientHighlightState() {
         transientHighlightClearTask?.cancel()
         transientHighlightClearTask = nil
@@ -686,6 +559,82 @@ public final class PassageSelectionController {
         }
     }
 
+    /// Publishes a persistent highlight update, or repaints if a newer one superseded it.
+    private func finishHighlightUpdate(
+        _ result: Result<PassageHighlightResult, PassageBridgeFailure>,
+        on adapter: any PassageSurfaceAdapter,
+        generation: UInt64,
+        token: UInt64
+    ) async -> Result<PassageHighlightResult, PassageBridgeFailure> {
+        guard activeAdapter === adapter, documentGeneration == generation, isReady else {
+            return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
+        }
+        guard token == highlightOperationToken else {
+            if case .success = result {
+                await reconcileHighlights(on: adapter, generation: generation)
+            }
+            return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
+        }
+        let validated = validateAsyncResult(
+            result,
+            from: adapter,
+            expectedGeneration: generation,
+            payloadGeneration: { $0.documentGeneration }
+        )
+        if case .success(let highlightResult) = validated {
+            handleAppliedHighlightResult(highlightResult, surface: adapter.surfaceKind, generation: generation)
+        }
+        return validated
+    }
+
+    private func isCurrentNavigation(
+        on adapter: any PassageSurfaceAdapter, generation: UInt64, token: UInt64
+    ) -> Bool {
+        activeAdapter === adapter && documentGeneration == generation && isReady && token == navigationOperationToken
+    }
+
+    /// Checks for a newer jump first so a superseded one can't publish its failure.
+    private func validateNavigation(
+        _ result: Result<PassageNavigationResult, PassageBridgeFailure>,
+        on adapter: any PassageSurfaceAdapter,
+        generation: UInt64,
+        token: UInt64
+    ) -> Result<PassageNavigationResult, PassageBridgeFailure> {
+        guard isCurrentNavigation(on: adapter, generation: generation, token: token) else {
+            return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
+        }
+        return validateAsyncResult(
+            result,
+            from: adapter,
+            expectedGeneration: generation,
+            payloadGeneration: { $0.documentGeneration }
+        )
+    }
+
+    /// Publishes a finished jump. Painting its highlight can suspend, so check again for a newer one.
+    private func completeNavigation(
+        _ nav: PassageNavigationResult,
+        highlightMode: PassageHighlightMode?,
+        on adapter: any PassageSurfaceAdapter,
+        generation: UInt64,
+        token: UInt64
+    ) -> Result<PassageNavigationResult, PassageBridgeFailure> {
+        guard isCurrentNavigation(on: adapter, generation: generation, token: token) else {
+            return .failure(.staleDocumentGeneration(expected: generation, current: documentGeneration))
+        }
+        let completed = PassageNavigationResult(
+            documentGeneration: nav.documentGeneration,
+            surface: nav.surface,
+            resolvedRange: nav.resolvedRange,
+            didScroll: nav.didScroll,
+            highlightMode: highlightMode,
+            resolutionStrategy: nav.resolutionStrategy
+        )
+        lastNavigationResult = completed
+        emit(.navigationCompleted(completed))
+        return .success(completed)
+    }
+
     private func applyTransientHighlight(
         _ highlight: PassageHighlight,
         clearAfterSeconds: TimeInterval?,
@@ -721,8 +670,9 @@ public final class PassageSelectionController {
         )
         switch validated {
         case .success(let applied):
-            if applied.appliedCount > 0 {
-                let transientToken = nextTransientHighlightToken()
+            if applied.lastHighlightApplied {
+                transientHighlightToken &+= 1
+                let transientToken = transientHighlightToken
                 transientHighlight = highlight
                 handleAppliedHighlightResult(applied, surface: adapter.surfaceKind, generation: generation)
                 scheduleTransientHighlightClearIfNeeded(
@@ -849,25 +799,15 @@ public final class PassageSelectionController {
             self.transientHighlightToken &+= 1
             let clearToken = self.nextHighlightOperationToken()
             let result = await adapter.applyHighlights(self.activeHighlights, expectedGeneration: generation)
-            guard self.activeAdapter === adapter,
-                  self.documentGeneration == generation,
-                  self.isReady else {
-                return
-            }
-            guard clearToken == self.highlightOperationToken else {
-                if case .success = result {
-                    await self.reconcileHighlights(on: adapter, generation: generation)
-                }
-                return
-            }
-            if case .success(let applied) = self.validateAsyncResult(
-                result,
-                from: adapter,
-                expectedGeneration: generation,
-                payloadGeneration: { $0.documentGeneration }
-            ) {
-                self.handleAppliedHighlightResult(applied, surface: adapter.surfaceKind, generation: generation)
-            }
+            _ = await self.finishHighlightUpdate(result, on: adapter, generation: generation, token: clearToken)
+        }
+    }
+
+    /// Keeps the jump when the incoming document is unknown. Call before advancing the generation or readiness.
+    private func cancelPendingJumpIfMismatched(with identity: PassageDocumentIdentity?) {
+        if let identity, let pending = pendingParagraphJump,
+           shouldCancelPendingJump(pending, forIncomingIdentity: identity) {
+            cancelPendingParagraphJump()
         }
     }
 
@@ -934,12 +874,5 @@ public final class PassageSelectionController {
         for handler in handlers {
             handler(event)
         }
-    }
-
-    private static func truncateUTF16(_ text: String, limit: Int) -> String {
-        let ns = text as NSString
-        guard ns.length > limit else { return text }
-        let safeRange = UTF16TextUtilities.safeRange(NSRange(location: 0, length: limit), in: ns)
-        return ns.substring(with: safeRange)
     }
 }

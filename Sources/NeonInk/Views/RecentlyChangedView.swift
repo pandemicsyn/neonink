@@ -75,9 +75,14 @@ struct RecentlyChangedView: View {
         )
     }
 
+    static func visibleRows(_ items: [RecentlyChangedRowItem], emptyState: RecentlyChangedEmptyStateKind?) -> [RecentlyChangedRowItem] {
+        emptyState == nil ? items : []
+    }
+
     var body: some View {
         let currentItems = items
         let currentEmptyKind = emptyStateKind
+        let visibleRows = Self.visibleRows(currentItems, emptyState: currentEmptyKind)
         let readerExplains: Bool = switch store?.restingReader {
         case .noChanges, .noRecent: true
         default: false
@@ -120,12 +125,12 @@ struct RecentlyChangedView: View {
         }
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(currentItems.indices.contains(keyboardSelection.index)
-            ? "Changes, \(currentItems[keyboardSelection.index].summary(library: libraryLabel)), \(keyboardSelection.index + 1) of \(currentItems.count)"
+        .accessibilityLabel(visibleRows.indices.contains(keyboardSelection.index)
+            ? "Changes, \(visibleRows[keyboardSelection.index].summary(library: libraryLabel)), \(keyboardSelection.index + 1) of \(visibleRows.count)"
             : "Changes, no visible documents")
         .modifier(DocumentListKeyHandler(
             pane: .recentlyChanged,
-            rows: currentEmptyKind == nil ? currentItems : [],
+            rows: visibleRows,
             selection: keyboardSelection,
             sameIdentity: { $0.id == $1.id }
         ) { item in
@@ -344,30 +349,10 @@ struct RecentlyChangedView: View {
             }
 
         case .scanning:
-            VStack(spacing: 10) {
-                Spacer()
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Scanning libraries…")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(20)
+            M2ProgressStateView(label: Text("Scanning libraries…"), colors: colors)
 
         case .loading:
-            VStack(spacing: 10) {
-                Spacer()
-                ProgressView()
-                    .controlSize(.regular)
-                Text("Checking for changes…")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(20)
+            M2ProgressStateView(label: Text("Checking for changes…"), colors: colors)
 
         case .scopedLibraryOffline(let libraryID, let libraryName, let hasOtherConnectedLibraries):
             M2EmptyStateView(

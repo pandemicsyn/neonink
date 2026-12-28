@@ -6,6 +6,16 @@ package struct MarkdownReadingRanges: Sendable {
     package let code: [Range<Int>]
     package let math: [Range<Int>]
     package let comments: [Range<Int>]
+    struct HeadingBlock {
+        let start: Int
+        let level: Int
+        let isSetext: Bool
+        let itemEnd: Int?
+        let underlineStart: Int?
+        let hasNestedContinuation: Bool
+    }
+
+    let headings: [Int: HeadingBlock]
 
     private enum Kind { case code, math, comment }
     private struct Span {
@@ -17,19 +27,40 @@ package struct MarkdownReadingRanges: Sendable {
     /// Never protect a backtick, which may close code around the address.
     private static let destinations = try! NSRegularExpression(pattern: #"(?i)(?:\b[a-z][a-z0-9+.\-]{0,31}://|\bwww\.)[^\s)>`]+"#)
 
-    package init(in source: String) {
+    /// Reference definitions disappear from the parsed tree. Only a label
+    /// at a block boundary can introduce a destination this way.
+    private static let definition = try! NSRegularExpression(
+        pattern: #"^[ ]{0,3}(?:>[ \t]{0,4}|(?:[-+*]|[0-9]{1,9}[.)])[ \t]{1,4})*"#
+            + #"(\[(?:\\.|[^\[\]\\\r\n]){1,999}\]:[ \t]*(<(?:\\.|[^<>\\\r\n])*>|[^< \t\r\n][^ \t\r\n]*))"#
+    )
+
+    package init(in source: String, codeOnly: Bool = false) {
         let bytes = Array(source.utf8)
         var lines = [0]
         for i in bytes.indices where bytes[i] == 10 || (bytes[i] == 13 && (i + 1 == bytes.count || bytes[i + 1] != 10)) {
             lines.append(i + 1)
+        }
+        // Parse the same block boundaries as Read, mapping inserted blank
+        // lines back to the original bytes for projection and tag edits.
+        var inserted = IndexSet()
+        let separated = ReadingBreaks.separateBlocks(source) { inserted.insert($0) }
+        let originalLines = lines
+        if !inserted.isEmpty {
+            lines = []
+            for (index, start) in originalLines.enumerated() {
+                lines.append(start)
+                if inserted.contains(index) { lines.append(index + 1 < originalLines.count ? originalLines[index + 1] : bytes.count) }
+            }
         }
         func offset(_ point: SourceLocation) -> Int {
             guard lines.indices.contains(point.line - 1) else { return bytes.count }
             return min(bytes.count, lines[point.line - 1] + max(0, point.column - 1))
         }
         var spans: [Int: Span] = [:]
+        var headings: [Int: HeadingBlock] = [:]
         var ignored = Array(repeating: false, count: bytes.count)
         var boundaries = Set<Int>()
+        var continuations = IndexSet()
         var missingHTML = Set<String>()
         // MarkdownKit's MathExtractionPlugin can cross paragraphs only
         // between bare $$ siblings separated by plain text paragraphs.
@@ -57,7 +88,43 @@ package struct MarkdownReadingRanges: Sendable {
             if let html = node as? InlineHTML, node.range == nil { missingHTML.insert(html.rawHTML) }
             if let range = node.range {
                 let start = offset(range.lowerBound), end = offset(range.upperBound)
+                if node is Paragraph || node is Heading, range.lowerBound.line < range.upperBound.line {
+                    continuations.insert(integersIn: range.lowerBound.line..<range.upperBound.line)
+                }
                 if node is Paragraph || node is Heading || node is Markdown.Table.Cell { boundaries.insert(start) }
+                if let heading = node as? Heading, start < end {
+                    // Inline ranges can be absent (e.g. unmatched strikethrough).
+                    let item = heading.parent as? ListItem
+                    let setext = range.lowerBound.line != range.upperBound.line
+                    var line = range.lowerBound.line - 1
+                    // cmark includes leading reference definitions in a Setext
+                    // block's range. Count the actual title lines from its underline.
+                    var underlineStart: Int?
+                    if setext {
+                        let marker: UInt8 = heading.level == 1 ? 61 : 45
+                        for candidate in range.lowerBound.line..<range.upperBound.line {
+                            let row = bytes[lines[candidate]..<(candidate + 1 < lines.count ? lines[candidate + 1] : bytes.count)]
+                            let content = row.drop(while: { $0.isIndent || $0 == 62 })
+                            if content.first == marker, content.drop(while: { $0 == marker }).allSatisfy({ $0.isIndent || $0.isEOL }) {
+                                underlineStart = lines[candidate]
+                                if bytes[start] == 91 {
+                                    let breaks = heading.children.filter { $0 is SoftBreak || $0 is LineBreak }.count
+                                    line = max(line, candidate - 1 - breaks)
+                                }
+                                break
+                            }
+                        }
+                    }
+                    // A bare dash under a parent paragraph becomes a Setext
+                    // underline. Attach it to the next nested block instead.
+                    let parent = item?.parent?.parent as? ListItem
+                    let nested = (parent?.range?.lowerBound.line ?? range.lowerBound.line) < range.lowerBound.line
+                    headings[lines[line]] = HeadingBlock(
+                        start: max(start, lines[line]), level: heading.level, isSetext: setext,
+                        itemEnd: item?.range.map { offset($0.upperBound) }, underlineStart: underlineStart,
+                        hasNestedContinuation: nested && heading.indexInParent == 0 && (item?.childCount ?? 0) > 1
+                    )
+                }
                 if start < end, node is CodeBlock {
                     spans[start] = Span(kind: .code, end: end)
                     boundaries.insert(start)
@@ -71,7 +138,23 @@ package struct MarkdownReadingRanges: Sendable {
             }
             if depth < 128 { for child in node.children { visit(child, depth: depth + 1) } }
         }
-        visit(Document(parsing: source, options: [.disableSmartOpts]), depth: 0)
+        visit(Document(parsing: separated, options: [.disableSmartOpts]), depth: 0)
+        if source.contains("]:") {
+            for (index, start) in lines.enumerated() where !continuations.contains(index) {
+                let end = index + 1 < lines.count ? lines[index + 1] : bytes.count
+                guard start < end, bytes[start..<end].contains(58) else { continue }
+                let line = String(decoding: bytes[start..<end], as: UTF8.self)
+                if let match = Self.definition.firstMatch(in: line, options: .anchored, range: NSRange(line.startIndex..., in: line)),
+                   let label = Range(match.range(at: 1), in: line),
+                   let range = Range(match.range(at: 2), in: line) {
+                    // Only cmark can tell whether this whole line, including any
+                    // title, disappears as a definition or remains visible prose.
+                    guard Document(parsing: String(line[label.lowerBound...]), options: [.disableSmartOpts]).childCount == 0 else { continue }
+                    let destination = start + line[..<range.lowerBound].utf8.count
+                    for i in destination..<(destination + line[range].utf8.count) { ignored[i] = true }
+                }
+            }
+        }
         // An interrupting table can leave preceding HTML leaves without
         // ranges. Only protect tags actually seen by the Markdown parser.
         var cursor = 0
@@ -196,6 +279,9 @@ package struct MarkdownReadingRanges: Sendable {
         i = 0
         while i < bytes.count {
             guard let span = spans[i] else { i += 1; continue }
+            // Insert Link edits Markdown source. Reader-only math and vault
+            // comments must not mask the code delimiters inside a label.
+            if codeOnly, span.kind != .code { i += 1; continue }
             switch span.kind {
             case .code: code.append(i..<span.end)
             case .math: math.append(i..<span.end)
@@ -206,5 +292,6 @@ package struct MarkdownReadingRanges: Sendable {
         self.code = code
         self.math = math
         self.comments = comments
+        self.headings = headings
     }
 }

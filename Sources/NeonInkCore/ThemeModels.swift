@@ -98,8 +98,8 @@ public struct HexColor: Codable, Hashable, Equatable, Sendable {
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    /// Composite in sRGB before measuring translucent row fills and text.
-    fileprivate func rendered(over background: HexColor, opacity: Double = 1) -> HexColor {
+    /// Composite in sRGB over a resolved background before measuring contrast.
+    package func rendered(over background: HexColor, opacity: Double = 1) -> HexColor {
         let coverage = alpha * opacity
         return HexColor(
             red: red * coverage + background.red * (1 - coverage),
@@ -534,11 +534,20 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
 
     package static let rowHoverOpacity = 0.25
 
-    public func contrastReport() -> ThemeContrastReport {
-        let textContrast = text.contrastRatio(with: readerBackground)
-        let linkContrast = link.contrastRatio(with: readerBackground)
-        let codeContrast = codeText.contrastRatio(with: codeBackground)
-        let mutedContrast = mutedText.contrastRatio(with: readerBackground)
+    package func readerLink(useExtendedPalette: Bool) -> HexColor {
+        useExtendedPalette ? link : accent
+    }
+
+    package var readerSurface: HexColor { readerBackground.rendered(over: windowBackground) }
+
+    public func contrastReport(useExtendedPalette: Bool = true) -> ThemeContrastReport {
+        let reader = readerSurface
+        let code = codeBackground.rendered(over: reader)
+        let ink = readerLink(useExtendedPalette: useExtendedPalette)
+        let textContrast = text.rendered(over: reader).contrastRatio(with: reader)
+        let linkContrast = ink.rendered(over: reader).contrastRatio(with: reader)
+        let codeContrast = codeText.rendered(over: code).contrastRatio(with: code)
+        let mutedContrast = mutedText.rendered(over: reader).contrastRatio(with: reader)
 
         // Quick Open uses the window surface. The document list, Inbox and
         // search use the list surface. Selected details use primary text.
@@ -555,53 +564,17 @@ public struct ThemePaletteColors: Codable, Equatable, Hashable, Sendable {
 
         var issues: [ContrastIssue] = []
 
-        if textContrast < 4.5 {
-            issues.append(
-                ContrastIssue(
-                    id: "text",
-                    label: "Body text on reader background",
-                    ratio: textContrast,
-                    minimumRecommended: 4.5
-                )
-            )
-        }
-        if linkContrast < 4.5 {
-            issues.append(
-                ContrastIssue(
-                    id: "link",
-                    label: "Link text on reader background",
-                    ratio: linkContrast,
-                    minimumRecommended: 4.5
-                )
-            )
-        }
-        if codeContrast < 4.5 {
-            issues.append(
-                ContrastIssue(
-                    id: "code",
-                    label: "Code text on code background",
-                    ratio: codeContrast,
-                    minimumRecommended: 4.5
-                )
-            )
-        }
-        if mutedContrast < 3.0 {
-            issues.append(
-                ContrastIssue(
-                    id: "muted",
-                    label: "Muted text on reader background",
-                    ratio: mutedContrast,
-                    minimumRecommended: 3.0
-                )
-            )
-        }
-
-        for (id, label, ratio) in [
-            ("list", "List text", listContrast),
-            ("hover", "Hovered row", hoverContrast),
-            ("selection", "Selected row", selectionContrast)
-        ] where ratio < 4.5 {
-            issues.append(ContrastIssue(id: id, label: label, ratio: ratio, minimumRecommended: 4.5))
+        let checks: [(id: String, label: String, ratio: Double, minimum: Double)] = [
+            ("text", "Body text on reader background", textContrast, 4.5),
+            ("link", "Link text on reader background", linkContrast, 4.5),
+            ("code", "Code text on code background", codeContrast, 4.5),
+            ("muted", "Muted text on reader background", mutedContrast, 3.0),
+            ("list", "List text", listContrast, 4.5),
+            ("hover", "Hovered row", hoverContrast, 4.5),
+            ("selection", "Selected row", selectionContrast, 4.5)
+        ]
+        for check in checks where check.ratio < check.minimum {
+            issues.append(ContrastIssue(id: check.id, label: check.label, ratio: check.ratio, minimumRecommended: check.minimum))
         }
 
         return ThemeContrastReport(
@@ -705,6 +678,10 @@ public enum ReadingMeasure: String, Codable, Equatable, Hashable, Sendable {
 }
 
 public struct ReadingTypographySettings: Codable, Equatable, Hashable, Sendable {
+    package static let fontSizeRange = 13.0...24.0
+    package static let lineSpacingRange = 1.2...2.0
+    package static let columnWidthRange = 560.0...960.0
+
     public var typeface: ReadingTypeface
     public var fontSize: Double
     public var lineSpacingMultiple: Double
@@ -729,9 +706,13 @@ public struct ReadingTypographySettings: Codable, Equatable, Hashable, Sendable 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         typeface = try container.decode(ReadingTypeface.self, forKey: .typeface)
-        fontSize = try container.decode(Double.self, forKey: .fontSize)
-        lineSpacingMultiple = try container.decode(Double.self, forKey: .lineSpacingMultiple)
-        columnWidth = try container.decode(Double.self, forKey: .columnWidth)
+        func restored(_ key: CodingKeys, in range: ClosedRange<Double>, fallback: Double) throws -> Double {
+            let value = try container.decode(Double.self, forKey: key)
+            return range.contains(value) ? value : fallback
+        }
+        fontSize = try restored(.fontSize, in: Self.fontSizeRange, fallback: Self.default.fontSize)
+        lineSpacingMultiple = try restored(.lineSpacingMultiple, in: Self.lineSpacingRange, fallback: Self.default.lineSpacingMultiple)
+        columnWidth = try restored(.columnWidth, in: Self.columnWidthRange, fallback: Self.default.columnWidth)
         // Older installations only stored a point width. Leave their exact measure intact.
         measure = try container.decodeIfPresent(ReadingMeasure.self, forKey: .measure) ?? .custom
     }
@@ -815,7 +796,7 @@ public struct ResolvedThemeSnapshot: Equatable, Sendable {
     public let theme: ThemeDefinition
     public let colors: ThemePaletteColors
     public let useExtendedPalette: Bool
-    public let typography: ReadingTypographySettings
+    public package(set) var typography: ReadingTypographySettings
 
     public init(
         theme: ThemeDefinition,

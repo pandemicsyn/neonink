@@ -112,11 +112,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         let decoded = try XCTUnwrap(String(data: output, encoding: .utf8))
         XCTAssertLessThan(decoded.count, decoded.utf8.count, "Synthetic document must contain multi-byte UTF-8 characters.")
 
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try output.write(to: fileURL, options: .atomic)
+        try writeAtomic(output, to: fileURL)
     }
 
     // MARK: - Rich Markdown Rendering (Standard & Extended Palettes)
@@ -367,18 +363,21 @@ final class ReaderAndHTMLTests: XCTestCase {
                 (attr.attribute(.font, at: heading.range.location, effectiveRange: nil) as? NSFont)?.pointSize
             }
             XCTAssertEqual(headingFontSizes.count, 6, "[\(label)] Expected fonts on all 6 headings.")
-            for i in 0..<(headingFontSizes.count - 1) {
+            for (i, pair) in zip(headingFontSizes, headingFontSizes.dropFirst()).enumerated() {
                 XCTAssertGreaterThan(
-                    headingFontSizes[i],
-                    headingFontSizes[i + 1],
+                    pair.0,
+                    pair.1,
                     "[\(label)] Heading H\(i + 1) font size should exceed H\(i + 2)."
                 )
             }
 
             // Lists & task checkboxes
             XCTAssertTrue(rendered.blocks.contains { $0.kind == .list }, "[\(label)] Expected list block.")
-            XCTAssertTrue(text.contains("Completed task item"), "[\(label)] Missing completed task text.")
-            XCTAssertTrue(text.contains("Pending task item"), "[\(label)] Missing pending task text.")
+            XCTAssertTrue(text.contains("☑ Completed task item"), "[\(label)] Missing completed task.")
+            XCTAssertTrue(text.contains("☐ Pending task item"), "[\(label)] Missing pending task.")
+            let first = try XCTUnwrap(text.range(of: "1. Ordered first"), "[\(label)] Missing first number.")
+            let second = try XCTUnwrap(text.range(of: "2. Ordered second"), "[\(label)] Missing second number.")
+            XCTAssertLessThan(first.lowerBound, second.lowerBound)
 
             // Fenced code blocks & blockquotes
             XCTAssertFalse(rendered.codeBlockRanges.isEmpty, "[\(label)] Expected code block range.")
@@ -435,6 +434,15 @@ final class ReaderAndHTMLTests: XCTestCase {
                 }
             }
             XCTAssertGreaterThanOrEqual(linkCount, 2, "[\(label)] Expected both links to be styled.")
+            for (title, destination) in [("Local Guide", "survey/Guide.md"), ("External Docs", "https://example.com/docs")] {
+                let range = (attr.string as NSString).range(of: title)
+                XCTAssertNotEqual(range.location, NSNotFound, "[\(label)] Missing \(title).")
+                guard range.location != NSNotFound else { continue }
+                var run = NSRange()
+                let link = attr.attribute(.link, at: range.location, longestEffectiveRange: &run, in: fullRange)
+                XCTAssertEqual((link as? URL)?.absoluteString, destination, "[\(label)] \(title)")
+                XCTAssertEqual(run, range, "[\(label)] \(title)")
+            }
         }
     }
 
@@ -519,10 +527,10 @@ final class ReaderAndHTMLTests: XCTestCase {
         }
     }
 
-    // MARK: - Cross-Block Text Selection & Copying in NSTextView
+    // MARK: - Cross-Block Text Selection in NSTextView
 
     @MainActor
-    func testCrossBlockTextSelectionAndCopyingInNSTextView() async throws {
+    func testCrossBlockTextSelectionStaysContiguousInNSTextView() async throws {
         let root = try makeTempDirectory(prefix: "Selection")
         defer { try? FileManager.default.removeItem(at: root) }
 
@@ -569,8 +577,10 @@ final class ReaderAndHTMLTests: XCTestCase {
         let nsText = textView.string as NSString
         let startRange = nsText.range(of: "Selection Heading")
         let endRange = nsText.range(of: "selectionSentinel = 42")
-        XCTAssertNotEqual(startRange.location, NSNotFound)
-        XCTAssertNotEqual(endRange.location, NSNotFound)
+        guard startRange.location != NSNotFound, endRange.location != NSNotFound,
+              startRange.location < endRange.location else {
+            return XCTFail("Expected Selection Heading before selectionSentinel = 42")
+        }
 
         let spanningRange = NSRange(
             location: startRange.location,
@@ -710,70 +720,29 @@ final class ReaderAndHTMLTests: XCTestCase {
         let library = LibraryRecord(displayName: "BoundaryLib", rootPath: root.path)
         let snapshot = AppearancePreferences.default.snapshot(for: .light)
 
-        // 1. Exactly 1 MiB (1_048_576 bytes) with multi-byte UTF-8 '°' characters
-        let oneMiBHeading = "End of synthetic 1 MiB document"
-        let oneMiBURL = root.appendingPathComponent("exact-1mib.md")
-        try makeSyntheticMarkdownFile(exactByteCount: 1_048_576, finalHeading: oneMiBHeading, at: oneMiBURL)
+        func assertRendersInFull(
+            _ path: String, byteCount: Int, finalHeading: String, file: StaticString = #filePath, line: UInt = #line
+        ) async throws {
+            try makeSyntheticMarkdownFile(exactByteCount: byteCount, finalHeading: finalHeading, at: root.appendingPathComponent(path))
+            let loaded = try DocumentLoader.load(documentID: DocumentID(libraryID: library.id, relativePath: path), in: library)
+            XCTAssertTrue(loaded.canRenderRichMarkdown, file: file, line: line)
+            XCTAssertNil(loaded.fallbackReason, file: file, line: line)
+            XCTAssertFalse(loaded.isTruncatedExcerpt, file: file, line: line)
+            XCTAssertEqual(loaded.fileSizeBytes, Int64(byteCount), file: file, line: line)
+            XCTAssertEqual(loaded.outline.last?.title, finalHeading, file: file, line: line)
+            let rendered = await MarkdownDocumentRenderer.render(
+                document: try XCTUnwrap(loaded.parsedDocument, file: file, line: line),
+                outline: loaded.outline,
+                snapshot: snapshot,
+                contentWidth: 720
+            )
+            XCTAssertTrue(rendered.attributedString.string.contains(finalHeading), file: file, line: line)
+        }
 
-        let loaded1MiB = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: library.id, relativePath: "exact-1mib.md"),
-            in: library
-        )
-        XCTAssertTrue(loaded1MiB.canRenderRichMarkdown)
-        XCTAssertFalse(loaded1MiB.isTruncatedExcerpt)
-        XCTAssertEqual(loaded1MiB.fileSizeBytes, 1_048_576)
-        XCTAssertEqual(loaded1MiB.outline.last?.title, oneMiBHeading)
-        let rendered1MiB = await MarkdownDocumentRenderer.render(
-            document: try XCTUnwrap(loaded1MiB.parsedDocument),
-            outline: loaded1MiB.outline,
-            snapshot: snapshot,
-            contentWidth: 720
-        )
-        XCTAssertTrue(rendered1MiB.attributedString.string.contains(oneMiBHeading))
-
-        // 2. Exactly 1 MiB + 1 byte (1_048_577 bytes)
-        let oneMiBPlus1Heading = "End of synthetic 1 MiB plus 1 document"
-        let oneMiBPlus1URL = root.appendingPathComponent("exact-1mib-plus-1.md")
-        try makeSyntheticMarkdownFile(exactByteCount: 1_048_577, finalHeading: oneMiBPlus1Heading, at: oneMiBPlus1URL)
-
-        let loaded1MiBPlus1 = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: library.id, relativePath: "exact-1mib-plus-1.md"),
-            in: library
-        )
-        XCTAssertTrue(loaded1MiBPlus1.canRenderRichMarkdown)
-        XCTAssertEqual(loaded1MiBPlus1.fileSizeBytes, 1_048_577)
-        XCTAssertEqual(loaded1MiBPlus1.outline.last?.title, oneMiBPlus1Heading)
-        let rendered1MiBPlus1 = await MarkdownDocumentRenderer.render(
-            document: try XCTUnwrap(loaded1MiBPlus1.parsedDocument),
-            outline: loaded1MiBPlus1.outline,
-            snapshot: snapshot,
-            contentWidth: 720
-        )
-        XCTAssertTrue(rendered1MiBPlus1.attributedString.string.contains(oneMiBPlus1Heading))
-
-        // 3. Exactly 2 MiB (2_097_152 bytes)
-        let twoMiBHeading = "End of synthetic 2 MiB document"
-        let twoMiBURL = root.appendingPathComponent("exact-2mib.md")
-        try makeSyntheticMarkdownFile(exactByteCount: 2_097_152, finalHeading: twoMiBHeading, at: twoMiBURL)
-
-        let loaded2MiB = try DocumentLoader.load(
-            documentID: DocumentID(libraryID: library.id, relativePath: "exact-2mib.md"),
-            in: library
-        )
-
-        XCTAssertTrue(loaded2MiB.canRenderRichMarkdown)
-        XCTAssertNil(loaded2MiB.fallbackReason)
-        XCTAssertFalse(loaded2MiB.isTruncatedExcerpt)
-        XCTAssertEqual(loaded2MiB.fileSizeBytes, 2_097_152)
-        XCTAssertEqual(loaded2MiB.outline.last?.title, twoMiBHeading)
-
-        let rendered2MiB = await MarkdownDocumentRenderer.render(
-            document: try XCTUnwrap(loaded2MiB.parsedDocument),
-            outline: loaded2MiB.outline,
-            snapshot: snapshot,
-            contentWidth: 720
-        )
-        XCTAssertTrue(rendered2MiB.attributedString.string.contains(twoMiBHeading))
+        // 1–3. The earlier 1 MiB limit, one byte past it and the current 2 MiB limit all render in full.
+        try await assertRendersInFull("exact-1mib.md", byteCount: 1_048_576, finalHeading: "End of synthetic 1 MiB document")
+        try await assertRendersInFull("exact-1mib-plus-1.md", byteCount: 1_048_577, finalHeading: "End of synthetic 1 MiB plus 1 document")
+        try await assertRendersInFull("exact-2mib.md", byteCount: 2_097_152, finalHeading: "End of synthetic 2 MiB document")
 
         // 4. 2 MiB + 1 byte (2_097_153 bytes) rejected cleanly with bounded 64 KiB preview & zero writes
         let overLimitURL = root.appendingPathComponent("over-2mib.md")
@@ -795,7 +764,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             loadedOverLimit.fallbackReason,
             .fileTooLarge(actualBytes: 2_097_153, limitBytes: DocumentLoader.defaultMaxRenderBytes)
         )
-        XCTAssertLessThanOrEqual(loadedOverLimit.sourceText.utf8.count, 65_536)
+        XCTAssertEqual(Data(loadedOverLimit.sourceText.utf8), try Data(contentsOf: overLimitURL).prefix(65_536))
         XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: overLimitURL)), hashBefore, "Over-limit file must remain untouched on disk.")
 
         // 5. Invalid UTF-8 file produces .invalidUTF8 fallback
@@ -878,6 +847,14 @@ final class ReaderAndHTMLTests: XCTestCase {
                 "Expected navigation to \(blocked.absoluteString) to be blocked."
             )
         }
+
+        // Matching paths don't excuse a document that sits outside the library.
+        for document in [outsideURL, symlinkEscape] {
+            XCTAssertFalse(
+                HTMLIsolation.isAllowedNavigation(url: outsideURL, documentURL: document, libraryRootURL: libraryRoot),
+                "Expected \(document.lastPathComponent) to be blocked."
+            )
+        }
     }
 
     @MainActor
@@ -901,15 +878,20 @@ final class ReaderAndHTMLTests: XCTestCase {
             allowingLocalRoot: canonicalLibraryRoot,
             standardizedRootURL: libraryRoot
         )
-        let ruleJSONObject = try JSONSerialization.jsonObject(
-            with: Data(rootScopedRuleJSON.utf8),
-            options: []
-        ) as? [[String: Any]]
-        let rules = try XCTUnwrap(ruleJSONObject)
+        let rules = try contentRules(in: rootScopedRuleJSON)
         XCTAssertGreaterThanOrEqual(rules.count, 5)
-        let urlFilters = rules.compactMap { ($0["trigger"] as? [String: Any])?["url-filter"] as? String }
-        XCTAssertEqual(urlFilters.first, ".*")
-        XCTAssertFalse(urlFilters.contains("^file:///"), "Content rules must never allow unscoped file:/// URLs.")
+        XCTAssertEqual(rules.first?.filter, ".*")
+        XCTAssertEqual(rules.first?.action, "block")
+        let fileExceptions = rules.filter { $0.action == "ignore-previous-rules" && $0.filter.contains("file:") }
+        XCTAssertFalse(fileExceptions.isEmpty)
+        let folders = [canonicalLibraryRoot, libraryRoot].map {
+            URL(fileURLWithPath: $0.path, isDirectory: true).standardizedFileURL.absoluteString
+        }
+        for exception in fileExceptions {
+            XCTAssertTrue(folders.contains { rulesAllow($0 + "report.html", in: [exception]) }, exception.filter)
+            XCTAssertFalse(folders.contains { rulesAllow(String($0.dropLast()) + "%20copy/report.html", in: [exception]) }, exception.filter)
+            XCTAssertFalse(rulesAllow("file:///etc/hosts", in: [exception]), exception.filter)
+        }
 
         let ruleStore = try XCTUnwrap(WKContentRuleListStore(url: ruleStoreDir))
         let compiled = try await ruleStore.compileContentRuleList(
@@ -1116,7 +1098,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(harness.pendingCompletions.count, 2)
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
 
             harness.pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(harness.loadedURLs.isEmpty, "Stale completion for old.html must not load old.html.")
@@ -1136,7 +1118,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(harness.pendingCompletions.count, 2)
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
 
             harness.pendingCompletions[1](.compiled(realRuleList))
             XCTAssertEqual(harness.loadedURLs, [newURL])
@@ -1155,11 +1137,32 @@ final class ReaderAndHTMLTests: XCTestCase {
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
 
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
             harness.pendingCompletions[0](.failed("stale transient error"))
             XCTAssertEqual(controller.state, .preparing, "Stale error must not put newer request into failed state.")
             XCTAssertTrue(harness.loadedURLs.isEmpty)
 
             harness.pendingCompletions[1](.compiled(realRuleList))
+            XCTAssertEqual(harness.loadedURLs, [newURL])
+            XCTAssertEqual(controller.state, .loaded(newURL))
+        }
+
+        // A forced retry keeps the same URL, root and view, so only the request generation tells the compilations apart.
+        for staleFirst in [true, false] {
+            let harness = PreviewControllerHarness()
+            let controller = harness.controller
+
+            controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
+            controller.retry()
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
+
+            if staleFirst {
+                harness.pendingCompletions[0](.failed("stale transient error"))
+                XCTAssertEqual(controller.state, .preparing)
+                XCTAssertTrue(harness.loadedURLs.isEmpty)
+            }
+            harness.pendingCompletions[1](.compiled(realRuleList))
+            if !staleFirst { harness.pendingCompletions[0](.failed("stale transient error")) }
             XCTAssertEqual(harness.loadedURLs, [newURL])
             XCTAssertEqual(controller.state, .loaded(newURL))
         }
@@ -1171,6 +1174,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.invalidate()
 
+            guard harness.pendingCompletions.count == 1 else { return XCTFail("Expected one rule compilation") }
             harness.pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(harness.loadedURLs.isEmpty, "Invalidated controller must ignore late async completion.")
             XCTAssertFalse(controller.hasInstalledContentRules)
@@ -1197,11 +1201,11 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             controller.attach(webView: webView1)
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(pendingCompletions.count, 1)
+            guard pendingCompletions.count == 1 else { return XCTFail("Expected one rule compilation") }
             pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(controller.hasInstalledContentRules)
             XCTAssertEqual(loadedPairs.count, 1)
-            XCTAssertEqual(loadedPairs[0].0, ObjectIdentifier(webView1))
+            XCTAssertEqual(try XCTUnwrap(loadedPairs.first).0, ObjectIdentifier(webView1))
 
             controller.attach(webView: webView2)
             XCTAssertFalse(controller.hasInstalledContentRules, "Reattaching to a different WKWebView must reset hasInstalledContentRules.")
@@ -1211,7 +1215,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             // Loading on webView2 MUST compile rules again instead of reusing webView1's installed flag
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(pendingCompletions.count, 2, "Reattached WKWebView must compile and install rules before loading.")
+            guard pendingCompletions.count == 2 else { return XCTFail("Reattached WKWebView must compile and install rules before loading.") }
             XCTAssertEqual(loadedPairs.count, 1, "webView2 must not load before its own rules are installed.")
 
             // Fail compilation on webView2 -> must fail closed on webView2
@@ -1223,7 +1227,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             // Also verify in-flight compilation on webView2 is invalidated if reattached to webView3
             let webView3 = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot, forceReload: true)
-            XCTAssertEqual(pendingCompletions.count, 3)
+            guard pendingCompletions.count == 3 else { return XCTFail("Expected a third rule compilation on reload") }
             controller.attach(webView: webView3)
             pendingCompletions[2](.compiled(realRuleList))
             XCTAssertFalse(controller.hasInstalledContentRules)
@@ -1540,7 +1544,9 @@ final class ReaderAndHTMLTests: XCTestCase {
             .fileTooLarge(actualBytes: 2_097_153, limitBytes: DocumentLoader.defaultMaxRenderBytes)
         )
         XCTAssertTrue(loadedOverLimit.isTruncatedExcerpt)
-        XCTAssertLessThanOrEqual(loadedOverLimit.sourceText.utf8.count, DocumentLoader.fallbackExcerptBytes)
+        XCTAssertEqual(
+            Data(loadedOverLimit.sourceText.utf8), try Data(contentsOf: overLimitURL).prefix(DocumentLoader.fallbackExcerptBytes)
+        )
         XCTAssertFalse(loadedOverLimit.sourceText.contains("SHOULD_NOT_LOAD_IN_WEBKIT"))
         XCTAssertEqual(loadedOverLimit.fileURL.resolvingSymlinksInPath(), overLimitURL.resolvingSymlinksInPath())
         XCTAssertEqual(DocumentRevisionHasher.sha256Hex(data: try Data(contentsOf: overLimitURL)), hashBefore, "Oversized HTML file must remain untouched on disk.")
@@ -1581,7 +1587,7 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(loadedLargeInvalid.format, .html)
         XCTAssertEqual(loadedLargeInvalid.fallbackReason, .invalidUTF8)
         XCTAssertTrue(loadedLargeInvalid.isTruncatedExcerpt)
-        XCTAssertLessThanOrEqual(loadedLargeInvalid.sourceText.utf8.count, DocumentLoader.fallbackExcerptBytes)
+        XCTAssertEqual(Data(loadedLargeInvalid.sourceText.utf8), largeInvalidData.prefix(DocumentLoader.fallbackExcerptBytes))
         XCTAssertFalse(loadedLargeInvalid.canRenderIsolatedHTML)
 
         state.reset()
@@ -1625,7 +1631,9 @@ final class ReaderAndHTMLTests: XCTestCase {
             XCTAssertTrue(perReasonState.showSourceView)
             XCTAssertFalse(perReasonState.canToggleSourceView(for: syntheticDoc))
             XCTAssertFalse(perReasonState.toggleSourceView(for: syntheticDoc))
+            XCTAssertTrue(perReasonState.showSourceView, "A refused toggle must not change the stored choice.")
             XCTAssertFalse(perReasonState.setShowSourceView(false, for: syntheticDoc))
+            XCTAssertTrue(perReasonState.showSourceView, "A refused change must not alter the stored choice.")
             XCTAssertEqual(perReasonState.presentationMode(for: syntheticDoc), .source(isForcedFallback: true))
         }
 
@@ -1687,8 +1695,6 @@ private final class NavigationWaiter: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        let cont = continuation
-        continuation = nil
-        cont?.resume(throwing: error)
+        self.webView(webView, didFail: navigation, withError: error)
     }
 }

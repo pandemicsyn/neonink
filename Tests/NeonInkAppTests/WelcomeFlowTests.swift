@@ -6,8 +6,7 @@ import XCTest
 @MainActor
 final class WelcomeFlowTests: XCTestCase {
     private func makePersistence() throws -> PersistenceStore {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeTempDirectory()
         addTeardownBlock { try FileManager.default.removeItem(at: directory) }
         return PersistenceStore(fileURL: directory.appendingPathComponent("state.json"))
     }
@@ -54,7 +53,12 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertEqual(flow.step, .appearance)
         flow.back()
         XCTAssertEqual(flow.step, .welcome)
+        // Quit partway through, so neither a missing file nor a restored step can pass.
+        flow.advance()
+        XCTAssertEqual(flow.step, .appearance)
         store.saveImmediately()
+        guard case .loaded(let saved) = persistence.loadResult() else { return XCTFail("The workspace wasn’t saved") }
+        XCTAssertEqual(saved.welcomeCompleted, false)
         XCTAssertEqual(launch(persistence).welcomeFlow.step, .welcome)
     }
 
@@ -117,6 +121,10 @@ final class WelcomeFlowTests: XCTestCase {
         let access = MCPAccessStore(stateURL: persistence.fileURL)
         XCTAssertEqual(try access.accessLevel(for: lib.id), .off)
         XCTAssertEqual(try access.accessLevel(for: added.id), .off)
+        // Access hides grants for unknown libraries, so look for a copied one directly.
+        XCTAssertNil(try access.sharingID(for: lib.id))
+        let copiedDraft = await store.editorDraftStore.loadResult(for: id)
+        XCTAssertEqual(copiedDraft, .missing)
         let fresh = DocumentID(libraryID: added.id, relativePath: id.relativePath)
         let recovery = await store.editorDraftStore.loadDraft(for: fresh)
         XCTAssertNil(recovery)
@@ -258,7 +266,13 @@ final class WelcomeFlowTests: XCTestCase {
             "This folder is already in “Field Notes”. We’ve opened “Field Notes”."
         )
 
+        // Start each attempt elsewhere, so it can’t inherit the last selection or message.
+        let countBefore = store.libraries.count
+        store.selectSidebar(.library(separate.id))
+        store.banners.dismissBanner()
+        XCTAssertNil(store.statusBanner)
         XCTAssertNil(store.addLibrary(url: hiddenChild))
+        XCTAssertEqual(store.libraries.count, countBefore)
         XCTAssertEqual(store.selectedSidebar, .library(library.id))
         XCTAssertEqual(
             store.statusBanner?.message,
@@ -266,7 +280,9 @@ final class WelcomeFlowTests: XCTestCase {
         )
 
         // W09: Enclosing parent opens the existing library without adding the parent.
-        let countBefore = store.libraries.count
+        store.selectSidebar(.library(separate.id))
+        store.banners.dismissBanner()
+        XCTAssertNil(store.statusBanner)
         XCTAssertNil(store.addLibrary(url: workspace))
         XCTAssertEqual(store.libraries.count, countBefore)
         XCTAssertEqual(store.selectedSidebar, .library(library.id))

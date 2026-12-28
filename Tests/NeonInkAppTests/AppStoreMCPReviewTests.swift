@@ -7,6 +7,57 @@ import XCTest
 
 @MainActor
 final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testDrainWarnsOncePerStorageFailureAndDeliversAfterDownload() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let path = "Plan.md"
+        _ = try writeUTF8("# Plan", to: path, in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+
+        let queue = store.mcpReviewQueue
+        try queue.submit(library: library, path: path, revision: sha256("# Plan"))
+        let request = try XCTUnwrap(queue.pendingRequests().first)
+        let directory = queue.pendingDirectoryURL.path
+        defer { _ = chmod(directory, 0o700) }
+        XCTAssertEqual(chmod(directory, 0o300), 0)
+        await store.drainMCPReviewQueue()
+        let warning = try XCTUnwrap(store.statusBanner)
+        XCTAssertEqual(warning.kind, .warning)
+        XCTAssertTrue(warning.message.contains("review requests"))
+        XCTAssertFalse(warning.message.contains(workspace.path))
+        store.banners.dismissBanner()
+        await store.drainMCPReviewQueue()
+        XCTAssertNil(store.statusBanner)
+
+        XCTAssertEqual(chmod(directory, 0o700), 0)
+        for availability in [ICloudAvailability.cloudOnly, .downloading] {
+            let drive = ICloudDrive(metadata: { url in
+                let isNote = url.lastPathComponent == path
+                return ICloudMetadata(isUbiquitous: isNote, availability: isNote ? availability : .local)
+            })
+            await ICloudDrive.$current.withValue(drive) { await store.drainMCPReviewQueue() }
+            XCTAssertEqual(try queue.pendingRequests(), [request])
+            XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+            XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: path, revision: request.revision))
+        }
+
+        XCTAssertEqual(chmod(directory, 0o300), 0)
+        await store.drainMCPReviewQueue()
+        XCTAssertNotEqual(try XCTUnwrap(store.statusBanner).id, warning.id)
+        XCTAssertEqual(chmod(directory, 0o700), 0)
+        await store.drainMCPReviewQueue()
+        XCTAssertNil(store.statusBanner)
+        XCTAssertTrue(try queue.pendingRequests().isEmpty)
+        XCTAssertTrue(queue.hasAcknowledged(libraryID: library.id, path: path, revision: request.revision))
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [request.documentID])
+    }
+
     func testSupersededRescanCannotClearReplacementTracking() async throws {
         try await checkRescanReplacement { store, _ in store.stopMCPReviewQueueMonitoring() }
     }
@@ -16,6 +67,30 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             // Publishing a snapshot permits a new drain without stopping monitoring.
             store.mcpRescanScheduledLibraryIDs.remove(id)
         }
+    }
+
+    private final class ScanCounter: Sendable {
+        private let value = Mutex(0)
+        var count: Int { value.withLock { $0 } }
+        func increment() { value.withLock { $0 += 1 } }
+    }
+
+    /// Without file events, only an explicit catch-up scan can find a new file.
+    private func quietMonitor() -> (monitor: LibraryChangeMonitor, scans: ScanCounter) {
+        let scans = ScanCounter()
+        let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: { scans.increment() })
+        return (LibraryChangeMonitor(scanner: scanner, deliverLiveEvents: false), scans)
+    }
+
+    /// Monitoring drains once as it starts. Finish that with seed.md so it can't pick up a later request.
+    private func startMonitoringAfterInitialDrain(_ store: AppStore, library: LibraryRecord) async throws {
+        XCTAssertTrue(try store.mcpReviewQueue.submit(library: library, path: "seed.md", revision: sha256("# Seed\n")))
+        store.startMCPReviewQueueMonitoring()
+        let drained = await waitUntil {
+            store.reviewInboxEntries.contains { $0.documentID.relativePath == "seed.md" }
+        }
+        XCTAssertTrue(drained)
+        XCTAssertTrue(store.mcpReviewQueue.hasAcknowledged(libraryID: library.id, path: "seed.md", revision: sha256("# Seed\n")))
     }
 
     private func checkRescanReplacement(_ allowReplacement: (AppStore, UUID) -> Void) async throws {
@@ -50,6 +125,51 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         await replacement.value
     }
 
+    func testAcceptedSnapshotReplacesASuspendedCatchUpRescan() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPRescanSnapshot")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Lib", isDirectory: true)
+        _ = try writeUTF8("# Existing\n", to: "existing.md", in: root)
+        let library = LibraryRecord(displayName: "Workspace", rootPath: root.path)
+        let barrier = ScanBarrier()
+        let monitor = LibraryChangeMonitor(
+            scanner: LibrarySnapshotScanner(beforeOpenRootForTesting: { barrier.onBeforeOpenRoot() }), deliverLiveEvents: false
+        )
+        let (store, _, _) = try makeStore(
+            appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library], changeMonitor: monitor
+        )
+        defer { store.shutdownMonitoring() }
+        store.restoreOnLaunch()
+        await store.restoreOnLaunchTask?.value
+        let baselined = await waitUntil { store.reviewBaselineEstablished }
+        XCTAssertTrue(baselined)
+        let baseline = try await scanSnapshot(for: library)
+
+        barrier.arm()
+        // An extra signal is harmless and keeps an early exit from stranding the scan.
+        defer { barrier.releasePausedScan() }
+        _ = try writeUTF8("# First\n", to: "first.md", in: root)
+        let withFirst = try await scanSnapshot(for: library)
+        XCTAssertTrue(try store.mcpReviewQueue.submit(library: library, path: "first.md", revision: sha256("# First\n")))
+        // Submitting can also wake the store, so either drain may schedule the scan.
+        await store.drainMCPReviewQueue()
+        guard await waitUntil(condition: { barrier.scansSinceArm > 0 }) else { return XCTFail("The catch-up scan did not start") }
+        let suspended = try XCTUnwrap(store.mcpRescanTasks[library.id])
+
+        // Matches the disk but isn't in the snapshot being published.
+        _ = try writeUTF8("# Second\n", to: "second.md", in: root)
+        XCTAssertTrue(try store.mcpReviewQueue.submit(library: library, path: "second.md", revision: sha256("# Second\n")))
+        await store.applySuccessfulSnapshot(
+            withFirst, reconciliation: LibraryReconciler.reconcile(previous: baseline, current: withFirst), isInitialBaseline: false
+        )
+        let replacement = try XCTUnwrap(store.mcpRescanTasks[library.id])
+        XCTAssertTrue(suspended.task.isCancelled)
+        XCTAssertNotEqual(replacement.token, suspended.token)
+        barrier.releasePausedScan()
+        await suspended.task.value
+        await replacement.task.value
+    }
+
     // MARK: - 1. Wake Open App Even When File Is Unchanged
 
     func testOpenAppWakesOnMCPReviewRequestEvenWhenFileUnchanged() async throws {
@@ -62,6 +182,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let planText = "# Migration Plan\n\nExisting baseline document.\n"
         _ = try writeUTF8(planText, to: "plan.md", in: libRoot)
         let planRev = sha256(planText)
+        _ = try writeUTF8("# Seed\n", to: "seed.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "Project", rootPath: libRoot.path)
         let planID = DocumentID(libraryID: library.id, relativePath: "plan.md")
@@ -74,7 +195,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
 
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
-        store.startMCPReviewQueueMonitoring()
+        try await startMonitoringAfterInitialDrain(store, library: library)
 
         // In-process tool handler backed by AppStore's shared MCPReviewQueue submits a review
         // request WITHOUT modifying `plan.md`.
@@ -106,6 +227,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(afterRead?.status, .readPendingReview)
         XCTAssertEqual(afterRead?.isCurrentRevisionRead, true)
         XCTAssertEqual(afterRead?.isCurrentRevisionReviewed, false)
+        let approvals = try XCTUnwrap(store.revisionReviewStore)
+        let approved = try await approvals.isRevisionApproved(for: XCTUnwrap(afterRead))
+        XCTAssertFalse(approved)
     }
 
     // MARK: - 2. Cold-Start Baseline + Direct-On-Disk Markdown & HTML
@@ -176,6 +300,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let afterNavFinish = await reviewStore.documentState(for: reportID)
         XCTAssertEqual(afterNavFinish?.status, .readPendingReview)
         XCTAssertEqual(afterNavFinish?.isCurrentRevisionReviewed, false)
+        let approvals = try XCTUnwrap(store.revisionReviewStore)
+        let approved = try await approvals.isRevisionApproved(for: XCTUnwrap(afterNavFinish))
+        XCTAssertFalse(approved)
     }
 
     // MARK: - 3. Stale Revisions, Already Reviewed Versions, Re-Review On Change & Restart Dedup
@@ -209,6 +336,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             await store.applySuccessfulSnapshot(baselineV2, reconciliation: nil, isInitialBaseline: true)
 
             XCTAssertTrue(try externalQueue.pendingRequests().isEmpty, "Stale v1 request must be discarded.")
+            XCTAssertFalse(externalQueue.hasAcknowledged(libraryID: library.id, path: "reports/bench.html", revision: sha256(v1)))
             let stateAfterStale = await reviewStore.documentState(for: reportID)
             XCTAssertEqual(stateAfterStale?.currentRevision, sha256(v2))
             XCTAssertEqual(stateAfterStale?.status, .baseline)
@@ -305,13 +433,17 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
 
-        let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        let (monitor, scans) = quietMonitor()
+        let (store, persistence, reviewStore) = try makeStore(
+            appSupportDir: appSupport, libraries: [library], changeMonitor: monitor
+        )
         defer { store.shutdownMonitoring() }
 
         store.restoreOnLaunch()
         await store.restoreOnLaunchTask?.value
         let baselined = await waitUntil { store.reviewBaselineEstablished }
         XCTAssertTrue(baselined)
+        let scansBefore = scans.count
 
         // Write a brand-new HTML report directly on disk AND immediately submit via queue
         // and invoke drain immediately (simulating queue wake beating FSEvents debounce).
@@ -330,6 +462,11 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
         XCTAssertTrue(applied, "Catch-up rescan must reconcile newly written direct-on-disk HTML and apply its review request.")
         XCTAssertTrue(try externalQueue.pendingRequests().isEmpty)
+        let liveState = await reviewStore.documentState(for: liveID)
+        XCTAssertEqual(liveState?.currentRevision, sha256(liveHTML))
+        let finished = await waitUntil { store.mcpRescanTasks[library.id] == nil }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(scans.count, scansBefore + 1)
     }
 
     func testBaselineReadDocumentPreservesReadStatusAndOfflineLibraryDefersRequest() async throws {
@@ -540,6 +677,57 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: sha256(text)))
     }
 
+    func testDrainHoldingTheOriginalRegistrationCannotMarkItsReplacement() async throws {
+        let workspace = try makeTempDirectory(prefix: "MCPStaleRegistration")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let original = workspace.appendingPathComponent("Original", isDirectory: true)
+        let replacement = workspace.appendingPathComponent("Replacement", isDirectory: true)
+        let text = "# Same bytes"
+        for root in [original, replacement] {
+            _ = try writeUTF8(text, to: "plan.md", in: root)
+        }
+        let library = LibraryRecord(displayName: "Project", rootPath: original.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "plan.md")
+        let (store, persistence, review) = try makeStore(
+            appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library]
+        )
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+        let held = try XCTUnwrap(store.library(for: library.id))
+
+        store.reconnectLibrary(id: library.id, to: replacement)
+        await store.lastMonitoringTask?.value
+        let settled = await waitUntil {
+            guard store.library(for: library.id)?.rootIdentity == LibraryRootIdentity.capture(at: replacement),
+                  store.library(for: library.id)?.pendingReviewReset == nil,
+                  store.cleanReplacementResetState[library.id] == nil else { return false }
+            return await review.documentState(for: id)?.status == .baseline
+        }
+        XCTAssertTrue(settled)
+        // Only the drains below may handle the request.
+        store.shutdownMonitoring()
+        let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+        XCTAssertTrue(try queue.submit(library: held, path: "plan.md", revision: sha256(text)))
+        let request = try XCTUnwrap(queue.pendingRequests(forLibraryID: library.id).first)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: held), .matchesCurrentDisk, "Only the registration may block it.")
+
+        let changed = await store.consumePendingMCPReviewRequests(forLibraryID: library.id, registrations: [library.id: held])
+        XCTAssertFalse(changed)
+        let untouched = await review.documentState(for: id)
+        XCTAssertEqual(untouched?.isCurrentRevisionReviewRequested, false)
+        XCTAssertEqual(try queue.pendingRequests(forLibraryID: library.id).map(\.id), [request.id])
+        XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: sha256(text)))
+
+        // A new request for the replacement folder still applies.
+        let current = try XCTUnwrap(store.library(for: library.id))
+        XCTAssertTrue(try queue.submit(library: current, path: "plan.md", revision: sha256(text)))
+        await store.consumePendingMCPReviewRequests(forLibraryID: library.id)
+        let applied = await review.documentState(for: id)
+        XCTAssertEqual(applied?.isCurrentRevisionReviewRequested, true)
+        XCTAssertTrue(try queue.pendingRequests(forLibraryID: library.id).isEmpty)
+    }
+
     func testStartMCPReviewQueueMonitoringDoesNotRetainAppStoreAcrossWakeStream() async throws {
         let workspace = try makeTempDirectory(prefix: "MCPWeakWakeStream")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -556,7 +744,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             // Intentionally do NOT call `shutdownMonitoring()` before releasing `store`.
         }
 
-        let released = await waitUntil(timeoutSeconds: 2.0) {
+        let released = await waitUntil(timeout: 2.0) {
             weakStore == nil
         }
         XCTAssertTrue(released, "AppStore must not be retained across the MCP review queue wake stream.")
@@ -568,7 +756,8 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let library = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
-        let (store, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        let other = LibraryRecord(displayName: "Other", rootPath: workspace.appendingPathComponent("Other").path)
+        let (store, persistence, _) = try makeStore(appSupportDir: workspace, libraries: [library, other])
         let queue = MCPReviewQueue(stateURL: persistence.fileURL)
         XCTAssertTrue(try queue.submit(library: library, path: "note.md", revision: sha256("Note")))
         let pending = workspace.appendingPathComponent("MCP/ReviewQueue/pending")
@@ -588,7 +777,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         defer { launch.shutdownMonitoring() }
         await launch.restoreOnLaunchTask?.value
         XCTAssertTrue(try queue.pendingRequests().isEmpty)
-        XCTAssertTrue(persistence.load().pendingLibraryRemovals.isEmpty)
+        let registry = try savedRegistry(persistence)
+        XCTAssertEqual(registry.libraries.map(\.id), [other.id])
+        XCTAssertTrue(registry.pendingLibraryRemovals.isEmpty)
     }
 
     func testRemovedLibraryReviewEntriesClearSynchronouslyAndPruneOnRelaunchPreservingOfflineAndInvalidState() async throws {
@@ -659,6 +850,18 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(store.reviewInboxEntries.map(\.documentID.libraryID), [libA.id])
         XCTAssertFalse(store.reviewInboxEntries.contains { $0.libraryName == "Library" })
 
+        // A library entry can outlive its documents, so compare the document itself.
+        let offlineID = DocumentID(libraryID: libOffline.id, relativePath: "offline.md")
+        let savedOffline = await reviewStore.documentState(for: offlineID)
+        XCTAssertEqual(savedOffline?.currentRevision, sha256(offlineText))
+        func assertOfflineRecord(_ inbox: ReviewInboxStore, line: UInt = #line) async {
+            let state = await inbox.documentState(for: offlineID)
+            XCTAssertEqual(state?.currentRevision, savedOffline?.currentRevision, line: line)
+            XCTAssertEqual(state?.revisionGeneration, savedOffline?.revisionGeneration, line: line)
+            // Launch may notice that the folder is missing.
+            XCTAssertTrue(state?.presence == .present || state?.presence == .disconnected, line: line)
+        }
+
         // 3. Relaunch with valid state.json -> prunes libRemoved from ReviewInboxStore and MCPReviewQueue,
         //    while preserving libOffline's durable review state and pending MCP review request!
         let (relaunched, _, relaunchedReviewStore) = try makeStore(appSupportDir: appSupport)
@@ -671,6 +874,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertNil(removedStateAfterRelaunch, "Orphaned removed-library review state must be pruned on relaunch.")
         XCTAssertTrue(try externalQueue.pendingRequests(forLibraryID: libRemoved.id).isEmpty)
         XCTAssertNotNil(offlineStateAfterRelaunch, "Registered offline library review state must NOT be pruned.")
+        await assertOfflineRecord(relaunchedReviewStore)
         XCTAssertEqual(
             try externalQueue.pendingRequests(forLibraryID: libOffline.id).count,
             1,
@@ -715,6 +919,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let offlineAfterStale = await staleReviewStore.libraryState(for: libOffline.id)
         XCTAssertNotNil(offlineAfterStale, "Stale in-memory app state must not purge libraries persisted in state.json.")
+        await assertOfflineRecord(staleReviewStore)
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
 
         // An empty registry without explicit removal intent cannot authorize cleanup.
@@ -728,6 +933,10 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let offlineAfterEmpty = await emptyReviewStore.libraryState(for: libOffline.id)
         XCTAssertNotNil(alphaAfterEmpty)
         XCTAssertNotNil(offlineAfterEmpty)
+        await assertOfflineRecord(emptyReviewStore)
+        let alphaRequest = await emptyReviewStore.documentState(for: DocumentID(libraryID: libA.id, relativePath: "alpha.md"))
+        XCTAssertEqual(alphaRequest?.currentRevision, sha256(alphaText))
+        XCTAssertEqual(alphaRequest?.isCurrentRevisionReviewRequested, true)
         XCTAssertEqual(try externalQueue.pendingRequests(forLibraryID: libOffline.id).count, 1)
         XCTAssertTrue(emptyRelaunch.reviewInboxEntries.isEmpty)
     }
@@ -747,23 +956,22 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let libA = LibraryRecord(displayName: "Alpha", rootPath: rootA.path)
         let libB = LibraryRecord(displayName: "Beta", rootPath: rootB.path)
 
+        func gatedStore(
+            _ name: String, _ libraries: [LibraryRecord]
+        ) throws -> (ScanBarrier, LibraryChangeMonitor, PersistenceStore, AppStore) {
+            let barrier = ScanBarrier()
+            let monitor = LibraryChangeMonitor(scanner: LibrarySnapshotScanner(beforeOpenRootForTesting: {
+                barrier.onBeforeOpenRoot()
+            }))
+            let made = try makeStore(
+                appSupportDir: workspace.appendingPathComponent(name, isDirectory: true), libraries: libraries, changeMonitor: monitor
+            )
+            return (barrier, monitor, made.persistence, made.store)
+        }
+
         // Case 1: shutdownMonitoring cancels in-flight refreshReviewInbox without draining queued MCP requests or restarting monitoring.
         do {
-            let appSupport = workspace.appendingPathComponent("RefreshCase", isDirectory: true)
-            let barrier = ScanBarrier()
-            let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
-                barrier.onBeforeOpenRoot()
-            })
-            let monitor = LibraryChangeMonitor(scanner: scanner)
-            let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
-            try persistence.save(AppStateSnapshot(libraries: [libA, libB]))
-            let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-            let store = AppStore(
-                persistence: persistence,
-                changeMonitor: monitor,
-                reviewInboxStore: reviewStore,
-                autoLaunchRestore: false
-            )
+            let (barrier, monitor, persistence, store) = try gatedStore("RefreshCase", [libA, libB])
 
             let snapB = try await scanSnapshot(for: libB)
             await store.applySuccessfulSnapshot(snapB, reconciliation: nil, isInitialBaseline: true)
@@ -796,21 +1004,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         // Case 2: shutdownMonitoring cancels in-flight restoreOnLaunch without leaving watchers running.
         do {
-            let appSupport = workspace.appendingPathComponent("RestoreCase", isDirectory: true)
-            let barrier = ScanBarrier()
-            let scanner = LibrarySnapshotScanner(beforeOpenRootForTesting: {
-                barrier.onBeforeOpenRoot()
-            })
-            let monitor = LibraryChangeMonitor(scanner: scanner)
-            let persistence = PersistenceStore(fileURL: appSupport.appendingPathComponent("state.json"))
-            try persistence.save(AppStateSnapshot(libraries: [libA]))
-            let reviewStore = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
-            let store = AppStore(
-                persistence: persistence,
-                changeMonitor: monitor,
-                reviewInboxStore: reviewStore,
-                autoLaunchRestore: false
-            )
+            let (barrier, monitor, _, store) = try gatedStore("RestoreCase", [libA])
 
             barrier.arm()
             store.restoreOnLaunch()
@@ -846,6 +1040,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         _ = try writeUTF8(survivorNote, to: "note.md", in: rootSurvivor)
 
         let beforeSurvivor = try directorySnapshot(at: rootSurvivor)
+        let beforeShared = try directorySnapshot(at: rootShared)
 
         let (store, persistence, reviewStore) = try makeStore(appSupportDir: appSupport)
         defer { store.shutdownMonitoring() }
@@ -887,6 +1082,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             1,
             "Failed removal must not purge durable pending MCP review requests."
         )
+        XCTAssertEqual(try directorySnapshot(at: rootShared), beforeShared)
 
         // Phase 2: Restore permissions & move folder -> reconnectLibrary revokes MCP access while preserving library & applying pending review.
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: appSupport.path)
@@ -905,6 +1101,8 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             store.reviewInboxEntries.contains { $0.documentID == planID }
         }
         XCTAssertTrue(surfacedAfterReconnect, "Pending MCP review request must surface after reconnect.")
+
+        XCTAssertEqual(try directorySnapshot(at: rootSharedMoved), beforeShared)
 
         // Phase 3: Re-grant Read & Write, stage a new pending v2 request, and remove cleanly.
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: sharedLib.id))
@@ -1083,6 +1281,20 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             "Repeated drains must not trigger additional rescans once the per-request bound is exhausted."
         )
 
+        // The bound belongs to the request, so a new revision at the same path gets one scan of its own.
+        let revisedText = undiscoverableText + "\nRevised.\n"
+        _ = try writeUTF8(revisedText, to: "undiscoverable.md", in: libRoot)
+        XCTAssertTrue(try externalQueue.submit(library: library, path: "undiscoverable.md", revision: sha256(revisedText)))
+        await store.drainMCPReviewQueue()
+        let revisedScanned = await waitUntil {
+            scanCounter.withLock { $0 } > scansAfterFirstCatchUp && store.mcpRescanTasks[library.id] == nil
+        }
+        XCTAssertTrue(revisedScanned)
+        await store.drainMCPReviewQueue()
+        XCTAssertNil(store.mcpRescanTasks[library.id])
+        let scansAfterRevision = scanCounter.withLock { $0 }
+        XCTAssertEqual(scansAfterRevision, scansAfterFirstCatchUp + 1)
+
         // 3. A distinct new request ID for a discoverable file in the same library still gets
         //    its catch-up rescan and applies cleanly.
         let freshText = "# Fresh Discoverable\n"
@@ -1102,7 +1314,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             freshApplied,
             "A different request ID in the same library must still be allowed to trigger catch-up rescan."
         )
-        XCTAssertGreaterThanOrEqual(scanCounter.withLock { $0 }, scansAfterFirstCatchUp + 1)
+        let freshFinished = await waitUntil { store.mcpRescanTasks[library.id] == nil }
+        XCTAssertTrue(freshFinished)
+        XCTAssertEqual(scanCounter.withLock { $0 }, scansAfterRevision + 1)
         XCTAssertEqual(
             try externalQueue.pendingRequests(forLibraryID: library.id).map(\.path),
             ["undiscoverable.md"]
@@ -1121,13 +1335,17 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         _ = try writeUTF8("# Existing\n", to: "existing.md", in: libRoot)
         let library = LibraryRecord(displayName: "Workspace", rootPath: libRoot.path)
 
-        let (store, _, reviewStore) = try makeStore(appSupportDir: appSupport, libraries: [library])
+        let (monitor, scans) = quietMonitor()
+        let (store, _, reviewStore) = try makeStore(
+            appSupportDir: appSupport, libraries: [library], changeMonitor: monitor
+        )
         defer { store.shutdownMonitoring() }
 
         store.restoreOnLaunch()
         await store.restoreOnLaunchTask?.value
         let baselined = await waitUntil { store.reviewBaselineEstablished }
         XCTAssertTrue(baselined)
+        let scansBefore = scans.count
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
 
         let handler = store.makeMCPToolHandler()
@@ -1158,6 +1376,11 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             "Direct wake from makeMCPToolHandler() must trigger catch-up rescan and surface external writes."
         )
         XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
+        let externalState = await reviewStore.documentState(for: externalID)
+        XCTAssertEqual(externalState?.currentRevision, sha256(externalHTML))
+        let finished = await waitUntil { store.mcpRescanTasks[library.id] == nil }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(scans.count, scansBefore + 1)
     }
 
     func testMakeMCPToolHandlerDoesNotRetainAppStoreAndPersistsAcrossRestart() async throws {
@@ -1186,7 +1409,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             store.shutdownMonitoring()
         }
 
-        let released = await waitUntil(timeoutSeconds: 2.0) {
+        let released = await waitUntil(timeout: 2.0) {
             weakStore == nil
         }
         XCTAssertTrue(released, "MCPLiveToolHandler from makeMCPToolHandler() must not retain AppStore.")
@@ -1240,12 +1463,15 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         // 1. Default private (`.off`) library is hidden and denied.
         let initialLibs = try await handler.listLibraries(MCPListLibrariesRequest())
         XCTAssertTrue(initialLibs.libraries.isEmpty)
-        do {
-            _ = try await handler.readDocument(MCPReadDocumentRequest(libraryID: library.id, path: "plan.md"))
-            XCTFail("Private library read must fail closed.")
-        } catch let error as MCPToolExecutionError {
-            XCTAssertEqual(error.code, .accessDenied)
+        func assertReadDenied(_ message: String, line: UInt = #line) async throws {
+            do {
+                _ = try await handler.readDocument(MCPReadDocumentRequest(libraryID: library.id, path: "plan.md"))
+                XCTFail(message, line: line)
+            } catch let error as MCPToolExecutionError {
+                XCTAssertEqual(error.code, .accessDenied, message, line: line)
+            }
         }
+        try await assertReadDenied("Private library read must fail closed.")
 
         // 2. Grant `.readOnly` -> reads succeed, writes & requestReview fail with `.writeAccessRequired`.
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: library.id))
@@ -1262,8 +1488,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
         XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
 
-        // 3. Upgrade to `.readWrite` -> stale expectedRevision returns `.conflict` with currentRevision
-        //    without enqueueing; matching revision succeeds.
+        // 3. After an upgrade to `.readWrite`, a stale revision returns `.conflict` without enqueueing.
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         let staleRevision = sha256("# Outdated\n")
         do {
@@ -1301,12 +1526,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         try FileManager.default.moveItem(at: libRoot, to: libMoved)
         try FileManager.default.moveItem(at: libReplacement, to: libRoot)
-        do {
-            _ = try await handler.readDocument(MCPReadDocumentRequest(libraryID: library.id, path: "plan.md"))
-            XCTFail("Swapped directory root must invalidate stale grant.")
-        } catch let error as MCPToolExecutionError {
-            XCTAssertEqual(error.code, .accessDenied)
-        }
+        try await assertReadDenied("Swapped directory root must invalidate stale grant.")
         let libsAfterSwap = try await handler.listLibraries(MCPListLibrariesRequest())
         XCTAssertTrue(libsAfterSwap.libraries.isEmpty)
 
@@ -1315,12 +1535,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         store.reconnectLibrary(id: library.id, to: libMoved)
         await store.lastMonitoringTask?.value
         XCTAssertEqual(store.mcpAccessLevel(for: library.id), .off)
-        do {
-            _ = try await handler.readDocument(MCPReadDocumentRequest(libraryID: library.id, path: "plan.md"))
-            XCTFail("Reconnect must revoke prior grant until user explicitly re-shares.")
-        } catch let error as MCPToolExecutionError {
-            XCTAssertEqual(error.code, .accessDenied)
-        }
+        try await assertReadDenied("Reconnect must revoke prior grant until user explicitly re-shares.")
 
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
         let postReconnectRead = try await handler.readDocument(
@@ -1330,12 +1545,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         store.removeLibrary(id: library.id)
         await store.flushPendingLibraryRemovalCleanup()
-        do {
-            _ = try await handler.readDocument(MCPReadDocumentRequest(libraryID: library.id, path: "plan.md"))
-            XCTFail("Removed library must fail closed on existing handler.")
-        } catch let error as MCPToolExecutionError {
-            XCTAssertEqual(error.code, .accessDenied)
-        }
+        try await assertReadDenied("Removed library must fail closed on existing handler.")
     }
 
     func testMultiWindowSharedAppStoreAndMultipleHandlersWakeIdempotently() async throws {
@@ -1351,6 +1561,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         _ = try writeUTF8(docAText, to: "a.md", in: libRoot)
         _ = try writeUTF8(docBText, to: "b.md", in: libRoot)
         _ = try writeUTF8(docCText, to: "c.md", in: libRoot)
+        _ = try writeUTF8("# Seed\n", to: "seed.md", in: libRoot)
 
         let library = LibraryRecord(displayName: "Shared", rootPath: libRoot.path)
         let (store, _, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
@@ -1362,7 +1573,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         // Repeated startMCPReviewQueueMonitoring() calls (e.g. multiple windows appearing) stay idempotent
         // and register a single wake stream on the shared queue.
-        store.startMCPReviewQueueMonitoring()
+        try await startMonitoringAfterInitialDrain(store, library: library)
         store.startMCPReviewQueueMonitoring()
         XCTAssertEqual(store.mcpReviewQueue.wakeSubscriberCountForTesting, 1)
 
@@ -1401,7 +1612,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
 
         let surfacedAB = await waitUntil {
             let paths = Set(store.reviewInboxEntries.map(\.documentID.relativePath))
-            return paths == ["a.md", "b.md"]
+            return paths == ["seed.md", "a.md", "b.md"]
         }
         XCTAssertTrue(surfacedAB, "Concurrent submissions from multiple handlers must wake and surface all items.")
         XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
@@ -1423,7 +1634,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         store.startMCPReviewQueueMonitoring()
         XCTAssertEqual(store.mcpReviewQueue.wakeSubscriberCountForTesting, 1)
         let surfacedC = await waitUntil {
-            Set(store.reviewInboxEntries.map(\.documentID.relativePath)) == ["a.md", "b.md", "c.md"]
+            Set(store.reviewInboxEntries.map(\.documentID.relativePath)) == ["seed.md", "a.md", "b.md", "c.md"]
         }
         XCTAssertTrue(surfacedC, "Restarting monitoring must drain durable requests submitted while stopped.")
         XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
@@ -1505,6 +1716,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let enrichedState = try XCTUnwrap(rawEnrichedState)
         XCTAssertFalse(enrichedState.isAutomaticSubmission)
         XCTAssertTrue(enrichedState.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(ReaderContainerView.reviewActionLabel(for: enrichedState), "Mark the current revision reviewed in Inbox.")
         XCTAssertEqual(enrichedState.submissionMetadata?.title, "Migration Plan")
         XCTAssertEqual(enrichedState.submissionMetadata?.message, "Please verify rollback steps.")
         XCTAssertEqual(enrichedState.submissionMetadata?.agent, "Codex")
@@ -1530,6 +1742,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let modifiedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
         XCTAssertTrue(modifiedRow.isModifiedSinceSubmission)
         XCTAssertTrue(modifiedRow.needsReview)
+        let pending = await reviewStore.documentState(for: planID)
+        let label = ReaderContainerView.reviewActionLabel(for: try XCTUnwrap(pending))
+        XCTAssertEqual(label, "Mark the submitted revision reviewed in Inbox. Later edits will stay unreviewed.")
         XCTAssertEqual(modifiedRow.submittedTitle, "Migration Plan")
         XCTAssertEqual(modifiedRow.agentName, "Codex")
 
@@ -1698,31 +1913,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(stateA2BeforeRequest.isModifiedSinceSubmission)
 
         // 5. Explicit request_review of A again with no metadata must enqueue and surface gen 2 in Inbox.
-        let secondResponse = try await handler.requestReview(
-            MCPRequestReviewRequest(libraryID: library.id, path: "plan.md", expectedRevision: revA, meta: nil)
-        )
-        XCTAssertTrue(secondResponse.created)
-        XCTAssertEqual(secondResponse.revision, revA)
-        await store.drainMCPReviewQueue()
-
-        let rawStateA2AfterRequest = await reviewStore.documentState(for: planID)
-        let stateA2AfterRequest = try XCTUnwrap(rawStateA2AfterRequest)
-        XCTAssertEqual(stateA2AfterRequest.currentRevision, revA)
-        XCTAssertEqual(stateA2AfterRequest.revisionGeneration, 2)
-        XCTAssertEqual(stateA2AfterRequest.status, .unread)
-        XCTAssertTrue(stateA2AfterRequest.isPendingInInbox)
-        XCTAssertTrue(stateA2AfterRequest.isCurrentRevisionReviewRequested)
-        XCTAssertFalse(stateA2AfterRequest.isCurrentRevisionReviewed)
-        XCTAssertFalse(stateA2AfterRequest.isModifiedSinceSubmission)
-        XCTAssertNil(stateA2AfterRequest.submissionMetadata)
-        XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
-
-        XCTAssertEqual(store.reviewInboxEntries.filter { $0.documentID == planID }.count, 1)
-        let resurfacedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
-        XCTAssertTrue(resurfacedRow.needsReview)
-        XCTAssertTrue(resurfacedRow.isUnread)
-        XCTAssertTrue(resurfacedRow.isReviewRequested)
-        XCTAssertFalse(resurfacedRow.isModifiedSinceSubmission)
+        try await requestAndCheckResurfaced(planID, revision: revA, generation: 2, handler: handler, store: store, reviewStore: reviewStore)
     }
 
     func testReviewedDirectDiskRequestDeletedAndRecreatedWithSameBytesAllowsExplicitReRequestAtNewGeneration() async throws {
@@ -1790,30 +1981,37 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertTrue(store.reviewInboxEntries.isEmpty)
 
         // 4. Explicit request_review of A again with no metadata must enqueue and surface gen 1 in Inbox.
-        let secondResponse = try await handler.requestReview(
-            MCPRequestReviewRequest(libraryID: library.id, path: "plan.md", expectedRevision: revA, meta: nil)
+        try await requestAndCheckResurfaced(planID, revision: revA, generation: 1, handler: handler, store: store, reviewStore: reviewStore)
+    }
+
+    private func requestAndCheckResurfaced(
+        _ id: DocumentID, revision: String, generation: UInt64,
+        handler: MCPLiveToolHandler, store: AppStore, reviewStore: ReviewInboxStore
+    ) async throws {
+        let response = try await handler.requestReview(
+            MCPRequestReviewRequest(libraryID: id.libraryID, path: id.relativePath, expectedRevision: revision, meta: nil)
         )
-        XCTAssertTrue(secondResponse.created)
-        XCTAssertEqual(secondResponse.revision, revA)
+        XCTAssertTrue(response.created)
+        XCTAssertEqual(response.revision, revision)
         await store.drainMCPReviewQueue()
 
-        let rawResurfacedState = await reviewStore.documentState(for: planID)
-        let resurfacedState = try XCTUnwrap(rawResurfacedState)
-        XCTAssertEqual(resurfacedState.currentRevision, revA)
-        XCTAssertEqual(resurfacedState.revisionGeneration, 1)
-        XCTAssertEqual(resurfacedState.status, .unread)
-        XCTAssertTrue(resurfacedState.isPendingInInbox)
-        XCTAssertTrue(resurfacedState.isCurrentRevisionReviewRequested)
-        XCTAssertFalse(resurfacedState.isCurrentRevisionReviewed)
-        XCTAssertFalse(resurfacedState.isModifiedSinceSubmission)
-        XCTAssertNil(resurfacedState.submissionMetadata)
+        let loaded = await reviewStore.documentState(for: id)
+        let state = try XCTUnwrap(loaded)
+        XCTAssertEqual(state.currentRevision, revision)
+        XCTAssertEqual(state.revisionGeneration, generation)
+        XCTAssertEqual(state.status, .unread)
+        XCTAssertTrue(state.isPendingInInbox)
+        XCTAssertTrue(state.isCurrentRevisionReviewRequested)
+        XCTAssertFalse(state.isCurrentRevisionReviewed)
+        XCTAssertFalse(state.isModifiedSinceSubmission)
+        XCTAssertNil(state.submissionMetadata)
         XCTAssertTrue(try store.mcpReviewQueue.pendingRequests().isEmpty)
 
-        XCTAssertEqual(store.reviewInboxEntries.filter { $0.documentID == planID }.count, 1)
-        let resurfacedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
-        XCTAssertTrue(resurfacedRow.needsReview)
-        XCTAssertTrue(resurfacedRow.isUnread)
-        XCTAssertTrue(resurfacedRow.isReviewRequested)
-        XCTAssertFalse(resurfacedRow.isModifiedSinceSubmission)
+        XCTAssertEqual(store.reviewInboxEntries.filter { $0.documentID == id }.count, 1)
+        let row = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == id })
+        XCTAssertTrue(row.needsReview)
+        XCTAssertTrue(row.isUnread)
+        XCTAssertTrue(row.isReviewRequested)
+        XCTAssertFalse(row.isModifiedSinceSubmission)
     }
 }

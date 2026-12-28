@@ -124,12 +124,12 @@ final class MarkdownLivePreviewTests: XCTestCase {
             invalidated.formUnion(lines)
         }
         for href in ["#assets/diagram.png", "?assets/diagram.png"] {
-            await monitor.observe(href, line: href, forgetting: nil)
+            await monitor.observe(href, line: href)
         }
         let watching = await monitor.isWatching
         XCTAssertFalse(watching)
         for (href, name) in [("Chart%231.png?size=2", "Chart#1.png"), ("img%3F.png#view", "img?.png")] {
-            await monitor.observe(href, line: href, forgetting: nil)
+            await monitor.observe(href, line: href)
             let url = root.appendingPathComponent(name)
             try Data().write(to: url)
             await monitor.changed([RawFileSystemEvent(path: url.path, flags: UInt32(kFSEventStreamEventFlagItemIsFile))])
@@ -138,7 +138,7 @@ final class MarkdownLivePreviewTests: XCTestCase {
     }
 
     func testContainerFencesKeepCodeLiteralAndReleaseFollowingBlocks() throws {
-        for prefix in ["- ```sh\n  **literal**\n  ```", "10. ~~~sh\n    **literal**\n    ~~~",
+        for prefix in ["- Run\n\n  ```sh\n  **literal**", "- ```sh\n  **literal**\n  ```", "10. ~~~sh\n    **literal**\n    ~~~",
                        "10. Run\n\n    ```sh\n    **literal**\n    ```", "> ```sh\n> **literal**\n> ```",
                        "- ```sh\n  **literal**", "> - ~~~js\n>   **literal**\n>   ~~~"] {
             let root = FileManager.default.temporaryDirectory
@@ -161,6 +161,85 @@ final class MarkdownLivePreviewTests: XCTestCase {
             XCTAssertTrue(display("| A").hasPrefix("\u{fffc}"), prefix)
             XCTAssertEqual(SourceHeadingExtractor.extractMarkdownHeadings(from: view.string).last?.title, "Next", prefix)
         }
+    }
+
+    func testEditingListMarkerChangesScopeOfContinuationFence() {
+        let root = FileManager.default.temporaryDirectory
+        let document = LivePreviewDocument(fileURL: root.appendingPathComponent("test.md"), libraryRoot: root)
+        let view = NSTextView(usingTextLayoutManager: true)
+        view.string = "- Run\n\n  ```sh\n  # Hidden\n# Next\n- [ ] Real"
+        let preview = MarkdownLivePreview(document: document, theme: theme)
+        preview.attach(to: view)
+        defer { preview.detach() }
+        func selectTask() {
+            view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Real").location, length: 0))
+        }
+        selectTask()
+        XCTAssertTrue(preview.canToggleTaskAtSelection)
+        view.insertText("A", replacementRange: NSRange(location: 0, length: 1))
+        selectTask()
+        XCTAssertFalse(preview.canToggleTaskAtSelection)
+        view.insertText("-", replacementRange: NSRange(location: 0, length: 1))
+        selectTask()
+        XCTAssertTrue(preview.toggleTaskAtSelection())
+        XCTAssertTrue(view.string.hasSuffix("- [x] Real"))
+    }
+
+    func testTaskMarkerRefreshAtEOF() throws {
+        let root = FileManager.default.temporaryDirectory
+        let document = LivePreviewDocument(fileURL: root.appendingPathComponent("test.md"), libraryRoot: root)
+        for source in ["- [ ] item", "- [ ] item\n"] {
+            let view = NSTextView(usingTextLayoutManager: true)
+            view.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+            view.string = source
+            let preview = MarkdownLivePreview(document: document, theme: theme)
+            preview.attach(to: view)
+            defer { preview.detach() }
+            let manager = try XCTUnwrap(view.textLayoutManager)
+            func display(at offset: Int) throws -> String {
+                view.setSelectedRange(NSRange(location: offset, length: 0))
+                preview.selectionDidChange()
+                manager.ensureLayout(for: manager.documentRange)
+                let paragraph = try XCTUnwrap(manager.textLayoutFragment(for: manager.documentRange.location)?.textElement as? NSTextParagraph)
+                return paragraph.attributedString.string
+            }
+            XCTAssertTrue(try display(at: 3).hasPrefix("- [ ]"))
+            XCTAssertTrue(try display(at: source.utf16.count).hasPrefix("☐"))
+            XCTAssertTrue(try display(at: 3).hasPrefix("- [ ]"))
+        }
+    }
+
+    func testCombiningMarkAfterListIndentPreservesLinkOffsets() throws {
+        let line = "  \u{0301}[X](a.md)"
+        let markup = LivePreviewMarkup(theme: theme)
+        let storage = NSTextStorage(string: line)
+        XCTAssertEqual(markup.link(in: line, at: 4, context: .text(parents: 1)), "a.md")
+        let paragraph = try XCTUnwrap(markup.paragraph(line, range: NSRange(location: 0, length: storage.length),
+                                                       storage: storage, reveal: false, context: .text(parents: 1)))
+        let text = paragraph.attributedString.string as NSString
+        XCTAssertEqual(text.range(of: "X").location, 4)
+        XCTAssertEqual(text.range(of: "[").location, NSNotFound)
+    }
+
+    func testRestorePartiallyScrolledFirstLine() throws {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        let view = NSTextView(usingTextLayoutManager: true)
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 2000)
+        view.textContainerInset = NSSize(width: 10, height: 28)
+        view.string = String(repeating: "First line\n", count: 80)
+        scroll.documentView = view
+        scroll.layoutSubtreeIfNeeded()
+        let manager = try XCTUnwrap(view.textLayoutManager)
+        manager.ensureLayout(for: manager.documentRange)
+        view.scroll(NSPoint(x: 0, y: 10))
+        let anchor = try XCTUnwrap(MarkdownViewport.capture(in: view))
+        XCTAssertEqual(anchor.offset, 0)
+        XCTAssertNotEqual(anchor.y, 0)
+        view.scroll(NSPoint(x: 0, y: 200))
+        anchor.restore(in: view)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 10, accuracy: 0.5)
+        MarkdownViewport(offset: 0, y: 0).restore(in: view)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0)
     }
 
     func testJoiningTheFinalEmptyLineRevealsTheNewCaretParagraph() throws {

@@ -566,19 +566,11 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     private func makeFeedbackService(
         onReplyCommitted: (@Sendable (DocumentID) -> Void)? = nil
     ) -> MCPFeedbackService {
-        let lifetimeCheck: (@Sendable () throws -> Void)?
-        if let activeLifetime = lifetime {
-            lifetimeCheck = { @Sendable [activeLifetime] in
-                try activeLifetime.check()
-            }
-        } else {
-            lifetimeCheck = nil
-        }
-        return MCPFeedbackService(
+        MCPFeedbackService(
             accessStore: accessStore,
             commentStore: commentStore,
             limits: feedbackLimits,
-            lifetimeCheck: lifetimeCheck,
+            lifetimeCheck: { [lifetime] in try lifetime?.check() },
             onReplyCommitted: onReplyCommitted,
             hooks: feedbackHooksForTesting
         )
@@ -710,10 +702,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 message: error.localizedDescription
             )
         case .libraryUnavailable:
-            return MCPToolExecutionError(
-                code: .accessDenied,
-                message: "Library is not available or not shared with MCP."
-            )
+            return Self.mapAccessError(.accessDenied)
         case .fileTooLarge:
             return MCPToolExecutionError(
                 code: .payloadTooLarge,
@@ -727,10 +716,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         case .staleRevision(_, let actualRevision):
             if let libraryID,
                (try? accessStore.authorize(libraryID: libraryID, write: requireWrite)) == nil {
-                return MCPToolExecutionError(
-                    code: .accessDenied,
-                    message: "Library is not available or not shared with MCP."
-                )
+                return Self.mapAccessError(.accessDenied)
             }
             return MCPToolExecutionError(
                 code: .conflict,
@@ -754,10 +740,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         case .conflict(let conflict):
             if let libraryID,
                (try? accessStore.authorize(libraryID: libraryID, write: requireWrite)) == nil {
-                return MCPToolExecutionError(
-                    code: .accessDenied,
-                    message: "Library is not available or not shared with MCP."
-                )
+                return Self.mapAccessError(.accessDenied)
             }
             return MCPToolExecutionError(
                 code: .conflict,
@@ -790,10 +773,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 message: error.localizedDescription
             )
         case .libraryUnavailable, .rootIdentityChanged:
-            return MCPToolExecutionError(
-                code: .accessDenied,
-                message: "Library is not available or not shared with MCP."
-            )
+            return Self.mapAccessError(.accessDenied)
         case .lockTimeout:
             return MCPToolExecutionError(
                 code: .conflict,
@@ -801,7 +781,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             )
         case .ioFailure("create", EEXIST):
             if let libraryID, (try? accessStore.authorize(libraryID: libraryID, write: requireWrite)) == nil {
-                return MCPToolExecutionError(code: .accessDenied, message: "Library is not available or not shared with MCP.")
+                return Self.mapAccessError(.accessDenied)
             }
             return MCPToolExecutionError(code: .conflict, message: "A document already exists at this path. Its revision is unavailable on this Mac.")
         case .ioFailure:

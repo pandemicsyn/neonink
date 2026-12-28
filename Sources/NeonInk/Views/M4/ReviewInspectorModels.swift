@@ -55,28 +55,12 @@ public struct ReviewBaselineSheet: Identifiable, Equatable, Sendable {
 ///
 /// Pairing both values ensures content reverts (`A -> B -> A`) remain distinct revisions so
 /// approvals, baselines, and selections never silently bind to a different revision incarnation.
-public struct ReviewRevisionToken: Equatable, Hashable, Sendable {
-    public let revision: String
-    public let revisionGeneration: UInt64
-    public let shortLabel: String
+public typealias ReviewRevisionToken = DocumentRevisionAuthority
 
-    public init(
-        revision: String,
-        revisionGeneration: UInt64,
-        shortLabel: String? = nil
-    ) {
-        self.revision = revision
-        self.revisionGeneration = revisionGeneration
-        if let shortLabel, !shortLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.shortLabel = shortLabel
-        } else {
-            let trimmed = revision.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.shortLabel = trimmed.count > 7 ? String(trimmed.prefix(7)) : trimmed
-        }
-    }
-
-    public var displayLabel: String {
-        shortLabel.isEmpty ? "rev \(revisionGeneration)" : shortLabel
+public extension DocumentRevisionAuthority {
+    var displayLabel: String {
+        let shortLabel = ReviewInboxPresentationAdapter.shortRevisionLabel(revision)
+        return shortLabel.isEmpty ? "rev \(revisionGeneration)" : shortLabel
     }
 }
 
@@ -112,7 +96,6 @@ public struct ReviewBaselineSummary: Equatable, Hashable, Sendable {
     public let id: String
     public let label: String
     public let revision: ReviewRevisionToken
-    public let capturedAtLabel: String?
     public let hasChangesSinceBaseline: Bool
     public let revertedToBaselineContent: Bool
     public let canCompare: Bool
@@ -122,7 +105,6 @@ public struct ReviewBaselineSummary: Equatable, Hashable, Sendable {
         id: String,
         label: String,
         revision: ReviewRevisionToken,
-        capturedAtLabel: String? = nil,
         hasChangesSinceBaseline: Bool,
         revertedToBaselineContent: Bool = false,
         canCompare: Bool,
@@ -131,7 +113,6 @@ public struct ReviewBaselineSummary: Equatable, Hashable, Sendable {
         self.id = id
         self.label = label
         self.revision = revision
-        self.capturedAtLabel = capturedAtLabel
         self.hasChangesSinceBaseline = hasChangesSinceBaseline
         self.revertedToBaselineContent = revertedToBaselineContent
         self.canCompare = canCompare
@@ -218,13 +199,10 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
     public let baselineOptions: [ReviewBaselineOption]
     public let canAdvanceBaselineToCurrent: Bool
     public let approval: ReviewApprovalPresentation
-    public let canApproveCurrentRevision: Bool
     public let readingStatus: ReviewReadingStatus
     public let inboxReviewStatus: ReviewInboxStatus
     public let submittedGeneration: UInt64?
-    public let canMarkRead: Bool
-    public let canMarkInboxReviewed: Bool
-    public let canReopenInboxReview: Bool
+    public let submissionID: UUID?
 
     public init(
         currentRevision: ReviewRevisionToken,
@@ -232,34 +210,24 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
         baselineOptions: [ReviewBaselineOption] = [],
         canAdvanceBaselineToCurrent: Bool = false,
         approval: ReviewApprovalPresentation = .notApproved,
-        canApproveCurrentRevision: Bool = true,
         readingStatus: ReviewReadingStatus = .untracked,
         inboxReviewStatus: ReviewInboxStatus = .untracked,
         submittedGeneration: UInt64? = nil,
-        canMarkRead: Bool = false,
-        canMarkInboxReviewed: Bool = false,
-        canReopenInboxReview: Bool = false
+        submissionID: UUID? = nil
     ) {
         self.currentRevision = currentRevision
         self.baseline = baseline
         self.baselineOptions = baselineOptions
         self.canAdvanceBaselineToCurrent = canAdvanceBaselineToCurrent
         self.approval = approval
-        self.canApproveCurrentRevision = canApproveCurrentRevision
         self.readingStatus = readingStatus
         self.inboxReviewStatus = inboxReviewStatus
         self.submittedGeneration = submittedGeneration
-        self.canMarkRead = canMarkRead
-        self.canMarkInboxReviewed = canMarkInboxReviewed
-        self.canReopenInboxReview = canReopenInboxReview
+        self.submissionID = submissionID
     }
 
     public var showsReadingOrInboxRow: Bool {
-        readingStatus != .untracked
-            || inboxReviewStatus != .untracked
-            || canMarkRead
-            || canMarkInboxReviewed
-            || canReopenInboxReview
+        readingStatus != .untracked || inboxReviewStatus != .untracked
     }
 }
 
@@ -324,6 +292,10 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
     case missing(detail: String? = nil)
     case unavailable(detail: String)
 
+    var disabledNavigationHelp: String {
+        detailMessage ?? "You can’t jump to this passage right now."
+    }
+
     public var isMissing: Bool {
         if case .missing = self {
             return true
@@ -385,9 +357,7 @@ public struct ReviewPrivateNoteItem: Identifiable, Equatable, Hashable, Sendable
     public let anchorStatus: ReviewAnchorStatus
     public let timestampLabel: String
     public let canNavigate: Bool
-    public let canEdit: Bool
     public let canReattach: Bool
-    public let canDelete: Bool
 
     public var isHighlightOnly: Bool {
         body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -404,9 +374,7 @@ public struct ReviewPrivateNoteItem: Identifiable, Equatable, Hashable, Sendable
         anchorStatus: ReviewAnchorStatus = .attached(),
         timestampLabel: String,
         canNavigate: Bool = true,
-        canEdit: Bool = true,
-        canReattach: Bool = true,
-        canDelete: Bool = true
+        canReattach: Bool = true
     ) {
         self.id = id
         self.quote = quote
@@ -414,9 +382,7 @@ public struct ReviewPrivateNoteItem: Identifiable, Equatable, Hashable, Sendable
         self.anchorStatus = anchorStatus
         self.timestampLabel = timestampLabel
         self.canNavigate = canNavigate
-        self.canEdit = canEdit
         self.canReattach = canReattach
-        self.canDelete = canDelete
     }
 }
 
@@ -450,10 +416,7 @@ public struct ReviewSharedThreadItem: Identifiable, Equatable, Hashable, Sendabl
     public let isResolved: Bool
     public let updatedAtLabel: String
     public let canNavigate: Bool
-    public let canReply: Bool
-    public let canToggleResolution: Bool
     public let canReattach: Bool
-    public let canDelete: Bool
 
     public var target: ReviewAnnotationTarget {
         ReviewAnnotationTarget(id: id, kind: .sharedComment)
@@ -467,10 +430,7 @@ public struct ReviewSharedThreadItem: Identifiable, Equatable, Hashable, Sendabl
         isResolved: Bool = false,
         updatedAtLabel: String,
         canNavigate: Bool = true,
-        canReply: Bool = true,
-        canToggleResolution: Bool = true,
-        canReattach: Bool = true,
-        canDelete: Bool = true
+        canReattach: Bool = true
     ) {
         self.id = id
         self.quote = quote
@@ -479,10 +439,7 @@ public struct ReviewSharedThreadItem: Identifiable, Equatable, Hashable, Sendabl
         self.isResolved = isResolved
         self.updatedAtLabel = updatedAtLabel
         self.canNavigate = canNavigate
-        self.canReply = canReply
-        self.canToggleResolution = canToggleResolution
         self.canReattach = canReattach
-        self.canDelete = canDelete
     }
 }
 
@@ -677,25 +634,23 @@ public struct ReviewInspectorState: Equatable, Hashable, Sendable {
     public internal(set) var isLoading: Bool
     public internal(set) var operations: ReviewInspectorOperationState
 
-    public internal(set) var storageWarnings: [String]
+    public internal(set) var storageWarnings: [String] = []
     var recoveryByWarning: [Int: ReviewStorageRecovery] = [:]
+
+    var isLoadingDocument: Bool { document == nil && isLoading }
 
     public static let empty = ReviewInspectorState()
 
     public init(
         document: ReviewDocumentContext? = nil,
         currentSelection: ReviewSelectionContext? = nil,
-        selectedAnnotation: ReviewAnnotationTarget? = nil,
         isLoading: Bool = false,
-        operations: ReviewInspectorOperationState = .idle,
-        storageWarnings: [String] = []
+        operations: ReviewInspectorOperationState = .idle
     ) {
         self.document = document
         self.currentSelection = currentSelection
-        self.selectedAnnotation = selectedAnnotation
         self.isLoading = isLoading
         self.operations = operations
-        self.storageWarnings = storageWarnings
     }
 
     /// Returns `currentSelection` strictly when it belongs to the active document's exact current revision.
@@ -782,8 +737,8 @@ public enum ReviewInspectorAction: Equatable, Hashable, Sendable {
     case revokeApproval(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
 
     case markRevisionRead(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
-    case markInboxReviewed(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?)
-    case reopenInboxReview(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?)
+    case markInboxReviewed(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?, submissionID: UUID? = nil)
+    case reopenInboxReview(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?, submissionID: UUID? = nil)
 
     case createAnnotation(ReviewCreateAnnotationRequest)
     case editPrivateNote(ReviewEditPrivateNoteRequest)

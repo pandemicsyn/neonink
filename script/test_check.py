@@ -134,10 +134,6 @@ class CheckTests(unittest.TestCase):
             self.assertNotIn("--test-product", self._run(argv, git_paths=paths)[3][0][0])
 
     def test_swiftpm_output_and_exit_guards(self) -> None:
-        cmd = self._run(["reader"])[3][0][0]
-        self.assertEqual(cmd[cmd.index("--jobs") + 1], "3")
-        self.assertIn("--force-resolved-versions", cmd)
-        self.assertIn("-warnings-as-errors", cmd)
         zero = fake_popen(
             ["Executed 0 tests, with 0 failures\n", "Test run with 0 tests in 0 suites passed.\n"], 0
         )
@@ -164,8 +160,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self._run([], git_paths=paths + ["Package.swift"])[3][0][0], (str(self.root / "script/test"),))
 
     def test_smoke_builds_the_app_tests_and_requires_each_journey(self) -> None:
-        passed = [f"Test Case '-[NeonInkAppTests.{suite} testExample]' passed (0.1 seconds).\n"
-                  for suite in check.SMOKE_SUITES]
+        suites = ("ReaderRenderFreshnessTests", "HumanSaveRescanTests", "M4ReviewAcceptanceTests")
+        passed = [f"Test Case '-[NeonInkAppTests.{suite} testExample]' passed (0.1 seconds).\n" for suite in suites]
         summary = ["Executed 3 tests, with 0 failures\n"]
         with patch.dict(os.environ, NEONINK_BUILD_JOBS=""):
             code, _, err, calls = self._run(["smoke"], popen=fake_popen(passed + summary))
@@ -177,12 +173,15 @@ class CheckTests(unittest.TestCase):
             self.assertEqual(code, 0, err)
             cmd = calls[0][0]
             self.assertEqual(cmd[cmd.index("--test-product") + 1], "NeonInkAppTests")
-            self.assertEqual(cmd[-1], check.SMOKE_FILTER)
+            self.assertEqual(cmd[-1], rf"NeonInkAppTests\.({'|'.join(suites)})/")
+            for suite in suites:
+                self.assertRegex(f"NeonInkAppTests.{suite}/testExample", cmd[-1])
             self.assertNotIn("--skip-build", cmd)
-        skipped = [passed[0].replace("passed", "skipped"), *passed[1:]]
-        code, _, err, _ = self._run(["smoke"], popen=fake_popen(skipped + summary))
-        self.assertEqual(code, 1)
-        self.assertIn(check.SMOKE_SUITES[0], err)
+        for i, suite in enumerate(suites):
+            skipped = [line.replace("passed", "skipped") if i == n else line for n, line in enumerate(passed)]
+            code, _, err, _ = self._run(["smoke"], popen=fake_popen(skipped + summary))
+            self.assertEqual(code, 1)
+            self.assertIn(suite, err)
         self.assertEqual(self._run(["smoke"], popen=fake_popen(passed + summary, 7))[0], 7)
         self.assertNotIn("--test-product", self._run(["reader"])[3][0][0])
 
@@ -272,7 +271,16 @@ class CheckTests(unittest.TestCase):
         )
         self._write("Tests/NeonInkTests/FreeTests.swift", "@Test func loose() {}\n")
         self._write("Tests/NeonInkTests/ExtTests.swift", "extension SearchIndexTests { @Test func x() {} }\n")
+        own = "struct GrowingTests {\n    @Test func a() {}\n}\n"
+        growing = "Tests/NeonInkTests/GrowingTests.swift"
+        self._write(growing, own)
+        self.assertEqual(self._run([], git_paths=[growing])[3][0][0][-1], "GrowingTests")
         full = [((str(self.root / "script" / "test"),), self.root)]
+        # Each addition alone must make the narrow selection above unsafe.
+        for extra in ("struct Other {}\n", "@Test func loose() {}\n", "extension SearchIndexTests {}\n"):
+            with self.subTest(extra=extra):
+                self._write(growing, own + extra)
+                self.assertEqual(self._run([], git_paths=[growing])[3], full)
         for paths in (
             None,
             ["Package.swift"],

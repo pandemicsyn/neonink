@@ -3,6 +3,23 @@ import NeonInkCore
 import XCTest
 
 final class M2IntegrationAdaptersTests: XCTestCase {
+    func testUnavailableComparisonExplainsWhyTheEarlierVersionIsMissing() {
+        let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
+        func message(_ reason: RetainedSourceUnavailableReason?) -> String? {
+            DocumentChangeComparisonContext(
+                documentID: id, title: "Note", relativePath: id.relativePath, format: id.format,
+                priorRevision: "a", currentRevision: "b", priorText: nil, currentText: "New",
+                priorCapturedAt: nil, unavailableReason: reason, detectedWhileOpen: false
+            ).unavailableDescription
+        }
+        XCTAssertEqual(message(.exceedsPerDocumentLimit(actualBytes: 2, limitBytes: 1)), "The earlier version was too large to keep for comparison.")
+        XCTAssertEqual(message(.exceedsTotalBudget(actualBytes: 2, budgetBytes: 1)), "Neon Ink didn’t have enough space to keep the earlier version for comparison.")
+        XCTAssertEqual(message(.evictedForBudget), "Neon Ink removed the earlier version to make room for newer versions.")
+        for reason: RetainedSourceUnavailableReason? in [.missingFromStorage, .notCaptured, nil] {
+            XCTAssertEqual(message(reason), "Neon Ink doesn’t have the earlier version to compare.")
+        }
+    }
+
     private func document(
         id: DocumentID, title: String, format: DocumentFormat,
         presence: ReviewDocumentPresence = .present, inboxReason: ReviewInboxReason? = .reviewRequested,
@@ -168,6 +185,13 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         let docID = DocumentID(libraryID: libID, relativePath: "plans/rollout.md")
         let t0 = Date(timeIntervalSince1970: 1_765_010_000)
 
+        func currentRows() async -> [ReviewInboxRowItem] {
+            await ReviewInboxPresentationAdapter.makeRowItems(
+                from: store.documents(in: libID, filter: .allPresent),
+                libraryNamesByID: [libID: "Platform"]
+            )
+        }
+
         // 1. Baseline scan: zero Inbox rows, zero pending, zero unread.
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(
@@ -178,10 +202,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
                 capturedAt: t0
             )
         )
-        let baselineRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let baselineRows = await currentRows()
         XCTAssertTrue(baselineRows.isEmpty)
 
         // 2. Original agent submission enters Inbox as pending + unread.
@@ -208,10 +229,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             return XCTFail("Expected .requested for initial submission, got \(sub1Outcome)")
         }
 
-        let pendingRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let pendingRows = await currentRows()
         let pendingStoreCounts = await store.counts(in: libID)
         let pendingPresentationCounts = ReviewInboxPresentation.counts(for: pendingRows)
         XCTAssertEqual(pendingStoreCounts.pending, 1)
@@ -229,10 +247,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         )
         XCTAssertTrue(readResult.isApplied)
 
-        let readPendingRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let readPendingRows = await currentRows()
         let readPendingCounts = ReviewInboxPresentation.counts(for: readPendingRows)
         XCTAssertEqual(readPendingCounts.needsReview, 1)
         XCTAssertEqual(readPendingCounts.unreadNeedsReview, 0)
@@ -265,10 +280,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(afterPersonalEditStoreCounts.readPendingReview, 0)
         XCTAssertEqual(afterPersonalEditStoreCounts.reviewed, 1)
 
-        let afterPersonalEditRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let afterPersonalEditRows = await currentRows()
         XCTAssertEqual(afterPersonalEditRows.count, 1)
         let editedRow = afterPersonalEditRows[0]
         let afterPersonalEditCounts = ReviewInboxPresentation.counts(for: afterPersonalEditRows)
@@ -323,10 +335,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
         XCTAssertEqual(freshStoreCounts.unread, 1)
         XCTAssertEqual(freshStoreCounts.reviewed, 0)
 
-        let freshRows = await ReviewInboxPresentationAdapter.makeRowItems(
-            from: store.documents(in: libID, filter: .allPresent),
-            libraryNamesByID: [libID: "Platform"]
-        )
+        let freshRows = await currentRows()
         XCTAssertEqual(freshRows.count, 1)
         let freshRow = freshRows[0]
         let freshCounts = ReviewInboxPresentation.counts(for: freshRows)
@@ -483,7 +492,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             isAutomaticSubmission: true
         )
 
-        // Minimal automatic submission with no metadata and an arbitrary unsafe URL
+        // Minimal automatic submission with no display metadata and an invalid session ID
         let minimalDoc = document(
             id: DocumentID(libraryID: libB, relativePath: "reports/latency.html"),
             title: "Latency Report",
@@ -538,7 +547,7 @@ final class M2IntegrationAdaptersTests: XCTestCase {
             .copyClaudeResumeCommand(command: "claude --resume \(claudeUUID)")
         )
 
-        // 3. Minimal submission omits absent metadata and rejects arbitrary URL
+        // 3. The invalid session ID leaves the minimal submission without a conversation action
         XCTAssertEqual(rows[2].title, "Latency Report")
         XCTAssertNil(rows[2].agentName)
         XCTAssertNil(rows[2].submissionMessage)

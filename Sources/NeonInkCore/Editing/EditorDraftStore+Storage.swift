@@ -75,19 +75,8 @@ extension EditorDraftStore {
     }
 
     func openSafeDraftsDirectoryForWrite() throws -> Int32 {
-        let path = draftsDirectoryURL.path
-        switch Self.openSafeDirectory(atPath: path) {
-        case .opened(let fd):
+        if case .opened(let fd) = try openSafeDraftsDirectoryForCleanup() {
             return fd
-        case .unsafe:
-            throw EditorDraftStoreError.unsafeStorageDirectory(path: path)
-        case .ioError(let err):
-            throw EditorDraftStoreError.persistenceFailed(
-                operation: "open drafts directory",
-                underlyingDescription: Self.posixErrorDescription(err)
-            )
-        case .missing:
-            break
         }
 
         do {
@@ -110,22 +99,13 @@ extension EditorDraftStore {
             try? Self.syncDirectoryDescriptorRaw(parentFD)
         }
 
-        switch Self.openSafeDirectory(atPath: path) {
-        case .opened(let fd):
-            return fd
-        case .unsafe:
-            throw EditorDraftStoreError.unsafeStorageDirectory(path: path)
-        case .missing:
+        guard case .opened(let fd) = try openSafeDraftsDirectoryForCleanup() else {
             throw EditorDraftStoreError.persistenceFailed(
                 operation: "open drafts directory",
                 underlyingDescription: Self.posixErrorDescription(ENOENT)
             )
-        case .ioError(let err):
-            throw EditorDraftStoreError.persistenceFailed(
-                operation: "open drafts directory",
-                underlyingDescription: Self.posixErrorDescription(err)
-            )
         }
+        return fd
     }
 
     nonisolated func openSafeDraftsDirectoryForCleanup() throws -> DraftsDirectoryCleanupOpenResult {
@@ -305,20 +285,7 @@ extension EditorDraftStore {
             return .invalid(.nonRegularFile)
         }
         let fileSignature = FileStatSignature(fst)
-        if fst.st_size <= 0 {
-            if shouldUpdateMetadataCache {
-                metadataCacheByFileName[fileName] = CachedDraftMetadata(
-                    signature: fileSignature,
-                    status: .invalid(.corruptedJSON)
-                )
-            }
-            return .invalid(.corruptedJSON)
-        }
-        if fst.st_size > Int64(maxDraftFileBytes) {
-            let reason = EditorDraftInvalidReason.fileTooLarge(
-                actualBytes: fst.st_size,
-                maxBytes: maxDraftFileBytes
-            )
+        func cachedInvalid(_ reason: EditorDraftInvalidReason) -> EditorDraftLoadResult {
             if shouldUpdateMetadataCache {
                 metadataCacheByFileName[fileName] = CachedDraftMetadata(
                     signature: fileSignature,
@@ -326,6 +293,16 @@ extension EditorDraftStore {
                 )
             }
             return .invalid(reason)
+        }
+        if fst.st_size <= 0 {
+            return cachedInvalid(.corruptedJSON)
+        }
+        if fst.st_size > Int64(maxDraftFileBytes) {
+            let reason = EditorDraftInvalidReason.fileTooLarge(
+                actualBytes: fst.st_size,
+                maxBytes: maxDraftFileBytes
+            )
+            return cachedInvalid(reason)
         }
 
         if recordMetrics {
@@ -340,25 +317,13 @@ extension EditorDraftStore {
                 actualBytes: actual,
                 maxBytes: maxDraftFileBytes
             )
-            if shouldUpdateMetadataCache {
-                metadataCacheByFileName[fileName] = CachedDraftMetadata(
-                    signature: fileSignature,
-                    status: .invalid(reason)
-                )
-            }
-            return .invalid(reason)
+            return cachedInvalid(reason)
         case .failure(let message):
             return .invalid(.unreadableFile(message))
         }
 
         guard !data.isEmpty else {
-            if shouldUpdateMetadataCache {
-                metadataCacheByFileName[fileName] = CachedDraftMetadata(
-                    signature: fileSignature,
-                    status: .invalid(.corruptedJSON)
-                )
-            }
-            return .invalid(.corruptedJSON)
+            return cachedInvalid(.corruptedJSON)
         }
 
         if recordMetrics {
@@ -368,13 +333,7 @@ extension EditorDraftStore {
         do {
             envelope = try JSONDecoder().decode(DraftPayloadEnvelope.self, from: data)
         } catch {
-            if shouldUpdateMetadataCache {
-                metadataCacheByFileName[fileName] = CachedDraftMetadata(
-                    signature: fileSignature,
-                    status: .invalid(.corruptedJSON)
-                )
-            }
-            return .invalid(.corruptedJSON)
+            return cachedInvalid(.corruptedJSON)
         }
 
         let decoded: EditorDraft
@@ -384,13 +343,7 @@ extension EditorDraftStore {
                 found: found,
                 supported: EditorDraft.currentSchemaVersion
             )
-            if shouldUpdateMetadataCache {
-                metadataCacheByFileName[fileName] = CachedDraftMetadata(
-                    signature: fileSignature,
-                    status: .invalid(reason)
-                )
-            }
-            return .invalid(reason)
+            return cachedInvalid(reason)
         case .supported(let draft):
             decoded = draft
         }
@@ -402,13 +355,7 @@ extension EditorDraftStore {
             allowValidatedBaseCache: false,
             recordMetrics: recordMetrics
         ) {
-            if shouldUpdateMetadataCache {
-                metadataCacheByFileName[fileName] = CachedDraftMetadata(
-                    signature: fileSignature,
-                    status: .invalid(invalidReason)
-                )
-            }
-            return .invalid(invalidReason)
+            return cachedInvalid(invalidReason)
         }
 
         if shouldUpdateMetadataCache {
@@ -843,8 +790,8 @@ extension EditorDraftStore {
         guard bytes[36] == 0x2E else {
             return nil
         }
-        for index in 37..<101 {
-            guard isLowercaseHexByte(bytes[index]) else { return nil }
+        guard DocumentRevisionHasher.isValidRevision(String(decoding: bytes[37..<101], as: UTF8.self)) else {
+            return nil
         }
         let uuidString = String(decoding: bytes[0..<36], as: UTF8.self)
         guard let uuid = UUID(uuidString: uuidString),
@@ -899,25 +846,16 @@ extension EditorDraftStore {
     }
 
     nonisolated static func isValidRelativePath(_ path: String) -> Bool {
-        guard !path.isEmpty,
-              !path.contains("\0"),
-              !path.hasPrefix("/"),
-              !path.hasSuffix("/"),
-              !path.contains("\\") else {
+        guard !path.contains("\0"), !path.contains("\\") else {
             return false
         }
+        // Keeping empty components also rejects empty paths and leading or trailing slashes.
         for component in path.split(separator: "/", omittingEmptySubsequences: false) {
             if component.isEmpty || component == "." || component == ".." {
                 return false
             }
         }
         return true
-    }
-
-    nonisolated static func isLowercaseHexByte(_ byte: UInt8) -> Bool {
-        let isDigit = byte >= 0x30 && byte <= 0x39
-        let isLowerHex = byte >= 0x61 && byte <= 0x66
-        return isDigit || isLowerHex
     }
 
     nonisolated static func posixErrorDescription(_ code: Int32) -> String {

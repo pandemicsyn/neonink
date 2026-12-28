@@ -54,6 +54,10 @@ final class IndexStrategyPerformanceTests: XCTestCase {
         }
         for i in 0..<count { try content(i).write(to: folder.appendingPathComponent(path(i))) }
         let library = LibraryRecord(displayName: "Notes", rootPath: folder.path, rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: folder)))
+        // At 100 percent both strategies report the same row count, so check the choice itself.
+        for reuse in [true, false] {
+            XCTAssertTrue(SearchLibraryCoverage.prefersBatch(changes: count, documents: count, reuseInventory: reuse, limit: count))
+        }
         let scanner = LibrarySnapshotScanner()
         let index = try SearchIndex(databaseURL: directory.appendingPathComponent("search.sqlite"))
         let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index, incrementalBatchLimit: count)

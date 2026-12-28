@@ -122,6 +122,7 @@ public actor LibraryChangeMonitor {
         var retryTask: Task<Void, Never>?
         var retryDelay: Duration = .milliseconds(500)
         var activeScan: ActiveScan?
+        var burst = EventBurst()
         var debounceTask: Task<Void, Never>?
         var hasPendingEventRescan: Bool = false
         var pendingNeedsFullScan: Bool = false
@@ -147,6 +148,7 @@ public actor LibraryChangeMonitor {
         /// A nil scope forces a full hash, including when superseding an active full scan.
         mutating func takePendingPaths(forceFullHash: Bool = false) -> Set<String>? {
             defer {
+                burst = EventBurst()
                 hasPendingEventRescan = false
                 pendingNeedsFullScan = false
                 pendingDirtyPaths.removeAll()
@@ -157,6 +159,21 @@ public actor LibraryChangeMonitor {
                 pendingDirtyPaths.formUnion(paths)
             }
             return pendingDirtyPaths
+        }
+    }
+
+    /// Keep trailing debounce for short bursts, but stop moving the timer after four intervals.
+    struct EventBurst {
+        private var limit: ContinuousClock.Instant?
+        private(set) var deadline: ContinuousClock.Instant?
+
+        mutating func schedule(at now: ContinuousClock.Instant, interval: Duration) -> ContinuousClock.Instant? {
+            let cap = limit ?? now + interval * 4
+            limit = cap
+            let next = min(now + interval, cap)
+            guard deadline != next else { return nil }
+            deadline = next
+            return next
         }
     }
 
@@ -581,12 +598,11 @@ public actor LibraryChangeMonitor {
 
     private func scheduleDebouncedRescan(libraryID: UUID, generation: UUID) {
         guard var state = states[libraryID], state.generation == generation else { return }
+        guard let deadline = state.burst.schedule(at: .now, interval: configuration.debounceInterval) else { return }
         state.debounceTask?.cancel()
-
-        let delay = configuration.debounceInterval
         state.debounceTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: delay)
+                try await Task.sleep(until: deadline, clock: .continuous)
             } catch {
                 return
             }
@@ -598,7 +614,9 @@ public actor LibraryChangeMonitor {
 
     private func runDebouncedRescanIfReady(libraryID: UUID, generation: UUID) async {
         guard var state = states[libraryID], state.generation == generation else { return }
+        guard !Task.isCancelled else { return }
         state.debounceTask = nil
+        state.burst = EventBurst()
 
         // The active scan reschedules pending events when it completes.
         guard state.hasPendingEventRescan, state.activeScan == nil else {

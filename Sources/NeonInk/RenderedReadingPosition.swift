@@ -38,7 +38,7 @@ extension AnchorDocumentSnapshot {
         }
         // Without a matching render, the old character offset is in a different coordinate space.
         var estimate = anchor
-        estimate.characterOffset = Int((Double(max(0, utf16Length - 1)) * anchor.scrollFraction).rounded())
+        estimate.characterOffset = anchor.projectedOffset(utf16Length: utf16Length)
         return ReadingAnchorRemapper.remap(anchor: estimate, to: self).utf16Offset
     }
 }

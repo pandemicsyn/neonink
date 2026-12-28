@@ -19,7 +19,7 @@ final class ReaderTextDecorationTests: XCTestCase {
         var layout: NeonInkLayoutManager { coordinator.layoutManager! }
         var string: NSString { text.string as NSString }
 
-        init(_ source: String, vault: Bool = true, width: CGFloat = 600, typeface: ReadingTypeface = .systemSans) async throws {
+        init(_ source: String, vault: Bool = true, width: CGFloat = 600, typeface: ReadingTypeface = .systemSans, appearance: ThemeAppearance = .dark) async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try FileManager.default.createDirectory(at: vault ? root.appendingPathComponent(".obsidian") : root, withIntermediateDirectories: true)
@@ -27,7 +27,7 @@ final class ReaderTextDecorationTests: XCTestCase {
             try Data(source.utf8).write(to: file)
             let library = LibraryRecord(displayName: "Northlight", rootPath: root.path)
             let loaded = try DocumentLoader.load(documentID: DocumentID(libraryID: library.id, relativePath: "Crossing.md"), in: library)
-            let theme = AppearancePreferences(typography: ReadingTypographySettings(typeface: typeface)).snapshot(for: .dark)
+            let theme = AppearancePreferences(typography: ReadingTypographySettings(typeface: typeface)).snapshot(for: appearance)
             let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: width - 56)
             document = rendered
             view = { matches, active, revision in
@@ -171,6 +171,44 @@ final class ReaderTextDecorationTests: XCTestCase {
         XCTAssertEqual(reader.string.substring(with: match), "lantern\u{2028}near", "Copying never changes the text.")
     }
 
+    func testCopyingAcrossHeadingListTableAndCodeKeepsEveryBlockInOrder() async throws {
+        let reader = try await Reader("""
+        # Selection Heading
+
+        - List item alpha
+        - List item beta
+
+        | ColOne | ColTwo |
+        | --- | --- |
+        | CellRed | CellBlue |
+
+        ```swift
+        let selectionSentinel = 42
+        ```
+        """, vault: false)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        reader.text.setSelectedRange(NSRange(location: 0, length: reader.string.length))
+        board.clearContents()
+        XCTAssertTrue(reader.text.writeSelection(to: board, types: reader.text.writablePasteboardTypes))
+        let plain = try XCTUnwrap(board.string(forType: .string))
+        var rest = plain[...]
+        for part in ["Selection Heading", "List item alpha", "List item beta", "ColOne", "ColTwo", "CellRed", "CellBlue",
+                     "let selectionSentinel = 42"] {
+            let found = try XCTUnwrap(rest.range(of: part), "\(part) is missing or out of order in \(plain)")
+            rest = rest[found.upperBound...]
+        }
+    }
+
+    /// The drawn areas of several matches. Each match must have one of its own.
+    private func visibleRects(_ matches: [NSRange], in reader: Reader, file: StaticString = #filePath, line: UInt = #line) -> [NSRect] {
+        matches.flatMap { match in
+            let rects = reader.layout.matchRects(for: match)
+            XCTAssertFalse(rects.isEmpty, "Nothing marks \(reader.string.substring(with: match)) at \(match)", file: file, line: line)
+            return rects
+        }
+    }
+
     func testWrappedMultibyteAndNeighboringMatches() async throws {
         let phrase = "Þórsmörk 山の灯り 👩🏽‍🚀 café"
         let prose = Array(repeating: phrase, count: 14).joined(separator: " ")
@@ -179,7 +217,7 @@ final class ReaderTextDecorationTests: XCTestCase {
         XCTAssertEqual(matches.count, 14)
         let before = try reader.bitmap()
         reader.find(matches, active: 3)
-        let rects = matches.flatMap(reader.layout.matchRects)
+        let rects = visibleRects(matches, in: reader)
         XCTAssertGreaterThan(rects.count, matches.count, "Expected a match to wrap.")
         for rect in rects {
             XCTAssertGreaterThan(rect.width, 0)
@@ -192,7 +230,30 @@ final class ReaderTextDecorationTests: XCTestCase {
             let found = reader.matches(query)
             XCTAssertFalse(found.isEmpty, query)
             reader.find(found, active: found.count - 1)
-            try assertPaint(reader, before: before, staysIn: found.flatMap(reader.layout.matchRects))
+            let rects = visibleRects(found, in: reader)
+            if query == "lantern" {
+                let cell = reader.glyphRect(try XCTUnwrap(found.first))
+                XCTAssertEqual(rects.count, 1)
+                XCTAssertEqual(try XCTUnwrap(rects.first).minX, cell.minX, accuracy: 0.5)
+                XCTAssertEqual(try XCTUnwrap(rects.first).maxX, cell.maxX, accuracy: 0.5)
+                XCTAssertTrue(cell.insetBy(dx: -1, dy: -1).contains(try XCTUnwrap(rects.first)))
+            }
+            try assertPaint(reader, before: before, staysIn: rects)
+        }
+    }
+
+    func testCodeCardKeepsFindAndSelectionVisible() async throws {
+        for appearance in [ThemeAppearance.light, .dark] {
+            let reader = try await Reader("```\nfirst line\nunique sentinel here\nlast line\n```", appearance: appearance)
+            let match = try XCTUnwrap(reader.matches("sentinel").first)
+            XCTAssertTrue(reader.layout.codeBlockRanges.contains { NSLocationInRange(match.location, $0) })
+            reader.window.makeFirstResponder(reader.text)
+            let before = try reader.bitmap()
+            reader.find([match])
+            try assertPaint(reader, before: before, staysIn: reader.layout.matchRects(for: match))
+            reader.find([])
+            reader.text.setSelectedRange(match)
+            try assertPaint(reader, before: before, staysIn: [reader.glyphRect(match)])
         }
     }
 
@@ -222,8 +283,11 @@ final class ReaderTextDecorationTests: XCTestCase {
             let rules = reader.rules()
             let starts = ["Shelter", "Wait", "Short", "Nested first", "Neighbor", "Last"]
             let ends = ["dry.", "Short", "Short", "second", "Neighbor", "Last"]
-            XCTAssertEqual(rules.count, starts.count)
-            for (i, rule) in rules.enumerated() where i < starts.count {
+            guard rules.count == starts.count else {
+                XCTFail("Expected \(starts.count) quote rules, found \(rules.count) (vault: \(vault))")
+                continue
+            }
+            for (i, rule) in rules.enumerated() {
                 let first = reader.lineRect(reader.string.range(of: starts[i]).location)
                 var end = reader.string.range(of: ends[i]).location
                 if i == 1 { end = NSMaxRange(reader.string.paragraphRange(for: reader.string.range(of: "Wait"))) - 1 }
@@ -246,7 +310,9 @@ final class ReaderTextDecorationTests: XCTestCase {
         let origin = reader.text.textContainerOrigin
         let storage = try XCTUnwrap(reader.text.textStorage)
         let color = try XCTUnwrap(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
-        let second = reader.lineRect(reader.string.range(of: "Keep").location)
+        let keep = reader.string.range(of: "Keep")
+        guard keep.location != NSNotFound else { return XCTFail("The second line is missing") }
+        let second = reader.lineRect(keep.location)
 
         // Redraw the second line alone, as scrolling does.
         let area = second.offsetBy(dx: origin.x, dy: origin.y)
@@ -284,7 +350,12 @@ final class ReaderTextDecorationTests: XCTestCase {
                 return try XCTUnwrap(columns.first, typeface.rawValue)...XCTUnwrap(columns.last)
             }
             let bar = try painted(rule.minY + 4)
-            for y in stride(from: rule.minY + 4, to: rule.maxY - 2, by: 1) {
+            // Find the last line without asking the rule, which could stop early.
+            let keep = reader.string.range(of: "Keep")
+            guard keep.location != NSNotFound else { return XCTFail("The last line is missing in \(typeface.rawValue)") }
+            let tail = reader.lineRect(keep.location).midY
+            XCTAssertGreaterThan(rule.maxY, tail, typeface.rawValue)
+            for y in Array(stride(from: rule.minY + 5, to: rule.maxY - 2, by: 1)) + [tail] {
                 let row = try painted(y)
                 XCTAssertLessThanOrEqual(abs(row.lowerBound - bar.lowerBound), 1, typeface.rawValue)
                 XCTAssertLessThanOrEqual(abs(row.upperBound - bar.upperBound), 1, typeface.rawValue)

@@ -370,6 +370,10 @@ final class MCPCanonicalPathAndPackagePolicyTests: XCTestCase {
 
         let pending = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(pending.count, 2)
-        XCTAssertEqual(Set(pending.map(\.path)), Set(["Plans/Migration.md", cafeNFC]))
+        // String equality ignores Unicode normalization, so compare the stored bytes.
+        XCTAssertEqual(
+            Set(pending.map { Array($0.path.utf8) }),
+            Set(["Plans/Migration.md", cafeNFC].map { Array($0.utf8) })
+        )
     }
 }

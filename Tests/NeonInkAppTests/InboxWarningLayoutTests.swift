@@ -17,7 +17,7 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
     }
 
     /// Takes a library offline for real. An unwritable review store then can’t
-    /// remember that, so Inbox shows its storage error above the offline notice.
+    /// remember that. With a request to list, Inbox shows the storage error above the offline notice.
     private func checkWarning(storageFails: Bool) async throws {
         let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         let persistence = PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json"))
@@ -56,10 +56,24 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
         guard scanned else { return XCTFail("The initial library scans did not finish") }
 
-        // The default and minimum window sizes.
-        let sizes = [NSSize(width: 1_240, height: 800), NSSize(width: 920, height: 600)]
-        var expected: [[NSRect]] = []
-        for size in sizes { try await expected.append(columns(in: window, at: size)) }
+        if storageFails {
+            // An empty list shows the error in its place, below the offline notice.
+            let id = DocumentID(libraryID: store.libraries[0].id, relativePath: "Plan.md")
+            _ = try await XCTUnwrap(store.reviewInboxStore).applyReviewRequest(documentID: id, expectedRevision: sha256("# Plan\n"))
+            await store.refreshReviewInboxFromStore()
+            // A refresh left over from the first scans can replace this one.
+            let listed = await waitUntil { store.visibleInbox.map(\.documentID) == [id] }
+            guard listed else { return XCTFail("Inbox did not list the review request") }
+        }
+
+        // The default and minimum window sizes. The workspace needs 600 points below the toolbar,
+        // which covers the top of the content view.
+        var sizes = [NSSize(width: 1_240, height: 800)]
+        var expected = try await [columns(in: window, at: sizes[0])]
+        let toolbarHeight = host.bounds.height - window.contentLayoutRect.height
+        XCTAssertGreaterThan(toolbarHeight, 0)
+        sizes.append(NSSize(width: 920, height: 600 + toolbarHeight))
+        try await expected.append(columns(in: window, at: sizes[1]))
 
         // The longest notice also explains what reconnecting does to agent access.
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: store.libraries[1].id))
@@ -67,7 +81,8 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
             try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: storage.path)
         }
         try FileManager.default.moveItem(at: roots[1], to: base.appendingPathComponent("Moved"))
-        store.refreshAllLibraries()
+        // Scanning the connected library could clear the storage error.
+        store.scanLibrary(id: store.libraries[1].id)
         let warned = await waitUntil {
             store.offlineLibraryIDs.count == 1 && store.scanningLibraryIDs.isEmpty && (!storageFails || store.reviewStoreErrorMessage != nil)
         }
@@ -81,8 +96,35 @@ final class InboxWarningLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         for (size, expected) in zip(sizes, expected) {
             let actual = try await columns(in: window, at: size)
             XCTAssertEqual(actual, expected, "Columns moved at \(size)")
+            let bounds = try XCTUnwrap(window.contentView).bounds
+            for column in actual { XCTAssertTrue(bounds.insetBy(dx: -1, dy: -1).contains(column), "\(column) leaves the window at \(size)") }
+            let notice = try offlineNotice(in: window, column: XCTUnwrap(actual.dropFirst().first))
+            if !storageFails { continue }
+
+            // The storage error sits above the offline notice. Without it, the notice moves up.
+            let error = try XCTUnwrap(store.reviewStoreErrorMessage)
+            XCTAssertFalse(store.visibleInbox.isEmpty)
+            store.reviewStoreErrorMessage = nil
+            let unwarned = try await columns(in: window, at: size)
+            XCTAssertEqual(unwarned, expected)
+            let raised = try offlineNotice(in: window, column: XCTUnwrap(unwarned.dropFirst().first))
+            XCTAssertLessThan(raised.minY + 20, notice.minY, "Inbox didn’t show its storage error at \(size)")
+            store.reviewStoreErrorMessage = error
         }
         XCTAssertNil(store.statusBanner)
+    }
+
+    /// Where the offline notice’s Refresh button is, measured down from the top of the window.
+    private func offlineNotice(in window: NSWindow, column: NSRect) throws -> NSRect {
+        let content = try XCTUnwrap(window.contentView)
+        let frames = descendants(content).compactMap { $0 as? KeyboardButton }
+            .filter { $0.title == "Refresh" && !$0.isHiddenOrHasHiddenAncestor }
+            .map { content.convert($0.bounds, from: $0) }
+            .filter { column.contains($0) }
+        XCTAssertEqual(frames.count, 1, "Inbox shows one offline notice")
+        let frame = try XCTUnwrap(frames.first)
+        guard !content.isFlipped else { return frame }
+        return NSRect(x: frame.minX, y: content.bounds.maxY - frame.maxY, width: frame.width, height: frame.height)
     }
 
     private func columns(in window: NSWindow, at size: NSSize) async throws -> [NSRect] {

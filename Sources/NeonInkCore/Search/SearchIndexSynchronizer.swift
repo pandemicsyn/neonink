@@ -121,35 +121,28 @@ private enum BoundedDocumentReader {
 
         let effectiveExcerptBytes = max(0, min(maxFileBytes, DocumentLoader.fallbackExcerptBytes))
 
-        if rawSize > UInt64(maxFileBytes) {
-            let excerpt = try handle.read(upToCount: effectiveExcerptBytes) ?? Data()
+        func truncated(_ excerpt: Data, observedSize: Int64) -> LoadedSource? {
             guard excerpt.count == effectiveExcerptBytes, let decoded = decodeUTF8Prefix(excerpt) else {
                 return nil
             }
-            var revisionBytes = Data("excerpt:\(fileSize):".utf8)
+            var revisionBytes = Data("excerpt:\(observedSize):".utf8)
             revisionBytes.append(excerpt)
             return LoadedSource(
                 source: decoded,
                 revisionData: revisionBytes,
                 isTruncatedExcerpt: true,
-                fileSizeBytes: fileSize
+                fileSizeBytes: observedSize
             )
+        }
+
+        if rawSize > UInt64(maxFileBytes) {
+            return try truncated(handle.read(upToCount: effectiveExcerptBytes) ?? Data(), observedSize: fileSize)
         }
 
         let data = try handle.read(upToCount: maxFileBytes + 1) ?? Data()
         if data.count > maxFileBytes {
-            let excerpt = Data(data.prefix(effectiveExcerptBytes))
-            guard let decoded = decodeUTF8Prefix(excerpt) else {
-                return nil
-            }
-            var revisionBytes = Data("excerpt:\(data.count):".utf8)
-            revisionBytes.append(excerpt)
-            return LoadedSource(
-                source: decoded,
-                revisionData: revisionBytes,
-                isTruncatedExcerpt: true,
-                fileSizeBytes: Int64(data.count)
-            )
+            // The file grew after its size was read.
+            return truncated(Data(data.prefix(effectiveExcerptBytes)), observedSize: Int64(data.count))
         }
 
         guard let decoded = String(data: data, encoding: .utf8) else {

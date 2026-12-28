@@ -192,6 +192,41 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         )
     }
 
+    func testReplacingAPendingPageKeepsRemoteImagesBlocked() async throws {
+        let (workspace, ruleStore) = try makeWorkspace("HTMLPolicySuccessor")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Library", isDirectory: true)
+        let probe = try LoopbackProbe()
+        let port = try await probe.start()
+        defer { probe.stop() }
+        func page(_ name: String) throws -> URL {
+            try write("""
+            <!doctype html><meta charset="utf-8"><p id="out">\(name)</p>
+            <img src="http://127.0.0.1:\(port)/\(name).png" alt="">
+            """, to: "\(name).html", in: root)
+        }
+        let first = try page("first")
+        let pending = try page("pending")
+        let successor = try page("successor")
+        let (webView, controller) = makePreview(id: "neonink-policy-successor", ruleStore: ruleStore, policy: .disabled)
+        defer { controller.invalidate() }
+
+        controller.load(documentURL: first, libraryRootURL: root, contentRevision: "first")
+        await waitForOut("first", in: webView, "The first page should render")
+        controller.load(documentURL: pending, libraryRootURL: root, contentRevision: "pending")
+        controller.load(documentURL: successor, libraryRootURL: root, contentRevision: "successor")
+        await waitForOut("successor", in: webView, "The replacement page should render")
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(probe.acceptedCount, 0, "Replacing a page must keep its remote images blocked.")
+
+        // Prove the listener would have counted a request.
+        let control = NWConnection(host: .ipv4(.loopback), port: try XCTUnwrap(NWEndpoint.Port(rawValue: port)), using: .tcp)
+        control.start(queue: .global())
+        defer { control.cancel() }
+        let counted = await waitUntil { probe.acceptedCount > 0 }
+        XCTAssertTrue(counted, "The listener must accept an unrestricted request.")
+    }
+
     func testCloudPreviewLoadsOnlyLocalAssetsAndRechecksEveryRevision() async throws {
         let (workspace, ruleStore) = try makeWorkspace("CloudHTML")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -308,6 +343,52 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         }
     }
 
+    func testDelayedMainRequestCannotFinishWithAnotherRevision() async throws {
+        let (root, store) = try makeWorkspace("DelayedHTML")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = "<title>First</title>"
+        let second = "<title>Other</title>"
+        let file = try write(first, to: "report.html", in: root)
+        let (webView, controller) = makePreview(ruleStore: store)
+        defer { controller.invalidate() }
+        var receipts: [String?] = []
+        controller.onDocumentNavigationDidFinish = { _, revision in receipts.append(revision) }
+        controller.load(documentURL: file, libraryRootURL: root, contentRevision: DocumentRevisionHasher.sha256Hex(data: Data(first.utf8)))
+        // Replace before yielding the main actor to the scheme handler.
+        try write(second, to: "report.html", in: root)
+        let rejected = await waitUntil { controller.state == .failed(.loadFailed) || !receipts.isEmpty }
+        XCTAssertTrue(rejected)
+        XCTAssertEqual(controller.state, .failed(.loadFailed))
+        XCTAssertTrue(receipts.isEmpty)
+
+        let revision = DocumentRevisionHasher.sha256Hex(data: Data(second.utf8))
+        controller.load(documentURL: file, libraryRootURL: root, contentRevision: revision)
+        let finished = await waitUntil { !receipts.isEmpty }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(receipts, [revision])
+        XCTAssertEqual(webView.title, "Other")
+    }
+
+    func testRootCombiningMarkPathsAndVerifiedResponseBytes() throws {
+        let (root, _) = try makeWorkspace("CombiningHTML")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let html = Data("<p>first</p>".utf8)
+        let file = try write(String(decoding: html, as: UTF8.self), to: "\u{301}index.html", in: root)
+        try write("plain", to: "Sky.png", in: root)
+        try write("marked", to: "\u{301}Sky.png", in: root)
+        let target = try XCTUnwrap(IsolatedHTMLLoadTarget(documentURL: file, libraryRootURL: root))
+        let page = try XCTUnwrap(LocalHTMLPage(target: target, library: nil, drive: .current, contentRevision: DocumentRevisionHasher.sha256Hex(data: html)))
+        let response = try XCTUnwrap(page.open(URLRequest(url: page.url)))
+        try Data("<p>other</p>".utf8).write(to: file)
+        XCTAssertEqual(try response.read(response.body), html)
+        XCTAssertNil(page.open(URLRequest(url: page.url)))
+        for (path, text) in [("/Sky.png", "plain"), ("/%CC%81Sky.png", "marked")] {
+            let url = try XCTUnwrap(URL(string: path, relativeTo: page.url)?.absoluteURL)
+            let image = try XCTUnwrap(page.open(URLRequest(url: url)))
+            XCTAssertEqual(try image.read(image.body), Data(text.utf8))
+        }
+    }
+
     func testLocalHTMLAssetsServeBoundedMediaRangesAndEmptyStylesheets() throws {
         let (workspace, _) = try makeWorkspace("LocalPageAssets")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -327,7 +408,7 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let empty = try XCTUnwrap(page.open(request("empty.css")))
         XCTAssertEqual(empty.response.mimeType, "text/css")
         XCTAssertEqual(empty.response.expectedContentLength, 0)
-        XCTAssertEqual(try empty.asset.read(empty.body), Data())
+        XCTAssertEqual(try empty.read(empty.body), Data())
         XCTAssertEqual(try page.open(request("saved.js.download"))?.response.mimeType, "text/javascript")
         for path in ["note.md", "credentials", "images%2Fpixel.png", "//another-host/clip.mp4", "file:///clip.mp4"] {
             XCTAssertNil(try page.open(request(path)), path)
@@ -338,8 +419,8 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(result.response.statusCode, 206)
         XCTAssertEqual(result.response.mimeType, "video/mp4")
         XCTAssertEqual(result.response.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/10")
-        XCTAssertEqual(try result.asset.read(result.body), Data("2345".utf8))
-        XCTAssertThrowsError(try result.asset.read(9..<11))
+        XCTAssertEqual(try result.read(result.body), Data("2345".utf8))
+        XCTAssertThrowsError(try result.read(9..<11))
         media.httpMethod = "HEAD"
         let head = try XCTUnwrap(page.open(media))
         XCTAssertEqual(head.response.expectedContentLength, 4)
@@ -559,6 +640,20 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(controller.state, .failed(.documentOutsideAllowedRoot))
     }
 
+    /// Lists every asset that loads. The foreign folder must exist, or isolation would pass on a missing file.
+    private func writeAssetReport(_ name: String, tag: String, foreignFolder: String, in root: URL) throws -> URL {
+        let foreignAsset = root.deletingLastPathComponent().appendingPathComponent("\(foreignFolder)/asset.js")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: foreignAsset.path))
+        return try write(
+            """
+            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
+            <script src="asset.js"></script><script src="../\(foreignFolder)/asset.js"></script>
+            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|\(tag)";</script>
+            """,
+            to: name, in: root
+        )
+    }
+
     func testReattachingRetiredWebViewReplacesItsPreviousLibraryRules() async throws {
         let (workspace, rules) = try makeWorkspace("HTMLReattach")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -568,30 +663,9 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         try write("window.loaded.push('A');", to: "asset.js", in: rootA)
         try write("window.loaded.push('B');", to: "asset.js", in: rootB)
 
-        let reportA1 = try write(
-            """
-            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-            <script src="asset.js"></script><script src="../B/asset.js"></script>
-            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|1";</script>
-            """,
-            to: "report-1.html", in: rootA
-        )
-        let reportA2 = try write(
-            """
-            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-            <script src="asset.js"></script><script src="../B/asset.js"></script>
-            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|2";</script>
-            """,
-            to: "report-2.html", in: rootA
-        )
-        let reportB = try write(
-            """
-            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-            <script src="asset.js"></script><script src="../A/asset.js"></script>
-            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|B";</script>
-            """,
-            to: "report.html", in: rootB
-        )
+        let reportA1 = try writeAssetReport("report-1.html", tag: "1", foreignFolder: "B", in: rootA)
+        let reportA2 = try writeAssetReport("report-2.html", tag: "2", foreignFolder: "B", in: rootA)
+        let reportB = try writeAssetReport("report.html", tag: "B", foreignFolder: "A", in: rootB)
 
         let (webView, controller) = makePreview(ruleStore: rules)
         defer { controller.invalidate() }
@@ -656,30 +730,9 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         try write("window.loaded.push('A');", to: "asset.js", in: libraryA)
         try write("window.loaded.push('B');", to: "asset.js", in: libraryB)
 
-        let reportA1 = try write(
-            """
-            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-            <script src="asset.js"></script><script src="../LibraryB/asset.js"></script>
-            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|A1";</script>
-            """,
-            to: "report-a1.html", in: libraryA
-        )
-        let reportA2 = try write(
-            """
-            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-            <script src="asset.js"></script><script src="../LibraryB/asset.js"></script>
-            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|A2";</script>
-            """,
-            to: "report-a2.html", in: libraryA
-        )
-        let reportB = try write(
-            """
-            <!doctype html><p id="out"></p><script>window.loaded = [];</script>
-            <script src="asset.js"></script><script src="../LibraryA/asset.js"></script>
-            <script>document.getElementById("out").textContent = window.loaded.join(",") + "|B1";</script>
-            """,
-            to: "report-b.html", in: libraryB
-        )
+        let reportA1 = try writeAssetReport("report-a1.html", tag: "A1", foreignFolder: "LibraryB", in: libraryA)
+        let reportA2 = try writeAssetReport("report-a2.html", tag: "A2", foreignFolder: "LibraryB", in: libraryA)
+        let reportB = try writeAssetReport("report-b.html", tag: "B1", foreignFolder: "LibraryA", in: libraryB)
 
         var compileCountA = 0
         let baseCompiler = HTMLIsolation.makeContentRuleCompiler(storeProvider: { ruleStore })
@@ -804,30 +857,39 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             )
         }
 
-        blockedMessages.removeAll()
-        _ = try? await webView.evaluateJavaScript(
-            "document.getElementById('dl-local').click(); document.getElementById('dl').click();",
-            in: nil,
-            contentWorld: .defaultClient
-        )
-        let sawDownloadBlock = await waitUntil { !blockedMessages.isEmpty }
-        XCTAssertTrue(sawDownloadBlock, "Download anchor attempts must be blocked.")
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertFalse(
-            blockedMessages.contains("Blocked file destination in isolated HTML preview."),
-            "No download may reach the delegate's destination callback."
-        )
-        for message in blockedMessages {
-            XCTAssertFalse(
-                message.contains("TOPSECRET") || message.contains("example.com") || message.contains(libraryRoot.path),
-                "Blocked banner leaked sensitive details: \(message)"
+        // Each link must explain its own block.
+        for link in ["dl-local", "dl"] {
+            blockedMessages.removeAll()
+            _ = try? await webView.evaluateJavaScript(
+                "document.getElementById('\(link)').click();",
+                in: nil,
+                contentWorld: .defaultClient
             )
+            let sawDownloadBlock = await waitUntil { !blockedMessages.isEmpty }
+            XCTAssertTrue(sawDownloadBlock, "Download anchor '\(link)' must be blocked and reported.")
+            try? await Task.sleep(for: .milliseconds(100))
+            XCTAssertFalse(
+                blockedMessages.contains("Blocked file destination in isolated HTML preview."),
+                "No download may reach the delegate's destination callback."
+            )
+            for message in blockedMessages {
+                XCTAssertFalse(
+                    message.contains("TOPSECRET") || message.contains("example.com") || message.contains(libraryRoot.path),
+                    "Blocked banner leaked sensitive details: \(message)"
+                )
+            }
         }
 
         func decide(_ url: URL?, mainFrame: Bool = true, download: Bool = false, type: WKNavigationType = .other)
             -> (policy: WKNavigationActionPolicy, allowsJavaScript: Bool) {
             controller.navigationDecision(in: webView, url: url, isMainFrame: mainFrame, download: download, type: type)
         }
+
+        // Reports arrive asynchronously, so check this one before any other decision can queue its own.
+        blockedMessages.removeAll()
+        XCTAssertEqual(decide(URL(string: "data:text/plain,hello"), download: true).policy, .cancel)
+        let reportedDataDownload = await waitUntil { !blockedMessages.isEmpty }
+        XCTAssertTrue(reportedDataDownload, "A blocked data: download must be reported.")
 
         let page = try XCTUnwrap(webView.url)
         XCTAssertEqual(page.scheme, HTMLIsolation.resourceScheme)
@@ -1124,6 +1186,21 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             defer { controller.invalidate() }
             controller.load(documentURL: report, libraryRootURL: specialRoot)
             await waitForOut("loaded", in: webView, "An asset in '\(folderName)' should load.")
+
+            // On-disk pages use the constant local-only list, so check the root-scoped one directly.
+            let json = HTMLIsolation.makeContentRuleListJSON(allowingLocalRoot: specialRoot)
+            let compiled = try await ruleStore.compileContentRuleList(
+                forIdentifier: "neonink-special-root", encodedContentRuleList: json
+            )
+            XCTAssertNotNil(compiled, folderName)
+            let rules = try contentRules(in: json)
+            let folder = URL(fileURLWithPath: specialRoot.path, isDirectory: true).standardizedFileURL.absoluteString
+            let address = folder + "report.html"
+            let literal = address.replacingOccurrences(of: "%5B", with: "[").replacingOccurrences(of: "%5D", with: "]")
+            XCTAssertTrue(rulesAllow(address, in: rules), address)
+            XCTAssertTrue(rulesAllow(literal, in: rules), literal)
+            let sibling = String(folder.dropLast()) + "%20copy/report.html"
+            XCTAssertFalse(rulesAllow(sibling, in: rules), sibling)
         }
 
         let libraryRoot = workspace.appendingPathComponent("Library", isDirectory: true)

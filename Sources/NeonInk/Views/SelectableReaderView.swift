@@ -27,11 +27,12 @@ final class NeonInkLayoutManager: NSLayoutManager {
 
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         backgroundOrigin = origin
-        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
-
-        guard let textContainer = textContainers.first else { return }
+        guard let textContainer = textContainers.first else {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
         let visibleCharRange = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        drawQuoteRules(in: visibleCharRange, at: origin)
+        var borders: [NSBezierPath] = []
 
         for charRange in codeBlockRanges {
             let intersection = NSIntersectionRange(charRange, visibleCharRange)
@@ -47,6 +48,13 @@ final class NeonInkLayoutManager: NSLayoutManager {
             let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
             codeBackgroundColor.setFill()
             path.fill()
+            borders.append(path)
+        }
+
+        // TextKit draws Find, passage marks and selection on top of the card fill.
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        drawQuoteRules(in: visibleCharRange, at: origin)
+        for path in borders {
             codeBorderColor.withAlphaComponent(0.6).setStroke()
             path.lineWidth = 1
             path.stroke()
@@ -277,9 +285,12 @@ final class NeonInkTextView: NSTextView {
         let base = super.accessibilityCustomActions() ?? []
         let overlayActions = accessibleOverlayActions?() ?? []
         var combined = base + overlayActions
-        if let tag = focusedTag {
-            combined.append(NSAccessibilityCustomAction(name: Self.tagDestination(tag.name, in: reader?.parent.tagLibrary)) { [weak self] in
-                guard let self, self.focusedTag?.href == tag.href, let onLinkTap = self.onLinkTap else { return false }
+        let library = reader?.parent.tagLibrary
+        if let tag = focusedTag, onLinkTap != nil, reader == nil || reader?.parent.supportsTagSearch == true {
+            combined.append(NSAccessibilityCustomAction(name: Self.tagDestination(tag.name, in: library)) { [weak self] in
+                guard let self, self.focusedTag?.href == tag.href, let onLinkTap = self.onLinkTap,
+                      self.reader?.parent.tagLibrary == library,
+                      self.reader == nil || self.reader?.parent.supportsTagSearch == true else { return false }
                 onLinkTap(tag.href)
                 return true
             })
@@ -310,6 +321,20 @@ struct SelectableReaderView: NSViewRepresentable {
     let diagramViewer: ((DiagramWindowOrigin) -> MermaidDiagramZoomWindowController)?
     /// The library a tag searches. Leave it out where tags don't lead anywhere.
     let tagLibrary: String?
+
+    fileprivate var supportsTagSearch: Bool { !isSourceMode && documentFormat == .markdown && tagLibrary != nil }
+
+    private var readerHelp: String {
+        var help = "Read and select document text."
+        if passageSelectionController != nil {
+            help = isSourceMode && documentFormat == .html
+                ? "Select text to research it."
+                : "Select a passage to annotate it in Review."
+        }
+        if supportsTagSearch { help += " Use Control T to select a hashtag and Return to search this library." }
+        return help
+    }
+
     let onContentWidthChange: (CGFloat) -> Void
     let onReadingInteraction: () -> Void
     let onReadingPositionChange: (Int, Double) -> Void
@@ -554,11 +579,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     isSourceMode: parent.isSourceMode
                 )
             )
-            textView.setAccessibilityHelp(
-                parent.passageSelectionController == nil
-                    ? "Read and select document text."
-                    : "Read document text, select a passage to annotate in Review, or use Control T to select a hashtag and Return to search this library."
-            )
+            textView.setAccessibilityHelp(parent.readerHelp)
 
             scrollView.documentView = textView
             scrollView.contentView.postsBoundsChangedNotifications = true
@@ -595,6 +616,9 @@ struct SelectableReaderView: NSViewRepresentable {
             }
 
             textView.isReadingMarkdown = !view.isSourceMode
+            if textView.accessibilityHelp() != view.readerHelp {
+                textView.setAccessibilityHelp(view.readerHelp)
+            }
             let desiredLabel = Self.accessibilityLabel(
                 documentName: view.documentID?.fileName ?? view.documentURL?.lastPathComponent,
                 isSourceMode: view.isSourceMode
@@ -614,7 +638,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 .backgroundColor: colors.selection.nsColor
             ]
             textView.linkTextAttributes = [
-                .foregroundColor: colors.link.nsColor,
+                .foregroundColor: colors.readerLink(useExtendedPalette: view.themeSnapshot.useExtendedPalette).nsColor,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
                 .cursor: NSCursor.pointingHand
             ]
@@ -750,7 +774,6 @@ struct SelectableReaderView: NSViewRepresentable {
                         ? textView.textStorage?.string
                         : nil
                     handleContentUpdate(
-                        previousSignature: previousSignature,
                         newSignature: contentSignature,
                         previousVisibleText: previousVisibleText,
                         newVisibleText: newVisibleText,
@@ -971,8 +994,7 @@ struct SelectableReaderView: NSViewRepresentable {
             reapplyTemporaryHighlights()
         }
 
-        func handleContentUpdate(
-            previousSignature: ContentSignature?,
+        private func handleContentUpdate(
             newSignature: ContentSignature,
             previousVisibleText: String?,
             newVisibleText: String?,
@@ -983,15 +1005,10 @@ struct SelectableReaderView: NSViewRepresentable {
                 : (parent.effectiveRenderedDocument != nil)
 
             let isSameDocumentReflow: Bool = {
-                guard let previousSignature,
-                      hasLoadedDocumentContent,
+                // The caller passes the previous text only when the document,
+                // mode, format and revision are unchanged.
+                guard hasLoadedDocumentContent,
                       documentAvailable,
-                      previousSignature.documentID == newSignature.documentID,
-                      previousSignature.documentURL == newSignature.documentURL,
-                      previousSignature.isSourceMode == newSignature.isSourceMode,
-                      previousSignature.documentFormat == newSignature.documentFormat,
-                      previousSignature.sourceRevision == newSignature.sourceRevision,
-                      newSignature.sourceRevision != nil,
                       let previousVisibleText,
                       let newVisibleText,
                       previousVisibleText == newVisibleText else {
@@ -1046,9 +1063,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     publishPreservedSelectionIfCurrent()
                 }
             } else if liveRange.length > 0 {
-                if !publishSelection(liveRange, in: storage, source: .live) {
-                    clearPublishedSelection()
-                }
+                publishSelection(liveRange, in: storage, source: .live)
             } else {
                 // First responder with an empty selection clears any stale focus-loss selection.
                 clearPublishedSelection()
@@ -1105,7 +1120,7 @@ struct SelectableReaderView: NSViewRepresentable {
         ) -> Bool {
             let clamped = UTF16TextUtilities.safeRange(range, in: storage.mutableString)
             guard clamped.length > 0, let full = projection.selection(clamped) else { clearPublishedSelection(); return false }
-            let preview = boundedPreview(in: storage, range: clamped)
+            let preview = PassageSelectionSummary.preview(in: storage.mutableString, range: clamped)
             preservedSelection = PreservedSelection(
                 range: full,
                 preview: preview,
@@ -1503,12 +1518,6 @@ struct SelectableReaderView: NSViewRepresentable {
             parent.onReadingPositionChange(projection.full(charIndex), fraction)
         }
 
-        private func boundedPreview(in storage: NSTextStorage, range: NSRange) -> String {
-            let previewLength = min(range.length, PassageSelectionSummary.maxPreviewUTF16Length)
-            let previewRange = NSRange(location: range.location, length: previewLength)
-            return UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: previewRange)
-        }
-
         private func makeDocumentIdentity(for signature: ContentSignature?) -> PassageDocumentIdentity {
             let normalizedURL = (signature?.documentURL ?? parent.documentURL)?.standardizedFileURL
             let docID = signature?.documentID ?? parent.documentID
@@ -1671,7 +1680,9 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
         var validHighlights: [PassageHighlight] = []
         var skippedCount = 0
 
+        var lastHighlightApplied = false
         for item in highlights {
+            lastHighlightApplied = false
             guard item.utf16Range.location != NSNotFound,
                   item.utf16Range.location >= 0,
                   item.utf16Range.length > 0,
@@ -1679,6 +1690,7 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
                 skippedCount += 1
                 continue
             }
+            lastHighlightApplied = true
             let safe = UTF16TextUtilities.safeRange(item.utf16Range, in: fullText)
             validHighlights.append(
                 PassageHighlight(
@@ -1698,7 +1710,8 @@ extension SelectableReaderView.Coordinator: PassageSurfaceAdapter {
                 documentGeneration: expectedGeneration,
                 appliedCount: validHighlights.count,
                 skippedOutOfBoundsCount: skippedCount,
-                mode: .textLayoutAttributes
+                mode: .textLayoutAttributes,
+                lastHighlightApplied: lastHighlightApplied
             )
         )
     }

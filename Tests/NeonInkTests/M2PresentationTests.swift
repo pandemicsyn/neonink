@@ -214,34 +214,31 @@ final class M2PresentationTests: XCTestCase {
         )
 
         // Non-empty results clear empty state and detect duplicate filenames
-        let hitA = SearchResultRowItem(
-            documentID: DocumentID(libraryID: alphaID, relativePath: "docs/README.md"),
-            title: "Alpha README",
-            libraryName: "Alpha Notes",
-            snippet: "Rollback steps"
+        let matches = [(alphaID, "docs/README.md"), (betaID, "README.md"), (betaID, "reports/bench.html")].map { library, path in
+            SearchSnippetResult(
+                result: SearchResult(libraryID: library, relativePath: path, revision: "r1", title: ""),
+                matchedHeading: nil,
+                matchedHeadingSlug: nil,
+                snippet: "Rollback steps",
+                highlights: []
+            )
+        }
+        let rows = SearchPresentationAdapter.makeSearchResultRowItems(
+            from: matches,
+            libraryNamesByID: [alphaID: "Alpha Notes", betaID: "Beta Repo"]
         )
-        let hitB = SearchResultRowItem(
-            documentID: DocumentID(libraryID: betaID, relativePath: "README.md"),
-            title: "Beta README",
-            libraryName: "Beta Repo",
-            snippet: "Rollback check"
-        )
-        let hitC = SearchResultRowItem(
-            documentID: DocumentID(libraryID: betaID, relativePath: "reports/bench.html"),
-            title: "Benchmark",
-            libraryName: "Beta Repo",
-            snippet: "Latency table"
-        )
+        XCTAssertEqual(rows.map(\.isDuplicateFileName), [true, true, false])
+        XCTAssertEqual(rows.map(\.libraryName), ["Alpha Notes", "Beta Repo", "Beta Repo"])
 
         XCTAssertNil(
             FullTextSearchPresentation.emptyState(
                 query: "rollback",
                 scope: .allLibraries,
                 libraries: libraries,
-                state: .results([hitA, hitB, hitC])
+                state: .results(rows)
             )
         )
-        XCTAssertEqual(hitC.format, .html)
+        XCTAssertEqual(rows.last?.format, .html)
     }
 
     // MARK: - Backlinks Presentation
@@ -875,7 +872,7 @@ final class M2PresentationTests: XCTestCase {
         XCTAssertNil(ReviewInboxConversationAction.resolve(from: nil))
     }
 
-    func testInboxRowItemPreservesSubmissionMetadataAndCompactTimestamps() {
+    func testInboxRowItemPreservesSubmissionMetadataAndCompactTimestamps() throws {
         let libID = UUID()
         let docID = DocumentID(libraryID: libID, relativePath: "plans/migration.md")
         let submittedDate = Date(timeIntervalSince1970: 1_765_000_000)
@@ -944,9 +941,19 @@ final class M2PresentationTests: XCTestCase {
             ReviewInboxPresentation.compactTimestamp(anchor.addingTimeInterval(-4 * 86_400), relativeTo: anchor, calendar: utcCalendar, locale: enLocale),
             "4d ago"
         )
-        let olderDate = anchor.addingTimeInterval(-20 * 86_400)
-        let formattedOlder = ReviewInboxPresentation.compactTimestamp(olderDate, relativeTo: anchor, calendar: utcCalendar, locale: enLocale)
-        XCTAssertFalse(formattedOlder.isEmpty)
-        XCTAssertFalse(formattedOlder.contains("ago"))
+        // The formatter prints dates in the Mac's own time zone, so build these there too.
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = .current
+        let midday = try XCTUnwrap(localCalendar.date(from: DateComponents(year: 2025, month: 12, day: 6, hour: 12)))
+        let lastMonth = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -20, to: midday))
+        let lastYear = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -385, to: midday))
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(lastMonth, relativeTo: midday, calendar: localCalendar, locale: enLocale),
+            "Nov 16"
+        )
+        XCTAssertEqual(
+            ReviewInboxPresentation.compactTimestamp(lastYear, relativeTo: midday, calendar: localCalendar, locale: enLocale),
+            "Nov 16, 2024"
+        )
     }
 }

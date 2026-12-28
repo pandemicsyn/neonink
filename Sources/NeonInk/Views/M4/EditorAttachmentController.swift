@@ -150,7 +150,9 @@ final class EditorAttachmentController {
                 }
             } catch {
                 progress.cancel()
-                if case DocumentWriteError.excludedPath = error {
+                if case DocumentWriteError.lockTimeout = error {
+                    warn("The library is busy. Try adding the attachment again.")
+                } else if case DocumentWriteError.excludedPath = error {
                     warn("This location is excluded. Choose a file and a note outside excluded folders.")
                 } else {
                     warn((error as? AttachmentFailure ?? .folder).localizedDescription)

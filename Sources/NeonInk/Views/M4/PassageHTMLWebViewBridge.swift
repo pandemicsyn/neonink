@@ -59,8 +59,6 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     private weak var webView: WKWebView?
     private weak var selectionController: PassageSelectionController?
     private var messageHandlerProxy: WeakScriptMessageHandler?
-    private var installedMessageHandler = false
-    private var installedBootstrapUserScript = false
     private var themeColors: ThemePaletteColors
     private let customScriptRunner: ScriptRunner?
 
@@ -98,39 +96,19 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
 
     isolated deinit {
         activationTask?.cancel()
-        let tokensToClear = ownedTokensForCleanup()
-        let targetWebView = webView
-        let runner = customScriptRunner
-        let world = contentWorld
-        uninstallFromWebView()
-        Self.clearIsolatedWorldState(
-            tokens: tokensToClear,
-            in: targetWebView,
-            scriptRunner: runner,
-            contentWorld: world
-        )
+        tearDownWebView()
     }
 
     // MARK: - Attachment & Lifecycle
 
     func attach(
         webView: WKWebView,
-        selectionController: PassageSelectionController?,
+        selectionController: PassageSelectionController,
         themeColors: ThemePaletteColors
     ) {
         if self.webView !== webView {
-            let tokensToClear = ownedTokensForCleanup()
-            let previousWebView = self.webView
-            let runner = customScriptRunner
-            let world = contentWorld
+            tearDownWebView()
             lastActivatedBridgeToken = nil
-            uninstallFromWebView()
-            Self.clearIsolatedWorldState(
-                tokens: tokensToClear,
-                in: previousWebView,
-                scriptRunner: runner,
-                contentWorld: world
-            )
             self.webView = webView
             let controller = webView.navigationDelegate as? IsolatedHTMLPreviewController
             scriptFreeController = controller?.javaScriptPolicy == .disabled ? controller : nil
@@ -141,14 +119,13 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     }
 
     func syncSelectionController(
-        _ controller: PassageSelectionController?,
+        _ controller: PassageSelectionController,
         themeColors: ThemePaletteColors
     ) {
         let colorsChanged = (self.themeColors != themeColors)
         self.themeColors = themeColors
 
         if selectionController !== controller {
-            let previousTokens = ownedTokensForCleanup()
             if let previous = selectionController {
                 previous.detachAdapter(self)
             }
@@ -159,32 +136,21 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             highlightOverlay?.clear()
             resetOffsetBaselines()
 
-            if let controller {
-                let gen = controller.attachAdapter(
-                    self,
-                    identity: currentDocumentIdentity,
-                    isReady: false
-                )
-                activeGeneration = gen
-                activeBridgeToken = makeBridgeToken(generation: gen)
-                if isDocumentLoaded, let identity = currentDocumentIdentity {
-                    activateCurrentDocument(generation: gen, identity: identity)
-                }
-            } else {
-                lastActivatedBridgeToken = nil
-                Self.clearIsolatedWorldState(
-                    tokens: previousTokens,
-                    in: webView,
-                    scriptRunner: customScriptRunner,
-                    contentWorld: contentWorld
-                )
+            let gen = controller.attachAdapter(
+                self,
+                identity: currentDocumentIdentity,
+                isReady: false
+            )
+            activeGeneration = gen
+            activeBridgeToken = makeBridgeToken(generation: gen)
+            if isDocumentLoaded, let identity = currentDocumentIdentity {
+                activateCurrentDocument(generation: gen, identity: identity)
             }
-        } else if colorsChanged, let controller, controller.isReady, !controller.activeHighlights.isEmpty {
-            let highlights = controller.activeHighlights
+        } else if colorsChanged, controller.isReady, !controller.activeHighlights.isEmpty {
             let generation = activeGeneration
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                _ = await self.applyHighlights(highlights, expectedGeneration: generation)
+            Task { @MainActor [weak self, weak controller] in
+                guard let self, let controller, self.selectionController === controller, controller.isReady else { return }
+                _ = await self.applyHighlights(controller.activeHighlights, expectedGeneration: generation)
             }
         }
     }
@@ -273,22 +239,23 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             selectionController.detachAdapter(self)
             self.selectionController = nil
         }
-        let tokensToClear = ownedTokensForCleanup()
-        let targetWebView = webView
-        let runner = customScriptRunner
-        let world = contentWorld
-
+        tearDownWebView()
         activeGeneration &+= 1
         advanceHighlightRevision()
         activeBridgeToken = ""
         lastActivatedBridgeToken = nil
-        uninstallFromWebView()
+    }
 
+    /// Uninstalls this bridge and clears what it left in the page. Call before resetting either token.
+    private func tearDownWebView() {
+        let tokens = ownedTokensForCleanup()
+        let previousWebView = webView
+        uninstallFromWebView()
         Self.clearIsolatedWorldState(
-            tokens: tokensToClear,
-            in: targetWebView,
-            scriptRunner: runner,
-            contentWorld: world
+            tokens: tokens,
+            in: previousWebView,
+            scriptRunner: customScriptRunner,
+            contentWorld: contentWorld
         )
     }
 
@@ -349,7 +316,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             visibleText: visibleText,
             selectionRange: resolvedRange,
             selectedText: resolvedSelectedText,
-            selectionSource: effectiveSource
+            selectionSource: effectiveSource,
+            htmlRangeVersion: Self.strictInt(dict["rangeVersion"])
         )
         return .success(snapshot)
     }
@@ -499,7 +467,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 documentGeneration: expectedGeneration,
                 appliedCount: appliedCount,
                 skippedOutOfBoundsCount: skippedCount,
-                mode: mode
+                mode: mode,
+                lastHighlightApplied: dict["lastHighlightApplied"] as? Bool ?? false
             )
         )
     }
@@ -630,24 +599,15 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
 
         let generation = activeGeneration
         switch kind {
-        case "selected":
+        case "selected", "preserved":
             let preview = (body["preview"] as? String) ?? ""
             selectionController.adapterDidUpdateSelection(
                 self,
                 generation: generation,
                 utf16Range: nil,
                 previewText: preview,
-                source: .live
-            )
-
-        case "preserved":
-            let preview = (body["preview"] as? String) ?? ""
-            selectionController.adapterDidUpdateSelection(
-                self,
-                generation: generation,
-                utf16Range: nil,
-                previewText: preview,
-                source: .preservedAcrossFocusLoss
+                htmlRangeVersion: Self.strictInt(body["rangeVersion"]),
+                source: kind == "selected" ? .live : .preservedAcrossFocusLoss
             )
 
         case "cleared":
@@ -678,7 +638,6 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         messageHandlerProxy = proxy
 
         ucc.add(proxy, contentWorld: contentWorld, name: Self.selectionMessageHandlerName)
-        installedMessageHandler = true
 
         let hasBootstrapScript = ucc.userScripts.contains { script in
             script.source == PassageHTMLBridgeScripts.bootstrapUserScript
@@ -692,31 +651,24 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             )
             ucc.addUserScript(userScript)
         }
-        installedBootstrapUserScript = true
     }
 
     private func uninstallFromWebView() {
         if let webView {
             let ucc = webView.configuration.userContentController
-            if installedMessageHandler {
-                ucc.removeScriptMessageHandler(
-                    forName: Self.selectionMessageHandlerName,
-                    contentWorld: contentWorld
-                )
+            ucc.removeScriptMessageHandler(
+                forName: Self.selectionMessageHandlerName,
+                contentWorld: contentWorld
+            )
+            let remainingScripts = ucc.userScripts.filter { script in
+                script.source != PassageHTMLBridgeScripts.bootstrapUserScript
             }
-            if installedBootstrapUserScript {
-                let remainingScripts = ucc.userScripts.filter { script in
-                    script.source != PassageHTMLBridgeScripts.bootstrapUserScript
-                }
-                ucc.removeAllUserScripts()
-                for script in remainingScripts {
-                    ucc.addUserScript(script)
-                }
+            ucc.removeAllUserScripts()
+            for script in remainingScripts {
+                ucc.addUserScript(script)
             }
         }
         removeNativeHighlightOverlay()
-        installedMessageHandler = false
-        installedBootstrapUserScript = false
         messageHandlerProxy = nil
         webView = nil
     }
@@ -795,10 +747,15 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         return activeHighlightRevision
     }
 
+    /// WebKit boxes numeric 0 and 1 as NSNumber, which also cast to Swift Bool.
+    private static func number(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number
+    }
+
     private static func strictInt(_ value: Any?) -> Int? {
-        guard let value, !(value is Bool) else { return nil }
+        guard let num = number(value) else { return nil }
         if let exact = value as? Int { return exact }
-        guard let num = value as? NSNumber else { return nil }
         let d = num.doubleValue
         guard d.isFinite, d.rounded(.towardZero) == d,
               d >= Double(Int.min), d < Double(Int.max) else {
@@ -808,10 +765,9 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     }
 
     private static func strictUInt64(_ value: Any?) -> UInt64? {
-        guard let value, !(value is Bool) else { return nil }
+        guard let num = number(value) else { return nil }
         if let exact = value as? UInt64 { return exact }
         if let signed = value as? Int { return signed >= 0 ? UInt64(signed) : nil }
-        guard let num = value as? NSNumber else { return nil }
         let d = num.doubleValue
         guard d.isFinite, d >= 0, d.rounded(.towardZero) == d,
               d < Double(UInt64.max) else {
@@ -821,7 +777,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     }
 
     private static func finiteDouble(_ value: Any?) -> Double? {
-        guard let value, !(value is Bool), let num = value as? NSNumber else { return nil }
+        guard let num = number(value) else { return nil }
         let d = num.doubleValue
         return d.isFinite ? d : nil
     }
@@ -985,7 +941,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         if let highlightID,
            let existing = appliedHighlightExpectations[highlightID],
            existing.utf16Range == range {
-            if let sel = lastSelectionCapture,
+            if highlightID == "draft-original", let sel = lastSelectionCapture,
                sel.utf16Range == range,
                sel.expectedText != existing.expectedText {
                 return RangeExpectation(

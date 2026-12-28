@@ -78,7 +78,9 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         store.clearStaleStateAfterCleanRootReplacement(for: id, restartMonitor: false)
         XCTAssertNil(store.workspaceMoves[id])
         await store.cleanReplacementResetTasks[id]?.value
-        XCTAssertNil(sample.persistence.load().workspaceMoves[id])
+        let cleared = try savedRegistry(sample.persistence)
+        XCTAssertEqual(cleared.libraries.map(\.id), [id])
+        XCTAssertNil(cleared.workspaceMoves[id])
 
         // Even a stale registry handoff cannot follow the library ID to another root.
         registry.libraries[0].rootIdentity = LibraryRootIdentity(systemNumber: 0, fileNumber: 123456)
@@ -105,7 +107,14 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             await store.applySuccessfulSnapshot(changed, reconciliation: reconciliation, isInitialBaseline: false)
             try check(store, follows: fixture.second)
             let committed = try await LibraryCheckpointStore(persistence: persistence).load(for: library)
-            XCTAssertEqual(committed?.generation == fixture.generation, interrupted)
+            let checkpoint = try XCTUnwrap(committed)
+            if interrupted {
+                XCTAssertEqual(checkpoint.generation, fixture.generation)
+                XCTAssertEqual(checkpoint.baseline, fixture.initial.baseline)
+            } else {
+                XCTAssertNotEqual(checkpoint.generation, fixture.generation)
+                XCTAssertEqual(checkpoint.baseline, changed.baseline)
+            }
             // Simulate an exit before the next debounced registry write.
             var registry = persistence.load()
             if !interrupted {
@@ -117,15 +126,13 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             store.saveImmediately()
             store.shutdownMonitoring()
             try persistence.save(registry)
-            let reopened = fixture.open()
+            let reopened = await restore(fixture)
             defer { reopened.shutdownMonitoring() }
-            reopened.restoreOnLaunch()
-            await reopened.restoreOnLaunchTask?.value
-            let settled = await waitUntil { reopened.latestSnapshotsByLibrary[library.id] != nil && !reopened.isPublishingSnapshot(for: library.id) }
-            XCTAssertTrue(settled)
             try check(reopened, follows: fixture.second)
             reopened.saveImmediately()
-            XCTAssertNil(persistence.load().workspaceMoves[library.id])
+            let saved = try savedRegistry(persistence)
+            XCTAssertEqual(saved.libraries.map(\.id), [library.id])
+            XCTAssertNil(saved.workspaceMoves[library.id])
             let repaired = try await LibraryCheckpointStore(persistence: persistence).load(for: library)
             XCTAssertEqual(repaired?.baseline, changed.baseline)
         }
@@ -138,9 +145,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         await store.ensureMonitoringEventLoopStarted().value
         store.checkpoints = LibraryCheckpointStore(persistence: fixture.persistence, beforeCommit: { throw CocoaError(.fileWriteOutOfSpace) })
         try fixture.swap()
-        let changed = try await scanSnapshot(for: library)
-        await store.applySuccessfulSnapshot(changed, reconciliation: LibraryReconciler.reconcile(previous: fixture.initial, current: changed),
-                                            isInitialBaseline: false)
+        _ = try await publish(fixture, in: store, after: fixture.initial)
         store.saveImmediately()
         store.shutdownMonitoring()
         try FileManager.default.moveItem(at: library.rootURL.appending(path: "B.md"), to: library.rootURL.appending(path: "C.md"))
@@ -177,12 +182,8 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
                 try fm.removeItem(at: directory)
                 try fm.moveItem(at: backup, to: directory)
             }
-            let store = fixture.open()
+            let store = await restore(fixture)
             defer { store.shutdownMonitoring() }
-            store.restoreOnLaunch()
-            await store.restoreOnLaunchTask?.value
-            let settled = await waitUntil { store.latestSnapshotsByLibrary[library.id] != nil && !store.isPublishingSnapshot(for: library.id) }
-            XCTAssertTrue(settled)
             let notes = try await store.privateNoteStore.allNotes(in: library.id)
             XCTAssertEqual(notes.map(\.documentID), [pass == 2 ? fixture.second : fixture.first])
             try check(store, follows: fixture.second)
@@ -208,10 +209,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             var previous = fixture.initial
             for text in ["Edited", "# First\nAAA"] {
                 try writeUTF8(text, to: id.relativePath, in: fixture.library.rootURL)
-                let snapshot = try await scanSnapshot(for: fixture.library)
-                let delta = LibraryReconciler.reconcile(previous: previous, current: snapshot)
-                await store.applySuccessfulSnapshot(snapshot, reconciliation: delta, isInitialBaseline: false)
-                previous = snapshot
+                previous = try await publish(fixture, in: store, after: previous)
             }
             store.saveImmediately()
         }
@@ -291,6 +289,8 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             try resume(sample, backup: backup)
             let resumed = await restore(sample)
             defer { resumed.shutdownMonitoring() }
+            let row = await resumed.reviewInboxStore?.documentState(for: id)
+            XCTAssertEqual(row?.currentRevision, sha256(last))
             try await assertCanApproveCurrent(id, in: resumed)
         }
     }
@@ -311,8 +311,21 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
             let anchor = try captureAnchor(in: source, quote: "AAA", surface: .markdownSource, revision: sha256(source))
             _ = try await seed.privateNoteStore.createNote(documentID: fixture.first, anchor: anchor, body: "Original note")
             _ = try await seed.sharedCommentStore.startThread(documentID: fixture.first, anchor: anchor, body: "Original thread")
-            _ = try await seed.reviewInboxStore?.markRead(documentID: fixture.first, expectedRevision: current.currentRevision, sourceText: source)
-            _ = try await seed.reviewInboxStore?.applyReviewRequest(documentID: fixture.first, expectedRevision: current.currentRevision)
+            let inbox = try XCTUnwrap(seed.reviewInboxStore)
+            let read = try await inbox.markRead(documentID: fixture.first, expectedRevision: current.currentRevision, sourceText: source)
+            XCTAssertTrue(read.isApplied)
+            let request = try await inbox.applyReviewRequest(documentID: fixture.first, expectedRevision: current.currentRevision)
+            guard case .requested = request else {
+                XCTFail("The review request wasn't recorded: \(request)")
+                throw CancellationError()
+            }
+            let row = await inbox.documentState(for: fixture.first)
+            let seeded = try XCTUnwrap(row)
+            XCTAssertEqual(seeded.lastReadRevision, sha256(source))
+            XCTAssertEqual(seeded.lastReviewRequestedRevision, sha256(source))
+            XCTAssertTrue(seeded.isPendingInInbox)
+            let retained = await inbox.retainedLastReadSource(for: fixture.first)
+            XCTAssertEqual(retained?.text, source)
         }
         seed.saveImmediately()
         let directory = fixture.persistence.reviewStorageDirectoryURL
@@ -335,13 +348,13 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         return next
     }
 
-    private func restore(_ fixture: Fixture) async -> AppStore {
+    private func restore(_ fixture: Fixture, line: UInt = #line) async -> AppStore {
         let store = fixture.open()
         let id = fixture.library.id
         store.restoreOnLaunch()
         await store.restoreOnLaunchTask?.value
         let settled = await waitUntil { store.latestSnapshotsByLibrary[id] != nil && !store.isPublishingSnapshot(for: id) }
-        XCTAssertTrue(settled)
+        XCTAssertTrue(settled, line: line)
         return store
     }
 
@@ -419,9 +432,9 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let restored = await restore(sample)
         defer { restored.shutdownMonitoring() }
         let relocated = await restored.editorDraftStore.loadDraft(for: moved)
-        let old = await restored.editorDraftStore.loadDraft(for: sample.first)
+        let old = await restored.editorDraftStore.loadResult(for: sample.first)
         XCTAssertEqual(relocated?.editedText, edited)
-        XCTAssertNil(old)
+        XCTAssertEqual(old, .missing)
     }
 
     func testDeletionUsesLastPublishedBytesDuringFailedInboxWrites() async throws {
@@ -453,6 +466,13 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         _ = try await publish(sample, in: store, after: now)
         let recovered = try await store.privateNoteStore.notes(for: id)
         XCTAssertEqual(recovered.map(\.body), ["On new text"])
+        let inbox = try XCTUnwrap(store.reviewInboxStore)
+        let row = await inbox.documentState(for: id)
+        XCTAssertEqual(row?.presence, .present)
+        XCTAssertEqual(row?.currentRevision, sha256(text))
+        let pending = await inbox.pendingRename(for: id.libraryID)
+        XCTAssertNil(pending)
+        XCTAssertNil(store.reviewStoreErrorMessage)
     }
 
     func testHeldMoveDoesNotRestoreApprovalAfterEditAndRevert() async throws {
@@ -648,11 +668,11 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let restored = await restore(sample)
         defer { restored.shutdownMonitoring() }
         let notes = try await restored.privateNoteStore.allNotes(in: id)
-        XCTAssertEqual(Dictionary(uniqueKeysWithValues: notes.map { ($0.body, $0.documentID) }), ["Between": sample.first, "After": b])
+        XCTAssertEqual(Dictionary(grouping: notes, by: \.body).mapValues { $0.map(\.documentID) }, ["Between": [sample.first], "After": [b]])
         let draft = await restored.editorDraftStore.loadDraft(for: sample.first)
         XCTAssertEqual(draft?.editedText, "# First\nAAA!")
-        let stale = await restored.editorDraftStore.loadDraft(for: b)
-        XCTAssertNil(stale)
+        let stale = await restored.editorDraftStore.loadResult(for: b)
+        XCTAssertEqual(stale, .missing)
         let current = await restored.reviewInboxStore?.documentState(for: sample.first)
         let approved = try await restored.revisionReviewStore?.isRevisionApproved(for: XCTUnwrap(current))
         XCTAssertEqual(approved, true)
@@ -731,7 +751,9 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let pending = await store.reviewInboxStore?.pendingRename(for: source.libraryID)
         XCTAssertNil(pending)
         store.saveImmediately()
-        XCTAssertNil(sample.persistence.load().workspaceMoves[source.libraryID])
+        let finished = try savedRegistry(sample.persistence)
+        XCTAssertEqual(finished.libraries.map(\.id), [source.libraryID])
+        XCTAssertNil(finished.workspaceMoves[source.libraryID])
         let prior = try await scanSnapshot(for: sample.library)
         try writeUTF8(original, to: other.relativePath, in: folder)
         _ = try await publish(sample, in: store, after: prior)
@@ -1002,17 +1024,27 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let barrier = ScanBarrier()
         barrier.arm()
         store.checkpoints = LibraryCheckpointStore(persistence: fixture.persistence, beforeCommit: { barrier.onBeforeOpenRoot() })
+        let finished = XCTestExpectation(description: "Checkpoint writer finished")
         let write = Task {
+            defer { finished.fulfill() }
             await store.commitCheckpoint(for: library, previous: nil, replacements: nil) {
                 store.library(for: library.id)?.rootPath == library.rootPath ? library : nil
             }
         }
-        await barrier.waitUntilEntered()
-        let moved = library.rootURL.deletingLastPathComponent().appending(path: "Moved")
-        try FileManager.default.moveItem(at: library.rootURL, to: moved)
-        store.libraries[0].rootPath = moved.path
-        barrier.releasePausedScan()
+        guard await waitUntil(condition: { barrier.scansSinceArm > 0 }) else {
+            write.cancel()
+            barrier.releasePausedScan()
+            let cleanup = await XCTWaiter.fulfillment(of: [finished], timeout: 5)
+            return XCTFail("Checkpoint writer never reached commit (cleanup: \(cleanup))")
+        }
+        let move = Result {
+            defer { barrier.releasePausedScan() }
+            let moved = library.rootURL.deletingLastPathComponent().appending(path: "Moved")
+            try FileManager.default.moveItem(at: library.rootURL, to: moved)
+            store.libraries[0].rootPath = moved.path
+        }
         await write.value
+        try move.get()
         let current = store.libraries[0]
         let checkpoint = try await store.checkpoints.load(for: current)
         let committed = try XCTUnwrap(checkpoint?.generation)
@@ -1022,9 +1054,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let movedFixture = Fixture(library: current, persistence: fixture.persistence, initial: fixture.initial, first: fixture.first,
                                    second: fixture.second, generation: committed)
         try movedFixture.swap()
-        let changed = try await scanSnapshot(for: current)
-        await store.applySuccessfulSnapshot(changed, reconciliation: LibraryReconciler.reconcile(previous: fixture.initial, current: changed),
-                                            isInitialBaseline: false)
+        _ = try await publish(movedFixture, in: store, after: fixture.initial)
         store.saveImmediately()
         XCTAssertEqual(fixture.persistence.load().workspaceMoves[library.id]?.generation, committed)
         store.shutdownMonitoring()
@@ -1046,9 +1076,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         try FileManager.default.removeItem(at: fixture.persistence.fileURL)
         try FileManager.default.createDirectory(at: fixture.persistence.fileURL, withIntermediateDirectories: false)
         try fixture.swap()
-        let changed = try await scanSnapshot(for: fixture.library)
-        await store.applySuccessfulSnapshot(changed, reconciliation: LibraryReconciler.reconcile(previous: fixture.initial, current: changed),
-                                            isInitialBaseline: false)
+        _ = try await publish(fixture, in: store, after: fixture.initial)
         let saved = try await LibraryCheckpointStore(persistence: fixture.persistence).load(for: fixture.library)
         XCTAssertEqual(saved?.generation, fixture.generation)
         try FileManager.default.removeItem(at: fixture.persistence.fileURL)

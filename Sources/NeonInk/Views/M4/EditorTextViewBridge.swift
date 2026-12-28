@@ -214,7 +214,10 @@ public final class MarkdownSourceTextView: NSTextView {
                 } else {
                     foldFilter.reveal(NSRange(location: range.location, length: 0))
                 }
-                if range.length > 0 { foldFilter.reveal(NSRange(location: NSMaxRange(range), length: 0)) }
+                // The exclusive end of a visible heading can be the first hidden offset.
+                if range.length > 0, foldFilter.map.contains(NSMaxRange(range) - 1) {
+                    foldFilter.reveal(NSRange(location: NSMaxRange(range), length: 0))
+                }
             }
         }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
@@ -494,6 +497,9 @@ public final class MarkdownSourceTextView: NSTextView {
     var pendingHistoryRestore: (() -> Void)?
     private(set) var linkPoint = NSPoint.zero
 
+    static let conflictAccessibilityHelp = "Edit your changes. Review them against the saved file before saving."
+    static let draftAccessibilityHelp = "Edit Markdown in Live Preview. This note stays in Neon Ink until you save it. Command-S saves the note."
+
     public nonisolated static let sourceAccessibilityHelp =
         "Edit Markdown source. Changes save automatically. Command-S saves now. Command-Return returns to the rendered paragraph."
 
@@ -661,7 +667,8 @@ public final class MarkdownSourceTextView: NSTextView {
         typingAttributes = attributes
     }
 
-    /// Replaces the entire document without touching undo history (used on document load or explicit reset).
+    /// Replaces the document without registering an undo action. Clears existing history
+    /// unless the caller passes clearUndoStack: false.
     public func replaceDocumentTextWithoutUndo(
         _ rawText: String,
         selection: EditorSelection,
@@ -758,15 +765,17 @@ public final class MarkdownSourceTextView: NSTextView {
         return applyUndoableEdit(edit)
     }
 
-    /// Inserts plain LF-normalized text at the current selection as a single undoable group.
+    /// Inserts plain LF-normalized text over `range`, or the current selection, as a single undoable group.
     @discardableResult
-    public func insertPlainLFText(_ rawText: String, actionName: String = "Paste") -> Bool {
+    public func insertPlainLFText(
+        _ rawText: String, replacing range: NSRange? = nil, actionName: String = "Paste"
+    ) -> Bool {
         guard isEditable else { return false }
         if hasMarkedText() {
             unmarkText()
         }
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
-        let safeRange = EditorSelection.safeRange(selectedRange(), in: string as NSString)
+        let safeRange = EditorSelection.safeRange(range ?? selectedRange(), in: string as NSString)
         let endLocation = safeRange.location + (normalized as NSString).length
         let edit = EditorTextEdit(
             replacementRange: safeRange,
@@ -1197,24 +1206,25 @@ public final class EditorUndoController {
         selection: EditorSelection,
         documentID: String,
         undoResetRevision: Int
-    ) -> Bool {
+    ) -> EditorSelection? {
         guard lastDocumentID == documentID,
               lastUndoResetRevision == undoResetRevision,
               let view = textView, view.isEditable, !view.hasMarkedText(),
               undoManager.isUndoRegistrationEnabled, !undoManager.isUndoing, !undoManager.isRedoing,
               EditorTextComparison.isExactUTF8Equal(view.string, EditorSourceNormalizer.normalizeToLF(currentText))
-        else { return false }
+        else { return nil }
 
         let coordinator = activeCoordinator
         let previousFlag = coordinator?.isApplyingProgrammaticUpdate ?? false
         coordinator?.isApplyingProgrammaticUpdate = true
         defer { coordinator?.isApplyingProgrammaticUpdate = previousFlag }
 
+        let remapped = EditorSourceChange(from: currentText, to: merged).remap(selection)
         guard view.applyExternalTextChangeUndoably(
-            to: merged, selection: selection, actionName: "Merge Disk Change"
-        ) else { return false }
+            to: merged, selection: remapped, actionName: "Merge Disk Change"
+        ) else { return nil }
         recordSynchronizedText(merged)
-        return true
+        return remapped
     }
 
     /// Resets the undo stack and backing text view if `documentID` or `undoResetRevision` changed,
@@ -1274,6 +1284,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     public let onOpenLink: ((String) -> Void)?
     public let centerColumnWidth: Bool
     public let accessibilityLabel: String
+    private let accessibilityHelp: String?
     public let pendingCommand: EditorCommandRequest?
     private let initialFocus: ((MarkdownSourceTextView) -> Void)?
     public let undoController: EditorUndoController?
@@ -1292,6 +1303,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         onOpenLink: ((String) -> Void)? = nil,
         centerColumnWidth: Bool = true,
         accessibilityLabel: String = "Markdown source editor",
+        accessibilityHelp: String? = nil,
         pendingCommand: EditorCommandRequest? = nil,
         initialFocus: ((MarkdownSourceTextView) -> Void)? = nil,
         undoController: EditorUndoController? = nil,
@@ -1309,6 +1321,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         self.onOpenLink = onOpenLink
         self.centerColumnWidth = centerColumnWidth
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityHelp = accessibilityHelp
         self.pendingCommand = pendingCommand
         self.initialFocus = initialFocus
         self.undoController = undoController
@@ -1342,7 +1355,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         )
         textView.appearance = appearance
 
-        textView.onOpenLink = { [weak coordinator] href in coordinator?.parent.onOpenLink?(href) }
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()
@@ -1485,11 +1497,21 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func syncPresentation(_ theme: ResolvedThemeSnapshot) {
-            guard let textView, !textView.hasMarkedText() else { return }
+            guard let textView else { return }
             let signature = StyleSignature(theme: theme, preview: parent.previewDocument)
-            guard undoController.lastStyleSignature != signature else { return }
-            undoController.lastStyleSignature = signature
-            textView.setPresentation(parent.previewDocument, theme: theme)
+            if !textView.hasMarkedText(), undoController.lastStyleSignature != signature {
+                undoController.lastStyleSignature = signature
+                textView.setPresentation(parent.previewDocument, theme: theme)
+            }
+            // The same view and theme can move between Source and conflict review.
+            let help = parent.accessibilityHelp ?? (parent.previewDocument == nil
+                ? MarkdownSourceTextView.sourceAccessibilityHelp : MarkdownSourceTextView.livePreviewAccessibilityHelp)
+            if textView.accessibilityHelp() != help { textView.setAccessibilityHelp(help) }
+            if parent.onOpenLink == nil {
+                textView.onOpenLink = nil
+            } else {
+                textView.onOpenLink = { [weak self] href in self?.parent.onOpenLink?(href) }
+            }
         }
 
         func syncInitialContent(
@@ -1558,45 +1580,23 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                     incomingText,
                     documentID: documentID,
                     undoResetRevision: undoResetRevision
-                ) {
-                let currentRange = textView.selectedRange()
-                if currentRange == incomingSelection.nsRange {
-                    return
-                }
-                if let lastText = undoController.lastSynchronizedText {
-                    let safeSelection = incomingSelection.clamped(to: lastText).nsRange
-                    if currentRange != safeSelection {
-                        isApplyingProgrammaticUpdate = true
-                        defer { isApplyingProgrammaticUpdate = false }
+                ), let lastText = undoController.lastSynchronizedText {
+                applyExternalSelection(incomingSelection, in: lastText, to: textView)
+                return
+            }
 
-                        textView.setSelectedRange(safeSelection)
-                        textView.scrollRangeToVisible(safeSelection)
-                    }
-                    return
-                }
+            if isDocumentSwitch || isExplicitUndoReset {
+                undoController.resetIfNeeded(
+                    documentID: documentID,
+                    undoResetRevision: undoResetRevision,
+                    text: incomingText,
+                    selection: incomingSelection
+                )
+                return
             }
 
             var normalizedIncoming = EditorSourceNormalizer.normalizeToLF(incomingText)
             normalizedIncoming.makeContiguousUTF8()
-
-            if isDocumentSwitch || isExplicitUndoReset {
-                isApplyingProgrammaticUpdate = true
-                defer { isApplyingProgrammaticUpdate = false }
-
-                undoController.lastDocumentID = documentID
-                undoController.lastUndoResetRevision = undoResetRevision
-                if textView.hasMarkedText() {
-                    textView.unmarkText()
-                }
-                textView.replaceDocumentTextWithoutUndo(
-                    normalizedIncoming,
-                    selection: incomingSelection,
-                    clearUndoStack: true,
-                    preservingViewport: !isDocumentSwitch
-                )
-                undoController.recordSynchronizedText(normalizedIncoming)
-                return
-            }
 
             let currentText = textView.string
             if !SourceTextCodec.utf8BytesEqual(currentText, normalizedIncoming) {
@@ -1613,18 +1613,22 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             }
 
             undoController.recordSynchronizedText(normalizedIncoming)
+            applyExternalSelection(incomingSelection, in: normalizedIncoming, to: textView)
+        }
 
+        private func applyExternalSelection(
+            _ selection: EditorSelection, in text: String, to textView: MarkdownSourceTextView
+        ) {
             let currentRange = textView.selectedRange()
-            if currentRange != incomingSelection.nsRange {
-                let safeSelection = incomingSelection.clamped(to: normalizedIncoming).nsRange
-                if currentRange != safeSelection {
-                    isApplyingProgrammaticUpdate = true
-                    defer { isApplyingProgrammaticUpdate = false }
+            // Clamping scans the text, so skip it when the caret is already in place.
+            guard currentRange != selection.nsRange else { return }
+            let safeSelection = selection.clamped(to: text).nsRange
+            guard currentRange != safeSelection else { return }
+            isApplyingProgrammaticUpdate = true
+            defer { isApplyingProgrammaticUpdate = false }
 
-                    textView.setSelectedRange(safeSelection)
-                    textView.scrollRangeToVisible(safeSelection)
-                }
-            }
+            textView.setSelectedRange(safeSelection)
+            textView.scrollRangeToVisible(safeSelection)
         }
 
         func handlePendingCommandIfNeeded(_ request: EditorCommandRequest?) {
@@ -1705,16 +1709,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 return true
             }
 
-            let safeRange = EditorSelection.safeRange(affectedCharRange, in: sourceView.string as NSString)
-            let normalized = EditorSourceNormalizer.normalizeToLF(replacement)
-            let endLocation = safeRange.location + (normalized as NSString).length
-            let edit = EditorTextEdit(
-                replacementRange: safeRange,
-                replacementText: normalized,
-                resultingSelection: NSRange(location: endLocation, length: 0),
-                actionName: "Insert Text"
-            )
-            _ = sourceView.applyUndoableEdit(edit)
+            _ = sourceView.insertPlainLFText(replacement, replacing: affectedCharRange, actionName: "Insert Text")
             return false
         }
 

@@ -6,7 +6,8 @@ import NeonInkRendering
 final class EditorCompletionController: NSObject {
     private weak var view: MarkdownSourceTextView?
     private var source: EditorCompletionSource
-    private let provider: EditorCompletionProvider
+    typealias Results = @Sendable (MarkdownCompletion, String, EditorCompletionSource) async -> [CompletionRow]
+    private let results: Results
     private let document: String
     private let theme: ResolvedThemeSnapshot
     private(set) var request: Task<Void, Never>?
@@ -28,11 +29,12 @@ final class EditorCompletionController: NSObject {
     static let keyHelp = "Use the arrow keys to choose. Press Return or Tab to insert, or Escape to dismiss."
 
     init(view: MarkdownSourceTextView, source: EditorCompletionSource, document: String, theme: ResolvedThemeSnapshot,
-         visibleFrame: @escaping (NSScreen) -> NSRect = { $0.visibleFrame }) {
+         visibleFrame: @escaping (NSScreen) -> NSRect = { $0.visibleFrame }, results: Results? = nil) {
         self.visibleFrame = visibleFrame
         self.view = view
         self.source = source
-        provider = EditorCompletionProvider(source)
+        let provider = EditorCompletionProvider(source)
+        self.results = results ?? { await provider.results($0, text: $1, snapshot: $2) }
         self.document = document
         self.theme = theme
     }
@@ -85,10 +87,10 @@ final class EditorCompletionController: NSObject {
         generation &+= 1
         refreshing = refresh
         let revision = generation
-        request = Task { [weak self, provider, source] in
+        request = Task { [weak self, results, source] in
             if !refresh { try? await Task.sleep(for: .milliseconds(65)) }
             guard !Task.isCancelled else { return }
-            let matches = await provider.results(next, text: text, snapshot: source)
+            let matches = await results(next, text, source)
             guard let self, revision == generation else { return }
             refreshing = false
             guard active, view?.selectedRange().location == caret, !matches.isEmpty else { close(); return }

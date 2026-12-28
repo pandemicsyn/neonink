@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -125,12 +127,32 @@ class BenchTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_table_sweep_locks_checkout_for_build_and_samples(self):
+    def load_tables(self):
         path = BENCH_PATH.parents[1] / "experiments/live-preview/bench_tables.py"
         spec = importlib.util.spec_from_file_location("bench_tables", path)
         tables = importlib.util.module_from_spec(spec)
         with mock.patch.object(sys, "path", sys.path.copy()):
             spec.loader.exec_module(tables)
+        return tables
+
+    def test_table_sweep_rejects_overflow_and_mislabeled_samples(self):
+        tables = self.load_tables()
+        for size in (f"{sys.maxsize + 1}x3", f"4x{sys.maxsize + 1}"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                tables.shape(size)
+        output = """Open 2048 KiB to first Live draw 1 ms
+Table 2048 KiB 4 rows entry p95 1 ms · changed exit p95 2 ms · cached exit p95 3 ms (40 transitions, 1601 columns)
+Editor 2048 KiB live p50 1 ms p95 2 ms
+Editor 2048 KiB source p50 1 ms p95 2 ms
+Executed 1 test, with 0 failures"""
+        with mock.patch.object(subprocess, "run", return_value=cp(out=output)):
+            self.assertEqual(tables.sample(*tables.shape("4x1601"), "scale")["unchanged_ms"], 3)
+            for rows, columns in ((5, 1601), (4, 3)):
+                with self.assertRaisesRegex(SystemExit, "Expected"):
+                    tables.sample(rows, columns, "scale")
+
+    def test_table_sweep_locks_checkout_for_build_and_samples(self):
+        tables = self.load_tables()
         with tempfile.TemporaryDirectory() as tmp:
             tables.ROOT = Path(tmp)
             lock = tables.ROOT / ".build/neonink.lock"
@@ -378,6 +400,19 @@ class BenchTests(unittest.TestCase):
             with self.assertRaises(bench.BenchError) as ctx:
                 bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {}, empty_repo, runner=lambda *_: cp(0, ""))
             self.assertIn("python3 -B script/reader_corpus.py generate", str(ctx.exception))
+
+    def test_workloads_and_warmup_select_real_benchmark_methods(self):
+        swift = next((BENCH_PATH.parents[1] / "Tests").rglob(f"{bench.BENCH_CLASS}.swift")).read_text(encoding="utf-8")
+        self.assertRegex(swift, rf"\bclass {bench.BENCH_CLASS}\b")
+        methods = set(re.findall(r"\bfunc (test\w+)\(", swift))
+        for key, (_, _, selector) in bench.WORKLOAD_SPECS.items():
+            suite, _, method = selector.partition("/")
+            self.assertEqual(suite, f"NeonInkAppTests.{bench.BENCH_CLASS}", key)
+            self.assertIn(method, methods, key)
+        self.assertEqual(
+            {method for method in methods if re.search(bench.DEFAULT_WARMUP_FILTER, method)},
+            {"testSyntheticTwoMiBReaderBenchmark", "testMermaidCacheLifecycleBenchmark"},
+        )
 
     def test_generated_corpus_fingerprint_single_validation_and_altered_png(self):
         with tempfile.TemporaryDirectory() as tmp:

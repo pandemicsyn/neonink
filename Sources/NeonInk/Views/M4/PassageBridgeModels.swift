@@ -55,16 +55,25 @@ public enum PassageActionIntent: String, Codable, Equatable, Hashable, Sendable 
 public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
     public static let maxPreviewUTF16Length: Int = 240
 
+    static func preview(in text: NSString, range: NSRange) -> String {
+        guard range.length > 0 else { return "" }
+        let start = UTF16TextUtilities.snapToInsertionBoundary(range.location, in: text)
+        let end = UTF16TextUtilities.snapToInsertionBoundary(start + min(range.length, maxPreviewUTF16Length), in: text)
+        return text.substring(with: NSRange(location: start, length: end - start))
+    }
+
     public let surface: PassageSurfaceKind?
     public let documentGeneration: UInt64
     public let documentURL: URL?
     public let contentRevision: String?
-    public let hasSelection: Bool
+    /// Derived from `source`, because an HTML selection has no range until it is captured.
+    public var hasSelection: Bool { source != .none }
     /// Exact UTF-16 range when available in O(1) (such as `NSTextView`).
     /// For isolated HTML this stays `nil` until retrieved on demand to avoid full-DOM walks per drag tick.
     public let utf16Range: NSRange?
     /// Bounded preview excerpt (at most `maxPreviewUTF16Length` UTF-16 units).
     public let previewText: String
+    public let htmlRangeVersion: Int?
     public let source: PassageSelectionSource
 
     public init(
@@ -72,18 +81,18 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
         documentGeneration: UInt64,
         documentURL: URL? = nil,
         contentRevision: String? = nil,
-        hasSelection: Bool,
         utf16Range: NSRange? = nil,
         previewText: String = "",
+        htmlRangeVersion: Int? = nil,
         source: PassageSelectionSource
     ) {
         self.surface = surface
         self.documentGeneration = documentGeneration
         self.documentURL = documentURL
         self.contentRevision = contentRevision
-        self.hasSelection = hasSelection
         self.utf16Range = utf16Range
         self.previewText = previewText
+        self.htmlRangeVersion = htmlRangeVersion
         self.source = source
     }
 
@@ -98,7 +107,6 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
             documentGeneration: documentGeneration,
             documentURL: documentURL,
             contentRevision: contentRevision,
-            hasSelection: false,
             utf16Range: nil,
             previewText: "",
             source: .none
@@ -106,7 +114,7 @@ public struct PassageSelectionSummary: Equatable, Hashable, Sendable {
     }
 
     public var isActionable: Bool {
-        hasSelection && source != .none
+        hasSelection
     }
 }
 
@@ -125,6 +133,8 @@ public struct PassageDocumentSnapshot: Equatable, Sendable {
     /// Exact substring of `visibleText` covered by `selectionRange`, or `nil` when no selection exists.
     public let selectedText: String?
     public let selectionSource: PassageSelectionSource
+    /// Trusted HTML range identity at capture time, independent of debounced selection updates.
+    public let htmlRangeVersion: Int?
 
     public init(
         surface: PassageSurfaceKind,
@@ -134,7 +144,8 @@ public struct PassageDocumentSnapshot: Equatable, Sendable {
         visibleText: String,
         selectionRange: NSRange?,
         selectedText: String?,
-        selectionSource: PassageSelectionSource
+        selectionSource: PassageSelectionSource,
+        htmlRangeVersion: Int? = nil
     ) {
         self.surface = surface
         self.documentGeneration = documentGeneration
@@ -145,6 +156,7 @@ public struct PassageDocumentSnapshot: Equatable, Sendable {
         self.selectionRange = selectionRange
         self.selectedText = selectedText
         self.selectionSource = selectionSource
+        self.htmlRangeVersion = htmlRangeVersion
     }
 
     public var hasSelection: Bool {
@@ -222,6 +234,8 @@ public enum PassageHighlightMode: Equatable, Hashable, Sendable {
 public struct PassageHighlightResult: Equatable, Sendable {
     public let documentGeneration: UInt64
     public let appliedCount: Int
+    /// The jump target is appended after any persistent marks.
+    public let lastHighlightApplied: Bool
     public let skippedOutOfBoundsCount: Int
     public let mode: PassageHighlightMode
 
@@ -229,10 +243,12 @@ public struct PassageHighlightResult: Equatable, Sendable {
         documentGeneration: UInt64,
         appliedCount: Int,
         skippedOutOfBoundsCount: Int,
-        mode: PassageHighlightMode
+        mode: PassageHighlightMode,
+        lastHighlightApplied: Bool? = nil
     ) {
         self.documentGeneration = documentGeneration
         self.appliedCount = appliedCount
+        self.lastHighlightApplied = lastHighlightApplied ?? (appliedCount > 0 && skippedOutOfBoundsCount == 0)
         self.skippedOutOfBoundsCount = skippedOutOfBoundsCount
         self.mode = mode
     }

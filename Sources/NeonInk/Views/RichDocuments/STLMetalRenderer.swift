@@ -180,7 +180,7 @@ struct STLMetalPipeline: Sendable {
     /// Keep lighting and MSAA resolve linear. Metal encodes sRGB on output.
     static let colorPixelFormat: MTLPixelFormat = .bgra8Unorm_srgb
     static let depthPixelFormat: MTLPixelFormat = .depth32Float
-    private static let sharedResult: Result<STLMetalPipeline, STLMetalError> = Result {
+    static let sharedResult: Result<STLMetalPipeline, STLMetalError> = Result {
         try make(device: MTLCreateSystemDefaultDevice())
     }.mapError { ($0 as? STLMetalError) ?? .failed($0.localizedDescription) }
 
@@ -588,6 +588,8 @@ actor STLMetalOffscreenRenderer {
 
 /// Background offscreen STL thumbnail generator returning PNG `Data`.
 enum STLMetalThumbnail {
+    static let previewSize = CGSize(width: 1600, height: 1000)
+    static let previewCamera = STLMetalCamera.default
     static let defaultPixelSize = 512
     static let maxPixelSize = STLMetalOffscreenRenderer.maxPixelSize
     private static let sharedRenderer = STLMetalOffscreenRenderer()

@@ -18,8 +18,8 @@ final class ReviewInboxChangesTests: XCTestCase {
     func testPartialUpdateMatchesCompleteScanForChangedRowsAndPreservesAbsentDocuments() async throws {
         let root = try makeTempDirectory(prefix: "InboxPatch")
         defer { try? FileManager.default.removeItem(at: root) }
-        let partial = try ReviewInboxStore(storageDirectoryURL: root.appendingPathComponent("Partial"))
-        let full = try ReviewInboxStore(storageDirectoryURL: root.appendingPathComponent("Full"))
+        let partialURL = root.appendingPathComponent("Partial")
+        let fullURL = root.appendingPathComponent("Full")
         let library = UUID()
         let files = (0..<100).map { index in
             ReviewSnapshotDocument(id: .init(libraryID: library, relativePath: "\(index).md"), title: "Plan \(index)", contentRevision: "one",
@@ -30,7 +30,9 @@ final class ReviewInboxChangesTests: XCTestCase {
         let touched = ReviewSnapshotDocument(id: files[10].id, title: "Touched", contentRevision: "one", fileSize: 11,
                                              modifiedAt: time.addingTimeInterval(0.125), filesystemIdentity: files[10].filesystemIdentity)
         let absent = files[12]
-        for store in [partial, full] {
+        // Both scan paths must start with the same persisted submission IDs.
+        do {
+            let store = try ReviewInboxStore(storageDirectoryURL: partialURL)
             try await store.reconcile(.init(libraryID: library, documents: files, capturedAt: time))
             for doc in [files[2], files[10], absent] {
                 let read = try await store.markRead(documentID: doc.id, expectedRevision: "one", sourceText: doc.title, at: time)
@@ -40,6 +42,9 @@ final class ReviewInboxChangesTests: XCTestCase {
                 _ = try await store.markReviewed(documentID: doc.id, expected: target, at: time)
             }
         }
+        try FileManager.default.copyItem(at: partialURL, to: fullURL)
+        let partial = try ReviewInboxStore(storageDirectoryURL: partialURL)
+        let full = try ReviewInboxStore(storageDirectoryURL: fullURL)
         let before = await partial.documentState(for: absent.id)
         var replacement = files
         replacement[2] = edited
@@ -208,11 +213,15 @@ final class ReviewInboxChangesTests: XCTestCase {
         try await second.reconcileChanges(.init(libraryID: library, documents: [.init(id: id, title: "Draft", contentRevision: "two")]))
         let rejected = try await first.markRead(documentID: id, expectedRevision: "one", sourceText: "stale")
         XCTAssertEqual(rejected.rejection, .staleRevision(documentID: id, expectedRevision: "one", currentRevision: "two"))
-        _ = try await second.markRead(documentID: id, expectedRevision: "two", sourceText: "commit")
-        _ = try await first.markRead(documentID: id, expectedRevision: "two")
+        let captured = try await second.markRead(documentID: id, expectedRevision: "two", sourceText: "commit", at: time)
+        let repeated = try await first.markRead(documentID: id, expectedRevision: "two", at: time.addingTimeInterval(1))
+        XCTAssertTrue(captured.isApplied)
+        XCTAssertTrue(repeated.isApplied)
         let final = try ReviewInboxStore(storageDirectoryURL: root)
         let saved = await final.retainedLastReadSource(for: id)
         XCTAssertEqual(saved?.text, "commit")
+        let state = await final.documentState(for: id)
+        XCTAssertEqual(state?.lastReadAt, time.addingTimeInterval(1))
         let history = await final.history(documentID: id)
         XCTAssertEqual(history.map(\.kind), [.markedRead(revision: "two")])
     }

@@ -108,6 +108,24 @@ struct LibraryItemActions: View {
     }
 }
 
+/// Library menu commands for the row with keyboard focus.
+struct FocusedLibraryCommands: View {
+    let store: AppStore
+    let itemTarget: LibraryTarget?
+
+    var body: some View {
+        // Read the store directly. A scene value can stay empty after a
+        // sheet or alert closes, although the row still has focus.
+        if let id = store.focusedCollection {
+            CollectionCommands(store: store, id: id)
+            Divider()
+        } else if let itemTarget, store.noteDrafts.active == nil {
+            LibraryItemActions(store: store, target: itemTarget, requiresFocus: true)
+            Divider()
+        }
+    }
+}
+
 extension View {
     @ViewBuilder
     func libraryItem(_ store: AppStore, id: DocumentID, folder: Bool = false, focused: Bool) -> some View {
@@ -325,6 +343,17 @@ struct ItemNameConflict: Equatable, Sendable {
     let isHistoryOnly: Bool
 }
 
+extension ItemNameConflict {
+    init(rejectedName: String, history: ItemHistoryConflict) {
+        self.init(
+            rejectedName: rejectedName,
+            conflictingPath: history.path,
+            destinationPath: history.destination,
+            isHistoryOnly: !history.isExistingDocument
+        )
+    }
+}
+
 struct ItemErrorPresentation: Equatable, Sendable {
     let title: String
     let informativeText: String
@@ -336,6 +365,12 @@ struct ItemErrorPresentation: Equatable, Sendable {
 }
 
 extension AppStore {
+    static func copyDestination(name: String, directory: String) throws -> String {
+        guard !name.isEmpty else { throw ItemOperationError.invalid(.emptyName) }
+        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid(.containsSlash) }
+        return directory.isEmpty ? name : directory + "/" + name
+    }
+
     static let moveFolderPickerPrompt = "Review Move…"
 
     func selectFolderRow(_ id: DocumentID) {
@@ -669,7 +704,7 @@ extension AppStore {
             try checkReady(library, naming: repairs.isEmpty ? initialTitle?.id : nil)
             saveImmediately()
             let state = persistence.fileURL
-            return try await commitReviewedMove(impact.plan) { [self] openNote in
+            return try await commitReviewedWrites(in: impact.plan.library.id, moving: impact.plan) { [self] openNote in
                 if initialTitle != nil, repairs.isEmpty {
                     // Leave the editor responsive to keystrokes immediately after Return.
                     return try await Task.detached(priority: .userInitiated) {
@@ -732,8 +767,7 @@ extension AppStore {
                 } else {
                     review = nil
                     while true {
-                        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid(.containsSlash) }
-                        let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
+                        let target = action == .trash ? nil : try Self.copyDestination(name: name, directory: directory)
                         let conflict: ItemNameConflict
                         do {
                             let candidate = try await Task.detached {
@@ -750,12 +784,7 @@ extension AppStore {
                                 isHistoryOnly: false
                             )
                         } catch let history as ItemHistoryConflict where action == .copy {
-                            conflict = ItemNameConflict(
-                                rejectedName: name,
-                                conflictingPath: history.path,
-                                destinationPath: history.destination,
-                                isHistoryOnly: !history.isExistingDocument
-                            )
+                            conflict = ItemNameConflict(rejectedName: name, history: history)
                         }
                         let folder = latestSnapshotsByLibrary[id.libraryID]?.documents[id] == nil
                         let ext = folder ? "" : (name as NSString).pathExtension
@@ -832,13 +861,6 @@ extension AppStore {
     /// flashing a sheet on ordinary renames. Await dismissal before reporting errors.
     /// Only an explicit repair of the version in front of the writer can
     /// advance its read position. Leave unseen and already-unread notes alone.
-    func commitReviewedMove(
-        _ plan: LibraryItemPlan,
-        execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult
-    ) async throws -> LinkImpact.MoveResult {
-        try await commitReviewedWrites(in: plan.library.id, moving: plan, execute: execute)
-    }
-
     func commitReviewedWrites(
         in libraryID: UUID, moving plan: LibraryItemPlan? = nil,
         execute: @escaping @MainActor (String?) async throws -> LinkImpact.MoveResult

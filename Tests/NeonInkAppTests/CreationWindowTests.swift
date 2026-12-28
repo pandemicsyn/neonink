@@ -5,6 +5,21 @@ import Foundation
 import SwiftUI
 import XCTest
 
+/// The caller closes the window before it shuts down the store.
+@MainActor
+func mountMainWindow(_ store: AppStore) -> (host: NSView, window: NSWindow) {
+    let host = NSHostingView(rootView: MainContentView(
+        store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
+        reviewDraftSession: ReviewInspectorDraftSession(), onEnsureDelegateConfigured: {}
+    ))
+    let bounds = NSRect(x: 0, y: 0, width: 1120, height: 720)
+    let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    host.frame = bounds
+    window.contentView = host
+    return (host, window)
+}
+
 @MainActor
 final class CreationWindowTests: XCTestCase {
     private func settle(_ host: NSView, file: StaticString = #filePath, line: UInt = #line, until ready: () -> Bool) async throws {
@@ -27,16 +42,8 @@ final class CreationWindowTests: XCTestCase {
         let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
         defer { store.shutdownMonitoring() }
         let library = try XCTUnwrap(store.addLibrary(url: root))
-        let host = NSHostingView(rootView: MainContentView(
-            store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,
-            reviewDraftSession: ReviewInspectorDraftSession(), onEnsureDelegateConfigured: {}
-        ))
-        let bounds = NSRect(x: 0, y: 0, width: 1120, height: 720)
-        let window = NSWindow(contentRect: bounds, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let (host, window) = mountMainWindow(store)
         defer { window.close() }
-        host.frame = bounds
-        window.contentView = host
         try await settle(host) { store.latestSnapshotsByLibrary[library.id]?.folders.contains("Journal") == true }
         store.expandDestination(libraryID: library.id, directory: "Journal")
         store.selectSidebar(.folder(libraryID: library.id, relativePath: "Journal"))
@@ -52,10 +59,31 @@ final class CreationWindowTests: XCTestCase {
             let scroll = try XCTUnwrap(editor.enclosingScrollView)
             let baseline = scroll.bounds.height
             XCTAssertGreaterThan(baseline, 100)
+            window.alphaValue = 0
+            window.orderBack(nil)
+
+            // Everything between the top of the window and the editor, including any message.
+            @MainActor func aboveEditor() -> CGRect {
+                let frame = scroll.convert(scroll.bounds, to: host)
+                let top = host.isFlipped ? frame.minY : host.bounds.height - frame.maxY
+                return CGRect(x: frame.minX, y: 0, width: frame.width, height: top)
+            }
+
+            // An empty message draws the same icon and close button, so only words can differ from it.
+            store.showBanner(" ", kind: .warning)
+            try await settle(host) { scroll.bounds.height < baseline - 12 }
+            var previous = try bitmap(of: host)
+            store.banners.dismissBanner()
+            try await settle(host) { abs(scroll.bounds.height - baseline) < 1 }
             for warning in [ReaderWorkspaceCopy.draftFlushFailedQuitMessage, ReaderWorkspaceCopy.draftFlushFailedWindowCloseMessage] {
                 store.showBanner(warning, kind: .warning)
                 // A message hidden behind the draft leaves its editor at full height.
                 try await settle(host) { scroll.bounds.height < baseline - 12 }
+                try await settle(host) {
+                    guard let shown = try? bitmap(of: host) else { return false }
+                    return (try? changedPixels(previous, shown, in: aboveEditor())) ?? 0 > 200
+                }
+                previous = try bitmap(of: host)
                 XCTAssertTrue(store.noteDrafts.active === draft)
                 XCTAssertTrue(window.firstResponder === editor)
                 store.banners.dismissBanner()

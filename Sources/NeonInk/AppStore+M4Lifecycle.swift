@@ -58,11 +58,7 @@ extension AppStore {
 
     /// Reloads the active reader (preserving reading position) and triggers a background library
     /// rescan after a human Markdown save without creating or reopening an Inbox entry.
-    public func reloadAfterHumanSave(_ documentID: DocumentID) {
-        reloadAfterHumanSave(documentID, saved: nil)
-    }
-
-    func reloadAfterHumanSave(_ documentID: DocumentID, saved: EditorSaveReceipt?) {
+    func reloadAfterHumanSave(_ documentID: DocumentID, saved: EditorSaveReceipt? = nil) {
         let libraryID = documentID.libraryID
         guard library(for: libraryID) != nil else { return }
 
@@ -422,18 +418,18 @@ extension AppStore {
         reviewSummary: ReviewReconcileSummary?,
         activeExclusions: [String]
     ) -> M4SnapshotDelta {
-        if let reviewSummary {
+        /// The first move to a destination wins.
+        func validRenames(_ moves: some Sequence<(DocumentID, DocumentID)>) -> [DocumentID: DocumentID] {
             var renames: [DocumentID: DocumentID] = [:]
-            var seenDestinations = Set<DocumentID>()
-            for renamed in reviewSummary.renamedDocuments {
-                guard renamed.from.libraryID == libraryID,
-                      renamed.to.libraryID == libraryID,
-                      renamed.from != renamed.to,
-                      seenDestinations.insert(renamed.to).inserted else {
-                    continue
-                }
-                renames[renamed.from] = renamed.to
+            var destinations = Set<DocumentID>()
+            for (old, new) in moves where old.libraryID == libraryID && new.libraryID == libraryID && old != new {
+                if destinations.insert(new).inserted { renames[old] = new }
             }
+            return renames
+        }
+
+        if let reviewSummary {
+            let renames = validRenames(reviewSummary.renamedDocuments.lazy.map { ($0.from, $0.to) })
             let renameDestinations = Set(renames.values)
             let deleted = Set(reviewSummary.deletedDocuments.filter { $0.libraryID == libraryID })
             let changed = Set(reviewSummary.changedDocuments.filter { $0.libraryID == libraryID })
@@ -452,17 +448,7 @@ extension AppStore {
             return M4SnapshotDelta(renames: [:], deleted: [], changed: [], added: [])
         }
 
-        var renames: [DocumentID: DocumentID] = [:]
-        var seenDestinations = Set<DocumentID>()
-        for (oldID, newID) in reconciliation.renamed {
-            guard oldID.libraryID == libraryID,
-                  newID.libraryID == libraryID,
-                  oldID != newID,
-                  seenDestinations.insert(newID).inserted else {
-                continue
-            }
-            renames[oldID] = newID
-        }
+        let renames = validRenames(reconciliation.renamed.lazy.map { ($0.key, $0.value) })
         let renameDestinations = Set(renames.values)
         let deleted = Set(reconciliation.removed.filter { docID in
             docID.libraryID == libraryID && (

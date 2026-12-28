@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CRYPTOKIT_ORACLE_TESTS = {Path("Tests/NeonInkTests/Changes/LibraryReconciliationTests.swift")}
+# Match one line, or a map chained directly onto the hash across lines. Arguments can nest two levels.
+COPIED_FORMAT = re.compile(
+    r"SHA256\.hash(?:.*%02x|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*\.\s*(?:compactM|m)ap\s*\{[^{}]*%02x)"
+    r"|%02x.*SHA256\.hash"
+)
 MESSAGE = (
     "use DocumentRevisionHasher.sha256Hex(data:); "
     "copied SHA256.hash hex formatting drifts from the revision hasher"
@@ -19,9 +25,9 @@ def violations(root: Path = ROOT) -> list[str]:
         relative = path.relative_to(root)
         if relative in CRYPTOKIT_ORACLE_TESTS:
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            if "SHA256.hash" in line and "%02x" in line:
-                found.append(f"{relative}:{number}: {MESSAGE}")
+        text = path.read_text(encoding="utf-8")
+        lines = {text.count("\n", 0, match.start()) + 1 for match in COPIED_FORMAT.finditer(text)}
+        found.extend(f"{relative}:{number}: {MESSAGE}" for number in sorted(lines))
     return found
 
 
