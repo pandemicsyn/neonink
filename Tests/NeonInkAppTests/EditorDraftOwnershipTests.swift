@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 
 @MainActor
-final class EditorDraftOwnershipTests: XCTestCase {
+final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
     private func openEditor(saveAction: @escaping MarkdownEditorSaveAction = MarkdownEditorDiskIO.defaultSaveAction) async throws -> (MarkdownEditorSession, DocumentID, LibraryRecord) {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let folder = root.appendingPathComponent("Docs")
@@ -20,6 +20,195 @@ final class EditorDraftOwnershipTests: XCTestCase {
         _ = await editor.open(document: document, in: library)
         XCTAssertTrue(editor.isEditable)
         return (editor, id, library)
+    }
+
+    private func conflictedEditor() async throws -> (MarkdownEditorSession, DocumentID, LibraryRecord) {
+        let (editor, id, library) = try await openEditor()
+        editor.updateText("First")
+        _ = await editor.flushDraft()
+        try Data("External".utf8).write(to: library.rootURL.appendingPathComponent(id.relativePath))
+        _ = await editor.refreshFromDisk()
+        XCTAssertTrue(editor.hasActiveConflict)
+        return (editor, id, library)
+    }
+
+    private func assertLatestEditSurvives(_ editor: MarkdownEditorSession, id: DocumentID) async {
+        XCTAssertEqual(editor.text, "Latest")
+        XCTAssertTrue(editor.hasUnsavedChanges)
+        XCTAssertTrue(editor.hasActiveConflict)
+        let reader = EditorDraftStore(stateURL: editor.stateURL)
+        let durable = await waitUntil(timeout: 2) { await reader.loadDraft(for: id)?.editedText == "Latest" }
+        XCTAssertTrue(durable)
+    }
+
+    func testDiskChoiceDoesNotDiscardEditWhileWaitingForRename() async throws {
+        let (editor, id, library) = try await conflictedEditor()
+        let b = DocumentID(libraryID: library.id, relativePath: "b.md")
+        let c = DocumentID(libraryID: library.id, relativePath: "c.md")
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        var entered = false
+        editor.beforeDraftRenameForTesting = {
+            entered = true
+            var iterator = gate.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        let rename = Task.immediate { await editor.handleExternalRenames([b: c]) }
+        guard await waitUntil(condition: { entered }) else { return XCTFail("Rename never paused") }
+        let choice = Task.immediate { await editor.useDiskVersion() }
+        editor.updateText("Latest")
+        release.finish()
+        _ = await rename.value
+        let adopted = await choice.value
+        XCTAssertFalse(adopted)
+        await assertLatestEditSurvives(editor, id: id)
+        let confirmed = await editor.useDiskVersion()
+        XCTAssertTrue(confirmed)
+        XCTAssertEqual(editor.text, "External")
+        let remaining = await editor.draftStore.loadDraft(for: id)
+        XCTAssertNil(remaining)
+    }
+
+    func testDiskChoiceDoesNotFollowRenameToNewPath() async throws {
+        let (editor, id, library) = try await conflictedEditor()
+        let next = DocumentID(libraryID: library.id, relativePath: "moved.md")
+        try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(id.relativePath), to: library.rootURL.appendingPathComponent(next.relativePath))
+        let rename = Task.immediate { await editor.handleExternalRenames([id: next]) }
+        let choice = Task.immediate { await editor.useDiskVersion() }
+        _ = await rename.value
+        let adopted = await choice.value
+        XCTAssertFalse(adopted)
+        XCTAssertEqual(editor.documentID, next)
+        XCTAssertEqual(editor.text, "First")
+        _ = await editor.close()
+        let draft = await editor.draftStore.loadDraft(for: next)
+        XCTAssertEqual(draft?.editedText, "First")
+    }
+
+    func testFailedDiskChoicePersistsPendingEdit() async throws {
+        let (editor, id, _) = try await conflictedEditor()
+        try PersistenceStore(fileURL: editor.stateURL).save(.init(libraries: []))
+        editor.updateText("Latest")
+        let adopted = await editor.useDiskVersion()
+        XCTAssertFalse(adopted)
+        await assertLatestEditSurvives(editor, id: id)
+    }
+
+    func testCloseWhileDiscardIsInFlightKeepsRecovery() async throws {
+        let (editor, id, _) = try await conflictedEditor()
+        XCTAssertFalse(editor.needsFlushBeforeQuit)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let (entered, notify) = AsyncStream.makeStream(of: Void.self)
+        let pause = Task { await editor.draftStore.pauseForDiskChoice(notify, release: release) }
+        var iterator = entered.makeAsyncIterator()
+        _ = await iterator.next()
+        let choice = Task.immediate { await editor.useDiskVersion() }
+        let needsFlush = await waitUntil(timeout: 2) { editor.needsFlushBeforeQuit }
+        XCTAssertTrue(needsFlush)
+        let close = Task.immediate { await editor.close() }
+        release.signal()
+        await pause.value
+        let adopted = await choice.value
+        let closed = await close.value
+        XCTAssertFalse(adopted)
+        XCTAssertTrue(closed)
+        let stored = await EditorDraftStore(stateURL: editor.stateURL).loadDraft(for: id)
+        XCTAssertEqual(stored?.editedText, "First")
+    }
+
+    func testDiskChoiceRejectsThirdRevisionAndKeepsDraftThroughClose() async throws {
+        let (editor, id, library) = try await conflictedEditor()
+        editor.updateText("Latest")
+        let url = library.rootURL.appendingPathComponent(id.relativePath)
+        try Data("Third".utf8).write(to: url)
+        let adopted = await editor.useDiskVersion()
+        XCTAssertFalse(adopted)
+        XCTAssertEqual(editor.conflict?.diskText, "Third")
+        let closed = await editor.close()
+        XCTAssertTrue(closed)
+        let stored = await EditorDraftStore(stateURL: editor.stateURL).loadDraft(for: id)
+        XCTAssertEqual(stored?.editedText, "Latest")
+        XCTAssertEqual(try Data(contentsOf: url), Data("Third".utf8))
+    }
+
+    func testDiskChoiceSurfacesReplacementDraft() async throws {
+        let (editor, id, _) = try await conflictedEditor()
+        try await editor.draftStore.save(EditorDraft(documentID: id, baseRawData: Data("External".utf8), editedText: "Other", version: 2))
+        let adopted = await editor.useDiskVersion()
+        XCTAssertTrue(adopted)
+        XCTAssertTrue(editor.hasRecoverableDraft)
+        XCTAssertFalse(editor.isEditable)
+        let stored = await editor.draftStore.loadDraft(for: id)
+        XCTAssertEqual(stored?.editedText, "Other")
+    }
+
+    func testChangedRecoveryChoiceRequiresNewDecision() async throws {
+        for (renamed, explicit) in [(true, false), (true, true), (false, false)] {
+            let (editor, id, library) = try await openEditor()
+            editor.updateText("First")
+            _ = await editor.close()
+            let target = renamed ? DocumentID(libraryID: library.id, relativePath: "b.md") : id
+            let url = library.rootURL.appendingPathComponent(target.relativePath)
+            if renamed { try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(id.relativePath), to: url) }
+            let file = try FileHandle(forWritingTo: url)
+            try file.write(contentsOf: Data("External".utf8))
+            try file.close()
+            let document = try DocumentLoader.load(documentID: target, in: library)
+            _ = await editor.open(document: document, in: library, renamedFrom: explicit ? id : nil)
+            XCTAssertTrue(editor.hasRecoverableDraft)
+            let original = await editor.draftStore.loadDraft(for: id)
+            try await editor.draftStore.save(EditorDraft(
+                documentID: id, baseRawData: Data("External".utf8), editedText: "Original",
+                version: 2, baseFilesystemIdentity: original?.baseFilesystemIdentity
+            ))
+            let result = await editor.recoverDraft()
+            XCTAssertEqual(result, .superseded)
+            XCTAssertEqual(editor.text, "External")
+            XCTAssertTrue(editor.hasRecoverableDraft)
+            let preserved = await editor.draftStore.loadDraft(for: id)
+            XCTAssertEqual(preserved?.editedText, "Original")
+            _ = await editor.recoverDraft()
+            XCTAssertEqual(editor.text, "Original")
+            XCTAssertTrue(editor.hasUnsavedChanges)
+            XCTAssertFalse(editor.hasActiveConflict)
+        }
+    }
+
+    func testChangedInferredRecoveryMustStillMatchFileIdentity() async throws {
+        let (editor, id, library) = try await openEditor()
+        editor.updateText("First")
+        _ = await editor.close()
+        let target = DocumentID(libraryID: library.id, relativePath: "moved.md")
+        try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(id.relativePath), to: library.rootURL.appendingPathComponent(target.relativePath))
+        let document = try DocumentLoader.load(documentID: target, in: library)
+        _ = await editor.open(document: document, in: library)
+        XCTAssertTrue(editor.hasRecoverableDraft)
+        try await editor.draftStore.save(EditorDraft(
+            documentID: id, baseRawData: Data("Different file".utf8), editedText: "Unrelated", version: 2
+        ))
+        let result = await editor.recoverDraft()
+        XCTAssertEqual(result, .superseded)
+        XCTAssertFalse(editor.hasRecoverableDraft)
+        XCTAssertTrue(editor.isEditable)
+        let preserved = await editor.draftStore.loadDraft(for: id)
+        XCTAssertEqual(preserved?.editedText, "Unrelated")
+    }
+
+    func testRenameKeepsExplicitHeadingMatchingFilename() async throws {
+        for heading in [true, false] {
+            let (editor, id, library) = try await openEditor()
+            let url = library.rootURL.appendingPathComponent(id.relativePath)
+            if heading {
+                _ = await editor.close()
+                try Data("# a\n".utf8).write(to: url)
+                _ = await editor.open(document: try DocumentLoader.load(documentID: id, in: library), in: library)
+            }
+            let next = DocumentID(libraryID: library.id, relativePath: "archive.md")
+            try FileManager.default.moveItem(at: url, to: library.rootURL.appendingPathComponent(next.relativePath))
+            _ = await editor.handleExternalRenames([id: next])
+            XCTAssertEqual(editor.documentTitle, heading ? "a" : "archive")
+        }
     }
 
     func testDiscardOfUnreadableRecordKeepsValidReplacement() async throws {
@@ -168,6 +357,20 @@ final class EditorDraftOwnershipTests: XCTestCase {
         XCTAssertEqual(recovered, .recovered(hasConflict: true))
         XCTAssertEqual(reopened.text, "Original")
         XCTAssertEqual(reopened.conflict?.diskText, "External")
+        let closedConflict = await reopened.close()
+        XCTAssertTrue(closedConflict)
+
+        try Data("Original".utf8).write(to: library.rootURL.appendingPathComponent(id.relativePath))
+        let restored = try DocumentLoader.load(documentID: id, in: library)
+        _ = await reopened.open(document: restored, in: library)
+        let result = await reopened.recoverDraft()
+        XCTAssertEqual(result, .recovered(hasConflict: false))
+        let closedClean = await reopened.close()
+        XCTAssertTrue(closedClean)
+        let remaining = await reopened.draftStore.loadDraft(for: id)
+        XCTAssertNil(remaining)
+        _ = await reopened.open(document: restored, in: library)
+        XCTAssertFalse(reopened.hasRecoverableDraft)
     }
 
     func testUndoDuringSaveSurvivesClosingBeforeCommit() async throws {
@@ -198,5 +401,13 @@ final class EditorDraftOwnershipTests: XCTestCase {
         let recovered = await editor.recoverDraft()
         XCTAssertEqual(recovered, .recovered(hasConflict: true))
         XCTAssertEqual(editor.text, "Original")
+    }
+}
+
+private extension EditorDraftStore {
+    /// Keep the actor occupied until close can observe the outstanding discard.
+    func pauseForDiskChoice(_ entered: AsyncStream<Void>.Continuation, release: DispatchSemaphore) {
+        entered.finish()
+        XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
     }
 }
