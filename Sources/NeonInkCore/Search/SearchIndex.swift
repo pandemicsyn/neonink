@@ -428,7 +428,6 @@ public actor SearchIndex {
         if trimmed.isEmpty {
             return ("", [])
         }
-        // Adjust highlight offsets if leading whitespace was trimmed
         let leadingTrimmedUTF16: Int = {
             var count = 0
             for ch in output {

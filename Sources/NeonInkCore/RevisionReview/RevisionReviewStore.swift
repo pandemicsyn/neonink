@@ -1303,7 +1303,6 @@ public actor RevisionReviewStore {
         var stagedFiles: [String] = []
         var filesToDelete: [String] = []
 
-        // First expire any aged baseline snapshots across the store.
         filesToDelete.append(
             contentsOf: expireAgedSnapshots(in: &nextState, now: capturedAt, excludingKey: excludingKey)
         )

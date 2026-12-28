@@ -550,7 +550,6 @@ public enum ReadingAnchorRemapper {
             let end = min(current.utf16Length, projectedOffset + radius)
             searchWindows.append(NSRange(location: start, length: end - start))
         }
-        // Only scan full document if small enough or if scoped windows found nothing
         var found: [NSRange] = []
         var seenLocations: Set<Int> = []
 

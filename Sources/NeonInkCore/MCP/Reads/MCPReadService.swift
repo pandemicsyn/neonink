@@ -828,7 +828,6 @@ public enum MCPReadService {
             score += 25
         }
 
-        // Check headings for best section match
         var matchedSection: MCPOutlineSection?
         var bestHeadingScore = 0
         for section in parsed.sections {
@@ -849,7 +848,6 @@ public enum MCPReadService {
         }
         score += bestHeadingScore
 
-        // Find best matching line for snippet & enclosing section
         let (bestLine, lineBonus) = scoreMatchingLines(
             parsed.lines.lazy.map { (lineNumber: $0.lineNumber, text: $0.text) },
             foldedBody: foldedText,

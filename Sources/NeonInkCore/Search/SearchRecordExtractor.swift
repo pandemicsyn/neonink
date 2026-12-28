@@ -679,7 +679,6 @@ enum HTMLRecordExtractor {
                 continue
             }
 
-            // Read attribute name
             let nameStart = cursor
             while cursor < end {
                 let c = scalars[cursor]

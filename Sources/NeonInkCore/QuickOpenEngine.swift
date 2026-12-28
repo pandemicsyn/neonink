@@ -45,7 +45,6 @@ public enum QuickOpenEngine {
             }
         }
 
-        // Count filename duplicates across the searched set
         var fileNameCounts: [String: Int] = [:]
         for item in allItems {
             fileNameCounts[item.fileName.lowercased(), default: 0] += 1
