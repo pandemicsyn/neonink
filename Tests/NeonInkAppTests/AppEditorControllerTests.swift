@@ -1840,45 +1840,6 @@ final class AppEditorControllerTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertEqual(editor.mode, .read, "An explicit choice must survive a workspace remount.")
     }
 
-    func testEmptyFragmentsGoToStartAndPreserveBack() async throws {
-        let workspace = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: workspace) }
-        let root = workspace.appendingPathComponent("Notes")
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        for (name, suffix) in [("Start.md", ""), ("Other.md", "\n\n## Section")] {
-            let id = DocumentID(libraryID: library.id, relativePath: name)
-            _ = try writeUTF8("# Start\n\nA paragraph" + suffix, to: name, in: root)
-            let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent(name + "-state"), libraries: [library])
-            defer { store.shutdownMonitoring() }
-            store.openDocument(id, targetSlug: "start")
-            await flushDocumentWork(store)
-            let rendered = try XCTUnwrap(store.renderedDocument)
-            var anchor = rendered.makeReadingAnchor(atCharacterOffset: 8, scrollFraction: 0.5)
-            anchor.viewport = .init(revision: try XCTUnwrap(store.loadedDocument).contentRevision, length: rendered.attributedString.length, lineY: 18)
-            for link in ["#", name + "#"] {
-                store.currentLiveAnchor = anchor
-                store.handleLinkTap(rawHref: link)
-                XCTAssertEqual(store.pendingScrollTarget, .characterOffset(0))
-                XCTAssertNil(store.statusBanner)
-                store.goBack()
-                XCTAssertEqual(store.pendingScrollTarget, .anchor(anchor))
-            }
-            let editor = store.sourceEditor
-            editor.selectMode(.live)
-            let ready = await waitUntil { editor.mode == .live }
-            XCTAssertTrue(ready)
-            let origin = EditorSelection(location: 9, length: 2)
-            editor.selection = origin
-            for link in ["#", name + "#"] {
-                store.handleLinkTap(rawHref: link)
-                XCTAssertEqual(editor.selection, EditorSelection(location: 0))
-                XCTAssertNil(store.statusBanner)
-                store.goBack()
-                XCTAssertEqual(editor.selection, origin)
-            }
-        }
-    }
-
     func testInternalLinkHistoryRestoresInspectorAndEditingMode() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

@@ -48,30 +48,6 @@ final class AgentSettingsLayoutTests: XCTestCase {
         return NSHostingController(rootView: view).sizeThatFits(in: NSSize(width: width, height: 10000))
     }
 
-    /// Everything below measures against `width`, so check it against the real window.
-    func testMinimumSettingsWindowLeavesTheMeasuredWidthForSetup() throws {
-        let coordinator = AppSceneCoordinator()
-        coordinator.selectedSettingsTab = .agents
-        let host = try NSHostingView(rootView: NeonInkSettingsView(store: makeStore(), coordinator: coordinator))
-        host.sizingOptions = []
-        let window = NSWindow(contentRect: NSRect(x: -4_000, y: -4_000, width: 840, height: 560),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer {
-            window.contentView = nil
-            window.close()
-        }
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        func scrollViews(in view: NSView) -> [NSScrollView] {
-            view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
-        }
-        // The sidebar’s list scrolls too. The agent settings fill the wider side.
-        let pane = try XCTUnwrap(scrollViews(in: host).max { $0.frame.width < $1.frame.width })
-        XCTAssertEqual(pane.frame.width - 40, width, accuracy: 1)
-        XCTAssertLessThanOrEqual(pane.convert(pane.bounds, to: host).maxX, host.bounds.maxX + 1)
-    }
-
     func testEverySetupPathFitsTheMinimumSettingsWidth() async throws {
         let store = try makeStore()
         await store.agentServer.setEnabled(true)

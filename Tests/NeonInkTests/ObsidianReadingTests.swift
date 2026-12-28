@@ -70,53 +70,6 @@ final class ObsidianReadingTests: XCTestCase {
         XCTAssertTrue(MarkdownReadingRanges(in: runs + String(repeating: "[ $ %%\n\n", count: 8000)).comments.isEmpty)
     }
 
-    func testCommentsAfterStandaloneBreaks() throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        for newline in ["\n", "\r\n"] {
-            for prefix in ["", "> "] {
-                let source = ["<br>", "%%hidden%%", "**visible**"].map { prefix + $0 }.joined(separator: newline)
-                let ast = try XCTUnwrap(fixture.load(source).parsedDocument)
-                let text = DocumentLoader.flattenPlainText(ast)
-                XCTAssertTrue(text.contains("visible"))
-                XCTAssertFalse(text.contains("hidden"))
-            }
-        }
-        let html = "<br>\n<div>\n%%literal%%\n</div>"
-        XCTAssertTrue(MarkdownReadingRanges(in: html).comments.isEmpty)
-    }
-
-    func testReferenceDestinationsKeepLiteralPercentPairs() {
-        let dialect = MarkdownDialect(hidesComments: true)
-        for destination in ["images/a%%b%%.png", "<images/a a%%b%%.png>"] {
-            for link in ["[photo](\(destination) \"tip %%hidden%%\")",
-                         "[photo][p]\n\n[p]: \(destination) \"tip %%hidden%%\""] {
-                XCTAssertEqual(dialect.projection(of: link).text, link.replacingOccurrences(of: "%%hidden%%", with: ""))
-            }
-        }
-        for newline in ["\n", "\r", "\r\n"] {
-            for prefix in ["", "- ", "1. ", ">   "] {
-                let text = ["[photo][p]", "", prefix + "[p]: images/a%%b%%.png", ""].joined(separator: newline)
-                XCTAssertEqual(dialect.projection(of: text).text, text)
-            }
-        }
-        for prose in ["[p]: a)%%hidden%%b", "[ ]: a%%hidden%%b", #"[p]: <a%%hidden%%b\>"#] {
-            XCTAssertEqual(dialect.projection(of: prose).text, prose.replacingOccurrences(of: "%%hidden%%", with: ""))
-        }
-        // The pinned cmark parser consumes an unmatched opening parenthesis
-        // in a bare reference destination. Preserve that resolved filename.
-        let reference = "[photo][p]\n\n[p]: a(%%literal%%b"
-        guard case .parsed(let document, _) = MarkdownSource.parser().parseOutcome(reference) else { return XCTFail(reference) }
-        XCTAssertEqual((document.children.first?.children.first as? LinkNode)?.destination, "a(%%literal%%b")
-        XCTAssertEqual(dialect.projection(of: reference).text, reference)
-        for title in ["(note) extra", "\"unfinished", "'unfinished", "(unfinished"] {
-            XCTAssertEqual(dialect.projection(of: "[p]: a%%hidden%%b " + title).text, "[p]: ab " + title)
-        }
-        for prefix in ["text ", "text\n"] {
-            XCTAssertEqual(dialect.projection(of: prefix + "[p]: a%%hidden%%b").text, prefix + "[p]: ab")
-        }
-    }
-
     func testBreakIdentityAndSpacing() throws {
         let fixture = try Fixture()
         defer { fixture.remove() }

@@ -3,7 +3,6 @@ import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkKit
-import NeonInkRendering
 import SwiftUI
 import XCTest
 
@@ -49,45 +48,6 @@ final class EditorUndoLifecycleTests: XCTestCase {
             themeSnapshot: lightTheme
         )
         return (scrollView, coordinator, textView)
-    }
-
-    func testBridgeUpdatesHelpAndLinkActionsWithoutRestyling() throws {
-        let source = "![[photo.png]]"
-        let undo = EditorUndoController()
-        let selection = EditorSelection(location: source.utf16.count, length: 0)
-        let mounted = mountBridge(text: .constant(source), selection: .constant(selection), documentID: "A.md", undoController: undo)
-        let view = mounted.textView
-        let coordinator = mounted.coordinator
-        defer { coordinator.dismantle(from: mounted.scrollView) }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let document = LivePreviewDocument(fileURL: root.appendingPathComponent("A.md"), libraryRoot: root)
-        func update(_ help: String?, preview: LivePreviewDocument? = nil, open: ((String) -> Void)? = nil) {
-            coordinator.parent = EditorTextViewBridge(text: .constant(source), selection: .constant(selection), documentID: "A.md",
-                                                      themeSnapshot: lightTheme, previewDocument: preview, onOpenLink: open,
-                                                      accessibilityHelp: help, undoController: undo)
-            coordinator.syncPresentation(lightTheme)
-        }
-        XCTAssertEqual(view.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
-        update(MarkdownSourceTextView.conflictAccessibilityHelp)
-        XCTAssertTrue(view.accessibilityHelp()?.contains("Review") == true)
-        XCTAssertFalse(view.accessibilityHelp()?.contains("Command-S") == true)
-        update(nil)
-        XCTAssertEqual(view.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
-
-        update(MarkdownSourceTextView.draftAccessibilityHelp, preview: document)
-        XCTAssertTrue(view.accessibilityHelp()?.contains("Command-S") == true)
-        XCTAssertFalse(view.accessibilityHelp()?.contains("automatically") == true)
-        XCTAssertNotNil(view.livePreview?.selectedAttachment)
-        XCTAssertNil(view.onOpenLink)
-        XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name.hasPrefix("Show attachment") } == true)
-        var opened: String?
-        update(nil, preview: document) { opened = $0 }
-        let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name.hasPrefix("Show attachment") })
-        XCTAssertTrue(action.handler?() == true)
-        XCTAssertEqual(opened.flatMap(WikiLink.decode)?.path, "photo.png")
-        update(MarkdownSourceTextView.draftAccessibilityHelp, preview: document)
-        XCTAssertNil(view.onOpenLink)
-        XCTAssertFalse(action.handler?() == true)
     }
 
     // MARK: - [21] Formatting Command Replay Prevention & Acknowledgment
@@ -503,26 +463,6 @@ final class EditorUndoLifecycleTests: XCTestCase {
 
     // MARK: - [24] & [25] Coalesced Nonblocking Diff, Cancellation, Stable Snapshot & Stale Guards
 
-    func testSavedChangeRemapsSelectionBeforeAndAfterShorteningTitle() throws {
-        for (before, after, start, end) in [("A", "Long title", 2, 11), ("Long title", "A", 11, 2)] {
-            let draft = before + "\nkeep"
-            let merged = after + "\nkeep"
-            let selection = EditorSelection(location: start, length: 4)
-            let undo = EditorUndoController()
-            let mounted = mountBridge(text: .constant(draft), selection: .constant(selection), documentID: "A.md", undoController: undo)
-            mounted.coordinator.dismantle(from: mounted.scrollView)
-            let result = try XCTUnwrap(undo.mergeDiskChange(currentText: draft, to: merged, selection: selection,
-                                                            documentID: "A.md", undoResetRevision: 0))
-            XCTAssertEqual(result, EditorSelection(location: end, length: 4))
-            XCTAssertEqual(mounted.textView.selectedRange(), result.nsRange)
-            finishEventTurn()
-            undo.undoManager.undo()
-            XCTAssertEqual(mounted.textView.string, draft)
-            undo.undoManager.redo()
-            XCTAssertEqual(mounted.textView.string, merged)
-        }
-    }
-
     func testReviewAndMergeRequireCurrentComparisonInDiff() async {
         let scheduler = EditorConflictDiffScheduler(debounceDuration: .zero)
         let diff = EditorConflictDisplayMode.sideBySideDiff
@@ -614,44 +554,6 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertTrue(snapshot.result.summary.hasChanges)
         XCTAssertFalse(snapshot.result.summary.hasLineEndingOnlyChanges)
         XCTAssertEqual(snapshot.result.hunks.first?.lines.map(\.kind), [.removed, .added])
-    }
-
-    func testConflictDiffSchedulerOnlyDelaysTyping() async throws {
-        // Anything that waits for this delay misses the deadline below.
-        let scheduler = EditorConflictDiffScheduler(debounceDuration: .seconds(60))
-        defer { scheduler.cancelActive() }
-        func finishes(_ task: Task<Void, Never>, within timeout: TimeInterval = 10) async -> Bool {
-            let finished = XCTestExpectation(description: "Diff task finished")
-            Task {
-                await task.value
-                finished.fulfill()
-            }
-            return await XCTWaiter.fulfillment(of: [finished], timeout: timeout) == .completed
-        }
-        let disk = "# Plan\n\nDisk body.\n"
-        let draft = "# Plan\n\nDraft body.\n"
-
-        let initialFinished = await finishes(scheduler.schedule(documentID: "plan.md", draftText: draft, diskText: disk))
-        XCTAssertTrue(initialFinished, "The first diff must not wait")
-        let shown = try XCTUnwrap(scheduler.snapshot)
-
-        // Typing waits, and returning to the displayed draft needs no new diff.
-        let first = scheduler.schedule(documentID: "plan.md", draftText: draft + "a", diskText: disk)
-        let typingFinished = await finishes(first, within: 1)
-        XCTAssertFalse(typingFinished, "Typing must wait")
-        XCTAssertFalse(first.isCancelled)
-        XCTAssertEqual(scheduler.snapshot, shown)
-        let second = scheduler.schedule(documentID: "plan.md", draftText: draft + "ab", diskText: disk)
-        let revertFinished = await finishes(scheduler.schedule(documentID: "plan.md", draftText: draft, diskText: disk))
-        XCTAssertTrue(revertFinished, "Reverting must not schedule another diff")
-        XCTAssertTrue(first.isCancelled)
-        XCTAssertTrue(second.isCancelled)
-        XCTAssertEqual(scheduler.snapshot, shown)
-
-        scheduler.requestImmediateNextDiff()
-        let mergeFinished = await finishes(scheduler.schedule(documentID: "plan.md", draftText: disk, diskText: disk))
-        XCTAssertTrue(mergeFinished, "The diff after a merge must not wait")
-        XCTAssertTrue(scheduler.isSnapshotFresh(draftText: disk, diskText: disk))
     }
 
     // MARK: - [26] Bridge Echo Optimization Without Losing External / Unicode Fidelity

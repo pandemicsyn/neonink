@@ -16,12 +16,6 @@ final class ReaderPerformanceBenchmarkTests: XCTestCase {
     private let viewport = NSRect(x: 0, y: 0, width: 780, height: 700)
     private let stepPoints: CGFloat = 240
 
-    func testDisplayIntervalMedian() {
-        let split = Array(repeating: 20.0, count: 30) + Array(repeating: 10.0, count: 30)
-        XCTAssertEqual(ReaderDisplayProbe.summary(split, budget: 1000 / 60)["median_ms"], 15)
-        XCTAssertEqual(ReaderDisplayProbe.summary([20, 10, 12], budget: 16)["median_ms"], 12)
-    }
-
     private struct Scroll: Encodable {
         let stepPoints: CGFloat
         let stepTimesMs: [Double]

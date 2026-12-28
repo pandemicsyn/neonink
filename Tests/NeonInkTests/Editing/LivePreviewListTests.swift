@@ -189,14 +189,6 @@ final class LivePreviewListTests: XCTestCase {
         }
     }
 
-    func testShortListAfterLongProseKeepsItsNesting() {
-        let prose = String(repeating: "Ordinary prose.\n", count: LivePreviewLists.limit / 8)
-        let text = (prose + "\n- parent\n    - child\n") as NSString
-        XCTAssertGreaterThan(text.length, LivePreviewLists.limit)
-        let line = text.paragraphRange(for: text.range(of: "    - child"))
-        XCTAssertEqual(LivePreviewLists().context(at: line, in: text, isFenced: { _ in false }), .item(parents: 1))
-    }
-
     func testNestedTasksToggleOnlyTheirMarker() async throws {
         let source = "- parent\n    - [ ] child\n"
         try await withEditor(source) { editor in

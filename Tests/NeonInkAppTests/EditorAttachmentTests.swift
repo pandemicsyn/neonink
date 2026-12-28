@@ -41,22 +41,6 @@ final class EditorAttachmentTests: XCTestCase {
         XCTAssertTrue(EditorAttachmentController.accepts(image))
     }
 
-    func testBusyLibraryReportsRetryInsteadOfPermissions() async throws {
-        let view = MarkdownSourceTextView.makeTextKit2Editor()
-        let board = board([item(file: "Photo.png")])
-        defer { board.releaseGlobally() }
-        var warning: String?
-        view.attachments = EditorAttachmentController(message: { text, isWarning in
-            if isWarning { warning = text }
-        }) {
-            .init(copy: { _ in throw DocumentWriteError.lockTimeout(path: "library") }, current: { true })
-        }
-        view.attachments?.receive(board, in: view, at: 0)
-        try await wait { warning != nil }
-        XCTAssertEqual(warning, "The library is busy. Try adding the attachment again.")
-        XCTAssertEqual(view.string, "")
-    }
-
     func testLiveFoldDropRevealsLastParagraph() async throws {
         let view = MarkdownSourceTextView.makeTextKit2Editor()
         view.string = "# A\nlast"

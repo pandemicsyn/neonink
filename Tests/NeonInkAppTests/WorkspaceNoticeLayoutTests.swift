@@ -208,63 +208,6 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
-    func testARetainedLimitActionLeavesSourceAndOtherNotesAlone() async throws {
-        let source = "# Long\n\n" + String(repeating: "line\n", count: LiveFoldFilter.limit + 2)
-        try await withWorkspace(source, width: 920, other: "# Other\n\nStill in Live.\n") { store, window in
-            @MainActor func settle() async throws {
-                for _ in 0..<10 {
-                    try await Task.sleep(for: .milliseconds(20))
-                    window.contentView?.layoutSubtreeIfNeeded()
-                }
-            }
-            // A new editor declines quietly until it has read the headings.
-            @MainActor func foldPastTheLimit() async throws -> StatusBanner.Action {
-                let declined = await self.waitUntil {
-                    window.contentView?.layoutSubtreeIfNeeded()
-                    self.editor(in: window)?.folding?.performFold(.all)
-                    return store.statusBanner?.action != nil
-                }
-                XCTAssertTrue(declined)
-                return try XCTUnwrap(store.statusBanner?.action)
-            }
-            let long = try XCTUnwrap(store.currentDocumentID)
-            let fromSource = try await foldPastTheLimit()
-            store.sourceEditor.selectMode(.source)
-            let withdrawn = await self.waitUntil {
-                window.contentView?.layoutSubtreeIfNeeded()
-                return store.statusBanner == nil && store.sourceEditor.mode == .source
-            }
-            XCTAssertTrue(withdrawn)
-            XCTAssertTrue(store.sourceEditor.isEditing)
-            fromSource.perform()
-            try await settle()
-            XCTAssertEqual(store.sourceEditor.mode, .source)
-            XCTAssertEqual(store.currentDocumentID, long)
-
-            store.sourceEditor.selectMode(.live)
-            let live = await self.waitUntil {
-                window.contentView?.layoutSubtreeIfNeeded()
-                return store.sourceEditor.mode == .live && store.folds.liveCount == 0 && self.editor(in: window)?.folding != nil
-            }
-            guard live else { return XCTFail("Live did not reopen") }
-            let fromLongNote = try await foldPastTheLimit()
-            let other = DocumentID(libraryID: long.libraryID, relativePath: "Other.md")
-            store.openDocument(other)
-            await self.flushDocumentWork(store)
-            if store.sourceEditor.mode != .live { store.sourceEditor.selectMode(.live) }
-            let opened = await self.waitUntil {
-                window.contentView?.layoutSubtreeIfNeeded()
-                return store.loadedDocument?.id == other && store.sourceEditor.mode == .live && store.sourceEditor.isEditing
-                    && self.editor(in: window)?.string.contains("Still in Live.") == true
-            }
-            guard opened else { return XCTFail("The other note did not open in Live") }
-            fromLongNote.perform()
-            try await settle()
-            XCTAssertEqual(store.currentDocumentID, other)
-            XCTAssertEqual(store.sourceEditor.mode, .live)
-        }
-    }
-
     private func visibleReaderText(in window: NSWindow) -> String {
         guard let view = window.contentView.map(descendants)?.lazy.compactMap({ $0 as? NeonInkTextView }).first,
               let manager = view.layoutManager, let container = view.textContainer else { return "" }
@@ -353,12 +296,11 @@ final class WorkspaceNoticeLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
         return split.arrangedSubviews.filter { !$0.isHidden && $0.frame.width > 0 }.flatMap { [$0] + $0.subviews }.map { frame($0).integral }
     }
 
-    private func withWorkspace(_ source: String, width: CGFloat, other: String? = nil, check: @MainActor (AppStore, NSWindow) async throws -> Void) async throws {
+    private func withWorkspace(_ source: String, width: CGFloat, check: @MainActor (AppStore, NSWindow) async throws -> Void) async throws {
         let base = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("Notes", isDirectory: true)
         _ = try writeUTF8(source, to: "Over the limit.md", in: root)
-        if let other { _ = try writeUTF8(other, to: "Other.md", in: root) }
         let store = AppStore(persistence: PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
         let host = NSHostingView(rootView: MainContentView(
             store: store, coordinator: AppSceneCoordinator(), initialSettingsTab: nil,

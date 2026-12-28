@@ -563,11 +563,6 @@ public actor SearchIndexCoordinator {
     private var onRebuildDidScanDisk: (@Sendable () async -> Void)?
     /// Test/diagnostics hook invoked right after refreshing post-drain summary counts (while `isRebuilding` is still true).
     private var onRebuildDidRefreshSummary: (@Sendable () async -> Void)?
-    private var beforeSummaryCount: (@Sendable () async throws -> Void)?
-
-    func beforeNextSummaryCountForTesting(_ hook: @escaping @Sendable () async throws -> Void) {
-        beforeSummaryCount = hook
-    }
 
     private var beforeDrainSync: (@Sendable () async throws -> Void)?
 
@@ -893,10 +888,6 @@ public actor SearchIndexCoordinator {
                                 guard let activeIndex = index else { needsFullRebuildPass = true; break }
                                 countIdentity = activeIndex.databaseIdentity
                                 let removals = removedLibraryIDs
-                                if let hook = beforeSummaryCount {
-                                    beforeSummaryCount = nil
-                                    try await hook()
-                                }
                                 let total = try await Self.rebuildCount(on: activeIndex, excluding: removals.intersection(rebuildLibraryIDs))
                                 if notify, let onRebuildDidRefreshSummary {
                                     notify = false

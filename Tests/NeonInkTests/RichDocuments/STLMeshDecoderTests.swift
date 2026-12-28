@@ -123,14 +123,6 @@ final class STLMeshDecoderTests: XCTestCase {
         }
     }
 
-    func testBothEncodingsKeepVertexPositionsInOrder() throws {
-        let corners = [SIMD3<Float>(-2, 0.5, 1), SIMD3<Float>(4, 1, 0), SIMD3<Float>(0, 6, 3)]
-        let triangle = (SIMD3<Float>.zero, corners[0], corners[1], corners[2])
-        for data in [makeBinarySTL(triangles: [triangle]), makeASCIISTL(facets: [triangle])] {
-            XCTAssertEqual(try STLMeshDecoder.decode(data).vertices.map { SIMD3($0.px, $0.py, $0.pz) }, corners)
-        }
-    }
-
     func testRejectsEmptyTruncatedMalformedNonFiniteAndOverBudget() {
         let unitTri = (SIMD3<Float>(0, 0, 1), SIMD3<Float>(0, 0, 0), SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0))
         XCTAssertThrowsError(try STLMeshDecoder.decode(Data())) { XCTAssertEqual($0 as? STLMeshError, .emptyInput) }

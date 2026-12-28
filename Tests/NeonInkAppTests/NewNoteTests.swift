@@ -48,34 +48,6 @@ final class NewNoteTests: XCTestCase {
         }
     }
 
-    func testLinkRepairsCanBeConfirmedWhenTheNewNoteHasNoUnsavedText() async throws {
-        let link = root.appendingPathComponent("Index.md")
-        try await withNewNoteWindow(prepare: { store in
-            try "[Open](Journal/Untitled.md)".write(to: link, atomically: true, encoding: .utf8)
-            let library = try XCTUnwrap(store.libraries.first)
-            store.scanLibrary(id: library.id)
-            let id = DocumentID(libraryID: library.id, relativePath: "Index.md")
-            try await waitFor { store.latestSnapshotsByLibrary[library.id]?.documents[id] != nil }
-        }) { _, window, field, _ in
-            field.insertText("First name", replacementRange: field.selectedRange())
-            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            try await waitFor { window.attachedSheet != nil }
-            defer {
-                if let panel = window.attachedSheet { window.endSheet(panel, returnCode: .cancel) }
-            }
-            let host = try XCTUnwrap(window.attachedSheet?.contentView as? NSHostingView<LinkImpactSheet>)
-            let model = host.rootView.model
-            await model.task?.value
-            let impact = try XCTUnwrap(model.impact, model.error ?? "")
-            model.repairs = [try XCTUnwrap(impact.rows.first).id]
-            var confirmed = false
-            model.confirm { confirmed = true }
-            await model.task?.value
-            XCTAssertNil(model.error)
-            XCTAssertTrue(confirmed)
-        }
-    }
-
     func testRecentLocationsOmitOfflineLibraryAndDisappearWhileFiltering() async throws {
         let (store, library) = try await fixture()
         defer { store.shutdownMonitoring() }

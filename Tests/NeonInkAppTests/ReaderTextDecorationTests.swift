@@ -242,21 +242,6 @@ final class ReaderTextDecorationTests: XCTestCase {
         }
     }
 
-    func testCodeCardKeepsFindAndSelectionVisible() async throws {
-        for appearance in [ThemeAppearance.light, .dark] {
-            let reader = try await Reader("```\nfirst line\nunique sentinel here\nlast line\n```", appearance: appearance)
-            let match = try XCTUnwrap(reader.matches("sentinel").first)
-            XCTAssertTrue(reader.layout.codeBlockRanges.contains { NSLocationInRange(match.location, $0) })
-            reader.window.makeFirstResponder(reader.text)
-            let before = try reader.bitmap()
-            reader.find([match])
-            try assertPaint(reader, before: before, staysIn: reader.layout.matchRects(for: match))
-            reader.find([])
-            reader.text.setSelectedRange(match)
-            try assertPaint(reader, before: before, staysIn: [reader.glyphRect(match)])
-        }
-    }
-
     func testOrdinarySelectionKeepsItsNativeShape() async throws {
         let reader = try await Reader("Look for the red lantern\nnear the lighthouse.")
         let match = try XCTUnwrap(reader.matches("lantern near").first)

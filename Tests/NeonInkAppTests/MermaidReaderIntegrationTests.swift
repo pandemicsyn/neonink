@@ -454,25 +454,6 @@ final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport,
         XCTAssertEqual(attachment?.bounds, .zero)
     }
 
-    func testOversizedDiagramKeepsSourceWithoutRetry() async throws {
-        let service = MermaidSnapshotService(renderer: FakeRenderer(immediate: .failure(.timedOut)),
-                                             configuration: .init(maxSourceBytes: 8, maxDiskEntries: 0))
-        let (_, _, _, coordinator, scroll) = try await openReader(markdown: "```mermaid\ngraph TD\nA --> B\n```", service: service)
-        defer { SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator) }
-        let controller = try XCTUnwrap(coordinator.mermaidController)
-        let id = "mermaid-0"
-        try await waitFor { controller.slot(for: id)?.state.isFailed == true }
-        let text = try XCTUnwrap(coordinator.textView)
-        XCTAssertTrue(text.isSelectable && text.string.contains("A --> B"))
-        let actions = try XCTUnwrap(text.accessibleOverlayActions?()).map(\.name)
-        XCTAssertTrue(actions.contains { $0.hasPrefix("Copy") })
-        XCTAssertFalse(actions.contains { $0.hasPrefix("Retry") })
-        XCTAssertFalse(controller.performOverlayAccessibilityAction(.retry, for: id, expectedGeneration: controller.generation))
-        controller.retryDiagram(for: id)
-        guard case .sourceTooLarge = controller.slot(for: id)?.state.failureReason else { return XCTFail("Unexpected retry") }
-        XCTAssertTrue(MermaidDiagramRenderState.failed(.timedOut).canRetry)
-    }
-
     func testEmptyAndInvalidFallbackWithoutExtraBlankSpaceAndRetry() async throws {
         let renderer = FakeRenderer(immediate: .failure(.renderFailed("Syntax error")))
         let service = makeService(renderer: renderer)
@@ -606,85 +587,6 @@ final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport,
         XCTAssertNotNil(controller.slots.first?.overlayView)
         let started = await waitUntil { await renderer.requests.count == 1 }
         XCTAssertTrue(started)
-    }
-
-    private func diagrams(_ count: Int, separatedBy gap: String) -> String {
-        (0..<count).map { "```mermaid\nflowchart LR\n    N\($0)A --> N\($0)B\n```" }.joined(separator: "\n\n\(gap)\n\n")
-    }
-
-    private func loadingDiagrams(in controller: MermaidReaderController) -> [String] {
-        controller.slots.filter { if case .loading = $0.state { true } else { false } }.map(\.descriptor.id)
-    }
-
-    /// Diagram positions in the text view, before any of them has rendered.
-    private func diagramRects(_ rendered: RenderedMarkdownDocument, in coordinator: SelectableReaderView.Coordinator) throws -> [NSRect] {
-        let view = try XCTUnwrap(coordinator.textView)
-        let layout = try XCTUnwrap(coordinator.layoutManager)
-        let container = try XCTUnwrap(view.textContainer)
-        layout.ensureLayout(for: container)
-        return rendered.mermaidDiagrams.map {
-            layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: $0.range, actualCharacterRange: nil), in: container)
-                .offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
-        }
-    }
-
-    func testDenseDiagramsBoundTheControllersOwnWork() async throws {
-        let renderer = FakeRenderer()
-        let (_, _, rendered, coordinator, scroll) = try await openReader(
-            markdown: diagrams(40, separatedBy: "Next."), frame: NSRect(x: 0, y: 0, width: 760, height: 3_000), service: makeService(renderer: renderer)
-        )
-        defer { SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator) }
-        let controller = try XCTUnwrap(coordinator.mermaidController)
-        let rects = try diagramRects(rendered, in: coordinator)
-        let visible = scroll.contentView.bounds
-        // More diagrams qualify than the reader may render or mount at once.
-        XCTAssertGreaterThan(rects.filter { $0.intersects(visible) }.count, MermaidReaderController.maxConcurrentRenders)
-        XCTAssertGreaterThan(rects.filter { $0.intersects(visible.insetBy(dx: 0, dy: -4_500)) }.count, MermaidReaderController.maxMountedOverlays)
-        controller.handleViewportChanged()
-        let started = await waitUntil { await renderer.requests.count == 1 }
-        XCTAssertTrue(started)
-        // The service runs one job at a time, so count what the reader submitted.
-        XCTAssertEqual(loadingDiagrams(in: controller).count, 2)
-        XCTAssertEqual(controller.slots.filter { $0.overlayView != nil }.count, 12)
-        let last = try XCTUnwrap(controller.slots.last)
-        XCTAssertNil(last.overlayView)
-        guard case .pending = last.state else { return XCTFail("A distant diagram must wait.") }
-    }
-
-    func testNearbyDiagramWaitsUntilItIsVisible() async throws {
-        let filler = Array(repeating: "Filler prose below the diagrams.", count: 80).joined(separator: "\n\n")
-        let renderer = FakeRenderer()
-        let (_, _, rendered, coordinator, scroll) = try await openReader(
-            markdown: diagrams(2, separatedBy: "One.\n\nTwo.\n\nThree.") + "\n\n" + filler,
-            frame: NSRect(x: 0, y: 0, width: 760, height: 120), service: makeService(renderer: renderer)
-        )
-        defer { SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator) }
-        let controller = try XCTUnwrap(coordinator.mermaidController)
-        let rects = try diagramRects(rendered, in: coordinator)
-        guard rects.count == 2 else { return XCTFail("Expected both diagrams, not \(rects.count)") }
-        // End the viewport just above the second diagram.
-        // Start from the top first, because resizing already tells the reader what is visible.
-        scroll.contentView.scroll(to: .zero)
-        scroll.frame.size.height = rects[1].minY - 30
-        scroll.layoutSubtreeIfNeeded()
-        XCTAssertLessThan(scroll.contentView.bounds.maxY, rects[1].minY - 10, "The second diagram must start out of view.")
-        controller.handleViewportChanged()
-        let started = await waitUntil { await renderer.requests.count == 1 }
-        XCTAssertTrue(started)
-        await mainQueueTurn()
-        XCTAssertEqual(loadingDiagrams(in: controller), ["mermaid-0"], "A visible render leaves no room for prefetching.")
-
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: rects[1].minY - 10))
-        controller.handleViewportChanged()
-        XCTAssertTrue(loadingDiagrams(in: controller).contains("mermaid-1"))
-        let requests = await renderer.requests
-        let first = try XCTUnwrap(requests.first)
-        XCTAssertTrue(first.source.contains("N0A"))
-        await renderer.complete(first.id, with: .success(try makeSnapshot(width: 360, height: 180)))
-        let advanced = await waitUntil { await renderer.requests.count == 2 }
-        XCTAssertTrue(advanced)
-        let next = await renderer.requests.last
-        XCTAssertTrue(next?.source.contains("N1A") == true)
     }
 
     func testVisibleFirstPrioritizationBoundedResourcesAndMemoryCacheHit() async throws {

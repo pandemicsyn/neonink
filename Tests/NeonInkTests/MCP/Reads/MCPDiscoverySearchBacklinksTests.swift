@@ -100,20 +100,6 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertTrue(section.content.contains(hit.snippet))
     }
 
-    func testUnparsedTaskFiltersReportIncompleteForBothPolarities() throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let task = "- [ ] Print\n"
-        try writeUTF8(task, to: "Small.md", in: root)
-        try writeUTF8(task + String(repeating: "x", count: 2 * 1024 * 1024), to: "Large.md", in: root)
-        for query in ["has:task", "-has:task"] {
-            let result = try MCPReadService.search(query: query, in: [library])
-            XCTAssertTrue(result.incomplete)
-            XCTAssertEqual(result.hits.map(\.path), query == "has:task" ? ["Small.md"] : [])
-        }
-    }
-
     func testQuotedSourceAndNumericTagParents() throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

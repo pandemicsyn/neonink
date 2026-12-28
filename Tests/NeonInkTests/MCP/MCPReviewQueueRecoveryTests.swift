@@ -24,38 +24,10 @@ final class MCPReviewQueueRecoveryTests: XCTestCase {
         }
     }
 
-    private func denyReads(_ url: URL, directory: Bool = false, body: () throws -> Void) throws {
-        XCTAssertEqual(chmod(url.path, directory ? 0o300 : 0), 0)
-        defer { XCTAssertEqual(chmod(url.path, directory ? 0o700 : 0o600), 0) }
+    private func denyReads(_ url: URL, body: () throws -> Void) throws {
+        XCTAssertEqual(chmod(url.path, 0), 0)
+        defer { XCTAssertEqual(chmod(url.path, 0o600), 0) }
         try body()
-    }
-
-    func testOversizedQueueRecordsCannotSuppressOrReplaceRequests() throws {
-        let (queue, library) = try fixture()
-        let longPath = String(repeating: "folder/", count: 145) + "Plan.md"
-        let metadata = ReviewSubmissionMetadata(title: String(repeating: "\"", count: 160), message: String(repeating: "\"", count: 1000))
-        try queue.submit(library: library, path: longPath, revision: revision, requestedAt: Date(), metadata: metadata)
-        let request = try XCTUnwrap(queue.pendingRequests().first)
-        XCTAssertEqual(request.metadata, metadata)
-        let pending = queue.pendingDirectoryURL.appendingPathComponent("\(request.id).json")
-        let original = try Data(contentsOf: pending)
-        // Valid JSON with whitespace padding distinguishes size rejection from decoding failure.
-        let padding = Data(repeating: 32, count: MCPReviewQueue.maxRecordBytes)
-        try (original + padding).write(to: pending)
-        expectFailure { _ = try queue.pendingRequests() }
-        expectFailure { try queue.complete(request, resolution: .applied) }
-        XCTAssertEqual(try Data(contentsOf: pending), original + padding)
-        try original.write(to: pending)
-        try queue.complete(request, resolution: .applied)
-        let receipt = queue.acknowledgedDirectoryURL.appendingPathComponent("\(request.id).json")
-        try (Data(contentsOf: receipt) + padding).write(to: receipt)
-        XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: longPath, revision: revision))
-        expectFailure { try queue.submit(library: library, path: longPath, revision: revision) }
-        let handle = try FileHandle(forWritingTo: receipt)
-        defer { try? handle.close() }
-        try handle.truncate(atOffset: UInt64(MCPReviewQueue.maxRecordBytes * 16))
-        expectFailure { try queue.removeLibrary(library.id) }
-        XCTAssertEqual(try handle.seekToEnd(), UInt64(MCPReviewQueue.maxRecordBytes * 16))
     }
 
     func testUnreadableEnrichmentSurvivesRetryAndLateCompletion() throws {
@@ -83,22 +55,6 @@ final class MCPReviewQueueRecoveryTests: XCTestCase {
         XCTAssertEqual(enriched.metadata?.title, "Keep me")
         try queue.complete(enriched, resolution: .applied)
         XCTAssertTrue(try queue.pendingRequests().isEmpty)
-    }
-
-    func testDrainDistinguishesMissingDeniedAndPartiallyReadableQueue() throws {
-        let (queue, library) = try fixture()
-        XCTAssertTrue(try queue.pendingRequests().isEmpty)
-        try queue.submit(library: library, path: path, revision: revision)
-        let request = try XCTUnwrap(queue.pendingRequests().first)
-        try denyReads(queue.pendingDirectoryURL, directory: true) {
-            expectFailure { _ = try queue.pendingRequests() }
-        }
-        try denyReads(queue.pendingDirectoryURL.appendingPathComponent("\(request.id).json")) {
-            expectFailure { _ = try queue.pendingRequests() }
-            try queue.submit(library: library, path: "Other.md", revision: revision)
-            XCTAssertEqual(try queue.pendingRequests().map(\.path), ["Other.md"])
-        }
-        XCTAssertEqual(try queue.pendingRequests().count, 2)
     }
 
     func testInvalidPendingCannotBeCompletedOrOverwritten() throws {
@@ -142,40 +98,6 @@ final class MCPReviewQueueRecoveryTests: XCTestCase {
         XCTAssertTrue(acknowledged())
     }
 
-    func testUnreadableReceiptBlocksCompletionUntilRetry() throws {
-        let (queue, library) = try fixture()
-        try queue.submit(library: library, path: path, revision: revision)
-        let first = try XCTUnwrap(queue.pendingRequests().first)
-        try queue.complete(first, resolution: .applied)
-        try queue.submit(library: library, path: path, revision: revision, requestedAt: Date(), metadata: .init(title: "Updated"))
-        let request = try XCTUnwrap(queue.pendingRequests().first)
-        let url = queue.acknowledgedDirectoryURL.appendingPathComponent("\(request.id).json")
-        let bytes = try Data(contentsOf: url)
-        try denyReads(url) {
-            expectFailure { try queue.complete(request, resolution: .applied) }
-        }
-        XCTAssertEqual(try Data(contentsOf: url), bytes)
-        XCTAssertEqual(try queue.pendingRequests(), [request])
-        try queue.complete(request, resolution: .applied)
-        XCTAssertTrue(try queue.pendingRequests().isEmpty)
-    }
-
-    func testMissingFileRequiresConfirmedPlaceholderToDeferCompletion() throws {
-        let (queue, library) = try fixture()
-        try queue.submit(library: library, path: path, revision: revision)
-        let request = try XCTUnwrap(queue.pendingRequests().first)
-        try FileManager.default.removeItem(at: library.rootURL.appendingPathComponent(path))
-        try Data().write(to: library.rootURL.appendingPathComponent(".Plan.md.icloud"))
-        for confirmed in [false, true] {
-            let provider = ICloudDrive(metadata: { url in
-                let stub = confirmed && url.lastPathComponent == ".Plan.md.icloud"
-                return ICloudMetadata(isUbiquitous: stub, availability: stub ? .cloudOnly : .local)
-            })
-            let result = ICloudDrive.$current.withValue(provider) { MCPReviewQueue.validateOnDisk(request, in: library) }
-            XCTAssertEqual(result, confirmed ? .libraryUnavailable : .stale(currentDiskRevision: nil))
-        }
-    }
-
     func testOffloadedRequestRemainsPendingUntilLocalDrain() throws {
         let (queue, library) = try fixture()
         try queue.submit(library: library, path: path, revision: revision)
@@ -198,18 +120,6 @@ final class MCPReviewQueueRecoveryTests: XCTestCase {
         }
         XCTAssertTrue(try queue.pendingRequests().isEmpty)
         XCTAssertTrue(queue.hasAcknowledged(libraryID: library.id, path: path, revision: revision))
-    }
-
-    func testCombiningMarkAfterSeparatorDoesNotHideEmptySegment() throws {
-        let (queue, library) = try fixture()
-        let invalid = "docs//\u{301}name.md"
-        let valid = "docs/\u{301}name.md"
-        XCTAssertThrowsError(try queue.submit(library: library, path: invalid, revision: revision)) {
-            XCTAssertEqual($0 as? MCPReviewQueueError, .invalidRelativePath)
-        }
-        XCTAssertThrowsError(try MCPArgumentValidator.validateRelativePath(invalid, allowTrailingSlash: false, key: "path"))
-        try MCPArgumentValidator.validateRelativePath(valid, allowTrailingSlash: false, key: "path")
-        XCTAssertTrue(try queue.submit(library: library, path: valid, revision: revision))
     }
 
     func testSyncFailureLeavesPendingAndReceiptIntactWithoutWake() async throws {

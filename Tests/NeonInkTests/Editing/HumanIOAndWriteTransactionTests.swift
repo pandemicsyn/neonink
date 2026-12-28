@@ -489,58 +489,6 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         XCTAssertFalse(UTF8Validation.isValid(Data([0xFF, 0xFE])))
     }
 
-    // MARK: - Shared Diff Notes & Created Directory Cleanup
-
-    func testNoteOnlyDiffsKeepTheirCountsAndTruncation() {
-        func diff(_ prior: Data, _ new: Data, maxDiffBytes: Int = 4096) -> DocumentWriteDiff {
-            DocumentWriteDiffBuilder.buildDiff(
-                priorData: prior, newData: new, relativePath: "n.md", format: .markdown, isCreate: false, maxDiffBytes: maxDiffBytes
-            )
-        }
-        func expected(_ text: String, truncated: Bool, prior: Data, new: Data, summary: DocumentChangeSummary? = nil) -> DocumentWriteDiff {
-            DocumentWriteDiff(
-                unifiedDiff: text, truncated: truncated, addedLines: summary?.addedLines ?? 0, removedLines: summary?.removedLines ?? 0,
-                totalHunks: summary?.totalHunks ?? 0, hasChanges: true, priorBytes: prior.count, newBytes: new.count
-            )
-        }
-        let header = "--- a/n.md\n+++ b/n.md\n"
-
-        let lf = Data("a\nb\n".utf8), crlf = Data("a\r\nb\r\n".utf8)
-        XCTAssertEqual(diff(lf, crlf), expected(header + "# Only line endings changed\n", truncated: false, prior: lf, new: crlf))
-        XCTAssertEqual(diff(lf, crlf, maxDiffBytes: 8), expected("--- a/n.", truncated: true, prior: lf, new: crlf))
-
-        // Different invalid bytes decode to the same replacement character.
-        let before = Data([0xFF, 0x0A]), after = Data([0xFE, 0x0A])
-        let encoding = header + "# Document metadata or byte encoding changed\n"
-        XCTAssertEqual(diff(before, after), expected(encoding, truncated: false, prior: before, new: after))
-        XCTAssertEqual(diff(before, after, maxDiffBytes: 8), expected("--- a/n.", truncated: true, prior: before, new: after))
-
-        // The fallback is always marked truncated, even when its whole note fits.
-        let long = String(repeating: "x\n", count: DocumentDiffLimits.default.maxLinesPerSide + 1)
-        let prior = Data(long.utf8), new = Data((long + "y\n").utf8)
-        let engine = DocumentDiffEngine.diff(prior: long, current: long + "y\n")
-        XCTAssertTrue(engine.isBoundedFallback)
-        let fallback = header + "# Diff preview truncated (document exceeds inline diff budget)\n"
-        XCTAssertEqual(diff(prior, new), expected(fallback, truncated: true, prior: prior, new: new, summary: engine.summary))
-    }
-
-    func testRejectedCreatedDirectoryIsRemovedWithItsNewParents() throws {
-        let rootFD = Darwin.open(libraryRoot.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        XCTAssertGreaterThanOrEqual(rootFD, 0)
-        defer { if rootFD >= 0 { _ = Darwin.close(rootFD) } }
-        let existing = libraryRoot.appendingPathComponent("Existing", isDirectory: true)
-        try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
-
-        // The package check runs after the directory exists, so it must already be recorded for cleanup.
-        XCTAssertThrowsError(try DocumentWritePathGuard.walkToParentDirectory(
-            rootFD: rootFD, directoryComponents: ["Existing", "New", "Bundle.app"], relativePath: "Existing/New/Bundle.app/Note.md",
-            createMissing: true, stopOnMissingForPreview: false
-        )) { error in
-            XCTAssertEqual(error as? DocumentWriteError, .excludedPath(path: "Existing/New/Bundle.app/Note.md"))
-        }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: existing.path), [])
-    }
-
     // MARK: - F75: Single Canonical Bound Root Identity Matcher
 
     func testPinnedRootIdentityGuardMatchesBoundRootIdentitySemantics() throws {

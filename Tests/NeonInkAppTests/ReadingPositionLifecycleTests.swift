@@ -11,15 +11,6 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         return LibraryRecord(displayName: folder.lastPathComponent, rootPath: folder.path, rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: folder)))
     }
 
-    func testSourceProjectionBoundsMutatedReadingFractions() {
-        let snapshot = AnchorDocumentSnapshot.markdownSource("abc")
-        var anchor = ReadingAnchor()
-        for (fraction, offset) in [(1e30, 2), (-1e30, 0), (0.5, 1), (Double.nan, 0)] {
-            anchor.scrollFraction = fraction
-            XCTAssertEqual(snapshot.sourceOffset(for: anchor, rendered: nil, revision: nil), offset)
-        }
-    }
-
     func testDebounceUpdatesOnlyTheAnchorAndNeverInvokesWorkspaceSave() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

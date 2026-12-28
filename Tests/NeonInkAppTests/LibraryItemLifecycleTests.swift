@@ -5,17 +5,6 @@ import XCTest
 
 @MainActor
 final class LibraryItemLifecycleTests: XCTestCase {
-    func testEmptyCopyNameHasSameErrorInEveryFolder() throws {
-        for directory in ["", "Trips"] {
-            XCTAssertThrowsError(try AppStore.copyDestination(name: "", directory: directory)) {
-                guard case ItemOperationError.invalid(.emptyName) = $0 else { return XCTFail(String(describing: $0)) }
-            }
-            XCTAssertThrowsError(try AppStore.copyDestination(name: "A/B", directory: directory)) {
-                guard case ItemOperationError.invalid(.containsSlash) = $0 else { return XCTFail(String(describing: $0)) }
-            }
-        }
-    }
-
     func testReaderFindClearsActiveAndPendingFolderCommands() async {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

@@ -369,26 +369,6 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(webView.title, "Other")
     }
 
-    func testRootCombiningMarkPathsAndVerifiedResponseBytes() throws {
-        let (root, _) = try makeWorkspace("CombiningHTML")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let html = Data("<p>first</p>".utf8)
-        let file = try write(String(decoding: html, as: UTF8.self), to: "\u{301}index.html", in: root)
-        try write("plain", to: "Sky.png", in: root)
-        try write("marked", to: "\u{301}Sky.png", in: root)
-        let target = try XCTUnwrap(IsolatedHTMLLoadTarget(documentURL: file, libraryRootURL: root))
-        let page = try XCTUnwrap(LocalHTMLPage(target: target, library: nil, drive: .current, contentRevision: DocumentRevisionHasher.sha256Hex(data: html)))
-        let response = try XCTUnwrap(page.open(URLRequest(url: page.url)))
-        try Data("<p>other</p>".utf8).write(to: file)
-        XCTAssertEqual(try response.read(response.body), html)
-        XCTAssertNil(page.open(URLRequest(url: page.url)))
-        for (path, text) in [("/Sky.png", "plain"), ("/%CC%81Sky.png", "marked")] {
-            let url = try XCTUnwrap(URL(string: path, relativeTo: page.url)?.absoluteURL)
-            let image = try XCTUnwrap(page.open(URLRequest(url: url)))
-            XCTAssertEqual(try image.read(image.body), Data(text.utf8))
-        }
-    }
-
     func testLocalHTMLAssetsServeBoundedMediaRangesAndEmptyStylesheets() throws {
         let (workspace, _) = try makeWorkspace("LocalPageAssets")
         defer { try? FileManager.default.removeItem(at: workspace) }

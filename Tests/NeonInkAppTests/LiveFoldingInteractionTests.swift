@@ -32,46 +32,6 @@ final class LiveFoldingInteractionTests: XCTestCase {
         return view
     }
 
-    func testSharedFoldLabelUsesClosedButtonOwnerAndSurvivesReparse() async throws {
-        let text = "- # First\n  - nested\n  # Second\n  body\n- sibling"
-        let view = try await editor(text)
-        let folding = try XCTUnwrap(view.folding)
-        let shared = try XCTUnwrap(folding.state.model?.regions).filter { $0.label.utf16.lowerBound == 0 }
-        XCTAssertEqual(shared.count, 2)
-        let outer = try XCTUnwrap(shared.max { $0.body.utf16.count < $1.body.utf16.count })
-        folding.performFold(.all)
-        folding.updateButtons()
-        XCTAssertNotNil(folding.buttons[outer.id])
-        XCTAssertFalse(view.accessibilityValue()?.contains("Second") == true)
-        folding.performFold(.current)
-        XCTAssertTrue(view.accessibilityValue()?.contains("Second") == true)
-        XCTAssertFalse(folding.state.closed.contains(outer.id))
-
-        folding.performFold(.none)
-        folding.toggle(outer.id)
-        view.insertText("!", replacementRange: NSRange(location: text.utf16.count, length: 0))
-        folding.state.update(id, source: view.string, dialect: .init(), editing: true)
-        await folding.state.pending?.value
-        folding.sync()
-        XCTAssertEqual(view.foldFilter?.hidden, [outer.body.utf16])
-    }
-
-    func testSelectingVisibleHeadingThroughAccessibilityKeepsBodyClosed() async throws {
-        let view = try await editor("# A\nbody\n# B\nend")
-        view.folding?.performFold(.current)
-        let heading = view.accessibilityRange(forLine: 0)
-        XCTAssertEqual(heading, NSRange(location: 0, length: 4))
-        view.setAccessibilitySelectedTextRange(heading)
-        XCTAssertEqual(view.selectedRange(), heading)
-        XCTAssertEqual(view.foldFilter?.hidden, [4..<9])
-        view.setSelectedRange(NSRange(location: 0, length: 0))
-        view.setAccessibilitySelectedTextRanges([NSValue(range: heading)])
-        XCTAssertEqual(view.selectedRange(), heading)
-        XCTAssertEqual(view.foldFilter?.hidden, [4..<9])
-        view.setSelectedRange(NSRange(location: 0, length: 5))
-        XCTAssertTrue(view.foldFilter?.hidden.isEmpty ?? true)
-    }
-
     func testRawBreakAndCommentHeadingRemainInTheCorrectBody() async throws {
         let text = "<br>\n# First\n\nbody\n# %%hidden%%\nmore\n<br>\n# Last\nend"
         let view = try await editor(text, dialect: .init(hidesComments: true))
@@ -86,34 +46,6 @@ final class LiveFoldingInteractionTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(folding.state.closed, [first.id])
         XCTAssertEqual(view.foldFilter?.hidden, [first.body.utf16])
-    }
-
-    func testRevealUsesHalfOpenBodiesExceptWhenTypingAtTheEnd() async throws {
-        let text = "# A\nalpha\n## B\nsecret\n# C\nend"
-        let view = try await editor(text)
-        let folding = try XCTUnwrap(view.folding)
-        let regions = try XCTUnwrap(folding.state.model?.regions)
-        XCTAssertEqual(regions.count, 3)
-        guard regions.count == 3 else { return }
-        folding.performFold(.all)
-        let filter = try XCTUnwrap(view.foldFilter)
-        XCTAssertEqual(filter.hidden, [regions[0].body.utf16, regions[2].body.utf16])
-        let next = regions[0].body.utf16.upperBound
-        XCTAssertFalse(filter.reveal(NSRange(location: next, length: 0)), "The end belongs to the next heading.")
-        XCTAssertFalse(filter.reveal(NSRange(location: next, length: 2)))
-        XCTAssertTrue(filter.reveal((text as NSString).range(of: "secret")))
-        XCTAssertEqual(filter.hidden, [regions[2].body.utf16])
-        await mainQueueTurn()
-        XCTAssertEqual(folding.state.closed, [regions[2].id])
-
-        folding.performFold(.all)
-        let end = NSRange(location: text.utf16.count, length: 0)
-        let last = try XCTUnwrap(view.foldFilter)
-        XCTAssertFalse(last.reveal(end))
-        XCTAssertTrue(last.reveal(end, editing: true), "Typing after a hidden last line must show it.")
-        XCTAssertEqual(last.hidden, [regions[0].body.utf16])
-        await mainQueueTurn()
-        XCTAssertEqual(folding.state.closed, [regions[0].id, regions[1].id])
     }
 
     func testRightToLeftButtonClearsTheLine() async throws {

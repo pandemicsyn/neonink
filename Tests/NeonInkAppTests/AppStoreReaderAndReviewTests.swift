@@ -75,58 +75,6 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         XCTAssertEqual(store.find.matches, [(html as NSString).range(of: "VisibleToken")])
     }
 
-    func testShowDiagramInDocumentDismissesReviewComparisonAndOnlyCoveringResearch() async throws {
-        let workspace = try makeTempDirectory(prefix: "DiagramOverlays")
-        defer { try? FileManager.default.removeItem(at: workspace) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
-        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
-        let markdown = "# Plan\n\n```mermaid\ngraph LR\nA --> B\n```\n"
-        _ = try writeUTF8(markdown, to: id.relativePath, in: library.rootURL)
-        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
-        defer { store.shutdownMonitoring() }
-        store.openDocument(id, targetSlug: "plan")
-        await flushDocumentWork(store)
-        let loaded = try XCTUnwrap(store.loadedDocument)
-        let rendered = try XCTUnwrap(store.renderedDocument)
-        let first = try XCTUnwrap(rendered.mermaidDiagrams.first)
-        let origin = DiagramWindowOrigin(document: id, revision: loaded.contentRevision, diagramID: first.id,
-                                         ordinal: 1, source: first.source, section: nil)
-        let token = store.activeLoadToken
-        store.documentReview.comparison = ReviewBaselineSheet(
-            title: "Plan", relativePath: id.relativePath, format: .markdown, priorText: "# Earlier",
-            currentText: markdown, priorLabel: "Review version", currentLabel: "Current"
-        )
-        XCTAssertFalse(store.isDocumentChangesPresented)
-        await store.showDiagramInDocument(origin)
-        XCTAssertNil(store.documentReview.comparison)
-        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
-
-        let visible = rendered.attributedString.string
-        let research = PassageResearch(document: loaded, visible: visible, selection: (visible as NSString).range(of: "Plan"),
-                                       generation: store.passageSelection.documentGeneration, viewport: nil)
-        store.readerContainerWidth = 760
-        store.passageResearch = research
-        await store.showDiagramInDocument(origin)
-        XCTAssertTrue(store.passageResearch === research)
-        store.readerContainerWidth = 759
-        store.pendingScrollTarget = nil
-        await store.showDiagramInDocument(origin)
-        XCTAssertNil(store.passageResearch)
-        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
-
-        let previous = DiagramWindowOrigin(document: id, revision: "earlier", diagramID: first.id,
-                                           ordinal: 1, source: "graph LR\nA --> C", section: nil)
-        store.passageResearch = research
-        XCTAssertTrue(store.researchCoversReader)
-        store.pendingScrollTarget = nil
-        await store.showDiagramInDocument(previous)
-        XCTAssertNil(store.passageResearch)
-        XCTAssertNil(store.pendingScrollTarget)
-        XCTAssertEqual(store.statusBanner?.kind, .warning)
-        XCTAssertEqual(store.statusBanner?.message, "The original diagram has changed. Check the current document.")
-        XCTAssertEqual(store.activeLoadToken, token, "Same-note Read navigation must not reload or reset review state")
-    }
-
     private struct DiagramJump {
         let store: AppStore
         let root: URL

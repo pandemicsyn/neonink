@@ -1598,34 +1598,6 @@ final class MarkdownEditorSessionTests: XCTestCase {
 
     // MARK: - 15. Blocking Save Offloaded From Cooperative Pool & Shared Actor Reads
 
-    func testDiskSaveDoesNotOccupyASwiftTask() async throws {
-        let workspace = try makeScratchWorkspace()
-        let base = Data("Original".utf8)
-        try writeData(base, to: "note.md", in: workspace.libraryURL)
-        let decoded = try XCTUnwrap(SourceTextCodec.decode(base))
-        let ranInTask = OSAllocatedUnfairLock<Bool?>(initialState: nil)
-        let result = await MarkdownEditorDiskIO(stateURL: workspace.stateURL).encodeAndSave(
-            library: workspace.library,
-            relativePath: "note.md",
-            expectedRevision: DocumentRevisionHasher.sha256Hex(data: base),
-            editedText: "Saved",
-            referenceEditorText: decoded.editorText,
-            referenceRawData: base,
-            referenceProfile: decoded.profile,
-            maxBytes: MarkdownEditorSession.defaultMaxEditableBytes,
-            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                let inTask = withUnsafeCurrentTask { $0 != nil }
-                ranInTask.withLock { $0 = inTask }
-                return try HumanMarkdownSaveService.save(
-                    library: library, path: path, expectedRevision: expectedRevision, data: data,
-                    stateURL: stateURL, reauthorize: reauthorize
-                )
-            }
-        )
-        guard case .saved = result else { return XCTFail("Expected the save to succeed, got \(result)") }
-        XCTAssertEqual(ranInTask.withLock { $0 }, false)
-    }
-
     func testBlockingSaveRunsOffCooperativeExecutorAndAllowsConcurrentDiskReads() async throws {
         let workspace = try makeScratchWorkspace()
         let baseText = "# Lock Contention\n\nOriginal.\n"

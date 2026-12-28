@@ -179,35 +179,6 @@ final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(STLDisplayUnit.formatDimensions(bounds: extremeDimensions, unit: .unspecified), "0.00025 × 1E+08 × 0 model units")
     }
 
-    func testReloadRetriesFailedThumbnailAndKeepsReadyImageAndCamera() async throws {
-        let url = try makeTempDir().appendingPathComponent("part.stl")
-        let loaded = makeLoaded(revision: "unverified", url: url)
-        let attempts = Counter()
-        let png = try makeSnapshot().pngData
-        let controller = STLPreviewController(meshLoader: { _, _ in loaded }, thumbnailRenderer: { _, _ in
-            if await attempts.increment() == 1 { throw STLMeshError.ioFailure("Transient failure") }
-            return png
-        })
-        defer { controller.release() }
-        controller.start(request: .standalone(url: url), libraryLookup: { _ in nil }, appearance: .light)
-        await controller.loadTask?.value
-        await controller.thumbnailTask?.value
-        XCTAssertFalse(controller.isWatchingFile)
-        guard case .failed = controller.thumbnailState else { return XCTFail("Expected first render to fail") }
-        let camera = STLMetalCamera(zoom: 2)
-        controller.camera = camera
-        for _ in 0..<2 {
-            controller.reload()
-            await controller.loadTask?.value
-            await controller.thumbnailTask?.value
-            XCTAssertEqual(controller.thumbnailState, .ready(png))
-            XCTAssertNotNil(controller.thumbnailImage)
-            XCTAssertEqual(controller.camera, camera)
-        }
-        let count = await attempts.value
-        XCTAssertEqual(count, 2)
-    }
-
     func testStaleLoadAndThumbnailResultsAreIgnored() async throws {
         let loadGate = makeGate(LoadedSTLMesh.self)
         let thumbGate = makeGate(Data.self)

@@ -128,44 +128,28 @@ extension XCTestCase {
         addTeardownBlock { @MainActor in TestAccessibility.isEnabled = previous }
     }
 
-    /// Screen frames of the buttons VoiceOver finds by name. Call `publishAccessibility()` and order the window in first.
-    func accessibleButtons(_ label: String, in root: NSView) -> [CGRect] {
-        var frames: [CGRect] = []
-        visitAccessibility(under: root) { element in
-            guard element.role == .button, element.label == label else { return true }
-            // A control and its cell can both report the same button.
-            if !frames.contains(element.frame) { frames.append(element.frame) }
-            return false
-        }
-        return frames
-    }
-
     /// Everything VoiceOver would read as plain text. SwiftUI draws its text without AppKit views,
     /// so its accessibility elements are the only trace. Call `publishAccessibility()` first.
     func accessibilityStaticText(under root: NSView) -> [String] {
         var texts: [String] = []
         visitAccessibility(under: root) { element in
             if element.role == .staticText, let text = element.text ?? element.label { texts.append(text) }
-            return true
         }
         return texts
     }
 
-    /// Walks each element once. Return false to skip its children.
-    private func visitAccessibility(under root: NSView, _ visit: (AccessibilityElement) -> Bool) {
+    /// Walks each element once.
+    private func visitAccessibility(under root: NSView, _ visit: (AccessibilityElement) -> Void) {
         // Hold every element while walking so an identifier can’t be reused.
         var pending = [AccessibilityElement(object: root)], seen: Set<ObjectIdentifier> = []
         var next = 0
         while next < pending.count, next < 2_000 {
             let element = pending[next]
             next += 1
-            guard seen.insert(ObjectIdentifier(element.object)).inserted, visit(element) else { continue }
+            guard seen.insert(ObjectIdentifier(element.object)).inserted else { continue }
+            visit(element)
             pending += element.children
         }
-    }
-
-    func screenFrame(of view: NSView) throws -> CGRect {
-        try XCTUnwrap(view.window).convertToScreen(view.convert(view.bounds, to: nil))
     }
 
     /// Mounts a host and gives it keyboard focus. The caller closes the window.
@@ -198,8 +182,6 @@ private struct AccessibilityElement {
         let content = value("accessibilityValue")
         return content as? String ?? (content as? NSAttributedString)?.string
     }
-
-    var frame: CGRect { (value("accessibilityFrame") as? NSValue)?.rectValue ?? .zero }
 
     var children: [AccessibilityElement] {
         NSAccessibility.unignoredChildren(from: value("accessibilityChildren") as? [Any] ?? [])

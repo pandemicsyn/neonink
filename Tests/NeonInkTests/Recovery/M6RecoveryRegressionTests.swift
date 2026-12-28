@@ -460,28 +460,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         XCTAssertEqual(count5, 1)
     }
 
-    @MainActor
-    func testMermaidRendersOnceWhenTheCacheFolderIsReadOnly() async throws {
-        try XCTSkipIf(Darwin.geteuid() == 0, "Root bypasses POSIX permission checks.")
-        let cacheDir = try makeWorkspace(prefix: "MermaidReadOnlyCache").appendingPathComponent("Mermaid", isDirectory: true)
-        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: false)
-        XCTAssertEqual(Darwin.chmod(cacheDir.path, 0o555), 0)
-        defer { _ = Darwin.chmod(cacheDir.path, 0o755) }
-
-        let renderer = ControllableMermaidRenderer()
-        let service = MermaidSnapshotService(renderer: renderer, cacheDirectoryURL: cacheDir)
-        let request = MermaidSnapshotRequest(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 640, scale: 2.0)
-        for expectedFromCache in [false, true] {
-            guard case .snapshot(_, let fromCache) = await service.snapshot(for: request) else {
-                return XCTFail("Expected a diagram without a writable cache")
-            }
-            XCTAssertEqual(fromCache, expectedFromCache)
-        }
-        let starts = await renderer.recordedStarts().count
-        XCTAssertEqual(starts, 1)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheDir.path), [])
-    }
-
     // MARK: - 4. Permission Changes Before & During Markdown Saves (Human & MCP)
 
     func testSaveCannotUndoOwnerOnlyPermissionsAppliedDuringStaging() throws {

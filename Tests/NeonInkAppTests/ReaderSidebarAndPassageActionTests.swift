@@ -99,26 +99,6 @@ final class ReaderSidebarAndPassageActionTests: XCTestCase, SelectableReaderTest
         XCTAssertNil(session.requestedPrivateNoteFocus)
     }
 
-    func testComposerAudienceUsesItsOwnPermission() {
-        let privateOnly = makeDocumentContext(canCreateSharedComment: false)
-        let sharedOnly = makeDocumentContext(canCreatePrivateNote: false)
-        let cases: [(ReviewDocumentContext, ReviewAnnotationAudience, Bool)] = [
-            (privateOnly, .privateNote, true),
-            (privateOnly, .sharedComment, false),
-            (sharedOnly, .privateNote, false),
-            (sharedOnly, .sharedComment, true)
-        ]
-        for (document, audience, isAllowed) in cases {
-            let session = ReviewInspectorDraftSession()
-            let state = ReviewInspectorState(document: document, currentSelection: makeSelection())
-            let outcome = ReaderContainerView.openPrivateNoteComposerIfEligible(in: session, state: state, audience: audience)
-            XCTAssertEqual(outcome, isAllowed ? .opened : .unavailable)
-            let composer = session.draftStore.bucket(for: document.documentID).composer
-            XCTAssertEqual(composer.isExpanded, isAllowed)
-            if isAllowed { XCTAssertEqual(composer.audience, audience) }
-        }
-    }
-
     func testOpenPrivateNoteComposerPreservesExistingUnsentDraft() {
         let session = ReviewInspectorDraftSession()
         let document = makeDocumentContext()

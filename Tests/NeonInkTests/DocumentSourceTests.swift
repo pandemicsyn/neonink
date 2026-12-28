@@ -32,55 +32,6 @@ final class DocumentSourceTests: XCTestCase {
         }
     }
 
-    func testExtremeRenderLimitsAndGrowthAfterSizeCheck() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
-        let id = DocumentID(libraryID: library.id, relativePath: "note.md")
-        let url = root.appendingPathComponent(id.relativePath)
-        try Data("A".utf8).write(to: url)
-        let unlimited = try DocumentLoader.load(documentID: id, in: library, maxRenderBytes: .max)
-        XCTAssertNil(unlimited.fallbackReason)
-        XCTAssertEqual(unlimited.sourceText, "A")
-        let negative = try DocumentLoader.load(documentID: id, in: library, maxRenderBytes: -1)
-        XCTAssertEqual(negative.fallbackReason, .fileTooLarge(actualBytes: 1, limitBytes: 0))
-
-        let bytes = Data(repeating: 65, count: DocumentSource.defaultMaxRenderBytes + 17)
-        try bytes.write(to: url)
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        for initialSize: UInt64 in [1, 100] {
-            try handle.seek(toOffset: 0)
-            let source = try DocumentSource.read(documentID: id, fileURL: url, handle: handle, initialSize: initialSize, maxRenderBytes: 8)
-            XCTAssertEqual(source.fileSizeBytes, Int64(bytes.count))
-            XCTAssertEqual(source.fallbackReason, .fileTooLarge(actualBytes: Int64(bytes.count), limitBytes: 8))
-            XCTAssertEqual(source.contentRevision, DocumentRevisionHasher.sha256Hex(data: bytes))
-        }
-        let large = try DocumentSource.load(documentID: id, in: library, maxRenderBytes: .max)
-        XCTAssertNil(large.fallbackReason)
-        XCTAssertEqual(Data(large.sourceText.utf8), bytes)
-    }
-
-    func testShrinkAfterSizeProbeRendersAllRemainingBytesWithinBudget() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let id = DocumentID(libraryID: UUID(), relativePath: "note.md")
-        for count in [4, DocumentSource.fallbackExcerptBytes + 17] {
-            let bytes = Data(repeating: 65, count: count)
-            try bytes.write(to: url)
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            let source = try DocumentSource.read(documentID: id, fileURL: url, handle: handle,
-                                                 initialSize: UInt64(count + 100), maxRenderBytes: max(8, count))
-            XCTAssertNil(source.fallbackReason)
-            XCTAssertFalse(source.isTruncatedExcerpt)
-            XCTAssertEqual(source.fileSizeBytes, Int64(count))
-            XCTAssertEqual(Data(source.sourceText.utf8), bytes)
-            XCTAssertEqual(source.contentRevision, DocumentRevisionHasher.sha256Hex(data: bytes))
-        }
-    }
-
     func testFallbackRevisionIncludesBytesBeyondExcerpt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

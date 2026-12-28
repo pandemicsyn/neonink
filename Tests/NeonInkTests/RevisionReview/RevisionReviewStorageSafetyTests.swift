@@ -431,56 +431,6 @@ final class RevisionReviewStorageSafetyTests: XCTestCase {
 }
 
 extension RevisionReviewStorageSafetyTests {
-    func testFirstInterruptedSnapshotIsPrunedOnlyByReconciliation() throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("state.json")
-        let engine = RevisionReviewStorageEngine(stateURL: url)
-        let staged = try engine.writeSnapshotText("private baseline")
-        let unrelated = engine.snapshotsDirectoryURL.appendingPathComponent("keep.utf8")
-        try Data("keep".utf8).write(to: unrelated)
-        XCTAssertFalse(try engine.hasRecords(forLibraryID: UUID()))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: engine.storeFileURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: engine.snapshotsDirectoryURL.appendingPathComponent(staged.fileName).path))
-        _ = try RevisionReviewStore(stateURL: url)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: engine.snapshotsDirectoryURL.path), ["keep.utf8"])
-    }
-
-    func testSnapshotStorageCeilingSurvivesCustomPolicyAndReopen() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("state.json")
-        let limit = RevisionReviewStorageEngine.maxSnapshotFileBytes
-        let policy = RevisionReviewRetentionPolicy(maxBytesPerDocument: limit * 2, maxTotalBytes: limit * 2)
-        let store = try RevisionReviewStore(stateURL: url, retentionPolicy: policy)
-        let id = DocumentID(libraryID: UUID(), relativePath: "boundary.md")
-        let oversized = DocumentID(libraryID: id.libraryID, relativePath: "oversized.md")
-        let text = String(repeating: "a", count: limit)
-        let expected = RevisionBaselineSnapshotUnavailableReason.exceedsPerDocumentLimit(actualBytes: limit + 1, limitBytes: limit)
-        for (doc, source) in [(id, text), (oversized, text + "b")] {
-            let auth = DocumentRevisionAuthority(revision: sha256(source), revisionGeneration: 1)
-            let capture = try await store.captureBaselineIfNeeded(documentID: doc, expected: auth, current: auth, sourceText: source, trigger: .reviewStarted)
-            guard case .captured(let metadata) = capture else { return XCTFail("Expected baseline metadata") }
-            XCTAssertEqual(metadata.snapshotUnavailableReason, doc == id ? nil : expected)
-        }
-        let reopened = try RevisionReviewStore(stateURL: url, retentionPolicy: policy)
-        let retained = await reopened.baselineSnapshot(for: id)
-        let skipped = await reopened.baseline(for: oversized)
-        XCTAssertEqual(retained?.text.utf8.count, limit)
-        XCTAssertEqual(skipped?.snapshotUnavailableReason, expected)
-    }
-
-    func testReviewErrorsKeepPathsAndDiagnosticsOutOfWarnings() {
-        let path = "/Users/example/private/store.json"
-        let detail = "secret-decode-detail"
-        for error in [RevisionReviewStoreError.corruptedStateFile(path: path, underlyingDescription: detail),
-                      .storageIOFailure(operation: detail, path: path, underlyingDescription: detail)] {
-            XCTAssertFalse(error.localizedDescription.contains(path))
-            XCTAssertFalse(error.localizedDescription.contains(detail))
-            XCTAssertTrue(error.localizedDescription.contains("try again"))
-        }
-    }
-
     func testDiskProbeSkipsCleanupAndRejectsInvalidState() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

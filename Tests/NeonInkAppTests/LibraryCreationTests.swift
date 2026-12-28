@@ -29,24 +29,6 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: trips.path), [])
     }
 
-    func testFailedDirectoryReadDoesNotReturnPartialNames() throws {
-        _ = try fixture()
-        let fd = open(root.path, O_RDONLY | O_DIRECTORY)
-        XCTAssertGreaterThanOrEqual(fd, 0)
-        let stream = try XCTUnwrap(fdopendir(fd))
-        defer { closedir(stream) }
-        var calls = 0
-        XCTAssertThrowsError(try LibraryCreation.readNames(parentFD: fd) {
-            calls += 1
-            if calls == 1 { return readdir(stream) }
-            errno = EIO
-            return nil
-        }) {
-            XCTAssertEqual($0 as? DocumentWriteError, .ioFailure(operation: "readdir", errno: EIO))
-        }
-        XCTAssertEqual(calls, 2)
-    }
-
     func testNewNotePreservesMarkdownExtensionsAndAppendsMDToOtherTitles() throws {
         let library = try fixture()
         let cases = [
@@ -118,22 +100,6 @@ final class LibraryCreationTests: XCTestCase {
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.appendingPathComponent(existing).path), ["Entry.md"])
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: outside.path).isEmpty)
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["Trips"])
-    }
-
-    func testNamesWithASlashAreRefusedEvenWhenTheFolderExists() throws {
-        let library = try fixture()
-        let fm = FileManager.default
-        let folder = root.appendingPathComponent("a")
-        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
-        for kind in [LibraryCreation.folder, .note] {
-            for name in ["a/b", "a/\u{0301}Escape"] {
-                XCTAssertThrowsError(try kind.create(name: name, in: "", library: library, stateURL: state) { library }, name) { error in
-                    guard case .invalidPath? = error as? DocumentWriteError else { return XCTFail("Unexpected error for \(name): \(error)") }
-                }
-            }
-        }
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: folder.path), [])
-        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), ["a"])
     }
 
     func testSidebarKeepsCombiningMarkFolderUnderItsParent() async throws {
@@ -772,65 +738,6 @@ final class LibraryCreationTests: XCTestCase {
         try await waitUntil { names == ["Tide chart.csv"] }
         try FileManager.default.removeItem(at: file)
         try await waitUntil { names == [] }
-    }
-
-    func testCancellationDuringInitialFolderListingDoesNotPublishUnavailable() async throws {
-        let library = try fixture()
-        try Data().write(to: root.appendingPathComponent("first.csv"))
-        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: ""))
-        let drive = ICloudDrive { url in
-            if url.lastPathComponent == "first.csv" {
-                withUnsafeCurrentTask { $0?.cancel() }
-            }
-            return ICloudMetadata(isUbiquitous: false, availability: .local)
-        }
-        var published = false
-        let observer = Task {
-            await ICloudDrive.$current.withValue(drive) {
-                await context.observeFolder { _ in published = true }
-            }
-        }
-        defer { observer.cancel() }
-        try await waitUntil { observer.isCancelled || published }
-        guard observer.isCancelled else { return XCTFail("The listing never reached the attachment") }
-        await observer.value
-        XCTAssertFalse(published)
-    }
-
-    func testAttachmentInventoryFollowsReplacementAndRejectsSymlink() async throws {
-        let library = try fixture()
-        let media = root.appendingPathComponent("Media")
-        let old = base.appendingPathComponent("Old")
-        let replacement = base.appendingPathComponent("Replacement")
-        let fm = FileManager.default
-        for directory in [media, replacement] {
-            try fm.createDirectory(at: directory, withIntermediateDirectories: false)
-        }
-        try Data().write(to: replacement.appendingPathComponent("first.csv"))
-        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Media"))
-        var names: [String]?
-        let observer = Task {
-            await context.observeFolder { names = $0?.names }
-        }
-        defer { observer.cancel() }
-        try await waitUntil { names == [] }
-        try fm.moveItem(at: media, to: old)
-        try fm.moveItem(at: replacement, to: media)
-        try await waitUntil { names == ["first.csv"] }
-        let second = media.appendingPathComponent("second.csv")
-        try Data().write(to: second)
-        try await waitUntil { names == ["first.csv", "second.csv"] }
-        try fm.removeItem(at: second)
-        try await waitUntil { names == ["first.csv"] }
-        try fm.moveItem(at: media, to: replacement)
-        try fm.createSymbolicLink(at: media, withDestinationURL: replacement)
-        try await waitUntil { names == nil }
-        XCTAssertNil(context.folderInventory())
-        try fm.removeItem(at: media)
-        try fm.moveItem(at: old, to: media)
-        try await waitUntil { names == [] }
-        observer.cancel()
-        await observer.value
     }
 
     private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {

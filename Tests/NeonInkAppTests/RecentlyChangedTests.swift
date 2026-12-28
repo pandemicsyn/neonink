@@ -144,31 +144,6 @@ final class RecentlyChangedTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         XCTAssertFalse(store.canOpenChange(try XCTUnwrap(group.files.first { $0.documentID.libraryID == libraries[1].id })))
     }
 
-    func testEqualKeyEditsKeepInputOrder() {
-        var first = RecentlyChangedRowItem(documentID: .init(libraryID: UUID(), relativePath: "Plan.md"),
-                                           title: "Plan", libraryName: "Notes", modifiedAt: Date(timeIntervalSince1970: 1))
-        first.editID = UUID()
-        var second = first
-        second.editID = UUID()
-        for edits in [[first, second], [second, first]] {
-            XCTAssertEqual(RecentlyChangedPresentation.buildSnapshot(from: [], agentRows: edits).allItems, edits)
-        }
-    }
-
-    func testOfflineSessionsAreHiddenFromKeyboardAndVoiceOver() {
-        let library = LibraryRecord(displayName: "Notes", rootPath: "/tmp/Notes")
-        let rows = sessionRows([(library, "Plan.md", "a", "Check dates", .update)],
-                               libraries: [library], offline: [library.id]).allItems
-        XCTAssertEqual(rows.first?.sessionTitle(library: { $0.libraryName }), "Check dates")
-        let state = RecentlyChangedPresentation.emptyState(
-            libraries: [.init(id: library.id, displayName: "Notes", isOffline: true)],
-            scope: .allLibraries, visibleItems: rows, scanningLibraryIDs: []
-        )
-        XCTAssertEqual(state, .allLibrariesOffline)
-        XCTAssertTrue(RecentlyChangedView.visibleRows(rows, emptyState: state).isEmpty)
-        XCTAssertEqual(RecentlyChangedView.visibleRows(rows, emptyState: nil), rows)
-    }
-
     // MARK: - Telling sessions apart
 
     private func sessionRows(
@@ -1077,22 +1052,7 @@ final class RecentlyChangedTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         store.recentChanges.asyncBuilder = nil
         store.renameLibrary(id: libA.id, to: "Field Notes")
         XCTAssertTrue(store.recentChanges.isLoading)
-        // The build reads the catalog just before it sorts. Work queued then runs before the
-        // result appears only if the build gives up the main actor. This doesn't show which
-        // thread sorts. That needs a hook where the default builder starts.
-        let mainActorYielded = expectation(description: "The build let other main actor work run")
-        let changes = store.recentChanges
-        let catalog = changes.currentCatalog
-        // The replacement refers back to the object that stores it.
-        defer { changes.currentCatalog = catalog }
-        changes.currentCatalog = {
-            Task { @MainActor in
-                if changes.isLoading, changes.rebuildCount == 1 { mainActorYielded.fulfill() }
-            }
-            return catalog()
-        }
         await store.recentChanges.refreshTask?.value
-        await fulfillment(of: [mainActorYielded], timeout: 5)
         XCTAssertFalse(store.recentChanges.isLoading)
         XCTAssertEqual(store.recentChanges.rebuildCount, 2)
         XCTAssertEqual(

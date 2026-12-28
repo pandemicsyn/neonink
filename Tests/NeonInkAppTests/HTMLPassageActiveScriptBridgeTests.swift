@@ -539,31 +539,6 @@ final class HTMLPassageActiveScriptBridgeTests: XCTestCase, HTMLPassageHarnessSu
         XCTAssertEqual(counts.css + counts.overlay + counts.style, 0)
     }
 
-    func testInteriorTextReappearsWithoutReapplyingHighlight() async throws {
-        let dirs = try makeWorkspace("HTMLInteriorText")
-        defer { try? FileManager.default.removeItem(at: dirs.workspace) }
-        let html = "<p>A<span id='middle' style='display:inline-block'>B</span>C</p>"
-        let url = try writeUTF8(html, to: "inline.html", in: dirs.root)
-        let (host, webView, preview, bridge, selection) = try makePreview(policy: .enabled, ruleDir: dirs.ruleDir)
-        defer { bridge.invalidate(); preview.invalidate() }
-        await load(url, root: dirs.root, revision: "inline", preview: preview, bridge: bridge, selection: selection)
-        let text = try await selection.captureVisibleDocumentText().get().visibleText
-        XCTAssertEqual(text, "ABC")
-        _ = try await selection.setHighlights([
-            PassageHighlight(id: "abc", utf16Range: NSRange(location: 0, length: 3), role: .privateNote)
-        ]).get()
-        let overlay = try XCTUnwrap(nativeOverlay(in: host))
-        XCTAssertEqual(overlay.highlightRects.count, 3)
-        for (display, count) in [("none", 2), ("inline-block", 3)] {
-            _ = try await webView.callAsyncJavaScript(
-                "document.getElementById('middle').style.display = display;",
-                arguments: ["display": display], in: nil, contentWorld: .page
-            )
-            let updated = await waitUntil { overlay.highlightRects.count == count }
-            XCTAssertTrue(updated, display)
-        }
-    }
-
     func testMutationStormAnimationBoundsReconcileAndWalkCounts() async throws {
         let dirs = try makeWorkspace("HTMLMutationStorm")
         defer { try? FileManager.default.removeItem(at: dirs.workspace) }

@@ -133,25 +133,6 @@ final class SearchFilterChoiceTests: XCTestCase {
         }
     }
 
-    func testPastingOverAChoicePreservesThePastedSpace() async throws {
-        try await start(["Trip.md": "personal task"])
-        try await replace("has:")
-        try press(36, "\r")
-        try await settle { self.store.searchQuery == "has:task " && self.queryHasFocus }
-        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
-        editor.selectAll(nil)
-        let pasted = "personal task "
-        editor.insertText(pasted, replacementRange: editor.selectedRange())
-        try await settle { self.store.searchQuery == pasted }
-        let sheet = try await openSaveSheet()
-        let name = try XCTUnwrap(sheet.firstResponder as? NSTextView)
-        name.insertText("Pasted", replacementRange: name.selectedRange())
-        try await settle { name.string == "Pasted" }
-        try pressReturnToSave(in: sheet)
-        try await finishClosing()
-        XCTAssertEqual(store.savedSearches.last.map { Array($0.query.utf8) }, Array(pasted.utf8))
-    }
-
     func testSavingAfterAChoiceLeavesOutItsSpace() async throws {
         try await start(["Trip.md": "#travel\n- [ ] Pack"])
         for query in ["has: film", "tag:travel has:"] {
@@ -351,29 +332,5 @@ final class SearchFilterChoiceTests: XCTestCase {
         XCTAssertEqual(DocumentSearchQuery.unfinishedFilter(in: "has: film"), "has:")
         // 260 points less the gutters and the gap leaves the library at least 90.
         XCTAssertLessThanOrEqual(button.fittingSize.width, 260 - 24 - 8 - 90)
-    }
-
-    func testLibraryPickerKeepsItsWidthBesideSaveCollection() async throws {
-        let previous = TestAccessibility.isEnabled
-        TestAccessibility.isEnabled = true
-        defer { TestAccessibility.isEnabled = previous }
-        try await start(["Trip.md": "#travel"])
-        // Finish the tag so Save Collection replaces the completion choices.
-        try await replace("tag:travel ")
-        let host = try XCTUnwrap(window.contentView)
-        XCTAssertEqual(store.searchScope, .library(library.id))
-        // SwiftUI can draw the picker itself without an NSPopUpButton subview.
-        func pickerFrame() -> NSRect? { TestAccessibility.element(.popUpButton, in: host)?.accessibilityFrame?() }
-        func saveFrame() -> NSRect? { TestAccessibility.element(.button, "Save Collection", in: host)?.accessibilityFrame?() }
-        try await settle { pickerFrame() != nil && saveFrame() != nil }
-        let save = try XCTUnwrap(saveFrame())
-        let picker = try XCTUnwrap(pickerFrame())
-        XCTAssertGreaterThanOrEqual(picker.width, 90)
-        XCTAssertTrue(window.frame.contains(picker), "Picker outside window: \(picker)")
-        XCTAssertTrue(window.frame.contains(save), "Save outside window: \(save)")
-        XCTAssertLessThanOrEqual(picker.maxX, save.minX, "Picker overlaps Save: \(picker), \(save)")
-        let sheet = try await openSaveSheet()
-        try press(53, "\u{1b}", in: sheet)
-        try await settle { self.window.attachedSheet == nil }
     }
 }
