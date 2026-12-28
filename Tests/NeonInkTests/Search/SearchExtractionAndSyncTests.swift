@@ -224,7 +224,8 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.matchCount(query, in: [library], allowedLibraryIDs: [library.id]) == 1)
             let hits = try await index.searchWithSnippets(query, in: [library])
             #expect(hits.map(\.matchedHeading) == ["Alpha Beta"])
-            #expect(hits.first?.snippet.contains("\u{E000}") == false)
+            #expect(hits.first?.snippet == "Intro Alpha Beta")
+            #expect(hits.first?.highlights == [.init(location: 6, length: 10)])
             #expect(try await index.search("\u{E000}", in: [library]).isEmpty)
         }
     }

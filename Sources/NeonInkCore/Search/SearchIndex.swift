@@ -241,6 +241,8 @@ public actor SearchIndex {
     /// between headings so a phrase cannot span two unrelated sections.
     private static let headingBoundary = "\u{E000}"
 
+    private static let headingSeparator = "\n" + headingBoundary + "\n"
+
     /// Double literal occurrences in both the index and the query. Even a
     /// prefix search for the scalar then needs two consecutive copies and cannot match the single boundary token.
     private static func indexedText(_ text: String) -> String {
@@ -336,7 +338,9 @@ public actor SearchIndex {
                 revision: SearchDatabase.text(statement, 2),
                 title: SearchDatabase.text(statement, 3)
             )
-            let rawHeadingSnippet = Self.sourceText(SearchDatabase.text(statement, 4))
+            let rawHeadingSnippet = Self.sourceText(
+                SearchDatabase.text(statement, 4).replacingOccurrences(of: Self.headingSeparator, with: "\n")
+            )
             let rawBodySnippet = Self.sourceText(SearchDatabase.text(statement, 5))
 
             // A snippet can start halfway through a heading. Replay the reader's
@@ -840,7 +844,7 @@ public actor SearchIndex {
             bindings: [
                 .int64(rowID),
                 .text(Self.indexedText(record.title)),
-                .text(record.headings.map(Self.indexedText).joined(separator: "\n" + Self.headingBoundary + "\n")),
+                .text(record.headings.map(Self.indexedText).joined(separator: Self.headingSeparator)),
                 .text(Self.indexedText(record.body))
             ]
         )
