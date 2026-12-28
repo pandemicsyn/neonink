@@ -160,7 +160,6 @@ final class LibraryReconciliationTests: XCTestCase {
         XCTAssertNil(baseline.documents[foreign.documentID])
 
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(baseline)
         let decoded = try JSONDecoder().decode(LibraryBaseline.self, from: data)
 

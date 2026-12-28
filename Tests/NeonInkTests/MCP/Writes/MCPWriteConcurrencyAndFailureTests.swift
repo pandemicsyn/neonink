@@ -34,7 +34,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
 
         stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
         library = LibraryRecord(
-            id: UUID(),
             displayName: "SharedRepo",
             rootPath: libraryRoot.path
         )
@@ -609,7 +608,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: libraryRoot)
 
         let linkedLib = LibraryRecord(
-            id: UUID(),
             displayName: "LinkedLib",
             rootPath: symlinkRoot.path
         )
@@ -843,7 +841,6 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: libraryRoot)
 
         let linkedLib = LibraryRecord(
-            id: UUID(),
             displayName: "LinkedCreateLib",
             rootPath: symlinkRoot.path
         )

@@ -307,9 +307,6 @@ final class MCPHTTPListenerTests: XCTestCase {
                 ]
             )
         }
-        defer {
-            Task { await listener.stop() }
-        }
 
         XCTAssertGreaterThan(boundPort, 0)
 

@@ -89,7 +89,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
 
         // Subcase A: Replace `content_fts` with a bogus regular table so PRAGMA quick_check passes
         // while FTS5 integrity-check throws SQLITE_ERROR (must trigger automatic wipe & recovery).
-        try SearchIndex.deleteDatabase(at: dbURL)
         do {
             var conn: OpaquePointer?
             XCTAssertEqual(sqlite3_open(dbURL.path, &conn), SQLITE_OK)

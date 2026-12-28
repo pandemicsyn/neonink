@@ -256,7 +256,6 @@ struct SearchExtractionAndSyncTests {
 
             // Fallback to filename stem when no H1 heading exists.
             let noH1Source = "## Subsection Only\n\nPlain body paragraph."
-            _ = try writeUTF8(noH1Source, to: "notes/plain-note.md", in: libRoot)
             let noH1Record = SearchRecord.make(
                 item: makeItem(relativePath: "notes/plain-note.md", in: library),
                 library: library,
@@ -353,7 +352,6 @@ struct SearchExtractionAndSyncTests {
 
             // HTML without <title> falls back to first <h1>, then filename stem.
             let h1OnlyHTML = "<html><body><h1>Headline Fallback</h1><p>Body text</p></body></html>"
-            _ = try writeUTF8(h1OnlyHTML, to: "reports/h1only.html", in: libRoot)
             let h1Record = SearchRecord.make(
                 item: makeItem(relativePath: "reports/h1only.html", in: library),
                 library: library,
@@ -363,7 +361,6 @@ struct SearchExtractionAndSyncTests {
             #expect(h1Record.title == "Headline Fallback")
 
             let untitledHTML = "<html><body><p>Just prose</p></body></html>"
-            _ = try writeUTF8(untitledHTML, to: "reports/plain-report.html", in: libRoot)
             let plainRecord = SearchRecord.make(
                 item: makeItem(relativePath: "reports/plain-report.html", in: library),
                 library: library,

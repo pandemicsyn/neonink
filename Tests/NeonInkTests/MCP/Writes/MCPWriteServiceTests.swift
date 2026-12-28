@@ -33,7 +33,6 @@ final class MCPWriteServiceTests: XCTestCase {
 
         stateURL = stateDir.appendingPathComponent("state.json", isDirectory: false)
         library = LibraryRecord(
-            id: UUID(),
             displayName: "SharedDocs",
             rootPath: libraryRoot.path,
             exclusions: LibraryRecord.defaultExclusions + ["private", "*.draft.md"]

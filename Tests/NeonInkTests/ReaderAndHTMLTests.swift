@@ -102,12 +102,8 @@ final class ReaderAndHTMLTests: XCTestCase {
 
         let remainder = budgetForBody - (fullChunks * chunk.count)
         if remainder > 0 {
-            if remainder == 1 {
-                output.append(0x0A) // '\n'
-            } else {
-                output.append(Data(repeating: 0x61, count: remainder - 1)) // 'a'
-                output.append(0x0A)
-            }
+            output.append(Data(repeating: 0x61, count: remainder - 1)) // 'a'
+            output.append(0x0A)
         }
 
         output.append(tailBytes)

@@ -1443,10 +1443,6 @@ private actor AsyncSignal {
             return
         }
         await withCheckedContinuation { continuation in
-            if isSignaled {
-                continuation.resume()
-                return
-            }
             waiters.append(continuation)
         }
     }

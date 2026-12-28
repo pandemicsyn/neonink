@@ -9,8 +9,6 @@ final class ReviewInboxStoreTests: XCTestCase {
     /// and real filesystem device/inode identities.
     private func scanSyntheticSnapshot(
         for library: LibraryRecord,
-        renames: [DocumentID: DocumentID] = [:],
-        excludedDocumentIDs: Set<DocumentID> = [],
         capturedAt: Date = Date()
     ) throws -> ReviewLibrarySnapshot {
         let items = try LibraryFileSystem.scanLibrary(library).get()
@@ -34,8 +32,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         return ReviewLibrarySnapshot(
             libraryID: library.id,
             documents: docs,
-            renames: renames,
-            excludedDocumentIDs: excludedDocumentIDs,
             activeExclusions: library.exclusions,
             capturedAt: capturedAt
         )
@@ -54,10 +50,8 @@ final class ReviewInboxStoreTests: XCTestCase {
         return ReviewSnapshotDocument(
             id: id,
             title: title ?? stem,
-            format: id.format,
             contentRevision: revision,
             fileSize: size,
-            modifiedAt: nil,
             filesystemIdentity: identity
         )
     }

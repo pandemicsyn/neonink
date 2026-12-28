@@ -74,7 +74,6 @@ final class ReviewMetadataMergeAndReceiptConsistencyTests: XCTestCase {
             )
         }
 
-        @discardableResult
         mutating func drainSingle(file: StaticString = #filePath, line: UInt = #line) async throws -> ReviewRequestApplicationOutcome {
             let pending = try queue.pendingRequests(forLibraryID: library.id)
             XCTAssertEqual(pending.count, 1, file: file, line: line)
@@ -98,7 +97,6 @@ final class ReviewMetadataMergeAndReceiptConsistencyTests: XCTestCase {
             return outcome
         }
 
-        @discardableResult
         mutating func apply(
             _ doc: Doc,
             _ metadata: ReviewSubmissionMetadata?,
