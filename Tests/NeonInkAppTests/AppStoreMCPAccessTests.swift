@@ -768,6 +768,26 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.mcpGrantStatus(for: library.id), .active(.readWrite))
     }
 
+    func testErasingANewRuleRestoresBatchInputButKeepsAnActiveEditLiteral() throws {
+        var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["Jan, Feb"]))
+        rules.input = "Mar, Apr"
+        rules.singleRule = true
+        XCTAssertEqual(try rules.proposal.get().patterns, ["Jan, Feb", "Mar, Apr"])
+        rules.input = ""
+        XCTAssertFalse(rules.isEditing)
+        XCTAssertFalse(rules.singleRule)
+        rules.input = "May, Jun"
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["Jan, Feb", "May", "Jun"])
+
+        rules.edit("Jan, Feb")
+        rules.input = ""
+        XCTAssertTrue(rules.isEditing)
+        rules.input = "Jul, Aug"
+        rules.apply()
+        XCTAssertEqual(rules.draft.patterns, ["May", "Jun", "Jul, Aug"])
+    }
+
     func testCommaFolderRuleStaysLiteralThroughPreviewAndUpdate() throws {
         var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["Jan, Feb", "Archive"]))
         rules.edit("Jan, Feb")

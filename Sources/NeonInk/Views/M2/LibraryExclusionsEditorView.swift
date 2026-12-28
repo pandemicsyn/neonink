@@ -5,7 +5,12 @@ import SwiftUI
 /// never removes the previous rule or lets Save silently drop what is in the field.
 struct ExclusionRuleEditor {
     var draft: LibraryExclusionsDraft
-    var input = ""
+    var input = "" {
+        didSet {
+            if !isEditing { singleRule = false }
+        }
+    }
+
     var editing: String?
     var singleRule = false
 
