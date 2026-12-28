@@ -123,6 +123,7 @@ public enum MCPReadService {
         var allPending: [PendingItem] = []
         var incomplete = false
         for library in selectedLibraries {
+            try Task.checkCancellation()
             let pinnedRoot: PinnedFileAccess.PinnedRoot
             do {
                 pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
@@ -156,6 +157,7 @@ public enum MCPReadService {
             }
         }
 
+        try Task.checkCancellation()
         let totalCount = allPending.count
         let clampedOffset = max(0, offset)
         let clampedLimit = max(0, limit)
@@ -169,7 +171,7 @@ public enum MCPReadService {
             )
         }
 
-        let endIndex = min(totalCount, clampedOffset + clampedLimit)
+        let endIndex = clampedOffset + min(clampedLimit, totalCount - clampedOffset)
         let pageSlice = allPending[clampedOffset..<endIndex]
         let hasMore = endIndex < totalCount
 
@@ -185,7 +187,8 @@ public enum MCPReadService {
         summaries.reserveCapacity(pageSlice.count)
 
         for entry in pageSlice {
-            var revision: String?
+            try Task.checkCancellation()
+            var inspected: PinnedFileAccess.FileRevisionIdentity?
             var availability: MCPDocumentAvailability?
             if includeRevisions {
                 let pinnedRoot: PinnedFileAccess.PinnedRoot
@@ -198,14 +201,15 @@ public enum MCPReadService {
                     incomplete = true
                     continue
                 }
-                revision = try? PinnedFileAccess.inspectFileUnderPinnedRoot(
+                inspected = try? PinnedFileAccess.inspectFileUnderPinnedRoot(
                     pinnedRoot: pinnedRoot,
                     library: entry.library,
                     path: entry.file.relativePath
-                ).revision
+                )
+                try Task.checkCancellation()
                 // A confirmed offloaded file still occupies its page in the listing. Never
                 // manufacture a revision, or turn an unrelated read failure into a summary.
-                if revision != nil {
+                if inspected != nil {
                     availability = .local
                 } else if let cloud = offloadedDocument(in: entry.library, path: entry.file.relativePath),
                           cloud.path == entry.file.relativePath {
@@ -222,14 +226,15 @@ public enum MCPReadService {
                     path: entry.file.relativePath,
                     title: fallbackTitle(forPath: entry.file.relativePath),
                     format: entry.file.format,
-                    byteCount: entry.file.fileSize,
-                    modifiedAt: entry.file.modifiedAt,
-                    revision: revision,
+                    byteCount: inspected?.byteCount ?? entry.file.fileSize,
+                    modifiedAt: inspected?.modifiedAt ?? entry.file.modifiedAt,
+                    revision: inspected?.revision,
                     availability: availability
                 )
             )
         }
 
+        try Task.checkCancellation()
         return MCPDocumentListResult(
             documents: summaries,
             totalCount: totalCount,
@@ -429,7 +434,7 @@ public enum MCPReadService {
                 let extracted = raw.format == .markdown
                     ? MarkdownRecordExtractor.extract(source: body, fallbackTitle: "") { _ in }
                     : HTMLRecordExtractor.extract(source: body, fallbackTitle: "") { _ in }
-                guard let facts = extracted.facts else { return nil }
+                guard let facts = extracted.facts else { throw DocumentReadError.unreadableDocument(path: raw.path) }
                 for predicate in filters.predicates {
                     switch predicate {
                     case .task(let required) where required == facts.task.isEmpty: return nil
@@ -860,10 +865,11 @@ public enum MCPReadService {
         if let bestLine {
             matchedLineNumber = bestLine.lineNumber
             snippet = makeSearchSnippet(from: bestLine.text, normalizedQuery: normalizedQuery, queryTerms: queryTerms)
-            if let directHeading = matchedSection, bestHeadingScore >= 35 {
+            if let directHeading = matchedSection, bestHeadingScore >= 35,
+               (directHeading.line...directHeading.endLine).contains(bestLine.lineNumber) {
                 finalSection = directHeading
             } else {
-                finalSection = enclosingSection(forLine: bestLine.lineNumber, in: parsed.sections) ?? matchedSection
+                finalSection = enclosingSection(forLine: bestLine.lineNumber, in: parsed.sections)
             }
         } else if let matchedSection {
             finalSection = matchedSection

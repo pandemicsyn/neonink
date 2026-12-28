@@ -142,7 +142,7 @@ enum NeonInkMCPTools {
                 limit: try MCPArgumentValidator.optionalBoundedInt(
                     "limit",
                     in: arguments,
-                    default: 100,
+                    default: limits.defaultListLimit,
                     range: 1...limits.maxListLimit
                 ),
                 offset: try MCPArgumentValidator.optionalBoundedInt(
@@ -165,7 +165,7 @@ enum NeonInkMCPTools {
                 libraryID: try MCPArgumentValidator.optionalUUID("library_id", in: arguments),
                 prefix: prefix,
                 limit: try MCPArgumentValidator.optionalBoundedInt(
-                    "limit", in: arguments, default: min(100, limits.maxListLimit), range: 1...limits.maxListLimit
+                    "limit", in: arguments, default: limits.defaultListLimit, range: 1...limits.maxListLimit
                 ),
                 offset: try MCPArgumentValidator.optionalBoundedInt(
                     "offset", in: arguments, default: 0, range: 0...limits.maxListOffset
@@ -190,7 +190,7 @@ enum NeonInkMCPTools {
                 limit: try MCPArgumentValidator.optionalBoundedInt(
                     "limit",
                     in: arguments,
-                    default: min(20, limits.maxSearchLimit),
+                    default: limits.defaultSearchLimit,
                     range: 1...limits.maxSearchLimit
                 )
             )
@@ -285,7 +285,7 @@ enum NeonInkMCPTools {
                 limit: try MCPArgumentValidator.optionalBoundedInt(
                     "limit",
                     in: arguments,
-                    default: 50,
+                    default: limits.defaultBacklinksLimit,
                     range: 1...limits.maxBacklinksLimit
                 )
             )

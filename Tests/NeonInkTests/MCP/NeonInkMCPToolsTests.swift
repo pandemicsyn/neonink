@@ -466,6 +466,60 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertThrowsError(try MCPArgumentValidator.validateTree(["query": .array([.double(.infinity)])], maxDepth: 32))
     }
 
+    func testConfiguredDefaultsAndMetadataCeilingsMatchDispatch() async throws {
+        let limits = MCPInputLimits(maxListLimit: 5, maxSearchLimit: 4, maxBacklinksLimit: 3,
+                                    maxMetaTitleBytes: 200, maxMetaMessageBytes: 2000, maxMetaAgentBytes: 100,
+                                    maxMetaSessionProviderBytes: 128, maxMetaSessionIDBytes: 512,
+                                    maxCommentsLimit: 2, maxMessagesPerThread: 1)
+        let fake = FakeMCPToolHandler()
+        let (server, client) = try await connectClient(handler: fake, configuration: .init(limits: limits))
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let catalog = MCPToolCatalog.tools(limits: limits)
+        func properties(_ tool: String) throws -> [String: MCP.Value] {
+            let entry = try XCTUnwrap(catalog.first { $0.name == tool })
+            return try XCTUnwrap(entry.inputSchema.objectValue?["properties"]?.objectValue)
+        }
+        for (tool, key, cap) in [("list_documents", "limit", 5), ("search", "limit", 4), ("get_backlinks", "limit", 3),
+                                 ("get_comments", "limit", 2), ("get_comments", "max_messages_per_thread", 1)] {
+            let field = try XCTUnwrap(properties(tool)[key]?.objectValue)
+            XCTAssertEqual(field["maximum"], .int(cap))
+            XCTAssertTrue(try XCTUnwrap(field["description"]?.stringValue).contains("(default \(cap))"))
+        }
+        for limit: MCP.Value? in [nil, .null] {
+            var args: [String: MCP.Value] = ["library_id": .string(sampleLibraryID.uuidString)]
+            args["limit"] = limit
+            let docs = try await client.callTool(name: "list_documents", arguments: args)
+            XCTAssertFalse(docs.isError)
+            XCTAssertEqual(fake.recordedCalls.listDocuments.last?.limit, 5)
+            args["path"] = .string("plan.md")
+            let links = try await client.callTool(name: "get_backlinks", arguments: args)
+            XCTAssertFalse(links.isError)
+            XCTAssertEqual(fake.recordedCalls.getBacklinks.last?.limit, 3)
+        }
+        let meta = try XCTUnwrap(properties("request_review")["meta"]?.objectValue?["properties"]?.objectValue)
+        let session = try XCTUnwrap(meta["session"]?.objectValue?["properties"]?.objectValue)
+        for (key, cap) in [("title", 160), ("message", 1000), ("agent", 80), ("provider", 64), ("id", 256)] {
+            let field = try XCTUnwrap((meta[key] ?? session[key])?.objectValue)
+            let description = try XCTUnwrap(field["description"]?.stringValue)
+            XCTAssertTrue(description.contains("Maximum \(cap) UTF-8 bytes"))
+            let value = MCP.Value.string(String(repeating: "x", count: cap + 1))
+            var metadata: [String: MCP.Value] = [key: value]
+            if session[key] != nil {
+                XCTAssertTrue(description.contains("ASCII"))
+                var pair: [String: MCP.Value] = ["provider": .string("codex"), "id": .string("123")]
+                pair[key] = value
+                metadata = ["session": .object(pair)]
+            }
+            let result = try await client.callTool(name: "request_review", arguments: [
+                "library_id": .string(sampleLibraryID.uuidString), "path": .string("plan.md"),
+                "expected_revision": .string(sampleRevision), "meta": .object(metadata)
+            ])
+            XCTAssertTrue(result.isError)
+            XCTAssertEqual(try decodeToolPayloadText(result)["error"]?.objectValue?["code"]?.stringValue, "payload_too_large")
+        }
+        XCTAssertTrue(fake.recordedCalls.requestReview.isEmpty)
+    }
+
     func testStrictInputValidationAndBoundsReturnRecoverableToolErrors() async throws {
         let limits = MCPInputLimits(
             maxMessageBytes: 64 * 1024,

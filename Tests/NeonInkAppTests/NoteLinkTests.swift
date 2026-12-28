@@ -12,6 +12,11 @@ final class NoteLinkTests: XCTestCase {
         let link = try XCTUnwrap(NoteLink.command(["open", "./a #+&%.md", "--heading", title], cwd: cwd))
         XCTAssertEqual(NoteLink(link), NoteLink(library: nil, path: "/Users/test/My Project/a #+&%.md", heading: .init(title: title)))
         XCTAssertTrue(link.absoluteString.contains("%2B"))
+        for heading in ["--help", "--json", "a=b"] {
+            let target = try XCTUnwrap(NoteLink.command(["open", "Guide.md", "--heading=" + heading], cwd: cwd))
+            XCTAssertEqual(NoteLink(target)?.heading?.title, heading)
+        }
+        XCTAssertNil(NoteLink.command(["open", "Guide.md", "--heading="], cwd: cwd))
         for args in [[], ["review", "./a.md"], ["open", "https://host/a.md"], ["open", "a.html"], ["open", "./a.md", "--heading", ""]] {
             XCTAssertNil(NoteLink.command(args, cwd: cwd))
         }

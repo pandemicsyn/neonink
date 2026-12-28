@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import NeonInkCore
+import Synchronization
 import XCTest
 
 final class MCPDiscoverySearchBacklinksTests: XCTestCase {
@@ -29,6 +30,10 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(docsOnly.documents.map(\.path), ["docs/a1.md", "docs/sub/a2.md"])
         XCTAssertTrue(docsOnly.documents.allSatisfy { $0.revision?.count == 64 })
 
+        let tail = try MCPReadService.listDocuments(in: [libA], pathPrefix: "docs/", limit: .max, offset: 1)
+        XCTAssertEqual(tail.documents, Array(docsOnly.documents.suffix(1)))
+        XCTAssertFalse(tail.hasMore)
+
         // Format filter
         let htmlOnly = try MCPReadService.listDocuments(in: [libA, libB], format: .html, includeRevisions: false)
         XCTAssertEqual(htmlOnly.documents.map(\.path), ["reports/bench.html"])
@@ -54,6 +59,59 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         XCTAssertEqual(pagedIDs, libA.id.uuidString < libB.id.uuidString ? alpha + beta : beta + alpha)
         let reversed = try MCPReadService.listDocuments(in: [libB, libA])
         XCTAssertEqual(reversed.documents.map { DocumentID(libraryID: $0.libraryID, relativePath: $0.path) }, pagedIDs)
+    }
+
+    func testListingUsesMetadataFromTheHashedFile() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("Old", to: "Plan.md", in: root)
+        let replacement = Data("A longer revision".utf8)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let changed = Mutex(false)
+        let drive = ICloudDrive { url in
+            if url.lastPathComponent == "Plan.md", changed.withLock({ flag in
+                defer { flag = true }
+                return !flag
+            }) {
+                do {
+                    try replacement.write(to: url)
+                    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+                } catch { XCTFail("Fixture update failed: \(error)") }
+            }
+            return ICloudMetadata(isUbiquitous: false, availability: .local)
+        }
+        let page = try ICloudDrive.$current.withValue(drive) { try MCPReadService.listDocuments(in: [library]) }
+        let row = try XCTUnwrap(page.documents.first)
+        XCTAssertEqual(row.revision, DocumentRevisionHasher.sha256Hex(data: replacement))
+        XCTAssertEqual(row.byteCount, Int64(replacement.count))
+        XCTAssertEqual(row.modifiedAt, date)
+    }
+
+    func testSearchSectionContainsTheMatchingLineEvenWhenALaterHeadingMatches() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("# Intro\nrollback plan example\n# Rollback Plan\nOther text", to: "Plan.md", in: root)
+        let hit = try XCTUnwrap(MCPReadService.search(query: "rollback plan", in: [library]).hits.first)
+        XCTAssertEqual(hit.line, 2)
+        XCTAssertEqual(hit.snippet, "rollback plan example")
+        let section = try MCPReadService.readSection(library: library, path: hit.path, sectionID: XCTUnwrap(hit.sectionID))
+        XCTAssertTrue(section.content.contains(hit.snippet))
+    }
+
+    func testUnparsedTaskFiltersReportIncompleteForBothPolarities() throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let task = "- [ ] Print\n"
+        try writeUTF8(task, to: "Small.md", in: root)
+        try writeUTF8(task + String(repeating: "x", count: 2 * 1024 * 1024), to: "Large.md", in: root)
+        for query in ["has:task", "-has:task"] {
+            let result = try MCPReadService.search(query: query, in: [library])
+            XCTAssertTrue(result.incomplete)
+            XCTAssertEqual(result.hits.map(\.path), query == "has:task" ? ["Small.md"] : [])
+        }
     }
 
     func testQuotedSourceAndNumericTagParents() throws {
@@ -219,6 +277,14 @@ final class MCPDiscoverySearchBacklinksTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
         try writeUTF8("#sky", to: "Morning.md", in: root)
+        for revisions in [true, false] {
+            let listing = Task { @MainActor in try MCPReadService.listDocuments(in: [library], includeRevisions: revisions) }
+            listing.cancel()
+            do {
+                _ = try await listing.value
+                XCTFail("A cancelled listing should not return results.")
+            } catch is CancellationError {}
+        }
         let request = Task { @MainActor in try MCPReadService.listTags(in: [library]) }
         request.cancel()
         do {
