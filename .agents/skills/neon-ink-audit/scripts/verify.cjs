@@ -12,6 +12,7 @@ if (!root || !out) throw Error("Usage: node scripts/verify.cjs WORKSPACE OUTPUT"
 const template = fs.readFileSync(path.join(__dirname, "../assets/report.js"), "utf8");
 const read = (base, file) => fs.readFileSync(path.join(base, file));
 const source = JSON.parse(read(root, "audit.json"));
+const captures = new Set(source.screens.flatMap(s => [s.shot, ...(s.more ?? []).map(item => item.shot)]));
 const original = (folder, key) => {
   const file = fs.readdirSync(folder).find(n => path.parse(n).name === key && /\.(jpe?g|png)$/.test(n));
   assert(file, "Missing original " + key);
@@ -29,7 +30,7 @@ async function verify(name) {
   if (!embedded) assert.deepEqual(screens.map(s => s.key), source.screens.map(s => s.key));
   for (const [key, url] of Object.entries(media)) {
     if (key === "logo") continue;
-    const { file, bytes } = original(path.join(root, sizes[key] ? "captures" : "art"), key);
+    const { file, bytes } = original(path.join(root, captures.has(key) ? "captures" : "art"), key);
     if (web) assert.equal(url, "./" + file);
     else assert.match(url, /^data:image\/(png|jpeg);base64,/);
     const actual = web ? read(path.dirname(filename), file) : Buffer.from(url.split(",")[1], "base64");
@@ -56,7 +57,7 @@ async function verify(name) {
   };
   const act = key => click('[data-act="' + key + '"]');
   const checkStudy = label => {
-    assert.equal($(".study").getAttribute("aria-label"), "Proposed design for " + label);
+    assert.equal($($("#overlay").open ? "#overlay .study" : ".study").getAttribute("aria-label"), "Proposed design for " + label);
     for (const image of $$(".study image")) assert(Object.values(media).includes(image.getAttribute("href")));
   };
   const checkHeadings = s => {
@@ -86,6 +87,7 @@ async function verify(name) {
   w.print = () => {
     printed++;
     w.dispatchEvent(new w.Event("beforeprint"));
+    assert.match($(".print-intro p").textContent, /^Audit summary · /);
     assert.equal($$(".print-plate").length, screens.length + (plan ? 1 : 0));
     w.dispatchEvent(new w.Event("afterprint"));
   };
@@ -183,7 +185,7 @@ async function verify(name) {
       nav("s/" + target.key + "/1/2/0");
       assert.equal($("#main h1").textContent, target.title);
       assert.equal(Boolean($(".study")), Boolean(target.idea));
-      assert.equal('Print audit summary', $('[data-act="print"]').title);
+      assert.equal($('[data-act="print"]').title, "Print audit summary");
       act("print");
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(printed, 1);
