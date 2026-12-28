@@ -75,6 +75,12 @@ public struct FullTextSearchView: View {
     @State private var inventory: [TagSuggestion] = []
     @State private var loadedKey: TagInventoryKey?
 
+    private var queryStorage: NSTextStorage? {
+        let window = store?.itemReaderWindow ?? NSApp.keyWindow
+        guard addedSpaces.hasMarkers, isQueryFocused, let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
+        return editor.textStorage
+    }
+
     /// The caret while the field has focus.
     private var liveCaret: String.Index? {
         // During typing SwiftUI can publish the new selection against the
@@ -312,6 +318,11 @@ public struct FullTextSearchView: View {
             footer
         }
         .background(colors.listBackground.swiftUIColor)
+        .onReceive(NotificationCenter.default.publisher(for: NSTextStorage.didProcessEditingNotification, object: (queryStorage as AnyObject?) ?? NSNull())) { event in
+            guard let storage = event.object as? NSTextStorage, storage === queryStorage,
+                  storage.editedMask.contains(.editedCharacters), !storage.string.utf8.elementsEqual(query.utf8) else { return }
+            addedSpaces.update(to: storage.string, editedRange: storage.editedRange)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             if DocumentSearchQuery(parsing: query).dependsOnCurrentDay { store?.executeSearchNow() }
         }
