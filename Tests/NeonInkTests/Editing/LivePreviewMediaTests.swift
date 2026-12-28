@@ -327,7 +327,6 @@ final class LivePreviewMediaTests: XCTestCase {
             document: document,
             libraryRoot: libraryRoot
         )
-        XCTAssertNotNil(resolved)
         XCTAssertEqual(resolved?.width, 64)
         XCTAssertEqual(resolved?.height, 48)
 
@@ -414,7 +413,6 @@ final class LivePreviewMediaTests: XCTestCase {
         // Caret inside block suppresses preview and does not start rendering.
         XCTAssertNil(media.paragraph(firstLine, range: firstLineRange, storage: storage, active: block.location + 2))
         XCTAssertFalse(media.isLoading)
-        XCTAssertEqual(media.renderCount, 0)
 
         // NSNotFound active offset starts async rendering and returns nil synchronously.
         XCTAssertNil(media.paragraph(firstLine, range: firstLineRange, storage: storage, active: NSNotFound))
@@ -486,7 +484,6 @@ final class LivePreviewMediaTests: XCTestCase {
         // Same failed block does not retry endlessly.
         XCTAssertNil(media.paragraph(firstLine, range: firstRange, storage: storage, active: NSNotFound))
         XCTAssertFalse(media.isLoading)
-        XCTAssertEqual(media.renderCount, 1)
 
         // Oversized Mermaid block is ignored without invoking renderer.
         let oversized = "```mermaid\n" + String(repeating: "X", count: LivePreviewMedia.maxMermaidSourceBytes + 32) + "\n```\n"

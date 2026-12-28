@@ -549,7 +549,6 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let written = try String(contentsOf: fileURL, encoding: .utf8)
         XCTAssertEqual(written, "# Guide\n\n## Alpha\nNew A\n\n## Beta\nOld B\n")
-        XCTAssertFalse(written.contains("\r"))
         XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: Data(written.utf8)))
     }
 
@@ -1417,7 +1416,6 @@ final class MCPWriteServiceTests: XCTestCase {
         let flowExpected = Data((flowFrontmatter + "# Real Heading\n\nUpdated body.\n").utf8)
         let flowWritten = try Data(contentsOf: flowURL)
         XCTAssertEqual(flowWritten, flowExpected)
-        XCTAssertEqual(flowWritten.prefix(flowFrontmatter.utf8.count), Data(flowFrontmatter.utf8))
         XCTAssertEqual(flowWrite.revision, DocumentRevisionHasher.sha256Hex(data: flowExpected))
 
         // Case 2: `$schema` and `@context` keys in CRLF frontmatter with UTF-8 BOM
@@ -1455,10 +1453,6 @@ final class MCPWriteServiceTests: XCTestCase {
         schemaExpected.append(Data((schemaFrontmatter + "# Real Heading\r\n\r\nRevised body.\r\n").utf8))
         let schemaWritten = try Data(contentsOf: schemaURL)
         XCTAssertEqual(schemaWritten, schemaExpected)
-        XCTAssertEqual(
-            schemaWritten.prefix(bom.count + schemaFrontmatter.utf8.count),
-            bom + Data(schemaFrontmatter.utf8)
-        )
         XCTAssertEqual(schemaWrite.revision, DocumentRevisionHasher.sha256Hex(data: schemaExpected))
     }
 }

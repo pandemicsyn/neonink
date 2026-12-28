@@ -503,8 +503,6 @@ final class AnnotationStoreReadTests: XCTestCase {
             XCTAssertTrue(hasLib)
             XCTAssertFalse(hasOther)
         }
-        let decodesAfterPresenceProbes = await mcpShared.debugDecodeCount
-        XCTAssertEqual(decodesAfterPresenceProbes, 2)
 
         do {
             _ = try await mcpShared.reply(

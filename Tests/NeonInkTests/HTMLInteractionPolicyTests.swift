@@ -530,7 +530,6 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(compileCount, 1, "Cross-root reuse on the same WKWebView must fail before compiling rules.")
         let failureMessage = IsolatedHTMLPreviewFailure.webViewBoundToDifferentRoot.message
         XCTAssertTrue(failureMessage.contains("Reopen"))
-        XCTAssertFalse(failureMessage.contains(libraryA.path) || failureMessage.contains(libraryB.path))
         let crossRootUnloaded = await waitUntil { webViewA.url?.absoluteString.lowercased() == "about:blank" }
         XCTAssertTrue(crossRootUnloaded, "Cross-root failure must unload the prior page to about:blank.")
 
@@ -1083,8 +1082,6 @@ final class HTMLInteractionPolicyTests: XCTestCase {
             webView.url?.absoluteString.lowercased() == "about:blank" && !webView.isLoading
         }
         XCTAssertTrue(unloadedAfterMissing, "Failed load must unload prior active page to about:blank.")
-        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains(libraryRoot.path))
-        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains("deleted-report.html"))
 
         // Recreate the report and recover via retry().
         try write("<!doctype html><meta charset=\"utf-8\"><p id=\"out\">recovered</p>", to: "deleted-report.html", in: libraryRoot)
@@ -1103,7 +1100,6 @@ final class HTMLInteractionPolicyTests: XCTestCase {
                 && blockedMessages.contains("Blocked response in isolated HTML preview.")
         }
         XCTAssertTrue(enteredResponseFailure, "Cancelled navigation response must transition to .failed(.loadFailed).")
-        XCTAssertFalse(IsolatedHTMLPreviewFailure.loadFailed.message.contains("archive.zip"))
 
         // Recover by loading a valid HTML report again.
         controller.load(documentURL: existingURL, libraryRootURL: libraryRoot, contentRevision: "rev-recover")

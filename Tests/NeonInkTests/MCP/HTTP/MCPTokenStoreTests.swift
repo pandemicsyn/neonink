@@ -186,9 +186,6 @@ final class MCPTokenStoreTests: XCTestCase {
                 token.unicodeScalars.allSatisfy { allowedCharacters.contains($0) },
                 "Token must contain strictly opaque HTTP-header-safe Base64URL characters"
             )
-            XCTAssertFalse(token.contains("="))
-            XCTAssertFalse(token.contains("+"))
-            XCTAssertFalse(token.contains("/"))
             XCTAssertTrue(seenTokens.insert(token).inserted, "Each replace() call must generate a unique token")
             XCTAssertEqual(try store.load(), token)
             XCTAssertEqual(backend.itemCount(), 1)

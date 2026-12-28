@@ -691,7 +691,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let (summary1, summary2) = try await (primaryTask.value, secondaryTask.value)
 
         XCTAssertEqual(summary1.totalIndexedDocuments, 2)
-        XCTAssertEqual(summary2.totalIndexedDocuments, 2)
         XCTAssertEqual(Set(summary2.librarySummaries.map(\.libraryID)), [libA.id, libB.id])
         XCTAssertEqual(summary1, summary2)
         let pendingAfterCoalesced = await coordinator.hasPendingWork()

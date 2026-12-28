@@ -21,8 +21,6 @@ final class SourceTextCodecTests: XCTestCase {
         let crlfData = Data(SourceTextCodec.utf8BOM) + Data("# Title\r\n\r\nBody line\r\n".utf8)
         let crlfDecoded = try XCTUnwrap(SourceTextCodec.decode(crlfData))
         XCTAssertEqual(crlfDecoded.editorText, "# Title\n\nBody line\n")
-        XCTAssertFalse(crlfDecoded.editorText.contains("\r"))
-        XCTAssertFalse(crlfDecoded.editorText.hasPrefix("\u{FEFF}"))
         XCTAssertTrue(crlfDecoded.profile.hasUTF8BOM)
         XCTAssertEqual(crlfDecoded.profile.preferredLineEnding, .crlf)
         XCTAssertFalse(crlfDecoded.profile.hasMixedLineEndings)
@@ -245,7 +243,6 @@ final class SourceTextCodecTests: XCTestCase {
             profile: decoded.profile
         )
         XCTAssertEqual(encodedCanonicalChange, Data("\(nfcCafe)\r\n\(nfdNaive)\r\nnotes\r\n".utf8))
-        XCTAssertNotEqual(encodedCanonicalChange, raw)
 
         // 3. A document containing both NFC and NFD forms on distinct lines keeps each distinct.
         let bothRaw = Data("\(nfcCafe)\n\(nfdCafe)\r\ntail\n".utf8)

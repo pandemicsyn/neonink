@@ -203,7 +203,6 @@ final class LibraryItemOperationTests: XCTestCase {
         }
 
         let remainingPlan = try LibraryItemPlan(library: library, source: "Field", action: .copy, destination: "Archive/Field")
-        var remainingStagingPath: String?
         XCTAssertThrowsError(try remainingPlan.commit(stateURL: state, trashDirectory: nil, afterCopyFile: { _ in
             throw SimulatedStop()
         })) { error in
@@ -218,9 +217,7 @@ final class LibraryItemOperationTests: XCTestCase {
             XCTAssertEqual(LibraryRootIdentity.capture(at: url), LibraryRootIdentity.capture(at: expected))
             XCTAssertEqual(detail.underlyingDescription, "Disk write interrupted")
             XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(detail.stagingRelativePath).path))
-            remainingStagingPath = detail.stagingRelativePath
         }
-        XCTAssertNotNil(remainingStagingPath)
     }
 
     func testMarkdownLinkAllowedWhileSymbolicLinkTriggersUnsafeDetail() throws {

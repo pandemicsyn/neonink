@@ -810,7 +810,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTFail("Expected threadNotFound for thread belonging to libB")
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error, .threadNotFound(threadID: threadB.id))
-            XCTAssertEqual(error.code, .notFound)
             assertNoLeak(error, forbiddenSubstrings: [libB.displayName, libBRoot.path])
         }
 
@@ -1138,7 +1137,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTFail("Expected symlinkNotAllowed when file swapped to symlink before commit")
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error, .symlinkNotAllowed(path: "guide.md"))
-            XCTAssertEqual(error.code, .invalidPath)
         }
         XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), beforeExclusionBytes)
         // Restore regular guide.md.
@@ -1166,7 +1164,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTFail("Expected threadNotFound after thread deletion")
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error, .threadNotFound(threadID: transientThread.id))
-            XCTAssertEqual(error.code, .notFound)
             assertNoLeak(error, forbiddenSubstrings: forbidden)
         }
 
@@ -1451,7 +1448,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTFail("Expected accessDenied after revocation while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .accessDenied)
-                XCTAssertEqual(error.code, .accessDenied)
                 XCTAssertNil(error.toolExecutionError.currentRevision)
                 assertNoLeak(error, forbiddenSubstrings: forbidden)
             }
@@ -1507,7 +1503,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTFail("Expected writeAccessRequired after downgrade while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .writeAccessRequired)
-                XCTAssertEqual(error.code, .writeAccessRequired)
                 assertNoLeak(error, forbiddenSubstrings: forbidden)
             }
             XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), baselineBytes)
@@ -1653,8 +1648,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTFail("Expected staleRevision after concurrent disk edit while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .staleRevision(expectedRevision: rev1, currentRevision: rev2))
-                XCTAssertEqual(error.code, .conflict)
-                XCTAssertEqual(error.toolExecutionError.currentRevision, rev2)
                 assertNoLeak(error, forbiddenSubstrings: forbidden)
             }
             XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), baselineBytes)
@@ -1769,7 +1762,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTFail("Expected excludedPath when path is excluded while waiting on write lock")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .excludedPath(path: "plan.md"))
-                XCTAssertEqual(error.code, .invalidPath)
                 assertNoLeak(error, forbiddenSubstrings: forbidden)
             }
             XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), baselineBytes)
@@ -1828,7 +1820,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTFail("Expected accessDenied rather than leaking threadNotFound after revocation")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .accessDenied)
-                XCTAssertEqual(error.code, .accessDenied)
                 assertNoLeak(error, forbiddenSubstrings: forbidden)
             }
         }
@@ -2044,8 +2035,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTFail("Expected threadCapacityExceeded on full thread")
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error, .threadCapacityExceeded(limit: 3))
-            XCTAssertEqual(error.code, .payloadTooLarge)
-            XCTAssertEqual(error.toolExecutionError.code, .payloadTooLarge)
             XCTAssertTrue(error.toolExecutionError.message.contains("3"))
             assertNoLeak(error, forbiddenSubstrings: forbidden)
         }
@@ -2129,7 +2118,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTFail("Expected accessDenied when revoked while waiting for full thread")
         } catch let error as MCPFeedbackError {
             XCTAssertEqual(error, .accessDenied)
-            XCTAssertEqual(error.code, .accessDenied)
             assertNoLeak(error, forbiddenSubstrings: forbidden)
         }
         XCTAssertTrue(serviceNotifications.withLock { $0 }.isEmpty)
@@ -2603,7 +2591,6 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTFail("Expected staleRevision after same-inode same-size in-place edit")
             } catch let error as MCPFeedbackError {
                 XCTAssertEqual(error, .staleRevision(expectedRevision: rev1, currentRevision: rev2))
-                XCTAssertEqual(error.toolExecutionError.currentRevision, rev2)
             }
             XCTAssertEqual(rehashCount.withLock { $0 }, 1)
             XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), bytesBeforeInPlace)

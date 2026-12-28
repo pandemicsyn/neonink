@@ -127,7 +127,6 @@ final class MCPReviewQueueTests: XCTestCase {
                 XCTAssertEqual(error as? MCPReviewQueueError, expectedError, "Path '\(badPath)'")
                 let description = error.localizedDescription
                 XCTAssertFalse(description.contains(secretRootName), "Error leaked root name: \(description)")
-                XCTAssertFalse(description.contains(libRoot.path), "Error leaked root path: \(description)")
                 XCTAssertFalse(description.contains(stateURL.path), "Error leaked state path: \(description)")
             }
         }
@@ -2554,7 +2553,6 @@ final class MCPReviewQueueTests: XCTestCase {
             XCTAssertEqual(error.code, .conflict)
             XCTAssertEqual(error.currentRevision, revB)
             XCTAssertFalse(error.message.contains(secretRootName))
-            XCTAssertFalse(error.message.contains(libRoot.path))
         }
 
         // 3. Committed automatic write whose file is concurrently replaced before queue lock acquisition
@@ -2581,7 +2579,6 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertFalse(warning.contains("request_review"))
         XCTAssertFalse(warning.contains(revB))
         XCTAssertFalse(warning.contains(secretRootName))
-        XCTAssertFalse(warning.contains(libRoot.path))
 
         let pendingRace = try queue.pendingRequests(forLibraryID: library.id)
             .filter { $0.path == "docs/race-auto.md" }

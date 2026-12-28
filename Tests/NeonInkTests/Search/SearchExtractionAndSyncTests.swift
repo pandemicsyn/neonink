@@ -94,7 +94,6 @@ struct SearchExtractionAndSyncTests {
             let index = try SearchIndex(databaseURL: database)
             _ = try await index.syncLibrary(library)
             let rows = try await references(index)
-            #expect(rows.count == 3)
             #expect(Set(rows.map(\.id)).count == 3)
             #expect(rows.map(\.linkText) == ["the lagoon", "tripod", nil])
             #expect(rows.map(\.sourceHeadingSlug) == ["exposure", "exposure-1", nil])
