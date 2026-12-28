@@ -5,32 +5,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.13</title>
-      <pubDate>Mon, 28 Dec 2026 15:52:33 GMT</pubDate>
-      <description sparkle:format="markdown">### Before you update, save your work
+      <title>Neon Ink 1.0.0-beta.14</title>
+      <pubDate>Mon, 28 Dec 2026 19:10:45 GMT</pubDate>
+      <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save any unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll start with an empty workspace and need to add your folders again. Your files stay where they are. If you’re already on beta 13, your libraries carry over.
 
-**Beta 13 starts with an empty workspace.** If you’re on beta 12 or earlier, save any unfinished edits, [export your custom themes](https://neonink.app/themes/#settings--appearance) and back up your Mac before installing.
+### Close the window, keep your place
 
-Your Markdown, HTML and attachments stay where they are. [Add your folders again](https://neonink.app/install/#open-a-folder) to open them. Your old workspace stays on your Mac, but its recovery drafts, comments, approvals, favorites, collections and reading history won’t carry over. Agent access starts off. You can [reconnect your agents](https://neonink.app/mcp/#set-up-access) when you’re ready.
+Closing the window now leaves Neon Ink in the Dock. Click its icon to bring the window back. Choose **Neon Ink → Quit Neon Ink** (`⌘Q`) when you’re done.
 
-### Find your place again
+### Click into a note without the flicker
 
-Long folder names are easier to read in a narrow sidebar. When you reopen a long note, the editor brings the same passage back into view. If the file changes while you’re editing, Neon Ink keeps your unsaved changes available to compare with the saved file.
+The title stays put when you first click into a note. Before, it briefly showed its Markdown, even when you clicked somewhere else.
 
-### Keep up with changes across a library
+We also shortened the last step of setup so you can get to your notes sooner.
 
-When another app edits several notes at once, Neon Ink can update search, tags and smart collections together. Links to repeated headings and embedded files now take you to the right place more reliably.
-
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.13</description>
-      <sparkle:version>1100.0.13</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.13</sparkle:shortVersionString>
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.14</description>
+      <sparkle:version>1100.0.14</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.14</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.13/NeonInk-1.0.0-beta.13-arm64.dmg" type="application/octet-stream" length="44363528" sparkle:edSignature="80cAfZTL8osNwMDjgS3qpaGFQJ0u1Q6LW6i8DWGAZWUEn8YH6DUw5+Gz/2i/SLFv/VA76ObdKk9CvhyDZYfGAw=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.14/NeonInk-1.0.0-beta.14-arm64.dmg" type="application/octet-stream" length="44365444" sparkle:edSignature="qE1HzxFKRUV6JuTBVjq2jbpf1ShnQrvki6V6pn/fUW4xzCko2WCYUs2p5GQZ/21AfqokoQ52fTw5x7Th72DfBw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: EIT8Z/tVDL7I8uSX3f4iZcSZHKYlmV1IVvXa+f4mhibw2/fjfuJCpuc+Em7EywOzT9OBQQ3iv4ONcHA8rd5IBg==
-length: 2661
+edSignature: St4rFta+IuDz9LsQgLtJi7le8Me4jTfv8c5rW61YbsHc5jHCsqlTl0gZhaOperqKDC6SbIM3NL6GbhWbFWNLAQ==
+length: 2219
 -->
