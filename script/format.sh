@@ -34,7 +34,7 @@ esac
 
 D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
 ROOT="$(cd "$D/.." && pwd)"
-LOCAL_TOOLS="$ROOT/.build/tools/swiftformat-$VERSION"
+LOCAL_TOOLS="$ROOT/.build/tools/swiftformat-$VERSION-$ASSET"
 
 if [[ -n "${NEONINK_TOOL_CACHE_DIR:-}" ]]; then
     CACHE_ROOT="$NEONINK_TOOL_CACHE_DIR"
@@ -45,7 +45,7 @@ elif [[ -n "${HOME:-}" ]]; then
 else
     CACHE_ROOT="$ROOT/.build/tools"
 fi
-SHARED_TOOLS="$CACHE_ROOT/swiftformat-$VERSION"
+SHARED_TOOLS="$CACHE_ROOT/swiftformat-$VERSION-$ASSET"
 
 if [[ -x "$SHARED_TOOLS/swiftformat" ]]; then
     BIN="$SHARED_TOOLS/swiftformat"

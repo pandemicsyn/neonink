@@ -37,7 +37,7 @@ AREAS = {
         "Review inbox, refresh and read state",
     ),
     "reader": (
-        "ReaderAndHTMLTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|ThemeAppKitTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
+        "ReaderAndHTMLTests|ReaderToolbarTests|ReaderRenderFreshnessTests|ReaderSidebarAndPassageActionTests|ReaderAuroraTests|ReadingSettingsTests|AppearanceSettingsViewTests|ReportComparisonTests|ThemeAndCodecTests|ThemeAppKitTests|HTMLPassageLifecycleTests|HTMLPassageActiveScriptBridgeTests|HTMLPassageNativeOverlayTests|HTMLInteractionPolicyTests|HTMLPreview",
         "Markdown reader, appearance/themes, and isolated HTML preview",
     ),
     "editor": (
@@ -49,7 +49,7 @@ AREAS = {
         "Annotations, review inbox, diffing, and M4 review lifecycle",
     ),
     "mcp": (
-        "MCP|AgentServerModelTests|AgentUILogicTests|ReviewMetadataMergeAndReceiptConsistencyTests|ReviewSubmissionMetadataTests|HumanIOAndWriteTransactionTests",
+        "MCP|AgentSettingsLayoutTests|AgentServerModelTests|AgentUILogicTests|ReviewMetadataMergeAndReceiptConsistencyTests|ReviewSubmissionMetadataTests|HumanIOAndWriteTransactionTests",
         "Embedded MCP server, HTTP transport, tools, and agent UI",
     ),
     "stl": ("STL", "STL decoding, file watching, Metal rendering and preview"),
@@ -194,8 +194,8 @@ TOP_TYPE_RE = re.compile(
     r"^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|internal|open|final|indirect|nonisolated)\s+)*(?:struct|class|actor|enum)\s+([A-Za-z_]\w*)\b",
     re.MULTILINE,
 )
-ST_ATTR_RE = re.compile(r"^\s*@(?:Test|Suite)\b", re.MULTILINE)
-UNSAFE_TEST_RE = re.compile(r"^(?:@Test\b|extension\b)", re.MULTILINE)
+ST_ATTR_RE = re.compile(r"@(?:Testing\.)?(?:Test|Suite)\b")
+UNSAFE_TEST_RE = re.compile(r"^(?:@(?:Testing\.)?Test\b|extension\b)", re.MULTILINE)
 
 
 def swift_cmd(flt: str, product: str | None = None) -> tuple[str, ...]:
