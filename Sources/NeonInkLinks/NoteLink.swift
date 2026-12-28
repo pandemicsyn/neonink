@@ -84,6 +84,10 @@ public struct NoteLink: Sendable, Equatable {
     }
 
     public static func command(_ arguments: [String], cwd: URL) -> URL? {
+        let prefix = "--heading="
+        if arguments.count == 3, arguments[2].hasPrefix(prefix) {
+            return command([arguments[0], arguments[1], "--heading", String(arguments[2].dropFirst(prefix.count))], cwd: cwd)
+        }
         guard arguments.count == 2 || (arguments.count == 4 && arguments[2] == "--heading"),
               arguments[0] == "open", !arguments[1].hasPrefix("-"), !arguments[1].contains("://") else { return nil }
         // Resolve the command's raw directory before Foundation can collapse
