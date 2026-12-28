@@ -35,9 +35,11 @@ DOC_ROUTES = {
 }
 
 _VERSION_RE = re.compile(
-    r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:(?:[-\s]+)(alpha|beta|rc)[\s.-]*(\d+))?(?:\b|$)",
+    r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:[-\s]+(alpha|beta|rc)[\s.-]*(\d+))?"
+    r"(?![\w.]|[-\s]+(?:alpha|beta|rc))",
     re.IGNORECASE,
 )
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _HEADING_RE = re.compile(r"^##\s+(.+?)\s*$")
 
 
@@ -96,8 +98,17 @@ def extract_release_notes(version, notes_path=RELEASE_NOTES):
     lines = path.read_text(encoding="utf-8").splitlines()
     matched_body = None
     collecting = False
+    fence = None
     for line in lines:
-        heading = _HEADING_RE.match(line)
+        marker = _FENCE_RE.match(line)
+        if marker:
+            run, rest = marker.groups()
+            if fence is None:
+                if run.startswith("~") or "`" not in rest:
+                    fence = run
+            elif run.startswith(fence) and not rest.strip():
+                fence = None
+        heading = None if fence else _HEADING_RE.match(line)
         if heading:
             if collecting:
                 break

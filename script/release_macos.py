@@ -2,6 +2,7 @@
 """Build a local Neon Ink installer, notarize a test installer or stage a GitHub draft."""
 import argparse
 from contextlib import ExitStack
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -108,9 +109,8 @@ def sentry_settings(identity):
 BUILD_FLAGS = ["-c", "release", "--disable-automatic-resolution"]
 
 
-def write_dsym(output):
+def write_dsym(output, binary_dir):
     """Keep debug symbols beside the DMG so Sentry can name Neon Ink's stack frames."""
-    binary_dir = Path(read("swift", "build", *BUILD_FLAGS, "--show-bin-path"))
     dsym = output / "NeonInk.dSYM"
     run("dsymutil", binary_dir / "NeonInk", "-o", dsym)
     return dsym
@@ -192,7 +192,9 @@ def build_app(stage, version, commit, identity):
         run("swift", "build", *flags, "--product", "NeonInk")
         run("swift", "build", *flags, "--product", "NeonInkCLI")
         binary_dir = Path(read("swift", "build", *flags, "--show-bin-path"))
-        return stage_app(stage, version, commit, identity, binary_dir)
+        build = stage_app(stage, version, commit, identity, binary_dir)
+        # dsymutil also reads object files from the checkout.
+        return build, write_dsym(stage.parent, binary_dir)
 
 
 def stage_app(stage, version, commit, identity, binary_dir):
@@ -436,8 +438,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp) / "image"
         dmg = Path(tmp) / f"NeonInk-{args.version}-{platform.machine()}{suffix}.dmg"
-        build = build_app(stage, args.version, commit, identity)
-        dsym = write_dsym(Path(tmp))
+        build, dsym = build_app(stage, args.version, commit, identity)
         if signed:
             # Carry a ticket with the installed app even after the image is ejected.
             app = stage / "Neon Ink.app"
@@ -454,25 +455,29 @@ def main():
         verify_installer(dmg, dsym, args.version, build, commit, identity)
         checksum = dmg.with_suffix(".dmg.sha256")
         checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
-        dsym, dmg, checksum = promote_artifacts(output, dsym, dmg, checksum)
-    print(dmg, flush=True)
-    if args.draft:
-        check_source(commit, tag)
-        notes_path = ROOT / appcast.RELEASE_NOTES
-        release_notes = appcast.extract_release_notes(args.version, notes_path=notes_path)
-        feed = appcast.create(dmg, args.version, build, platform.machine(), notes_path=notes_path)
-        samples = Path(read("bash", "demo/prepare-review"))
-        check_source(commit)
-        samples, = promote_artifacts(output, samples)
-        # SENTRY_DSN names the project. Upload only after the final image and feed pass.
-        run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
-        github_notes = (
-            f"{release_notes}\n\n---\n"
-            f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}"
-        )
-        run("gh", "release", "create", tag, dmg, checksum, feed, samples, "--repo", REPO,
-            "--draft", *(["--prerelease"] if channel else []), "--target", commit, "--title", f"Neon Ink {args.version}",
-            "--notes", github_notes)
+        # Keep the same files in place while the draft tools read them.
+        # Leave the sibling lock file in place for other waiting packagers.
+        with output.with_name(output.name + ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            dsym, dmg, checksum = promote_artifacts(output, dsym, dmg, checksum)
+            print(dmg, flush=True)
+            if args.draft:
+                check_source(commit, tag)
+                notes_path = ROOT / appcast.RELEASE_NOTES
+                release_notes = appcast.extract_release_notes(args.version, notes_path=notes_path)
+                feed = appcast.create(dmg, args.version, build, platform.machine(), notes_path=notes_path)
+                samples = Path(read("bash", "demo/prepare-review"))
+                check_source(commit)
+                samples, = promote_artifacts(output, samples)
+                # SENTRY_DSN names the project. Upload only after the final image and feed pass.
+                run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
+                github_notes = (
+                    f"{release_notes}\n\n---\n"
+                    f"macOS {appcast.MINIMUM_MACOS} or later · {platform.machine()} · {commit}"
+                )
+                run("gh", "release", "create", tag, dmg, checksum, feed, samples, "--repo", REPO,
+                    "--draft", *(["--prerelease"] if channel else []), "--target", commit, "--title", f"Neon Ink {args.version}",
+                    "--notes", github_notes)
 
 
 if __name__ == "__main__":

@@ -53,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
         }))
         stack.enter_context(patch.object(release.shutil, "which", return_value="/usr/local/bin/sentry"))
         self.sentry_status = stack.enter_context(patch.object(release.subprocess, "run"))
-        stack.enter_context(patch.object(release, "build_app", return_value="42"))
+        stack.enter_context(patch.object(release, "build_app", side_effect=self.fake_build))
         self.verify_installer = stack.enter_context(patch.object(release, "verify_installer"))
         stack.enter_context(patch.object(release.appcast, "check_key"))
         stack.enter_context(patch.object(release.appcast, "create", return_value=root / "appcast.xml"))
@@ -63,6 +63,9 @@ class ReleaseTests(unittest.TestCase):
         self.responses = {"rev-parse": "a" * 40, "demo/prepare-review": str(samples)}
         stack.enter_context(patch.object(release, "read", lambda *args: self.responses.get(args[1], "")))
         stack.enter_context(patch.object(release, "run", self.record))
+
+    def fake_build(self, stage, *args):
+        return "42", release.write_dsym(stage.parent, self.root / "bin")
 
     def record(self, *args):
         self.commands.append(args)
@@ -149,7 +152,7 @@ class ReleaseTests(unittest.TestCase):
     def test_signing_aborts_before_apple_submission_if_checkout_changes_during_build(self):
         def build_and_edit(*args):
             self.responses["status"] = "edited"
-            return "42"
+            return self.fake_build(*args)
 
         release.build_app.side_effect = build_and_edit
         with self.assertRaisesRegex(SystemExit, "clean checkout"):
@@ -296,6 +299,33 @@ class ReleaseTests(unittest.TestCase):
                                       staging / "test.dmg", staging / "test.dmg.sha256")
         for name in ("NeonInk.dSYM/marker", "test.dmg", "test.dmg.sha256"):
             self.assertEqual((self.root / name).read_text(), "previous")
+
+    def test_output_lock_covers_replacement_and_draft_uploads(self):
+        for flags, suffix in (([], "-local"), (["--notarize"], "-notarized"), (["--draft"], "")):
+            output = self.root / ".build/releases" / f"v1.0.0-beta.1{suffix}"
+            lock = output.with_name(output.name + ".lock")
+            probes = []
+
+            def check_lock(operation):
+                with lock.open("a") as handle, self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                probes.append(operation)
+
+            def promote(directory, *files):
+                self.assertEqual(directory, output)
+                check_lock("promote")
+                return tuple(directory / file.name for file in files)
+
+            def run(*args):
+                if args[:2] in (("sentry", "debug-files"), ("gh", "release")):
+                    check_lock(args[0])
+                self.record(*args)
+
+            with patch.object(release, "promote_artifacts", promote), patch.object(release, "run", run):
+                self.build(*flags)
+            self.assertEqual(probes, ["promote", "promote", "sentry", "gh"] if flags == ["--draft"] else ["promote"])
+            with lock.open("a") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_successful_draft_promotes_staged_dsym_before_sentry_upload(self):
         output = self.root / ".build/releases/v1.0.0-beta.1"
@@ -483,7 +513,7 @@ class BuildAppPackagingTests(unittest.TestCase):
 
     def _prepare_mounted_stage(self, identity="-"):
         version, commit = "1.0.0-beta.1", "a" * 40
-        build = release.build_app(self.stage, version, commit, identity)
+        build, _ = release.build_app(self.stage, version, commit, identity)
         contents = self.stage / "Neon Ink.app/Contents"
         (contents / "Frameworks/Sparkle.framework/Sparkle").write_bytes(b"sparkle")
         mermaid = contents / "Resources/MarkdownKit_MarkdownKit.bundle/Contents/Resources"
@@ -619,14 +649,17 @@ class BuildAppPackagingTests(unittest.TestCase):
             self.assertFalse(list((self.root / "cache").glob("swift-*.lock")))
             return "42"
 
-        with patch.object(release, "run", side_effect=check_checkout), patch.object(
+        with patch.object(release, "run", side_effect=check_checkout) as commands, patch.object(
             release, "stage_app", side_effect=check_checkout,
         ):
-            self.assertEqual(release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-"), "42")
+            result = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-")
+            dsym = self.stage.parent / "NeonInk.dSYM"
+            commands.assert_any_call("dsymutil", self.binary_dir / "NeonInk", "-o", dsym)
+            self.assertEqual(result, ("42", dsym))
 
     def test_build_app_embeds_mcp_and_sentry_in_signed_release(self):
         with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}):
-            number = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
+            number, _ = release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "Developer ID Application: Test")
         self.assertEqual(number, "1100.0.1")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
