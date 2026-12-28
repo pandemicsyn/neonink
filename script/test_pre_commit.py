@@ -191,7 +191,7 @@ class PreCommitRunnerTests(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, rc)
             return subprocess.CompletedProcess(cmd, 0)
 
-        env = {k: v for k, v in os.environ.items() if k != "NEONINK_SKIP_PRE_COMMIT"}
+        env = {k: v for k, v in os.environ.items() if k not in ("NEONINK_SKIP_PRE_COMMIT", "NEONINK_VERIFY_COMMIT")}
         if env_extra:
             env.update(env_extra)
 
@@ -394,16 +394,14 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             )
             tst.chmod(0o755)
 
+            clean_env = pre_commit.clean_child_env()
+            clean_env.pop("NEONINK_SKIP_PRE_COMMIT", None)
+
             def git(*args, check=True):
-                env = {
-                    k: v
-                    for k, v in os.environ.items()
-                    if k != "NEONINK_SKIP_PRE_COMMIT" and k not in pre_commit.GIT_HOOK_ENV_VARS
-                }
                 return subprocess.run(
                     ["git", *args],
                     cwd=repo,
-                    env=env,
+                    env=clean_env,
                     capture_output=True,
                     text=True,
                     check=check,
@@ -412,16 +410,12 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             git("init", "-b", "main")
             git("config", "user.email", "test@example.com")
             git("config", "user.name", "Test")
+            git("config", "commit.gpgSign", "false")
             (repo / "README.md").write_text("init\n", encoding="utf-8")
             git("add", "README.md")
             git("commit", "-m", "init")
 
             # Install hooks using script/setup-hooks
-            clean_env = {
-                k: v
-                for k, v in os.environ.items()
-                if k != "NEONINK_SKIP_PRE_COMMIT" and k not in pre_commit.GIT_HOOK_ENV_VARS
-            }
             subprocess.run(
                 [str(repo / "script" / "setup-hooks")],
                 cwd=repo,
@@ -472,6 +466,16 @@ class PreCommitGitIntegrationTests(unittest.TestCase):
             extra.write_text("let BAD_FORMAT = 3\n")
             git("commit", "-m", "good batch")
             self.assertEqual(log.read_text().count("fmt:--files"), 2)
+
+            cr = repo / "Sources/NeonInk/A\rB.swift"
+            lf = repo / "Sources/NeonInk/A\nB.swift"
+            cr.write_text("let BAD_FORMAT = 4\n")
+            lf.write_text("let x = 1\n")
+            git("add", str(cr), str(lf))
+            failed = git("commit", "-m", "distinct paths", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("mock format error", failed.stderr)
+            git("reset", "--", str(cr), str(lf))
 
             comma = repo / "Sources/NeonInk/One,two.swift"
             comma.write_text("let x = 1\n")
