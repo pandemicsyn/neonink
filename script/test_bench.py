@@ -258,6 +258,17 @@ class BenchTests(unittest.TestCase):
 
         a, b = report("a" * 64), report("b" * 64)
         self.assertTrue(bench.compare_reports(a, a)["compatible"])
+        for value in (16, 16.0, -5, 0, "fast", True, float("inf")):
+            left, right = report(DEFAULT_REV), report(DEFAULT_REV)
+            for side, budget in ((left, value), (right, 16.0 if value == 16 else value)):
+                side["context"]["frame_budget_ms"] = budget
+                side["workloads"]["synthetic_2mib"]["scroll"]["frame_budget_ms"] = budget
+            result = bench.compare_reports(left, right)
+            with self.subTest(budget=value):
+                self.assertEqual(result["compatible"], value == 16)
+                expected = "16ms" if value == 16 else "unknown"
+                self.assertIn(f"Over-budget ({expected})", bench.format_comparison(result))
+
         empty = report(DEFAULT_REV)
         for section in ("metrics_ms", "memory_mib"):
             empty["workloads"]["mermaid_cache"][section].clear()

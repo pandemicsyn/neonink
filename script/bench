@@ -455,9 +455,12 @@ def load_report(path: Path) -> dict:
     return data
 
 
-def _budget_label(scroll: dict) -> str:
-    value = scroll.get("frame_budget_ms")
-    return "unknown" if _is_missing_meta(value) else f"{value}ms"
+def _budget_label(value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf:
+        return "unknown"
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return f"{value}ms"
 
 
 def _metric_rows(w: dict, budget: str) -> list[tuple[str, str, str, float, int]]:
@@ -533,7 +536,10 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
         raise BenchError("Both reports must contain a workloads dictionary.")
     warnings: list[str] = []
     for field, label in CONTEXT_COMPARE_FIELDS:
-        _check_meta(warnings, label, b_ctx.get(field), c_ctx.get(field))
+        before, after = b_ctx.get(field), c_ctx.get(field)
+        if field == "frame_budget_ms":
+            before, after = _budget_label(before), _budget_label(after)
+        _check_meta(warnings, label, before, after)
     if (
         (bool(b_ctx.get("corpus_enabled")) and bool(c_ctx.get("corpus_enabled")))
         or any(k in CORPUS_WORKLOAD_KEYS for k in c_work if k in b_work)
@@ -553,13 +559,12 @@ def compare_reports(baseline: dict, candidate: dict) -> dict:
             _check_meta(warnings, f"{name}.{field}", bw.get(field), cw.get(field))
         b_sc = bw.get("scroll") if isinstance(bw.get("scroll"), dict) else {}
         c_sc = cw.get("scroll") if isinstance(cw.get("scroll"), dict) else {}
+        before, after = _budget_label(b_sc.get("frame_budget_ms")), _budget_label(c_sc.get("frame_budget_ms"))
         if kind == "doc":
-            scroll_fields: tuple[str, ...] = ("step_count", "step_points")
-            if not ctx_budget_warned or _is_missing_meta(b_sc.get("frame_budget_ms")) or _is_missing_meta(c_sc.get("frame_budget_ms")):
-                scroll_fields = (*scroll_fields, "frame_budget_ms")
-            for field in scroll_fields:
+            for field in ("step_count", "step_points"):
                 _check_meta(warnings, f"{name}.scroll.{field}", b_sc.get(field), c_sc.get(field))
-        before, after = _budget_label(b_sc), _budget_label(c_sc)
+            if not ctx_budget_warned or "unknown" in (before, after):
+                _check_meta(warnings, f"{name}.scroll.frame_budget_ms", before, after)
         budget = before if before == after else f"{before} -> {after}"
         b_map = {m_id: val for m_id, _, _, val, _ in _metric_rows(bw, budget)}
         diffs = [
