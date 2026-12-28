@@ -1,5 +1,23 @@
 # Release notes
 
+## 1.0 beta 13
+
+### Before you update, save your work
+
+**Beta 13 starts with an empty workspace.** If you’re on beta 12 or earlier, save any unfinished edits, [export your custom themes](themes.md#settings--appearance) and back up your Mac before installing.
+
+Your Markdown, HTML and attachments stay where they are. [Add your folders again](install.md#open-a-folder) to open them. Your old workspace stays on your Mac, but its recovery drafts, comments, approvals, favorites, collections and reading history won’t carry over. Agent access starts off. You can [reconnect your agents](mcp.md#set-up-access) when you’re ready.
+
+### Find your place again
+
+Long folder names are easier to read in a narrow sidebar. When you reopen a long note, the editor brings the same passage back into view. If the file changes while you’re editing, Neon Ink keeps your unsaved changes available to compare with the saved file.
+
+### Keep up with changes across a library
+
+When another app edits several notes at once, Neon Ink can update search, tags and smart collections together. Links to repeated headings and embedded files now take you to the right place more reliably.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.13
+
 ## 1.0 beta 12
 
 ### Edit without the crash

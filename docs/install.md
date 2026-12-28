@@ -4,7 +4,7 @@ Neon Ink requires a Mac with Apple silicon and macOS 27 or later. You can check 
 
 ## Install the beta
 
-**Before updating from beta 12 or earlier**, save any edits you want to keep and back up your Mac. The first beta with the new workspace starts with an empty library list. Your Markdown, HTML and attachments stay where they are. Add the same folders again to open them.
+**Before updating from beta 12 or earlier**, save any edits you want to keep, [export your custom themes](themes.md#settings--appearance) and back up your Mac. Beta 13 starts with an empty library list. Your Markdown, HTML and attachments stay where they are. [Add the same folders again](#open-a-folder) to open them.
 
 The previous workspace stays on your Mac. Its recovery drafts, comments, approvals, saved collections, favorites and reading history won’t appear in the new workspace. Agent access starts off. To reconnect an agent, follow [Set up access](mcp.md#set-up-access).
 

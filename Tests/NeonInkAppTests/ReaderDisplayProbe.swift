@@ -211,6 +211,8 @@ final class ReaderDisplayProbe: NSObject {
         }
         for destination in destinations {
             coordinator.applyScrollTarget(.characterOffset(destination))
+            // The reader places the line on the next main queue turn.
+            await mainQueueTurn()
             guard shows(destination) else {
                 return XCTFail("A jump to character \(destination) stopped before its text.")
             }
