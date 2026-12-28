@@ -401,6 +401,8 @@ enum PinnedFileAccess {
         let canonicalPath: String
         let format: DocumentFormat
         let fileGeneration: String
+        let byteCount: Int64
+        let modifiedAt: Date
     }
 
     /// Inspects a regular document under `pinnedRoot` on a single opened file descriptor, returning
@@ -429,7 +431,7 @@ enum PinnedFileAccess {
 
         let maxAttempts = 2
         var digest = ""
-        var fileGeneration = ""
+        let snapshot: (generation: String, byteCount: Int64, modifiedAt: Date)
         var attempt = 0
         while true {
             attempt += 1
@@ -441,7 +443,7 @@ enum PinnedFileAccess {
             }
             let generationAfter = try fileGenerationIdentity(forFD: opened.fd, path: path)
             if generationBefore == generationAfter {
-                fileGeneration = generationAfter
+                snapshot = generationAfter
                 break
             }
             guard attempt < maxAttempts, Darwin.lseek(opened.fd, 0, SEEK_SET) == 0 else {
@@ -465,11 +467,11 @@ enum PinnedFileAccess {
             revision: digest,
             canonicalPath: canonicalPath,
             format: format,
-            fileGeneration: fileGeneration
+            fileGeneration: snapshot.generation, byteCount: snapshot.byteCount, modifiedAt: snapshot.modifiedAt
         )
     }
 
-    static func fileGenerationIdentity(forFD fd: Int32, path: String) throws -> String {
+    private static func fileGenerationIdentity(forFD fd: Int32, path: String) throws -> (generation: String, byteCount: Int64, modifiedAt: Date) {
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG else {
@@ -483,7 +485,7 @@ enum PinnedFileAccess {
             payload = "v2:\(st.st_dev):\(st.st_ino):\(st.st_gen)"
         }
         let digest = DocumentRevisionHasher.sha256Hex(data: Data("file_gen\0\(payload)".utf8))
-        return String(digest.prefix(16))
+        return (String(digest.prefix(16)), Int64(st.st_size), modificationDate(from: st))
     }
 
     /// Reads the volume's non-zero data write generation count (`ATTR_CMN_GEN_COUNT`) for `fd`.

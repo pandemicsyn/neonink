@@ -407,7 +407,7 @@ A `get_comments` response returns the live file revision, bounded thread context
 
 Neon Ink checks `expected_revision` against the live file and rechecks server state, write access, root identity, exclusions, canonical path and live file bytes inside the store lock right before saving. If the document changed on disk, the call returns `conflict` with `current_revision` so the agent can reread the document and threads before retrying. A missing `thread_id`, or one belonging to another document or library, returns `not_found` without disclosing whether that thread exists elsewhere.
 
-A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. The following `reply_to_comment` arguments answer a question on an HTML benchmark report using synthetic IDs.
+A successful call returns `library_id`, canonical `path`, `format`, the verified `revision`, the updated `thread` (with up to 50 recent messages) and the appended `reply` message. As with `get_comments`, `truncated` is `true` if Neon Ink shortened a quote or message body or omitted older messages. The following `reply_to_comment` arguments answer a question on an HTML benchmark report using synthetic IDs.
 
 ```json
 {
