@@ -1,5 +1,5 @@
 import Foundation
-import NeonInkCore
+@testable import NeonInkCore
 import SQLite3
 import Testing
 
@@ -212,6 +212,32 @@ struct SearchIndexTests {
             #expect(try await index.indexedLibraryIDs() == [a, c])
             #expect(try await index.search("beta", allowedLibraryIDs: [a, b, c]).isEmpty)
             #expect(try await index.integrityCheck())
+        }
+    }
+
+    @Test func `missing full text fails integrity and requests recovery on reopen`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try SearchDatabase(url: url).run("DELETE FROM content_fts")
+            #expect(try await index.documentCount() == 1)
+            #expect(try await index.search("setup", allowedLibraryIDs: [a]).isEmpty)
+            #expect(try await index.integrityCheck() == false)
+            let reopened = try SearchIndex(databaseURL: url)
+            #expect(reopened.didRecoverFromCorruption)
+            try await reopened.rebuild([record(a)])
+            #expect(try await reopened.search("setup", allowedLibraryIDs: [a]).count == 1)
+            #expect(try await reopened.integrityCheck())
+        }
+    }
+
+    @Test func `explicit integrity compares row IDs and rebuild removes orphaned full text`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try SearchDatabase(url: url).run("UPDATE content_fts SET rowid = rowid + 10")
+            #expect(try await index.integrityCheck() == false)
+            try await index.rebuild([record(a)])
+            #expect(try await index.integrityCheck())
+            #expect(try await index.search("setup", allowedLibraryIDs: [a]).count == 1)
         }
     }
 

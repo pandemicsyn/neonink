@@ -613,7 +613,7 @@ public actor SearchIndex {
         return Int(count)
     }
 
-    /// Verifies both SQLite B-tree integrity and FTS5 index consistency.
+    /// Verifies SQLite, FTS5 and the correspondence between document and full-text IDs.
     public func integrityCheck() throws -> Bool {
         var quickCheckOK = true
         var rowCount = 0
@@ -627,7 +627,15 @@ public actor SearchIndex {
 
         do {
             try database.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
-            return true
+            // Equal counts can still hide a missing document paired with an orphan.
+            var covered = false
+            try database.run(
+                """
+                SELECT NOT EXISTS (SELECT id FROM documents EXCEPT SELECT rowid FROM content_fts)
+                   AND NOT EXISTS (SELECT rowid FROM content_fts EXCEPT SELECT id FROM documents)
+                """
+            ) { covered = SearchDatabase.int64($0, 0) == 1 }
+            return covered
         } catch let error as SearchDatabaseError where error.isCorruption {
             return false
         }
@@ -642,6 +650,8 @@ public actor SearchIndex {
     func performRebuild(_ populate: () throws -> Void) throws {
         try database.transaction {
             try database.run("DELETE FROM documents")
+            // The delete trigger cannot reach orphaned full-text rows.
+            try database.run("DELETE FROM content_fts")
             try populate()
         }
         // A rollback leaves both the previous rows and their coverage valid.
@@ -885,6 +895,13 @@ public actor SearchIndex {
                 try db.run("SELECT source, target FROM links LIMIT 0")
                 try db.run("SELECT source, candidate_target, raw_href, excerpts, resolved FROM link_candidates LIMIT 0")
                 try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+                // FTS5's compact docsize table has one entry per row. Both counts
+                // use SQLite's B-tree count operation. Reserve ID comparisons for integrityCheck().
+                try db.run("SELECT (SELECT count(*) FROM documents) = (SELECT count(*) FROM content_fts_docsize)") { row in
+                    guard SearchDatabase.int64(row, 0) == 1 else {
+                        throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Search document and full-text counts differ.")
+                    }
+                }
             } catch let error as SearchDatabaseError where (error.code & 0xFF) == SQLITE_ERROR {
                 throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Incompatible search index schema: \(error.message)")
             }
