@@ -91,6 +91,28 @@ struct SearchIndexTests {
         }
     }
 
+    @Test func `private use characters remain searchable beside heading boundaries`() async throws {
+        try await withIndex { index, _ in
+            let mark = "\u{E000}"
+            let title = "Icon " + mark
+            let heading = "Section " + mark + mark
+            let body = mark + " text " + mark + mark + " end"
+            try await index.upsert(SearchRecord(libraryID: a, relativePath: path, revision: "1", title: title,
+                                                headings: ["Intro", heading], body: body, outboundLinks: []))
+            try await index.upsert(record(b))
+            let hits = try await index.searchWithSnippets(mark, allowedLibraryIDs: [a, b])
+            #expect(hits.map(\.result.libraryID) == [a])
+            let hit = try #require(hits.first)
+            #expect(hit.result.title == title)
+            #expect(hit.matchedHeading == heading)
+            #expect(hit.snippet == body)
+            #expect(hit.highlights == [.init(location: 0, length: 1), .init(location: 7, length: 2)])
+            for phrase in [title, heading, body] {
+                #expect(try await index.search(phrase, allowedLibraryIDs: [a, b]).map(\.libraryID) == [a])
+            }
+        }
+    }
+
     @Test func `literal separators are source text and only real matches are highlighted`() async throws {
         try await withIndex { index, _ in
             let body = "Start 🖋 \u{1E}Other\u{1F} needle"

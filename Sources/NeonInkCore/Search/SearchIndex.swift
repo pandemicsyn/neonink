@@ -241,12 +241,37 @@ public actor SearchIndex {
     /// between headings so a phrase cannot span two unrelated sections.
     private static let headingBoundary = "\u{E000}"
 
+    /// Double literal occurrences in both the index and the query. Even a
+    /// prefix search for the scalar then needs two consecutive copies and cannot match the single boundary token.
+    private static func indexedText(_ text: String) -> String {
+        guard text.utf8.contains(0xEE) else { return text }
+        return text.replacingOccurrences(of: headingBoundary, with: headingBoundary + headingBoundary, options: .literal)
+    }
+
+    /// A clipped snippet may start or end at a boundary. Keep pairs and
+    /// discard singletons before measuring the highlight offsets.
+    private static func sourceText(_ text: String) -> String {
+        guard text.utf8.contains(0xEE) else { return text }
+        var result = ""
+        var pending = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\u{E000}" {
+                pending.toggle()
+                if pending { continue }
+            } else {
+                pending = false
+            }
+            result.unicodeScalars.append(scalar)
+        }
+        return result
+    }
+
     /// FTS5 treats only the last token as a prefix when the star follows the closing quote.
     /// Keep all user input inside the quotes so it cannot introduce search operators.
     static func prefixPhrase(for query: String) -> String? {
         let input = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !input.isEmpty, !input.utf8.contains(0), !input.contains(headingBoundary) else { return nil }
-        return "\"" + input.replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
+        guard !input.isEmpty, !input.utf8.contains(0) else { return nil }
+        return "\"" + indexedText(input).replacingOccurrences(of: "\"", with: "\"\"") + "\"*"
     }
 
     /// Matches consecutive words, allowing a prefix for the final word.
@@ -311,8 +336,8 @@ public actor SearchIndex {
                 revision: SearchDatabase.text(statement, 2),
                 title: SearchDatabase.text(statement, 3)
             )
-            let rawHeadingSnippet = SearchDatabase.text(statement, 4).replacingOccurrences(of: Self.headingBoundary, with: "")
-            let rawBodySnippet = SearchDatabase.text(statement, 5)
+            let rawHeadingSnippet = Self.sourceText(SearchDatabase.text(statement, 4))
+            let rawBodySnippet = Self.sourceText(SearchDatabase.text(statement, 5))
 
             // A snippet can start halfway through a heading. Replay the reader's
             // slug allocation through the marked line in the full column.
@@ -375,10 +400,10 @@ public actor SearchIndex {
         var slugs = MarkdownSource.HeadingSlugs()
         for line in raw.split(separator: "\n", omittingEmptySubsequences: false) where line != headingBoundary {
             if line.contains(startMarker) {
-                let title = line.replacingOccurrences(of: startMarker, with: "").replacingOccurrences(of: endMarker, with: "")
+                let title = sourceText(String(line)).replacingOccurrences(of: startMarker, with: "").replacingOccurrences(of: endMarker, with: "")
                 return (title, slugs.next(for: title))
             }
-            _ = slugs.next(for: String(line))
+            _ = slugs.next(for: sourceText(String(line)))
         }
         return nil
     }
@@ -803,9 +828,9 @@ public actor SearchIndex {
             "INSERT INTO content_fts(rowid, title, headings, body) VALUES (?, ?, ?, ?)",
             bindings: [
                 .int64(rowID),
-                .text(record.title),
-                .text(record.headings.joined(separator: "\n" + Self.headingBoundary + "\n")),
-                .text(record.body)
+                .text(Self.indexedText(record.title)),
+                .text(record.headings.map(Self.indexedText).joined(separator: "\n" + Self.headingBoundary + "\n")),
+                .text(Self.indexedText(record.body))
             ]
         )
         for target in record.outboundLinks {
