@@ -12,6 +12,7 @@ if (!root || !out) throw Error("Usage: node scripts/verify.cjs WORKSPACE OUTPUT"
 const template = fs.readFileSync(path.join(__dirname, "../assets/report.js"), "utf8");
 const read = (base, file) => fs.readFileSync(path.join(base, file));
 const source = JSON.parse(read(root, "audit.json"));
+const captures = new Set(source.screens.flatMap(s => [s.shot, ...(s.more ?? []).map(item => item.shot)]));
 const original = (folder, key) => {
   const file = fs.readdirSync(folder).find(n => path.parse(n).name === key && /\.(jpe?g|png)$/.test(n));
   assert(file, "Missing original " + key);
@@ -29,7 +30,7 @@ async function verify(name) {
   if (!embedded) assert.deepEqual(screens.map(s => s.key), source.screens.map(s => s.key));
   for (const [key, url] of Object.entries(media)) {
     if (key === "logo") continue;
-    const { file, bytes } = original(path.join(root, sizes[key] ? "captures" : "art"), key);
+    const { file, bytes } = original(path.join(root, captures.has(key) ? "captures" : "art"), key);
     if (web) assert.equal(url, "./" + file);
     else assert.match(url, /^data:image\/(png|jpeg);base64,/);
     const actual = web ? read(path.dirname(filename), file) : Buffer.from(url.split(",")[1], "base64");
@@ -55,9 +56,17 @@ async function verify(name) {
     $(selector).click();
   };
   const act = key => click('[data-act="' + key + '"]');
-  const checkStudy = () => {
-    assert($(".study") && !$(".study").outerHTML.includes("@@"));
+  const checkStudy = label => {
+    assert.equal($($("#overlay").open ? "#overlay .study" : ".study").getAttribute("aria-label"), "Proposed design for " + label);
     for (const image of $$(".study image")) assert(Object.values(media).includes(image.getAttribute("href")));
+  };
+  const checkHeadings = s => {
+    const heads = $$(".finding-head");
+    assert.equal(heads.length, s.findings.length);
+    s.findings.forEach((f, i) => {
+      const priority = ["", "First", "Next", "Polish"][f.level];
+      assert.equal(heads[i].getAttribute("aria-label"), `${f.index}. ${f.kind}, ${priority}. ${f.title}`);
+    });
   };
   const change = (key, value) => {
     const el = $('[data-f="' + key + '"]');
@@ -78,6 +87,7 @@ async function verify(name) {
   w.print = () => {
     printed++;
     w.dispatchEvent(new w.Event("beforeprint"));
+    assert.match($(".print-intro p").textContent, /^Audit summary · /);
     assert.equal($$(".print-plate").length, screens.length + (plan ? 1 : 0));
     w.dispatchEvent(new w.Event("afterprint"));
   };
@@ -87,6 +97,11 @@ async function verify(name) {
     assert.equal(Boolean($('link[rel="canonical"]')), web);
     assert(!$("script[src],iframe,link[rel=stylesheet]"));
     assert.equal($("#main h1").textContent, screens[0].title);
+    if (embedded) {
+      const style = w.getComputedStyle($(".page"));
+      assert.equal(style.paddingTop, "15px");
+      assert.equal(style.paddingBottom, "4px");
+    }
     let count = 0;
     for (const [i, s] of screens.entries()) {
       act("index");
@@ -94,6 +109,7 @@ async function verify(name) {
       assert.equal($("#main h1").textContent, s.title);
       assert.equal($(".original").getAttribute("src"), media[s.shot]);
       assert.equal($$(".pin").length, s.findings.length);
+      checkHeadings(s);
       for (const f of s.findings) {
         act("pin-" + f.index);
         if (!embedded) assert.equal(w.location.hash, "#s/" + s.key + "/" + f.index + "/0/0");
@@ -114,7 +130,20 @@ async function verify(name) {
         act("detail");
         count++;
       }
-      keypress("a"); assert(!$(".marks")); keypress("a");
+      for (const visible of [true, false]) {
+        if (!visible) keypress("a");
+        assert.equal(Boolean($(".marks")), visible);
+        keypress("d");
+        const marks = $('[data-act="pins"]');
+        assert.equal(marks.title, "Show annotations");
+        assert.equal(marks.getAttribute("aria-label"), marks.title);
+        assert.equal(marks.getAttribute("aria-pressed"), "false");
+        const eye = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+        eye.innerHTML = data.icons.EyeOff;
+        assert.equal(marks.querySelector("svg").innerHTML, eye.innerHTML);
+        keypress("a");
+        assert($(".marks") && !$(".detail-svg"));
+      }
       act("zoom-original"); assert($("#overlay").open);
       assert.equal($(".big-original").getAttribute("src"), media[s.shot]);
       act("actual-size"); assert($(".pixels")); act("close");
@@ -125,9 +154,9 @@ async function verify(name) {
       });
       if (s.more.length) act("take-0");
       if (s.idea) {
-        act("view-1"); checkStudy(); assert(!$(".original"));
+        act("view-1"); checkStudy(s.short); assert(!$(".original"));
         act("zoom-proposal"); assert($("#overlay").open); act("close");
-        act("view-2"); checkStudy(); assert($(".original"));
+        act("view-2"); checkStudy(s.short); checkHeadings(s); assert($(".original"));
         keypress("v"); assert(!$(".study"));
       } else {
         assert(!$(".seg")); keypress("v"); assert($(".original") && !$(".study"));
@@ -150,12 +179,13 @@ async function verify(name) {
       if (plan) {
         nav("plan");
         assert.equal($$(".step-list article").length, plan.steps.length);
-        for (const c of plan.concepts) { act("large-" + c.key); checkStudy(); act("close"); }
+        for (const c of plan.concepts) { act("large-" + c.key); checkStudy(c.title); act("close"); }
       }
       const target = screens.at(-1);
       nav("s/" + target.key + "/1/2/0");
       assert.equal($("#main h1").textContent, target.title);
       assert.equal(Boolean($(".study")), Boolean(target.idea));
+      assert.equal($('[data-act="print"]').title, "Print audit summary");
       act("print");
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(printed, 1);

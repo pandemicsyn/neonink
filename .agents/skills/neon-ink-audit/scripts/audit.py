@@ -208,7 +208,7 @@ def study(root, key, label, images):
                     f"{path}: unsupported attribute or placeholder in {name}"
                 )
             if name in ("fill", "stroke") and not re.fullmatch(
-                r"#[0-9a-fA-F]{3,8}|[A-Za-z]+", value
+                r"#(?:[0-9a-fA-F]{3,4}|(?:[0-9a-fA-F]{2}){3,4})|[A-Za-z]+", value
             ):
                 raise ValueError(f"{path}: use a solid named or hex color for {name}")
             if name == "class":
@@ -340,7 +340,7 @@ def selection(data, media, keys):
     shots = {s["shot"] for s in selected}
     shots.update(item["shot"] for s in selected for item in s["more"])
     studies = {key: data["mock"][key] for key in keys if key in data["mock"]}
-    assets = set(re.findall(r"@@([a-z0-9-]+)@@", "".join(studies.values())))
+    assets = set(re.findall(r' href="@@([a-z0-9-]+)@@"', "".join(studies.values())))
     subset = dict(
         data,
         screens=selected,

@@ -5,7 +5,9 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
+import tempfile
 
 from imageio_ffmpeg import get_ffmpeg_exe
 from PIL import Image
@@ -72,24 +74,41 @@ def frames(shot, count):
         raise RuntimeError(f"Could not read {path}")
 
 
+def audio_options(path):
+    # imageio-ffmpeg bundles FFmpeg without ffprobe. Inspect only the mapped
+    # output stream and fall back to encoding if its description is unfamiliar.
+    probe = subprocess.run(
+        [ff[0], "-nostdin", "-hide_banner", "-i", str(path), "-map", "0:a:0",
+         "-c:a", "copy", "-t", "0", "-f", "null", "-"],
+        stderr=subprocess.PIPE,
+    )
+    if probe.returncode:
+        parser.error(f"Could not read the first audio track in {path}")
+    output = probe.stderr.partition(b"Output #0, null,")[2]
+    if re.search(rb"Stream #0:0[^\n]*: Audio: aac\b[^\n]* Hz, stereo,", output):
+        return ["-c:a", "copy"]
+    return ["-c:a", "aac", "-ac", "2", "-b:a", "192k"]
+
+
 command = ff + ["-n", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
                 "-r", str(fps), "-i", "-"]
 if args.music:
-    codec = "copy" if args.music.suffix.lower() in (".mp4", ".m4a") else "aac"
     duration = sum(round(s["seconds"] * fps) for s in shots) / fps
     command += ["-i", str(args.music), "-map", "0:v", "-map", "1:a:0",
-                "-c:a", codec, "-t", str(duration)]
-    if codec == "aac":
-        command += ["-b:a", "192k"]
+                *audio_options(args.music), "-t", str(duration)]
 command += ["-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart", str(args.output)]
-with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
-    with encoder.stdin:
-        for shot in shots:
-            count = round(shot["seconds"]*fps)
-            if count < 1:
-                raise ValueError("Each shot needs at least one frame")
-            for i, frame in enumerate(frames(shot, count)):
-                encoder.stdin.write(move(frame, shot, i, count).tobytes())
-if encoder.returncode:
-    raise SystemExit(encoder.returncode)
+            "-movflags", "+faststart"]
+with tempfile.TemporaryDirectory(dir=args.output.parent) as folder:
+    movie = Path(folder) / args.output.name
+    with subprocess.Popen([*command, str(movie)], stdin=subprocess.PIPE) as encoder:
+        with encoder.stdin:
+            for shot in shots:
+                count = round(shot["seconds"]*fps)
+                if count < 1:
+                    raise ValueError("Each shot needs at least one frame")
+                for i, frame in enumerate(frames(shot, count)):
+                    encoder.stdin.write(move(frame, shot, i, count).tobytes())
+    if encoder.returncode:
+        raise SystemExit(encoder.returncode)
+    # Publish only a finished edit, without replacing a concurrent export.
+    args.output.hardlink_to(movie)
