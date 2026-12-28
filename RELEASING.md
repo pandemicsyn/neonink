@@ -78,7 +78,8 @@ installation and libraries separate from the test profile.
    **Night-Watch.html**. Try a different time. **Large.html** should show the
    start of the source and a size warning, with no end marker. Switch to
    **Journal**, quit and reopen. Check that both libraries return.
-4. In the shooting plan, select a sentence under **Scout the shore**. In
+4. Reopen the shooting plan and switch to **Read**. Select a sentence
+   under **Scout the shore**. In
    **Review**, choose **Comment**, ask “Where should I stand for the midnight
    shot?” and choose **Save for future sharing**. Select another sentence,
    choose **Note**, type a unique reminder and choose **Save Private Note**.
@@ -197,7 +198,7 @@ not select a prerelease.
 
 Neon Ink sends crashes, review-store failures, document render traces and slow-render
 logs to Sentry. Reporting is on by default and people can turn it off under
-**Settings → Privacy & Reports → Share diagnostics**. Events carry no document text. Handled errors
+**Settings → Privacy → Share diagnostics**. Events carry no document text. Handled errors
 send only their domain and code, `NSError` user info is dropped, file I/O tracing is
 off, and the home directory is redacted from messages, breadcrumbs, logs, stack frames
 and image paths.
@@ -287,9 +288,15 @@ You can optionally repeat the install and upgrade on another Mac.
    version. Betas 1–5 can show only `1.0.0` for the installed version until
    they're updated. Check the highlights against the release notes. Cancel
    once to verify that installation requires confirmation.
-2. Install and check that the existing library reopens. Open **What’s New**
-   from the sidebar, return to the same paragraph and relaunch. The sidebar
-   prompt should stay dismissed and **Help → What’s New** should still work.
+2. Install and check **Help → What’s New** in both upgrade paths.
+   - **Same workspace.** Check that the existing library reopens. Open
+     **What’s New** from the sidebar, return to the same paragraph and
+     relaunch. The sidebar prompt should stay dismissed.
+   - **From beta 12 to a fresh workspace.** Start with an open note, an
+     unsaved draft and agent access enabled. Expect setup, no grants and
+     no sidebar prompt. Check that the old workspace and draft are intact.
+     Add the folder again, open the note and relaunch. Check that the new
+     workspace returns with agent access still off.
 3. Check again. The up-to-date message should name the installed beta, such as
    **1.0 beta 5**. Choose **Neon Ink → About Neon Ink** and confirm the same
    label appears with the build number, such as **1.0 beta 5 (588)**.

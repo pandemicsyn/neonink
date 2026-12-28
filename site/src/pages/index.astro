@@ -9,7 +9,7 @@ import Aurora from '../components/Aurora.astro';
 import Trailer from '../components/Trailer.astro';
 
 const description = 'Read and edit Markdown on your Mac. Open folders you already use and review changes from your agents in the same place.';
-const shotSizes = '(min-width: 1264px) 1200px, calc(100vw - 4rem)';
+const shotSizes = '(min-width: 75rem) 71rem, (min-width: 50rem) calc(100vw - 4rem), (min-width: 25rem) 92vw, calc(100vw - 2rem)';
 const shotWidths = [640, 960, 1200, 1600];
 
 const firstUnstarted = roadmap.milestones.findIndex((m) => m.done === 0 && m.total > 0);
@@ -34,7 +34,6 @@ const cardStyle = (c: Record<string, string>) =>
 	[
 		`--c-bg:${c.readerBackground}`,
 		`--c-text:${c.text}`,
-		`--c-muted:${c.mutedText}`,
 		`--c-border:${c.border}`,
 		`--c-h1:${c.heading1}`,
 		`--c-h2:${c.heading2}`,
@@ -105,19 +104,19 @@ const cardStyle = (c: Record<string, string>) =>
 				</p>
 				<ol class="timeline">
 					<li>
-						<span class="when accent">01 · Inbox</span>
+						<span class="when">01 · Inbox</span>
 						<p>Your agent asks you to review a migration plan. The request appears in your Inbox.</p>
 					</li>
 					<li>
-						<span class="when accent">02 · Ask a question</span>
+						<span class="when">02 · Ask a question</span>
 						<p>Select the rollout paragraph and ask in a shared comment, “How do we roll back if the migration fails?” Your private notes stay on your Mac.</p>
 					</li>
 					<li>
-						<span class="when accent">03 · Your agent replies</span>
+						<span class="when">03 · Your agent replies</span>
 						<p>Your agent reads the plan and your shared comment, replies in the thread and adds rollback steps. You can follow the edits in Changes.</p>
 					</li>
 					<li>
-						<span class="when accent">04 · Approve</span>
+						<span class="when">04 · Approve</span>
 						<p>Compare the two versions. Resolve the thread when you have an answer. Approve the revised plan when you’re ready. Later edits clear approval and leave resolved threads closed.</p>
 					</li>
 				</ol>
@@ -459,14 +458,14 @@ const cardStyle = (c: Record<string, string>) =>
 	}
 
 	:global(:root[data-theme='light']) .reader { --preview: url('/readers/daybreak.webp'); }
-	:global(:root[data-theme='light'][data-light='porcelain']) .reader,
+	:global(:root[data-theme='light'][data-light='porcelain']) .reader { --preview: url('/readers/porcelain.webp'); }
 	:global(:root[data-theme='light'][data-light='paper']) .reader { --preview: url('/readers/paper.webp'); }
 	:global(:root[data-theme='light'][data-light='parchment']) .reader { --preview: url('/readers/parchment.webp'); }
 	:global(:root[data-theme='light'][data-light='sea-glass']) .reader { --preview: url('/readers/sea-glass.webp'); }
-	:global(:root[data-theme='dark'][data-dark='silver']) .reader,
+	:global(:root[data-theme='dark'][data-dark='silver']) .reader { --preview: url('/readers/silver.webp'); }
 	:global(:root[data-theme='dark'][data-dark='midnight']) .reader { --preview: url('/readers/midnight.webp'); }
 	:global(:root[data-theme='dark'][data-dark='ember']) .reader { --preview: url('/readers/ember.webp'); }
-	:global(:root[data-theme='dark'][data-dark='aurora']) .reader,
+	:global(:root[data-theme='dark'][data-dark='aurora']) .reader { --preview: url('/readers/aurora.webp'); }
 	:global(:root[data-theme='dark'][data-dark='deep-water']) .reader { --preview: url('/readers/deep-water.webp'); }
 
 	@media (max-width: 40rem) {
@@ -474,6 +473,14 @@ const cardStyle = (c: Record<string, string>) =>
 			aspect-ratio: 1 / 1.44;
 			background-size: 260% auto;
 			background-position: 69.4% 94%;
+		}
+
+		:global(:root[data-theme='light'][data-light='porcelain']) .reader,
+		:global(:root[data-theme='dark'][data-dark='silver']) .reader,
+		:global(:root[data-theme='dark'][data-dark='aurora']) .reader {
+			/* The newer captures place the reading pane at x=764–1484 of 1920. */
+			background-size: 270% auto;
+			background-position: 63.55% 55%;
 		}
 
 		.hero .actions {
@@ -487,7 +494,7 @@ const cardStyle = (c: Record<string, string>) =>
 		gap: 0.75rem;
 	}
 
-	.button {
+	.actions :global(.button) {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -501,7 +508,7 @@ const cardStyle = (c: Record<string, string>) =>
 		color: var(--ni-text);
 	}
 
-	.button:hover {
+	.actions :global(.button:hover) {
 		border-color: var(--ni-accent);
 	}
 
@@ -674,10 +681,6 @@ const cardStyle = (c: Record<string, string>) =>
 	.when {
 		font-family: var(--ni-font-mono);
 		font-size: 0.8125rem;
-		color: var(--ni-muted-text);
-	}
-
-	.when.accent {
 		color: var(--ni-accent);
 	}
 
@@ -925,10 +928,6 @@ const cardStyle = (c: Record<string, string>) =>
 		margin-right: auto;
 	}
 
-	.footer a {
-		color: var(--ni-muted-text);
-	}
-
 	@media (max-width: 40rem) {
 		.m-status {
 			width: auto;
@@ -942,8 +941,3 @@ const cardStyle = (c: Record<string, string>) =>
 		}
 	}
 </style>
-
-<script>
-	import { init } from '../scripts/theme';
-	init();
-</script>

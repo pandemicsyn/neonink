@@ -15,13 +15,15 @@ if sys.argv[1:] == ["--check"]:
 positions = {"Neon Ink.app": (184, 201), "Applications": (536, 201)}
 mount = Path(sys.argv[1]).resolve()
 background = Alias.for_file(str(mount / ".background/Still-Lake.tiff"))
+# Finder opens the image here. The build mounts it at a temporary path.
 background.volume.posix_path = "/Volumes/Neon Ink"
 store = str(mount / ".DS_Store")
 if sys.argv[2:] == ["--verify"]:
     with DSStore.open(store, "r") as layout:
         options = layout["."]["icvp"]
         alias = Alias.from_bytes(options["backgroundImageAlias"])
-        if options["backgroundType"] != 2 or alias.target.cnid != background.target.cnid:
+        if (options["backgroundType"] != 2 or alias.target.cnid != background.target.cnid
+                or alias.volume.posix_path != background.volume.posix_path):
             sys.exit("Incorrect installer background alias.")
         for name, position in positions.items():
             if tuple(layout[name]["Iloc"]) != position:

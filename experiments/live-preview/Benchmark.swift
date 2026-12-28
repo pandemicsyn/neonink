@@ -149,22 +149,51 @@ func benchmark(_ args: [String]) throws {
         draw()
         checkResult(view.string == source)
         let table = (source as NSString).range(of: "| Lens").location
-        view.scrollRangeToVisible(NSRange(location: table, length: 1))
-        draw()
-        let tableRect = editor.live.glyphRect(at: table)!
-        checkResult(displayedLine(at: table).hasPrefix("\u{fffc}") && tableRect.width > 400)
+        // Undo queues its table refresh on the main actor. Run the work queued before this call once,
+        // without retrying until the pixels match.
+        func finishQueuedRefresh() {
+            var finished = false
+            Task { finished = true }
+            let deadline = Date().addingTimeInterval(5)
+            while !finished && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.001))
+            }
+            checkResult(finished, "Queued refresh timed out")
+        }
+        // Draw only the table, so a diagram that finishes later can't affect the comparison.
+        // The attachment looks identical in storage with stale cells.
+        func drawnTable() -> (frame: NSRect, pixels: Data) {
+            view.setSelectedRange(NSRange(location: 0, length: 0))
+            draw()
+            waitForMedia()
+            view.scrollRangeToVisible(NSRange(location: table, length: 1))
+            draw()
+            checkResult(displayedLine(at: table).hasPrefix("\u{fffc}"), "No table preview")
+            let frame = editor.live.glyphRect(at: table)!
+            checkResult(frame.width > 400 && view.visibleRect.contains(frame), "The table is off screen")
+            let image = view.bitmapImageRepForCachingDisplay(in: frame)!
+            view.cacheDisplay(in: frame, to: image)
+            return (frame, image.representation(using: .png, properties: [:])!)
+        }
+        finishQueuedRefresh()
+        let originalTable = drawnTable()
+        let tableRect = originalTable.frame
+        checkResult(drawnTable() == originalTable, "The table changed without an edit")
         checkResult(editor.live.handleClick(at: NSPoint(x: tableRect.maxX - 20, y: tableRect.midY)))
         draw()
         let iso = (source as NSString).range(of: "1600")
         checkResult(view.selectedRange().location == iso.location && displayedLine(at: table).hasPrefix("| Lens"))
         checkResult(displayedLine(at: (source as NSString).range(of: "2000").location).hasPrefix("| 35"))
         view.insertText("3200", replacementRange: iso)
-        view.setSelectedRange(NSRange(location: 0, length: 0))
-        draw()
-        checkResult(displayedLine(at: table).hasPrefix("\u{fffc}") && view.string.contains("3200"))
+        checkResult(view.string == (source as NSString).replacingCharacters(in: iso, with: "3200"))
+        let editedTable = drawnTable()
+        checkResult(editedTable.frame == originalTable.frame, "Editing one cell moved the table")
+        checkResult(editedTable.pixels != originalTable.pixels, "Table still shows the old cell")
         view.undoManager!.undo()
         draw()
         checkResult(view.string == source)
+        finishQueuedRefresh()
+        checkResult(drawnTable() == originalTable, "Undo left a stale table")
         print(String(format: "Aurora sample (ms)  first prose %.2f  both previews %.2f  edit p95 %.2f  changed diagram %.2f",
                      first, ready, p95(edits), update))
         let pasteboard = NSPasteboard.withUniqueName()
@@ -289,6 +318,16 @@ func benchmarkTableCaptions() async {
             view.textLayoutManager?.textViewportLayoutController.layoutViewport()
             view.displayIfNeeded()
             try? await Task.sleep(for: .milliseconds(50))
+            // Raw Markdown would also type quickly, so require the drawn table and a visible caption.
+            func checkPreview() {
+                let content = view.textContentStorage!
+                let start = content.location(content.documentRange.location, offsetBy: "Top\n\n".utf16.count)!
+                let line = view.textLayoutManager?.textLayoutFragment(for: start)?.textElement as? NSTextParagraph
+                precondition(line?.attributedString.string.hasPrefix("\u{fffc}") == true, "No table preview")
+                let typed = editor.live.glyphRect(at: view.selectedRange().location - 1)
+                precondition(typed.map(view.visibleRect.intersects) == true, "The caption is off screen")
+            }
+            checkPreview()
             var samples: [Double] = []
             for _ in 0..<15 {
                 let start = CACurrentMediaTime()
@@ -299,6 +338,7 @@ func benchmarkTableCaptions() async {
                 view.displayIfNeeded()
                 samples.append((CACurrentMediaTime() - start) * 1000)
             }
+            checkPreview()
             precondition(view.string.contains("Caption line" + String(repeating: "x", count: samples.count)))
             let label = gap.isEmpty ? "adjacent" : "blank line"
             print("\(rows) rows, \(label), median \(String(format: "%.2f", samples.sorted()[samples.count / 2])) ms")

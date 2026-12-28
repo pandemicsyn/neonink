@@ -50,11 +50,6 @@
 	--sl-color-backdrop-overlay: color-mix(in oklab, var(--ni-window-background) 70%, transparent);
 }
 
-body {
-	background-color: var(--ni-reader-background);
-	color: var(--ni-text);
-}
-
 ::selection {
 	background-color: var(--ni-selection);
 }
@@ -138,4 +133,16 @@ body {
 	--ec-frm-edTabBarBg: var(--ni-sidebar-background);
 	--ec-frm-trmBg: var(--ni-code-background);
 	--ec-frm-trmTtbBg: var(--ni-sidebar-background);
+}
+
+@media print {
+	/* Expressive Code selects token colors from the screen theme independently. */
+	.expressive-code {
+		--ec-codeFg: var(--ni-code-text);
+	}
+
+	.expressive-code .ec-line span {
+		color: var(--ni-code-text) !important;
+		background-color: transparent !important;
+	}
 }

@@ -4,7 +4,7 @@ name: Site
 # changes to those files can break it too.
 on:
   pull_request:
-    paths:
+    paths: &site-inputs
       - site/**
       - README.md
       - ROADMAP.md
@@ -13,13 +13,7 @@ on:
       - .github/workflows/site.yml
   push:
     branches: [main]
-    paths:
-      - site/**
-      - README.md
-      - ROADMAP.md
-      - docs/**
-      - Sources/NeonInkCore/ThemeCatalog.swift
-      - .github/workflows/site.yml
+    paths: *site-inputs
   workflow_dispatch:
 
 permissions:

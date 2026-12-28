@@ -148,7 +148,6 @@ figcaption { margin-top: .75rem; color: var(--quiet); font-size: .85rem; }
 .article section { margin-top: 3.5rem; scroll-margin-top: 2rem; }
 .article h2, .article h3, .article strong { color: var(--ink); }
 .article h2 { font-size: 2.5rem; margin-bottom: 1.25rem; }
-.article strong { font-weight: 600; }
 .article div a { color: var(--accent); }
 .article div a:hover { text-decoration-thickness: 2px; }
 .article code { font-size: .92em; overflow-wrap: anywhere; }

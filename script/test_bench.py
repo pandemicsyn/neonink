@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -399,6 +400,19 @@ Executed 1 test, with 0 failures"""
             with self.assertRaises(bench.BenchError) as ctx:
                 bench._resolve_corpus_with_source(bench.AUTO_CORPUS, {}, empty_repo, runner=lambda *_: cp(0, ""))
             self.assertIn("python3 -B script/reader_corpus.py generate", str(ctx.exception))
+
+    def test_workloads_and_warmup_select_real_benchmark_methods(self):
+        swift = next((BENCH_PATH.parents[1] / "Tests").rglob(f"{bench.BENCH_CLASS}.swift")).read_text(encoding="utf-8")
+        self.assertRegex(swift, rf"\bclass {bench.BENCH_CLASS}\b")
+        methods = set(re.findall(r"\bfunc (test\w+)\(", swift))
+        for key, (_, _, selector) in bench.WORKLOAD_SPECS.items():
+            suite, _, method = selector.partition("/")
+            self.assertEqual(suite, f"NeonInkAppTests.{bench.BENCH_CLASS}", key)
+            self.assertIn(method, methods, key)
+        self.assertEqual(
+            {method for method in methods if re.search(bench.DEFAULT_WARMUP_FILTER, method)},
+            {"testSyntheticTwoMiBReaderBenchmark", "testMermaidCacheLifecycleBenchmark"},
+        )
 
     def test_generated_corpus_fingerprint_single_validation_and_altered_png(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -242,4 +242,4 @@ Document pins are deferred. Starred notes are already easy to reach in Favorites
 
 Native Mac tabs are deferred. Revisit restoring open documents, the active tab and reading positions together.
 
-Keep one reader until [measurements](docs/research.md) justify another. Prototype progressive layout if opening large documents interrupts reading. Consider moving documents between folders once link-aware renames are dependable. Hosted sync, collaborative editing and mobile clients remain separate proposals.
+Keep one reader until [measurements](docs/research.md) justify another. Prototype progressive layout if opening large documents interrupts reading. Hosted sync, collaborative editing and mobile clients remain separate proposals.

@@ -107,13 +107,17 @@ class ReaderCorpusTests(unittest.TestCase):
             default_out = fresh / ".build" / "reader-corpus"
             (fresh / "alias").symlink_to(default_out)
             (fresh / "sub").symlink_to(fresh, target_is_directory=True)
+            (fresh / "child").mkdir()
+            (fresh / "nested").symlink_to(fresh / "child", target_is_directory=True)
             try:
                 os.chdir(fresh)
                 with mock.patch.object(corpus, "DEFAULT_OUTPUT", default_out):
                     with self.assertRaises(FileExistsError):
                         corpus.generate(Path("alias"))
-                    with self.assertRaises(FileNotFoundError):
-                        corpus.generate(Path("sub/../.build/reader-corpus"))
+                    # The second path reaches the default directory once the link resolves.
+                    for target in ("sub/../.build/reader-corpus", "nested/../.build/reader-corpus"):
+                        with self.assertRaises(FileNotFoundError):
+                            corpus.generate(Path(target))
             finally:
                 os.chdir(orig_cwd)
             self.assertFalse((fresh / ".build").exists())

@@ -284,6 +284,10 @@ class FeedTests(unittest.TestCase):
             legacy.write(staged, encoding="utf-8", xml_declaration=True)
             sign(staged)
             self.assertEqual(appcast.retained_items("1.0.0-beta.10", "1100.0.10", "arm64"), [])
+            # New build numbers always exceed 711, so the version has to stop these.
+            for beta in (8, 9):
+                with self.assertRaisesRegex(SystemExit, "newer"):
+                    appcast.retained_items(f"1.0.0-beta.{beta}", f"1100.0.{beta}", "arm64")
             stale = draft("1.1.0-beta.2", "1101.0.2", True)
             stable, release = draft("1.0.0", "1100.0.99", False)
             stable_item = ET.parse(stable).find("channel/item")

@@ -18,6 +18,15 @@ const original = (folder, key) => {
   assert(file, "Missing original " + key);
   return { file, bytes: read(folder, file) };
 };
+// The model trims text and fills in omitted fields with null or an empty list.
+const written = value => {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) return value.map(written);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([, v]) => v !== null && !(Array.isArray(v) && !v.length)).map(([key, v]) => [key, written(v)]));
+};
+const selectionOmits = ["plan", "priorities", "keep", "tests", "principles"];
 
 async function verify(name) {
   const filename = path.join(out, name);
@@ -28,6 +37,16 @@ async function verify(name) {
   const data = JSON.parse(pack);
   const { screens, plan, media, sizes } = data;
   if (!embedded) assert.deepEqual(screens.map(s => s.key), source.screens.map(s => s.key));
+  let id = 0;
+  const authored = new Map(source.screens.map(s => [s.key, {
+    ...s, basis: s.basis ?? sizes[s.shot]?.[0],
+    findings: s.findings.map((f, i) => ({...f, index: i + 1, id: ++id})),
+  }]));
+  for (const s of screens) assert.deepEqual(written(s), written(authored.get(s.key)), "Packaged screen changed: " + s.key);
+  for (const [key, value] of Object.entries(source)) {
+    if (key === "screens" || embedded && selectionOmits.includes(key)) continue;
+    assert.deepEqual(written(data[key]), written(value), "Packaged " + key + " changed");
+  }
   for (const [key, url] of Object.entries(media)) {
     if (key === "logo") continue;
     const { file, bytes } = original(path.join(root, captures.has(key) ? "captures" : "art"), key);
@@ -73,7 +92,16 @@ async function verify(name) {
     el.value = value;
     el.dispatchEvent(new w.Event("input", {bubbles: true}));
   };
-  let printed = 0;
+  const checkLinks = (selector, items) => assert.deepEqual(
+    $$(selector + " a.out").map(a => [a.getAttribute("href"), a.textContent.trim()]),
+    items.map(item => [item.url, item.label]));
+  const checkDrawing = key => {
+    const expected = doc.createElement("div");
+    expected.innerHTML = data.mock[key].replace(/ href="@@([a-z0-9-]+)@@"/g, (_, image) => ` href="${media[image]}"`);
+    assert.equal($("#overlay .zpart").innerHTML, expected.innerHTML, "Viewer shows the wrong design: " + key);
+  };
+  let printed = 0, alerts = 0, held;
+  w.alert = () => { alerts++; };
   w.scrollTo = () => {};
   w.HTMLElement.prototype.scrollIntoView = () => {};
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -81,7 +109,8 @@ async function verify(name) {
   w.Image = class {
     set src(value) {
       assert(Object.values(media).includes(value), "Unresolved print image");
-      queueMicrotask(() => this.onload());
+      if (held) held.push({value, image: this});
+      else queueMicrotask(() => this.onload());
     }
   };
   w.print = () => {
@@ -126,7 +155,24 @@ async function verify(name) {
           assert.equal(head.querySelector("svg").innerHTML, expected.innerHTML);
         }
         act("detail");
-        assert.equal($$(".detail-svg").length, f.witness ? 2 : 1);
+        const areas = f.witness ? [f.box, f.witness] : [f.box], crops = $$(".detail-svg");
+        assert.equal(crops.length, areas.length);
+        areas.forEach(([left, top, width, height], j) => {
+          const image = crops[j].querySelector("image");
+          assert.equal(image.getAttribute("href"), media[s.shot]);
+          assert.equal(Number(image.getAttribute("width")), s.basis);
+          const [x, y, across, down] = crops[j].getAttribute("viewBox").split(" ").map(Number), slack = 1e-6;
+          assert(x <= left + slack && y <= top + slack && x + across >= left + width - slack
+            && y + down >= top + height - slack, "Detail misses its marked area: " + s.key + "#" + f.index);
+          // A crop adds some context, so it may include a related area nearby but never one this far away.
+          const other = areas[1 - j];
+          if (!other) return;
+          const gap = (a, b, c, d) => Math.max(c - (a + b), a - (c + d));
+          const apart = gap(left, width, other[0], other[2]) >= Math.max(.3 * s.basis, 1.5 * height)
+            || gap(top, height, other[1], other[3]) >= .3 * s.basis;
+          assert(!apart || gap(x, across, other[0], other[2]) >= -slack || gap(y, down, other[1], other[3]) >= -slack,
+            "Detail includes the other marked area: " + s.key + "#" + f.index);
+        });
         act("detail");
         count++;
       }
@@ -146,7 +192,11 @@ async function verify(name) {
       }
       act("zoom-original"); assert($("#overlay").open);
       assert.equal($(".big-original").getAttribute("src"), media[s.shot]);
-      act("actual-size"); assert($(".pixels")); act("close");
+      act("actual-size"); assert($(".pixels"));
+      assert.equal($(".zpart").style.width, sizes[s.shot][0] + "px");
+      assert.equal($(".zoom-toggle").getAttribute("aria-label"), "Fit to window");
+      act("actual-size"); assert(!$(".pixels"));
+      assert.equal($(".zpart").style.width, ""); act("close");
       s.more.forEach((item, j) => {
         act("take-" + (j + 1));
         assert.equal($(".original").getAttribute("src"), media[item.shot]);
@@ -161,6 +211,19 @@ async function verify(name) {
       } else {
         assert(!$(".seg")); keypress("v"); assert($(".original") && !$(".study"));
       }
+      checkLinks(".sources", s.sources);
+      if (s.idea) {
+        act("view-2");
+        for (const j of s.findings.keys()) {
+          $$(".finding-head")[j].click();
+          assert(!$(".finding-body[hidden]"), "Compare hides a finding");
+          assert.deepEqual($$(".finding-head").map(head => head.getAttribute("aria-pressed")),
+            s.findings.map((_, n) => String(n === j)));
+        }
+        act("zoom-proposal");
+        checkDrawing(s.key);
+        act("close"); act("view-0");
+      }
       if (i + 1 < screens.length) {
         keypress("ArrowRight");
         assert.equal($("#main h1").textContent, screens[i + 1].title);
@@ -172,16 +235,34 @@ async function verify(name) {
     assert.equal($$(".finding-row").length, screens.flatMap(s => s.findings).filter(f => f.kind === "UX").length);
     change("q", "absent " + "q".repeat(70)); assert($(".nohits")); act("reset");
     assert.equal($$(".finding-row").length, count);
+    const known = screens.at(-1), last = known.findings.at(-1);
+    change("q", last.title.trim().split(/[\r\n]/, 1)[0]);
+    assert($('.finding-row[href="#s/' + known.key + "/" + last.index + '/0/0"]'), "Search misses a known title");
+    change("q", "absent " + "q".repeat(70)); assert($(".nohits")); act("reset");
+    assert.equal($$(".finding-row").length, count);
     click('nav a[href="#method"]');
     assert.equal($$(".contrast-row").length, data.swatches.length);
+    checkLinks(".bench", data.references);
     if (!embedded) {
       nav("decisions"); assert($(".decision"));
+      const findings = screens.flatMap(s => s.findings.map(f => ({s, f})));
+      const highest = Math.min(...findings.map(({f}) => f.level));
+      const linked = data.priorities.length
+        ? data.priorities.flatMap(item => item.refs).map(ref => findings.find(({s, f}) => s.key + "#" + f.index === ref))
+        : findings.filter(({f}) => f.level === highest);
+      assert.equal($$(".decision .see").length, linked.length);
+      linked.forEach(({s, f}, j) => {
+        nav("decisions"); $$(".decision .see")[j].click();
+        assert.equal($("#main h1").textContent, s.title);
+        assert.equal($(".chosen .hn strong").textContent, f.title);
+      });
       if (plan) {
         nav("plan");
         assert.equal($$(".step-list article").length, plan.steps.length);
         for (const c of plan.concepts) { act("large-" + c.key); checkStudy(c.title); act("close"); }
       }
       const target = screens.at(-1);
+      for (const c of plan?.concepts ?? []) { nav("plan"); act("large-" + c.key); checkDrawing(c.key); act("close"); }
       nav("s/" + target.key + "/1/2/0");
       assert.equal($("#main h1").textContent, target.title);
       assert.equal(Boolean($(".study")), Boolean(target.idea));
@@ -190,6 +271,23 @@ async function verify(name) {
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(printed, 1);
       assert(!$(".print-plate"));
+      const settle = () => new Promise(resolve => setImmediate(resolve));
+      for (const fails of [true, false]) {
+        held = []; printed = 0; alerts = 0;
+        act("print");
+        const shown = $$("#print img, #print image").map(el => el.getAttribute("src") || el.getAttribute("href"));
+        assert.deepEqual(held.map(item => item.value).sort(), [...new Set(shown)].sort());
+        const final = held.pop().image;
+        for (const {image} of held) image.onload();
+        await settle();
+        assert.equal(printed, 0, "Printed before every image loaded");
+        assert($('[data-act="print"]').disabled);
+        if (fails) final.onerror(); else final.onload();
+        await settle();
+        assert.equal(printed, fails ? 0 : 1);
+        assert.equal(alerts, fails ? 1 : 0);
+        assert(!$(".print-plate") && !$('[data-act="print"]').disabled);
+      }
     }
     assert.deepEqual(errors, []);
     const totals = [[screens.length, "screen"], [count, "finding"], [Object.keys(sizes).length, "original"]];

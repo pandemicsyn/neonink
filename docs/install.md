@@ -54,7 +54,7 @@ If the preview looks right, ask the agent to save through Neon Ink and request r
 - HTML previews block network access and run JavaScript by default, including after edits. To turn scripts off, use **Settings → Privacy → Run JavaScript in all HTML files**.
 - The beta sends crash reports, errors and rendering diagnostics to Sentry by default. Reports omit document text and error details and hide your home folder in file paths. To opt out, turn off **Share diagnostics** in the same pane.
 - While running, Neon Ink checks for updates about once an hour on stable releases and every 60–90 minutes on betas. It asks before installing. To check now, choose **Neon Ink → Check for Updates…**. Choose **Update available** in the sidebar or the agent menu to read the highlights before installing. Critical updates can open the update dialog directly.
-- After upgrading, open **What’s New** in the sidebar or dismiss it for that version. Reopen the bundled notes from **Help → What’s New**. Press Escape to return to your document.
+- Open **Help → What’s New** anytime. When an update keeps your workspace, you can also open **What’s New** in the sidebar or dismiss it for that version. A fresh workspace skips the sidebar prompt. Press Escape to return to your document.
 
 ## Remove Neon Ink
 

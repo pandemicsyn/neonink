@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CANONICAL = Path("Sources/NeonInkDocuments/LibraryModels.swift")
 PATTERNS = (
-    re.compile(r'\["md",\s*"markdown"'),
+    re.compile(r'\[\s*"md",\s*"markdown"'),
     re.compile(r'hasSuffix\("\.md"\)'),
 )
 MESSAGE = (
@@ -25,9 +25,9 @@ def violations(root: Path = ROOT) -> list[str]:
         relative = path.relative_to(root)
         if relative == CANONICAL:
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            if any(pattern.search(line) for pattern in PATTERNS):
-                found.append(f"{relative}:{number}: {MESSAGE}")
+        text = path.read_text(encoding="utf-8")
+        lines = {text.count("\n", 0, match.start()) + 1 for pattern in PATTERNS for match in pattern.finditer(text)}
+        found.extend(f"{relative}:{number}: {MESSAGE}" for number in sorted(lines))
     return found
 
 

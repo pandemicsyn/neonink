@@ -25,6 +25,18 @@ class TestSha256CheckTests(unittest.TestCase):
             self.assertIn("DocumentRevisionHasher.sha256Hex(data:)", found[0])
             self.assertIn("ReaderAndHTMLTests.swift:1", found[0])
 
+            chained = 'SHA256.hash(data: Data(text.utf8))\n    .map { String(format: "%02x", $0) }.joined()\n'
+            source.write_text("let digest = data\nreturn " + chained, encoding="utf-8")
+            self.assertEqual(check.violations(root), [
+                f"Tests/NeonInkTests/ReaderAndHTMLTests.swift:2: {check.MESSAGE}",
+            ])
+            source.write_text(
+                "let digest = SHA256.hash(data: data)\n"
+                'let color = bytes.map { String(format: "%02x", $0) }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(check.violations(root), [])
+
     def test_cryptokit_oracle_in_hasher_tests_is_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

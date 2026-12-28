@@ -15,7 +15,7 @@ The landing page lives in `src/pages/index.astro`. The guides below are generate
 
 Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub. Milestone progress on the landing page is counted from the checkboxes in `ROADMAP.md`.
 
-The homepage pairs the Milestone 1 trailer (`public/neon-ink.mp4`) with its Iceland field journal artwork (`src/assets/aurora.png`). The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same journal in each app theme. Keep the window size and pane positions consistent when updating them because the mobile layout crops to the reading pane. The Appearance screenshot comes from the Milestone 1 pull request.
+The homepage pairs the Milestone 1 trailer (`public/neon-ink.mp4`) with its Iceland field journal artwork (`src/assets/aurora.png`). The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same journal. Each theme uses its own image. For Aurora, Porcelain and Silver, `integrations/interface-audit.mjs` reads `audit-cleanup/readers/` from the pinned `READER_COMMIT` on `pr-assets` during development and builds. Update those images on `pr-assets` and advance the pin. Keep the generated copies out of Git. Keep the window size and pane positions consistent when updating them because the mobile layout crops to the reading pane. The Appearance screenshot comes from the Milestone 1 pull request.
 
 ### Design archive
 
@@ -30,7 +30,7 @@ The [design archive](https://neonink.app/audit/) is public by direct link. It st
 
 After Starlight finishes indexing, `pnpm build` extracts the reviewed reports from a pinned commit on `pr-assets`. Each new report is a single `audits/<slug>/index.html` with embedded screenshots. The index template in `src/audit/` reuses four of the creation study’s images. Only Beta 1 has separate images, and the build appends redirects for their original addresses to `dist/_redirects` without modifying the release redirects in `public/_redirects`.
 
-A full clone includes the snapshot. For a shallow or single-branch clone, run `git fetch origin pr-assets` before building. Use `pnpm preview` after building.
+A full clone includes the snapshot. For a shallow or single-branch clone, run `git fetch origin pr-assets` before testing, starting the dev server or building. Use `pnpm preview` after building.
 
 For a new study, follow the [audit publishing checklist](../.agents/skills/neon-ink-audit/references/publishing.md). Give it a new slug, set its permanent URL and publish only the reviewed HTML report. Keep the original captures, sample libraries and working files private. Update `AUDIT_COMMIT` and `REPORTS` in `integrations/interface-audit.mjs` and add a link in `src/audit/index.html`. Keep existing destinations and their evidence intact.
 
@@ -53,7 +53,7 @@ Run from `site/`:
 | --- | --- |
 | `pnpm install` | Install dependencies |
 | `pnpm dev` | Start the dev server at `localhost:4321`. Repo docs resync on save. |
-| `pnpm test` | Check Markdown links and theme choices |
+| `pnpm test` | Check Markdown links, theme choices and reader previews |
 | `pnpm build` | Build the static site to `dist/` |
 | `pnpm preview` | Serve the built site locally |
 | `pnpm run deploy:dry-run` | Build and check the Worker without uploading |
@@ -81,7 +81,7 @@ To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run 
 
 ### GitHub Actions publishing
 
-The [Site workflow](../.github/workflows/site.yml) builds every pull request without deployment credentials. On `main`, changes to the site, synced guides, theme catalog or workflow publish that same build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy ./dist`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
+The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, `Sources/NeonInkCore/ThemeCatalog.swift` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy ./dist`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
 
 The publish job runs in the `production` GitHub environment, which only protected branches can use. In **Settings → Environments → production**, set two environment secrets:
 

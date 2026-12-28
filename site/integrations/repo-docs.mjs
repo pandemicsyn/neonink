@@ -12,7 +12,7 @@
  * Generated files are listed in site/.gitignore. Edit the originals instead.
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fromMarkdown } from 'mdast-util-from-markdown';
@@ -42,6 +42,8 @@ function sync(siteRoot) {
 	mkdirSync(contentDir, { recursive: true });
 	mkdirSync(dataDir, { recursive: true });
 
+	const themes = parseThemeCatalog(readFileSync(join(repoRoot, THEME_CATALOG), 'utf8'));
+
 	/** @type {Map<string, string>} repo path → site URL */
 	const routes = new Map(PAGES.map((p) => [p.source, `/${p.route}/`]));
 	// Workers static assets serve /x.html at /x, so link to the clean URL.
@@ -70,8 +72,6 @@ function sync(siteRoot) {
 			'    attrs:',
 			'      type: application/ld+json',
 			`    content: ${JSON.stringify(jsonLd)}`,
-			'sidebar:',
-			`  order: ${page.order}`,
 			'---',
 			`<!-- Generated from ${page.source} by site/integrations/repo-docs.mjs. Edit the original. -->`,
 		]
@@ -80,10 +80,19 @@ function sync(siteRoot) {
 		writeIfChanged(join(contentDir, `${page.route}.md`), `${frontmatter}\n\n${body}`);
 	}
 
+	// Starlight loads all Markdown here, including leftovers from another branch.
+	const current = new Set(PAGES.map(({ route }) => `${route}.md`));
+	const generated = /^---\r?\n(?:(?!---\r?\n).*\r?\n)*---\r?\n<!-- Generated from [^\r\n]+ by site\/integrations\/repo-docs\.mjs\. Edit the original\. -->/;
+	for (const entry of readdirSync(contentDir, { withFileTypes: true })) {
+		if (!entry.isFile() || !entry.name.endsWith('.md') || current.has(entry.name)) continue;
+		const path = join(contentDir, entry.name);
+		if (generated.test(readFileSync(path, 'utf8'))) unlinkSync(path);
+	}
+
 	for (const [from, to] of Object.entries(ASSETS)) {
 		const target = join(publicDir, to);
 		mkdirSync(dirname(target), { recursive: true });
-		copyFileSync(join(repoRoot, from), target);
+		writeIfChanged(target, readFileSync(join(repoRoot, from), 'utf8'));
 	}
 
 	const roadmap = parseRoadmap(readFileSync(join(repoRoot, 'ROADMAP.md'), 'utf8'));
@@ -92,7 +101,6 @@ function sync(siteRoot) {
 	const version = readReleaseVersion(siteRoot);
 	writeIfChanged(join(dataDir, 'release.json'), `${JSON.stringify({ version }, null, '\t')}\n`);
 
-	const themes = parseThemeCatalog(readFileSync(join(repoRoot, THEME_CATALOG), 'utf8'));
 	writeIfChanged(join(dataDir, 'themes.json'), `${JSON.stringify({ defaults: SITE_DEFAULTS, themes }, null, '\t')}\n`);
 	const stylesDir = join(siteRoot, 'src/styles/generated');
 	mkdirSync(stylesDir, { recursive: true });
@@ -104,17 +112,24 @@ function sync(siteRoot) {
  * Fails the build if the file's shape changes, rather than shipping stale colors.
  * @param {string} swift
  */
-function parseThemeCatalog(swift) {
+export function parseThemeCatalog(swift) {
 	const fail = (why) => {
 		throw new Error(`Could not read themes from ${THEME_CATALOG}: ${why}`);
 	};
 
 	const definitions = [
 		...swift.matchAll(
-			/ThemeDefinition\(\s*id:\s*"([^"]+)",\s*name:\s*"([^"]+)",\s*appearance:\s*\.(light|dark),[\s\S]*?basePaletteID:\s*"([^"]+)"\s*\)/g,
+			/ThemeDefinition\(\s*id:\s*"([^"]+)",\s*name:\s*"([^"]+)",\s*appearance:\s*\.(light|dark),[^()]*basePaletteID:\s*"([^"]+)"\s*\)/g,
 		),
 	].map(([, id, name, appearance, paletteId]) => ({ id, name, appearance, paletteId }));
 	if (definitions.length === 0) fail('found no ThemeDefinition entries');
+
+	if (definitions.length !== swift.match(/ThemeDefinition\s*\(/g)?.length) fail('unsupported ThemeDefinition format');
+	for (const [appearance, id] of Object.entries(SITE_DEFAULTS)) {
+		if (!definitions.some((theme) => theme.id === id && theme.appearance === appearance)) {
+			fail(`missing ${appearance} default "${id}"`);
+		}
+	}
 
 	/** palette id → Swift constant name, from the builtInPalettes dictionary */
 	const paletteConstants = new Map(
@@ -127,12 +142,12 @@ function parseThemeCatalog(swift) {
 		/\/\/\/\s*[^\n—]+—\s*([^\n]+)\n\s*private static let (\w+Colors) = ThemePaletteColors\(([\s\S]*?)\n\s*\)/g,
 	)) {
 		const colors = Object.fromEntries(
-			[...body.matchAll(/(\w+):\s*hex\("(#[0-9A-Fa-f]{6})"\)/g)].map(([, key, hex]) => [key, hex.toUpperCase()]),
+			[...body.matchAll(/(\w+):\s*hex\(\s*"(#[0-9A-Fa-f]{6})"\s*\)/g)].map(([, key, hex]) => [key, hex.toUpperCase()]),
 		);
 		palettes.set(constant, { description: description.trim().replace(/\.$/, ''), colors });
 	}
 
-	const keys = Object.keys(palettes.values().next().value?.colors ?? {});
+	const keys = [...new Set([...palettes.values()].flatMap(({ colors }) => Object.keys(colors)))];
 	if (keys.length < 20) fail('palettes have too few colors');
 
 	return definitions.map((theme) => {
@@ -152,6 +167,7 @@ function parseThemeCatalog(swift) {
  */
 function paletteCss(themes) {
 	const kebab = (key) => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+	let printRule = '';
 	const rules = themes.map((theme) => {
 		const isDefault = SITE_DEFAULTS[theme.appearance] === theme.id;
 		const selectors = [`:root[data-theme='${theme.appearance}'][data-${theme.appearance}='${theme.id}']`];
@@ -161,9 +177,12 @@ function paletteCss(themes) {
 		// Text on an accent fill: the page color on dark themes, white on light ones.
 		props.push(`\t--ni-on-accent: ${theme.appearance === 'dark' ? theme.colors.readerBackground : '#FFFFFF'};`);
 		props.push(`\tcolor-scheme: ${theme.appearance};`);
+		if (isDefault && theme.appearance === 'light') {
+			printRule = `@media print {\n:root {\n${props.join('\n')}\n}\n}`;
+		}
 		return `/* ${theme.name}: ${theme.description} */\n${selectors.join(',\n')} {\n${props.join('\n')}\n}`;
 	});
-	return `/* Generated from ${THEME_CATALOG} by site/integrations/repo-docs.mjs. Do not edit. */\n\n${rules.join('\n\n')}\n`;
+	return `/* Generated from ${THEME_CATALOG} by site/integrations/repo-docs.mjs. Do not edit. */\n\n@media not print {\n${rules.join('\n\n')}\n}\n\n${printRule}\n`;
 }
 
 /** Removes the leading `# Title` line; Starlight renders the page title. */
@@ -179,21 +198,34 @@ function stripTitle(markdown) {
  * @param {Map<string, string>} routes
  */
 export function rewriteLinks(markdown, sourcePath, routes) {
-	// Only touch destinations parsed as links or images. Keep the original source
-	// (including code examples and formatting) instead of serializing the tree.
-	const destinations = new Set();
-	visit(fromMarkdown(markdown), ['link', 'image'], (node) => {
-		destinations.add(node.position?.end.offset);
+	// The parser supplies exact URL spans even for nested images, titles and
+	// balanced parentheses. Keep angle brackets and all other markup intact.
+	const destinations = [];
+	function record(token) {
+		const node = this.stack.at(-1);
+		if (!node.url || /^([a-z][a-z0-9+.-]*:|#|\/|\?)/i.test(node.url)) return;
+		const inset = markdown[token.start.offset] === '<' ? 1 : 0;
+		destinations.push({ node, start: token.start.offset + inset, end: token.end.offset - inset });
+	}
+	const tree = fromMarkdown(markdown, {
+		mdastExtensions: [{ exit: { resourceDestination: record, definitionDestination: record } }],
 	});
-	return markdown.replace(/\]\(([^)\s]+)\)/g, (match, target, offset) => {
-		if (!destinations.has(offset + match.length)) return match;
-		if (/^([a-z]+:|#|\/)/i.test(target)) return match;
-		const [path, hash = ''] = target.split('#');
-		const repoPath = posix.normalize(posix.join(posix.dirname(sourcePath), path));
-		const fragment = hash ? `#${hash}` : '';
-		const url = routes.get(repoPath) ?? `${REPO_URL}/blob/${BRANCH}/${repoPath}`;
-		return `](${url}${fragment})`;
-	});
+	const imageRefs = new Set();
+	visit(tree, 'imageReference', (node) => { imageRefs.add(node.identifier); });
+
+	for (const { node, start, end } of destinations.reverse()) {
+		const image = node.type === 'image' || (node.type === 'definition' && imageRefs.has(node.identifier));
+		// Preserve Markdown escapes in paths and fragments when building fallback URLs.
+		const target = markdown.slice(start, end);
+		const path = target.split(/[?#]/, 1)[0];
+		const repoPath = posix.join(posix.dirname(sourcePath), path);
+		const base = image ? REPO_URL.replace('github.com', 'raw.githubusercontent.com') : REPO_URL + '/blob';
+		const url = routes.get(repoPath) ?? (image && repoPath.startsWith('site/public/')
+			? repoPath.slice('site/public'.length)
+			: `${base}/${BRANCH}/${repoPath}`);
+		markdown = markdown.slice(0, start) + url + target.slice(path.length) + markdown.slice(end);
+	}
+	return markdown;
 }
 
 /**

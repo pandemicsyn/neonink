@@ -81,12 +81,7 @@ const chipStyle = (c: Record<string, string>) =>
 <script>
 	import { init } from '../scripts/theme';
 
-	class NeonInkThemePicker extends HTMLElement {
-		connectedCallback() {
-			init();
-		}
-	}
-	if (!customElements.get('ni-theme-picker')) customElements.define('ni-theme-picker', NeonInkThemePicker);
+	init();
 </script>
 
 <style>
@@ -249,7 +244,6 @@ const chipStyle = (c: Record<string, string>) =>
 		border-radius: 0.5rem;
 		background: var(--chip-bg);
 		border: 1px solid var(--chip-border);
-		box-shadow: 0 0 0 2px transparent;
 	}
 
 	.chip-option input:checked ~ .chip {
