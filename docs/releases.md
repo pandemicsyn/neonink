@@ -1,5 +1,21 @@
 # Release notes
 
+## 1.0 beta 14
+
+**Updating from beta 12 or earlier?** Save any unfinished edits and [read what changes first](install.md#install-the-beta). You’ll start with an empty workspace and need to add your folders again. Your files stay where they are. If you’re already on beta 13, your libraries carry over.
+
+### Close the window, keep your place
+
+Closing the window now leaves Neon Ink in the Dock. Click its icon to bring the window back. Choose **Neon Ink → Quit Neon Ink** (`⌘Q`) when you’re done.
+
+### Click into a note without the flicker
+
+The title stays put when you first click into a note. Before, it briefly showed its Markdown, even when you clicked somewhere else.
+
+We also shortened the last step of setup so you can get to your notes sooner.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.14
+
 ## 1.0 beta 13
 
 ### Before you update, save your work

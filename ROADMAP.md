@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 13](docs/releases.md#10-beta-13)** improves library updates, search and editor recovery. [Save your work before updating](docs/install.md#install-the-beta). You’ll need to add your folders again.
+**[1.0 beta 14](docs/releases.md#10-beta-14)** keeps Neon Ink in the Dock when you close its window and stops the title flickering when you click into a note.
+
+[1.0 beta 13](docs/releases.md#10-beta-13) improved library updates, search and editor recovery. It starts with a fresh workspace, so [save your work before updating](docs/install.md#install-the-beta) from beta 12 or earlier.
 
 [1.0 beta 12](docs/releases.md#10-beta-12) fixed a crash while editing and made setup easier to follow.
 
