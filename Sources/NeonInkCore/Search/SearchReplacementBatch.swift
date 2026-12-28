@@ -1,6 +1,14 @@
 import Darwin
 import Foundation
 
+extension LibrarySnapshot {
+    /// Patching known paths verifies individual revisions but inherits the old list of names.
+    /// Both the planner and the full sync must account for the cost of rediscovering that list.
+    func canSupplySearchInventory(after lastSync: Date?) -> Bool {
+        !hasInheritedInventory && (lastSync.map { scanStartedAt >= $0 } ?? true)
+    }
+}
+
 /// Small, in-memory evidence from the last committed inventory. Never retain the inventory itself
 /// just to plan the next edit, or count all SQLite rows on the path for a single replacement.
 struct SearchLibraryCoverage: Sendable {
@@ -45,18 +53,18 @@ struct SearchLibraryCoverage: Sendable {
                   !snapshot.isICloudDrive, snapshot.pendingPaths.isEmpty, snapshot.unlistedFolders.isEmpty else { return false }
         }
         if delta.paths.isEmpty { return snapshot != nil && delta.generation != nil }
-        let fresh = !queued && snapshot.map { $0.capturedAt >= synchronizedAt } == true
-        return Self.prefersBatch(changes: delta.paths.count, documents: discoveredCount, hasSnapshot: fresh, limit: limit)
+        let reuse = !queued && snapshot?.canSupplySearchInventory(after: synchronizedAt) == true
+        return Self.prefersBatch(changes: delta.paths.count, documents: discoveredCount, reuseInventory: reuse, limit: limit)
     }
 
-    /// A fresh full pass can skip hashing unchanged notes. Without a usable snapshot,
-    /// discovery must read them all. In either case, account for the fraction changed.
-    static func prefersBatch(changes: Int, documents: Int, hasSnapshot: Bool, limit: Int = .max) -> Bool {
+    /// Discovering names on disk costs more than reusing a complete scan, even
+    /// when the index can skip hashing unchanged files in both cases.
+    static func prefersBatch(changes: Int, documents: Int, reuseInventory: Bool, limit: Int = .max) -> Bool {
         guard changes > 0, changes <= documents else { return false }
         if limit != .max { return changes <= limit }
-        // In Release trials at 120, 1k and 10k notes, a fresh full pass
-        // won by 25% changed. A disk-only batch still won at 50%.
-        return changes <= documents / (hasSnapshot ? 10 : 2)
+        // In Release trials a full pass over a fresh inventory won by 25% changed.
+        // When discovery was required, targeted updates still won at 50%.
+        return changes <= documents / (reuseInventory ? 10 : 2)
     }
 }
 

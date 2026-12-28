@@ -224,10 +224,12 @@ Use 120, 1,000, 10,000 or 50,000 notes per library. Set `NEONINK_LIBRARY_BENCH_L
 
 ### Choosing between targeted indexing and a full sync
 
-The [index strategy benchmark](../Tests/NeonInkAppTests/IndexStrategyPerformanceTests.swift) compares the same proportion of edits under both strategies, with and without a fresh scanner snapshot. It changes the files before each sample, alternates run order, checks the number of metadata rows visited and compares every indexed revision to the scanner. Timings cover the index call and exclude fixture setup, edits, scanning and validation. A full sync can reuse matching records, so it does less work than an explicit rebuild.
+The [index strategy benchmark](../Tests/NeonInkAppTests/IndexStrategyPerformanceTests.swift) compares the same proportion of edits under both strategies. It changes the files before each sample, alternates run order, checks the number of metadata rows visited and compares every indexed revision to the scanner. Timings cover the index call and exclude fixture setup, edits, scanning and validation. A full sync can reuse matching records, so it does less work than an explicit rebuild.
 
 ```sh
 NEONINK_INDEX_BENCH_NOTES=1000 swift test -c release -Xswiftc -warnings-as-errors --test-product NeonInkAppTests --filter IndexStrategyPerformanceTests
 ```
+
+The default inputs are `snapshot` (a fresh, complete scan) and `disk` (no scanner snapshot). On a local APFS volume, add `NEONINK_INDEX_BENCH_INPUTS=snapshot,replacement,disk` to measure the common case where the scanner verified just the changed paths. This `replacement` input can supply revisions, but a full sync still has to discover membership on disk. If the scanner needs full discovery, the benchmark stops to keep the samples distinct. Reduce the batch size or run on a volume that supports targeted scans.
 
 Choose 120 through 50,000 notes. The default run measures 1%, 5%, 10%, 25%, 50%, 75% and 100% changed, with one warmup and three measured samples for each combination. Set `NEONINK_INDEX_BENCH_PERCENTAGES=10,25,50` for a shorter sweep or `NEONINK_INDEX_BENCH_SAMPLES=5` for more samples. Larger runs can take several minutes.

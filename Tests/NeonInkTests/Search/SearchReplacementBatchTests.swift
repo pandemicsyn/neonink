@@ -42,20 +42,45 @@ struct SearchReplacementBatchTests {
     @Test func `work depends on the affected share and the cost of discovery`() {
         for size in [1_000, 10_000, 50_000] {
             for count in [1, 2, 20, 21, 100] {
-                #expect(SearchLibraryCoverage.prefersBatch(changes: count, documents: size, hasSnapshot: true))
-                #expect(SearchLibraryCoverage.prefersBatch(changes: count, documents: size, hasSnapshot: false))
+                #expect(SearchLibraryCoverage.prefersBatch(changes: count, documents: size, reuseInventory: true))
+                #expect(SearchLibraryCoverage.prefersBatch(changes: count, documents: size, reuseInventory: false))
             }
         }
-        for (snapshot, limit) in [(true, 100), (false, 500)] {
-            #expect(SearchLibraryCoverage.prefersBatch(changes: limit, documents: 1_000, hasSnapshot: snapshot))
-            #expect(!SearchLibraryCoverage.prefersBatch(changes: limit + 1, documents: 1_000, hasSnapshot: snapshot))
+        for (reuse, limit) in [(true, 100), (false, 500)] {
+            #expect(SearchLibraryCoverage.prefersBatch(changes: limit, documents: 1_000, reuseInventory: reuse))
+            #expect(!SearchLibraryCoverage.prefersBatch(changes: limit + 1, documents: 1_000, reuseInventory: reuse))
         }
-        #expect(!SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, hasSnapshot: true))
-        #expect(SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, hasSnapshot: false))
-        #expect(SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, hasSnapshot: true, limit: 128))
-        #expect(!SearchLibraryCoverage.prefersBatch(changes: 21, documents: 50_000, hasSnapshot: true, limit: 20))
-        #expect(!SearchLibraryCoverage.prefersBatch(changes: 100, documents: 120, hasSnapshot: false))
-        #expect(!SearchLibraryCoverage.prefersBatch(changes: 1, documents: 0, hasSnapshot: true))
+        #expect(!SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, reuseInventory: true))
+        #expect(SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, reuseInventory: false))
+        #expect(SearchLibraryCoverage.prefersBatch(changes: 21, documents: 120, reuseInventory: true, limit: 128))
+        #expect(!SearchLibraryCoverage.prefersBatch(changes: 21, documents: 50_000, reuseInventory: true, limit: 20))
+        #expect(!SearchLibraryCoverage.prefersBatch(changes: 100, documents: 120, reuseInventory: false))
+        #expect(!SearchLibraryCoverage.prefersBatch(changes: 1, documents: 0, reuseInventory: true))
+    }
+
+    @Test func `a replacement snapshot still needs discovery for a full sync`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = try seed(workspace, count: 120)
+        let scanner = LibrarySnapshotScanner()
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        let previous = try await scanner.scanSnapshot(for: library).get()
+        _ = try await index.syncLibrary(library, snapshot: previous)
+        let paths = Set((0..<21).map { "\($0).md" })
+        for path in paths {
+            try writeUTF8("Revised \(path) #after [B](B.md)", to: path, in: library.rootURL)
+        }
+        let current = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, paths: paths)).get()
+        try #require(current.hasInheritedInventory)
+        let changes = LibraryReconciler.reconcile(previous: previous, current: current)
+        try #require(changes.modified.count == paths.count)
+        let rows = Mutex<[Int]>([])
+        await index.observeSyncMetadataForTesting { count in rows.withLock { $0.append(count) } }
+        try await coordinator.enqueueSync(for: library, reconciliation: changes, forceFullSync: false, snapshot: current)
+        let visited = rows.withLock { $0 }
+        #expect(visited == [paths.count])
+        try await checkAgainstRebuild(index, library: library, targets: ["A.md", "B.md"])
     }
 
     @Test func `replacements read only changed rows and match a rebuild after each checkout`() async throws {

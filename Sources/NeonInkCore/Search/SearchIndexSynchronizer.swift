@@ -539,8 +539,7 @@ public extension SearchIndex {
         }
 
         let previous = synchronizedLibraries[library.id]
-        if let inventory, !verifyMembership, !inventory.hasInheritedInventory,
-           previous.map({ inventory.scanStartedAt >= $0.synchronizedAt }) ?? true {
+        if let inventory, !verifyMembership, inventory.canSupplySearchInventory(after: previous?.synchronizedAt) {
             do {
                 return try commit(inventory.documents.values.map(\.item), generation: inventory.inventoryGeneration,
                                   verifyOmissions: previous == nil)
