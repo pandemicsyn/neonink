@@ -128,12 +128,6 @@ public final class MermaidSnapshotService {
     public func invalidate() async {
         isInvalidated = true
         Array(waiterJobs.keys).forEach { retireWaiter(id: $0, outcome: .cancelled) }
-        for job in jobsByKey.values {
-            job.wasAborted = true
-            job.task?.cancel()
-            job.task = nil
-        }
-        jobsByKey.removeAll()
         scopeGenerations.removeAll()
         queuedJobs.removeAll()
         activeJob = nil
