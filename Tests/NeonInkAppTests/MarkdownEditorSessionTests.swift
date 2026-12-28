@@ -1332,10 +1332,14 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let docOld = try loadDocument(relativePath: "old-name.md", in: workspace)
         let docNewID = DocumentID(libraryID: workspace.library.id, relativePath: "new-name.md")
 
-        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
+        let entered = XCTestExpectation(description: "The save reached the disk write")
+        let saved = XCTestExpectation(description: "The save finished")
+        let renamed = XCTestExpectation(description: "The rename finished")
+        let (session, _, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000
+            draftDebounceNanoseconds: 10_000_000_000,
+            entered: entered
         )
         defer { releaseSave.signal() }
 
@@ -1343,19 +1347,30 @@ final class MarkdownEditorSessionTests: XCTestCase {
         session.updateText("# Rename Me\n\nSaved snapshot.\n")
 
         let saveTask = Task { @MainActor in
-            await session.save()
+            defer { saved.fulfill() }
+            return await session.save()
         }
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        let entry = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        guard entry == .completed else {
+            saveTask.cancel()
+            return XCTFail("The save never reached the disk write.")
+        }
         XCTAssertEqual(session.saveState, .saving)
 
         // Type concurrent edits and trigger external rename while save is still in flight.
         session.updateText("# Rename Me\n\nTyped during save.\n")
         let renameTask = Task.immediate {
-            await session.handleExternalRenames([docOld.id: docNewID])
+            defer { renamed.fulfill() }
+            return await session.handleExternalRenames([docOld.id: docNewID])
         }
 
         releaseSave.signal()
+        let finished = await XCTWaiter.fulfillment(of: [saved, renamed], timeout: 10)
+        guard finished == .completed else {
+            saveTask.cancel()
+            renameTask.cancel()
+            return XCTFail("The save and rename didn’t finish after the gate opened.")
+        }
         let saveOutcome = await saveTask.value
         let renameOK = await renameTask.value
 

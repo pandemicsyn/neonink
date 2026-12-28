@@ -258,7 +258,8 @@ extension XCTestCase {
     func makeGatedSaveSession(
         stateURL: URL,
         draftStore: EditorDraftStore,
-        draftDebounceNanoseconds: UInt64 = 10_000_000
+        draftDebounceNanoseconds: UInt64 = 10_000_000,
+        entered: XCTestExpectation? = nil
     ) -> (session: MarkdownEditorSession, enteredStream: AsyncStream<Void>, releaseSave: DispatchSemaphore) {
         let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
         let releaseSave = DispatchSemaphore(value: 0)
@@ -268,7 +269,9 @@ extension XCTestCase {
             draftDebounceNanoseconds: draftDebounceNanoseconds,
             saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
                 enteredContinuation.yield()
-                _ = releaseSave.wait(timeout: .now() + 5)
+                entered?.fulfill()
+                // Outlasts the callers' bounded waits, so an expired gate is a failure.
+                XCTAssertEqual(releaseSave.wait(timeout: .now() + 60), .success, "The test never released the save.")
                 return try HumanMarkdownSaveService.save(
                     library: library,
                     path: path,
