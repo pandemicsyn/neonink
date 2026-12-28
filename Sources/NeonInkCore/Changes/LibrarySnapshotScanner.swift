@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import Synchronization
+import os
 
 /// Asynchronous, off-main-thread library scanner that reuses `LibraryFileSystem.scanLibrary`,
 /// `LibraryRecord.exclusions`, and bounded-memory streaming SHA-256 hashing.
@@ -35,7 +35,7 @@ public struct LibrarySnapshotScanner: Sendable {
         }
 
         private let available: @Sendable () -> Int
-        private let reserved = Mutex(0)
+        private let reserved = OSAllocatedUnfairLock(initialState: 0)
 
         init(available: @escaping @Sendable () -> Int) {
             self.available = available
