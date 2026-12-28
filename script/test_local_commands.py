@@ -657,12 +657,33 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
         (fmt_repo / "script" / "format.sh").chmod(0o755)
 
         cache_dir = self.repo.parent / "shared_cache"
-        cached_bin = cache_dir / f"swiftformat-{version}" / "swiftformat"
+        cached_bin = cache_dir / f"swiftformat-{version}-swiftformat_linux" / "swiftformat"
         cached_bin.parent.mkdir(parents=True, exist_ok=True)
         cached_bin.write_text('#!/bin/sh\nprintf "cached:%s:%s\\n" "$PWD" "$*"\n', encoding="utf-8")
         cached_bin.chmod(0o755)
 
-        env = {**os.environ, "NEONINK_TOOL_CACHE_DIR": str(cache_dir)}
+        tools = fmt_repo / "bin"
+        tools.mkdir()
+        for name, body in (
+            ("uname", '[ "$1" = -s ] && echo Linux || echo "$ARCH"'),
+            ("curl", "exit 99"),
+        ):
+            tool = tools / name
+            tool.write_text(f"#!/bin/sh\n{body}\n")
+            tool.chmod(0o755)
+        env = {
+            **os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
+            "NEONINK_TOOL_CACHE_DIR": str(cache_dir), "ARCH": "x86_64",
+        }
+        arm_bin = cache_dir / f"swiftformat-{version}-swiftformat_linux_aarch64" / "swiftformat"
+        arm_bin.parent.mkdir()
+        arm_bin.write_text("#!/bin/sh\necho arm\n")
+        arm_bin.chmod(0o755)
+        arm = subprocess.run(
+            [str(fmt_repo / "script/format.sh"), "--lint"],
+            cwd=self.cwd, env={**env, "ARCH": "aarch64"}, capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(arm.stdout.strip(), "arm")
         res = subprocess.run(
             [str(fmt_repo / "script" / "format.sh"), "--lint"],
             cwd=self.cwd,
@@ -677,14 +698,14 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
 
         # Falls back to an already-installed local .build/tools binary when shared cache is empty.
         empty_cache = self.repo.parent / "empty_cache"
-        local_bin = fmt_repo / ".build" / "tools" / f"swiftformat-{version}" / "swiftformat"
+        local_bin = fmt_repo / ".build" / "tools" / f"swiftformat-{version}-swiftformat_linux" / "swiftformat"
         local_bin.parent.mkdir(parents=True, exist_ok=True)
         local_bin.write_text('#!/bin/sh\nprintf "local:%s:%s\\n" "$PWD" "$*"\n', encoding="utf-8")
         local_bin.chmod(0o755)
         res2 = subprocess.run(
             [str(fmt_repo / "script" / "format.sh"), "--lint"],
             cwd=self.cwd,
-            env={**os.environ, "NEONINK_TOOL_CACHE_DIR": str(empty_cache)},
+            env={**env, "NEONINK_TOOL_CACHE_DIR": str(empty_cache)},
             capture_output=True,
             text=True,
             timeout=5,
