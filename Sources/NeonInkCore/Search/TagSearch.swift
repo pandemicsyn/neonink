@@ -233,15 +233,15 @@ extension SearchIndex {
 
     /// Whether this note still passes every other filter now that it has no
     /// unfinished tasks. A changed tag or date is a different reason to leave.
-    func matchesWithoutTasks(_ input: String, document: DocumentID, time: SearchTime) throws -> Bool {
+    func revisionWithoutUnfinishedTasks(_ input: String, document: DocumentID, time: SearchTime) throws -> String? {
         var query = DocumentSearchQuery(parsing: input)
-        guard query.predicates.contains(.task(true)) else { return false }
+        guard query.predicates.contains(.task(true)) else { return nil }
         query.predicates = query.predicates.map { $0 == .task(true) ? .task(false) : $0 }
-        guard let plan = Self.match(query, scope: [document.libraryID], time: time) else { return false }
-        var found = false
-        try database.run("SELECT 1 " + plan.source + " AND d.path = ?",
-                         bindings: plan.bindings + [.text(document.relativePath)]) { _ in found = true }
-        return found
+        guard let plan = Self.match(query, scope: [document.libraryID], time: time) else { return nil }
+        var revision: String?
+        try database.run("SELECT d.revision " + plan.source + " AND d.path = ?",
+                         bindings: plan.bindings + [.text(document.relativePath)]) { revision = SearchDatabase.text($0, 0) }
+        return revision
     }
 
     /// Exclusions can change before the inventory catches up. Keep the ordinary

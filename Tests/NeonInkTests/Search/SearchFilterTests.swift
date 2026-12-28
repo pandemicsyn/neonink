@@ -126,6 +126,24 @@ struct SearchFilterTests {
         }
     }
 
+    @Test func `checked tasks and collection filters must describe the same revision`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let document = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let checked = "- [x] A #travel"
+        let query = "has:task tag:travel"
+        try writeUTF8(checked, to: document.relativePath, in: root)
+        _ = try await index.syncLibrary(library)
+        #expect(try await index.finishedTasks(query, document: document, in: library, time: .live))
+        for changed in [checked + "\n- [ ] B", "- [x] A #home"] {
+            try writeUTF8(changed, to: document.relativePath, in: root)
+            #expect(try await index.finishedTasks(query, document: document, in: library, time: .live) == false)
+        }
+    }
+
     @Test func `checked tasks follow the index rules`() {
         for note in ["- [x] Ship", "> - [x] Ship", "> 1. [X] Ship", "Text\n\n- One\n  - [x] Two", "---\ntags: [film]\n---\n> - [x] Ship"] {
             #expect(MarkdownRecordExtractor.hasCheckedTask(note), "\(note)")

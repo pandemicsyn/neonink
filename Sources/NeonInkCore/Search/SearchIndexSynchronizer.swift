@@ -267,10 +267,13 @@ private struct SearchDocumentPreparation: Sendable {
 public extension SearchIndex {
     /// Whether a note passes the rest of `query` now that all of its tasks are checked.
     func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime) throws -> Bool {
-        guard try matchesWithoutTasks(query, document: document, time: time) else { return false }
+        guard document.libraryID == library.id, SearchLibraryScope(library).isReachable,
+              !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library),
+              let revision = try revisionWithoutUnfinishedTasks(query, document: document, time: time) else { return false }
         // The index records only unfinished tasks. Read the note to tell a checked list from a deleted one.
         guard let url = LibraryFileSystem.resolveDocumentURL(relativePath: document.relativePath, in: library.rootURL),
-              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: url, maxFileBytes: DocumentLoader.defaultMaxRenderBytes) else { return false }
+              case .loaded(let loaded)? = BoundedDocumentReader.read(fileURL: url, maxFileBytes: DocumentLoader.defaultMaxRenderBytes),
+              !loaded.isTruncatedExcerpt, DocumentRevisionHasher.sha256Hex(data: loaded.revisionData) == revision else { return false }
         return MarkdownRecordExtractor.hasCheckedTask(loaded.source)
     }
 

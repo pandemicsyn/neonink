@@ -967,11 +967,9 @@ public actor SearchIndexCoordinator {
         return try index.matchingIDs(query, in: scope, time: time)
     }
 
-    /// Whether a note left a collection because someone checked its last task.
+    /// Whether the open note still has checked tasks and no unfinished ones.
     package func finishedTasks(_ query: String, document: DocumentID, in library: LibraryRecord, time: SearchTime = .live) async throws -> Bool {
         try Task.checkCancellation()
-        guard library.id == document.libraryID, SearchLibraryScope(library).isReachable,
-              !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
         let activeIndex = try loadIndex()
         guard !requiresRebuildAfterRecovery else { return false }
         return try await activeIndex.finishedTasks(query, document: document, in: library, time: time)
