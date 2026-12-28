@@ -55,16 +55,22 @@ public struct TagLink: Sendable {
         }
     }
 
-    /// Live Preview keeps the source spelling. Count an entity as one decoded
+    /// Live Preview keeps the source spelling. Count an escape or entity as one decoded
     /// scalar while extending the hit area across the entire original tag.
     package static func sourceMatches(_ source: String, displayed: String) -> [Self] {
-        guard source.utf8.contains(38), source != displayed else { return matches(source) }
+        guard source != displayed else { return matches(source) }
         return mapped(displayed, source: source).compactMap { link, start in
             let index = String.Index(utf16Offset: start, in: source)
             let scalars = source.unicodeScalars
             var cursor = index
             for scalar in ("#" + link.tag).unicodeScalars {
                 guard cursor < scalars.endIndex else { return nil }
+                // Only consume escapes for punctuation allowed inside a tag.
+                // mapped already excludes escaped and entity-encoded hashes.
+                if scalars[cursor] == "\\", scalar == "_" || scalar == "-" || scalar == "/" {
+                    scalars.formIndex(after: &cursor)
+                    guard cursor < scalars.endIndex else { return nil }
+                }
                 if scalars[cursor] == scalar { scalars.formIndex(after: &cursor) }
                 else if scalars[cursor] == "&", let end = scalars[cursor...].prefix(34).firstIndex(of: ";") {
                     cursor = scalars.index(after: end)
