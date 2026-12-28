@@ -638,11 +638,18 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let (gatedSession, enteredStream, releaseSave) = makeGatedSaveSession(
+        let (gatedSession, entered, releaseSave) = makeGatedSaveSession(
             stateURL: persistence.fileURL,
             draftStore: store.editorDraftStore
         )
-        defer { releaseSave.signal() }
+        var savingAtRename: [Bool] = []
+        gatedSession.beforeDraftRenameForTesting = {
+            savingAtRename.append(store.libraryRemovalBlocker(for: library.id) == .saveInFlight(docA))
+        }
+        defer {
+            releaseSave.signal()
+            gatedSession.beforeDraftRenameForTesting = nil
+        }
         store.sourceEditor = AppEditorController(store: store, session: gatedSession)
         let editor = store.sourceEditor
 
@@ -658,25 +665,50 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         editor.text = editedText
         editor.save()
 
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await waitForSaveEntry(entered) else { return }
 
         // Rename a.md -> b.md on disk and start snapshot reconciliation while save is in flight.
         try FileManager.default.moveItem(at: urlA, to: urlB)
         let snap2 = try await scanSnapshot(for: library)
         let rec = LibraryReconciler.reconcile(previous: snap1, current: snap2)
 
+        XCTAssertEqual(rec.renamed, [docA: docB])
+        XCTAssertTrue(editor.canInsertAttachment)
+
+        // The hook runs on the main actor right before the controller awaits the save, so this
+        // test can't resume until the controller is suspended there.
+        let waiting = XCTestExpectation(description: "Reconciliation is waiting for the save")
+        var awaitedSaves: [DocumentID?] = []
+        editor.beforeSaveWaitForTesting = {
+            awaitedSaves.append($0)
+            waiting.fulfill()
+        }
+        defer { editor.beforeSaveWaitForTesting = nil }
+
+        let reconciled = XCTestExpectation(description: "Reconciliation finished")
         let reconcileTask = Task { @MainActor in
             await store.applySuccessfulSnapshot(snap2, reconciliation: rec, isInitialBaseline: false)
+            reconciled.fulfill()
         }
-
-        // Allow reconciliation to reach the in-flight save serialization point before releasing.
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        let reachedWait = await XCTWaiter.fulfillment(of: [waiting], timeout: 10)
+        guard reachedWait == .completed else {
+            reconcileTask.cancel()
+            return XCTFail("Reconciliation never waited for the save.")
+        }
+        XCTAssertEqual(awaitedSaves, [docA])
+        XCTAssertFalse(editor.canInsertAttachment, "The move should be registered while it waits.")
         XCTAssertEqual(store.libraryRemovalBlocker(for: library.id), .saveInFlight(docA))
+        XCTAssertEqual(gatedSession.documentID, docA)
+        XCTAssertEqual(savingAtRename, [])
 
         // Release the blocked save; reconciliation must finish without deadlock or stranded .saving state.
         releaseSave.signal()
-        await reconcileTask.value
+        let finished = await XCTWaiter.fulfillment(of: [reconciled], timeout: 10)
+        guard finished == .completed else {
+            reconcileTask.cancel()
+            return XCTFail("The save and rename didn’t finish after the gate opened.")
+        }
+        XCTAssertEqual(savingAtRename, [false])
         await flushDocumentWork(store)
 
         XCTAssertTrue(editor.isEditing)

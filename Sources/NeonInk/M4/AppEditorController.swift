@@ -345,6 +345,7 @@ public final class AppEditorController {
     @ObservationIgnored private var externalRenameTask = TrackedTask<Bool>()
     @ObservationIgnored private var returnTask = TrackedTask<Void>()
     @ObservationIgnored private var saveTask = TrackedTask<Void>()
+    @ObservationIgnored var beforeSaveWaitForTesting: (@MainActor (DocumentID?) -> Void)?
     @ObservationIgnored private var draftActionTask = TrackedTask<Void>()
     @ObservationIgnored private var draftProbeTask = TrackedTask<Void>()
     @ObservationIgnored private var identityRefreshTask = TrackedTask<Void>()
@@ -1896,6 +1897,7 @@ public final class AppEditorController {
     ) async {
         while predicate(), let task = trackedTask(for: slot).task {
             let seenToken = trackedTask(for: slot).token
+            if slot == .save { beforeSaveWaitForTesting?(saveTask.documentID) }
             await task.value
             if trackedTask(for: slot).token == seenToken {
                 break

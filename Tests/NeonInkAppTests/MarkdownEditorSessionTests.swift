@@ -659,7 +659,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let fileURL = try writeUTF8("# Notes\n\nStart.\n", to: "notes.md", in: workspace)
         let loaded = try loadDocument(relativePath: "notes.md", in: workspace)
 
-        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
+        let (session, entered, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
             draftDebounceNanoseconds: 10_000_000
@@ -677,8 +677,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
         }
 
         // Wait deterministically until the background save is in flight.
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await waitForSaveEntry(entered) else {
+            saveTask.cancel()
+            return
+        }
         XCTAssertEqual(session.saveState, .saving)
 
         // User keeps typing while the async save is executing off MainActor.
@@ -1278,7 +1280,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let docA = try loadDocument(relativePath: "switch-save-a.md", in: workspace)
         let docB = try loadDocument(relativePath: "switch-save-b.md", in: workspace)
 
-        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
+        let (session, entered, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
             draftDebounceNanoseconds: 10_000_000_000
@@ -1291,8 +1293,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let saveTask = Task { @MainActor in
             await session.save()
         }
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await waitForSaveEntry(entered) else {
+            saveTask.cancel()
+            return
+        }
         XCTAssertEqual(session.saveState, .saving)
 
         let preSaveVersion = await workspace.draftStore.loadDraft(for: docA.id)?.version
@@ -1332,7 +1336,9 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let docOld = try loadDocument(relativePath: "old-name.md", in: workspace)
         let docNewID = DocumentID(libraryID: workspace.library.id, relativePath: "new-name.md")
 
-        let (session, enteredStream, releaseSave) = makeGatedSaveSession(
+        let saved = XCTestExpectation(description: "The save finished")
+        let renamed = XCTestExpectation(description: "The rename finished")
+        let (session, entered, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
             draftDebounceNanoseconds: 10_000_000_000
@@ -1343,19 +1349,40 @@ final class MarkdownEditorSessionTests: XCTestCase {
         session.updateText("# Rename Me\n\nSaved snapshot.\n")
 
         let saveTask = Task { @MainActor in
-            await session.save()
+            defer { saved.fulfill() }
+            return await session.save()
         }
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await waitForSaveEntry(entered) else {
+            saveTask.cancel()
+            return
+        }
         XCTAssertEqual(session.saveState, .saving)
 
         // Type concurrent edits and trigger external rename while save is still in flight.
         session.updateText("# Rename Me\n\nTyped during save.\n")
-        let renameTask = Task.immediate {
-            await session.handleExternalRenames([docOld.id: docNewID])
+        // The session signals right before it awaits the save, with no suspension in between.
+        let waiting = XCTestExpectation(description: "The rename is waiting for the save")
+        session.beforeSaveWaitForTesting = { waiting.fulfill() }
+        let renameTask = Task { @MainActor in
+            defer { renamed.fulfill() }
+            return await session.handleExternalRenames([docOld.id: docNewID])
         }
+        let reachedWait = await XCTWaiter.fulfillment(of: [waiting], timeout: 5)
+        guard reachedWait == .completed else {
+            saveTask.cancel()
+            renameTask.cancel()
+            return XCTFail("The rename never waited for the save.")
+        }
+        XCTAssertEqual(session.saveState, .saving)
+        XCTAssertEqual(session.documentID, docOld.id)
 
         releaseSave.signal()
+        let finished = await XCTWaiter.fulfillment(of: [saved, renamed], timeout: 10)
+        guard finished == .completed else {
+            saveTask.cancel()
+            renameTask.cancel()
+            return XCTFail("The save and rename didn’t finish after the gate opened.")
+        }
         let saveOutcome = await saveTask.value
         let renameOK = await renameTask.value
 

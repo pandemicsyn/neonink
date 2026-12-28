@@ -275,44 +275,94 @@ final class HumanIOAndWriteTransactionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(inPlaceParses.withLock { $0 }, 2)
     }
 
-    func testStateReauthorizerFailsClosedOnCorruptSymlinkedOrInvalidSchemaState() throws {
+    func testStateReauthorizerRejectsEveryOtherSchemaVersionForARegisteredLibrary() throws {
         let lib = library!
-        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(
-            libraryID: lib.id,
-            stateURL: stateURL
-        )
+        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: lib.id, stateURL: stateURL)
+        let registered = try persistedState()
+        let current = AppStateSnapshot.currentSchemaVersion
+        XCTAssertEqual(registered["schemaVersion"] as? Int, current)
 
-        let invalidPayloads: [String] = [
-            #"{}"#,
-            #"{"schemaVersion":0,"libraries":[]}"#,
-            #"{"schemaVersion":99,"libraries":[]}"#,
-            #"{"schemaVersion":true,"libraries":[]}"#,
-            #"{"schemaVersion":null,"libraries":[]}"#,
-            #"{"schemaVersion":"1","libraries":[]}"#,
-            #"{"schemaVersion":2,"libraries":[]}"#,
-            #"{"schemaVersion":\#(AppStateSnapshot.currentSchemaVersion),"libraries":[{"id":"\#(lib.id.uuidString)","displayName":"A","rootPath":"\#(lib.rootPath)","exclusions":[]},{"id":"\#(lib.id.uuidString)","displayName":"B","rootPath":"\#(lib.rootPath)","exclusions":[]}]}"#
+        // Rewriting the untouched state succeeds, so each rejection below comes from the version alone.
+        try writeState(registered)
+        XCTAssertEqual(try reauthorize().id, lib.id)
+
+        let versions: [(name: String, value: Any?)] = [
+            ("missing", nil), ("null", NSNull()), ("true", true), ("text", String(current)),
+            ("zero", 0), ("previous", current - 1), ("next", current + 1), ("far future", 99)
         ]
-
-        for payload in invalidPayloads {
-            try Data(payload.utf8).write(to: stateURL, options: .atomic)
-            XCTAssertThrowsError(try reauthorize(), "Expected failure for payload: \(payload)") { error in
-                XCTAssertEqual(error as? MCPWriteError, .libraryUnavailable(libraryID: lib.id))
+        for version in versions {
+            var state = registered
+            state["schemaVersion"] = version.value
+            try writeState(state)
+            XCTAssertThrowsError(try reauthorize(), "Accepted schema version: \(version.name)") { error in
+                XCTAssertEqual(error as? MCPWriteError, .libraryUnavailable(libraryID: lib.id), version.name)
             }
         }
 
-        // Symlinked state.json must be rejected.
+        try writeState(registered)
+        XCTAssertEqual(try reauthorize().id, lib.id)
+    }
+
+    func testStateReauthorizerRejectsDuplicateLibraryRegistrations() throws {
+        let lib = library!
+        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: lib.id, stateURL: stateURL)
+        var state = try persistedState()
+        let entry = try XCTUnwrap((state["libraries"] as? [[String: Any]])?.first)
+        var duplicate = entry
+        duplicate["displayName"] = "Duplicate"
+
+        // Two registrations are fine when their IDs differ.
+        var other = duplicate
+        other["id"] = UUID().uuidString
+        state["libraries"] = [entry, other]
+        try writeState(state)
+        XCTAssertEqual(try reauthorize().id, lib.id)
+
+        state["libraries"] = [entry, duplicate]
+        try writeState(state)
+        assertLibraryUnavailable(reauthorize)
+    }
+
+    func testStateReauthorizerRejectsCorruptState() throws {
+        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: library.id, stateURL: stateURL)
+        let valid = try Data(contentsOf: stateURL)
+        XCTAssertNoThrow(try reauthorize())
+        for payload in [Data("{}".utf8), Data(), valid.dropLast(valid.count / 2)] {
+            try payload.write(to: stateURL, options: .atomic)
+            assertLibraryUnavailable(reauthorize)
+        }
+    }
+
+    func testStateReauthorizerRejectsSymlinkedState() throws {
+        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: library.id, stateURL: stateURL)
+        XCTAssertNoThrow(try reauthorize())
         let realTarget = tempRoot.appendingPathComponent("real-state.json", isDirectory: false)
-        try persistLibraries([lib])
         try FileManager.default.moveItem(at: stateURL, to: realTarget)
         try FileManager.default.createSymbolicLink(at: stateURL, withDestinationURL: realTarget)
-        XCTAssertThrowsError(try reauthorize()) { error in
-            XCTAssertEqual(error as? MCPWriteError, .libraryUnavailable(libraryID: lib.id))
-        }
+        XCTAssertEqual(try Data(contentsOf: stateURL), try Data(contentsOf: realTarget))
+        assertLibraryUnavailable(reauthorize)
+    }
 
-        // Missing state.json must be rejected.
+    func testStateReauthorizerRejectsMissingState() throws {
+        let reauthorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: library.id, stateURL: stateURL)
+        XCTAssertNoThrow(try reauthorize())
         try FileManager.default.removeItem(at: stateURL)
-        XCTAssertThrowsError(try reauthorize()) { error in
-            XCTAssertEqual(error as? MCPWriteError, .libraryUnavailable(libraryID: lib.id))
+        assertLibraryUnavailable(reauthorize)
+    }
+
+    private func persistedState() throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: stateURL)) as? [String: Any])
+    }
+
+    private func writeState(_ state: [String: Any]) throws {
+        try JSONSerialization.data(withJSONObject: state).write(to: stateURL, options: .atomic)
+    }
+
+    private func assertLibraryUnavailable(
+        _ reauthorize: () throws -> LibraryRecord, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try reauthorize(), file: file, line: line) { error in
+            XCTAssertEqual(error as? MCPWriteError, .libraryUnavailable(libraryID: library.id), file: file, line: line)
         }
     }
 

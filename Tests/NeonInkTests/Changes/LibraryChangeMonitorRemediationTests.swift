@@ -42,6 +42,34 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         XCTAssertEqual(afterStat.st_mtimespec.tv_nsec, beforeStat.st_mtimespec.tv_nsec)
     }
 
+    /// Shows that a rescan misses the edit until its invalidation is queued. With a fixed write
+    /// generation and no live events, a later rescan can only find it through that queue.
+    private func assertRescanMissesUnqueuedEdit(
+        _ documentID: DocumentID,
+        savedText: String,
+        in monitor: LibraryChangeMonitor,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let outcome = try await monitor.rescan(libraryID: documentID.libraryID, forceFullHash: false).get()
+        XCTAssertEqual(
+            outcome.snapshot.documents[documentID]?.revision,
+            DocumentRevisionHasher.sha256Hex(data: Data(savedText.utf8)),
+            "The scanner found the edit without a queued invalidation",
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(outcome.reconciliation?.modified, [], file: file, line: line)
+    }
+
+    private func assertSymbolicLink(
+        at link: URL, pointsTo target: URL, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(
+            try FileManager.default.destinationOfSymbolicLink(atPath: link.path), target.path, file: file, line: line
+        )
+    }
+
     private func collectEvents(
         count: Int,
         from stream: AsyncStream<LibraryChangeEvent>,
@@ -410,19 +438,25 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let docID = DocumentID(libraryID: library.id, relativePath: "Doc.md")
 
         // Use a 60s debounce interval so queued FSEvents remain pending until rescan() runs.
+        let hashes = Mutex<[String]>([])
         let monitor = LibraryChangeMonitor(
             configuration: LibraryChangeMonitorConfiguration(
                 debounceInterval: .seconds(60),
                 fsEventsLatency: 0.05,
                 hashChunkSize: 4096,
                 eventBufferLimit: 16
-            )
+            ),
+            scanner: LibrarySnapshotScanner(
+                chunkSize: 4096,
+                beforeHashForTesting: { path in hashes.withLock { $0.append(path) } },
+                readWriteGeneration: { _ in 42 }
+            ),
+            deliverLiveEvents: false
         )
 
         let stream = await monitor.events(for: library.id)
-        var iterator = stream.makeAsyncIterator()
         let initial = try await monitor.startMonitoring(library).get()
-        let baselineEvent = await iterator.next()
+        let baselineEvent = await nextLibraryEvent(from: stream)
         XCTAssertEqual(baselineEvent, .baseline(initial.snapshot))
 
         let initialRevision = initial.snapshot.documents[docID]?.revision
@@ -430,8 +464,12 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         // Mutate Doc.md in place with identical size and exact restored mtime.
         try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "alpha-9999")
+        hashes.withLock { $0.removeAll() }
+        try await assertRescanMissesUnqueuedEdit(docID, savedText: "alpha-1111", in: monitor)
+        XCTAssertEqual(hashes.withLock { $0 }, [])
+        let updates = await monitor.events(for: library.id, replayLatest: false)
 
-        // Queue a dirty-path FSEvent before debounce fires.
+        // Queue a dirty-path FSEvent before debounce fires. The path is pending once this call returns.
         let canonicalDocPath = FSEventsEventClassifier.realPath(of: docURL.path)
         await monitor.ingestRawFSEventsForTesting(
             [
@@ -449,8 +487,9 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         XCTAssertEqual(rescanOutcome.snapshot.documents[docID]?.revision, expectedNewRevision)
         XCTAssertEqual(rescanOutcome.reconciliation?.modified, [docID])
+        XCTAssertEqual(hashes.withLock { $0 }, ["Doc.md"], "Only the queued path needs another hash")
 
-        let updatedEvent = await iterator.next()
+        let updatedEvent = await nextLibraryEvent(from: updates)
         XCTAssertEqual(
             updatedEvent,
             .updated(
@@ -476,21 +515,32 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             let libRoot = workspace.appendingPathComponent("Lib-\(trigger.name)-\(index)", isDirectory: true)
 
             let docURL = try writeUTF8("delta-1111", to: "sub/Doc.md", in: libRoot)
+            try writeUTF8("echo-2222", to: "Other.md", in: libRoot)
             let library = LibraryRecord(displayName: trigger.name, rootPath: libRoot.path)
             let docID = DocumentID(libraryID: library.id, relativePath: "sub/Doc.md")
 
+            let hashes = Mutex<[String]>([])
             let monitor = LibraryChangeMonitor(
                 configuration: LibraryChangeMonitorConfiguration(
                     debounceInterval: .seconds(60),
                     fsEventsLatency: 0.05,
                     hashChunkSize: 4096,
                     eventBufferLimit: 16
-                )
+                ),
+                scanner: LibrarySnapshotScanner(
+                    chunkSize: 4096,
+                    beforeHashForTesting: { path in hashes.withLock { $0.append(path) } },
+                    readWriteGeneration: { _ in 42 }
+                ),
+                deliverLiveEvents: false
             )
 
             _ = try await monitor.startMonitoring(library).get()
 
             try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "delta-7777")
+            hashes.withLock { $0.removeAll() }
+            try await assertRescanMissesUnqueuedEdit(docID, savedText: "delta-1111", in: monitor)
+            XCTAssertEqual(hashes.withLock { $0 }, [], trigger.name)
 
             let eventPath = FSEventsEventClassifier.realPath(
                 of: libRoot.appendingPathComponent(trigger.relativePath).path
@@ -508,6 +558,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
                 "rescan(forceFullHash: false) dropped pending full-scan flag for \(trigger.name)"
             )
             XCTAssertEqual(outcome.reconciliation?.modified, [docID])
+            XCTAssertEqual(hashes.withLock { $0.sorted() }, ["Other.md", "sub/Doc.md"], "\(trigger.name) needs a full scan")
 
             await monitor.shutdown()
         }
@@ -538,7 +589,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.001)
             }
             XCTAssertTrue(Task.isCancelled, "The paused worker was never cancelled")
-        })
+        }, readWriteGeneration: { _ in 42 })
         let monitor = LibraryChangeMonitor(
             configuration: LibraryChangeMonitorConfiguration(
                 debounceInterval: .milliseconds(20),
@@ -554,6 +605,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         // Part 1: Superseded in-flight scan's dirty path must be inherited by rescan(forceFullHash: false).
         try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "gamma-2222")
+        try await assertRescanMissesUnqueuedEdit(docID, savedText: "gamma-1111", in: monitor)
         let debounced = expectation(description: "Debounced scan entered scanner")
         nextPause.withLock { $0 = debounced }
 
@@ -578,6 +630,7 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
         // Part 2: Externally cancelled full rescan must preserve full-scan invalidation for the next incremental rescan.
         try overwriteInPlacePreservingSizeAndMtime(at: docURL, newContent: "gamma-3333")
+        try await assertRescanMissesUnqueuedEdit(docID, savedText: "gamma-2222", in: monitor)
         let full = expectation(description: "Full rescan entered scanner")
         nextPause.withLock { $0 = full }
 
@@ -618,16 +671,21 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
         let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
 
+        let swap = MidScanSwap()
         let scanner = LibrarySnapshotScanner(
             chunkSize: 4096,
             beforeOpenFileForTesting: { relativePath in
                 guard relativePath == "Note.md" else { return }
-                try? FileManager.default.removeItem(at: targetNote)
-                try? FileManager.default.createSymbolicLink(at: targetNote, withDestinationURL: outsideSecret)
+                swap.perform {
+                    try FileManager.default.removeItem(at: targetNote)
+                    try FileManager.default.createSymbolicLink(atPath: targetNote.path, withDestinationPath: outsideSecret.path)
+                }
             }
         )
 
         let snapshot = try await scanner.scanSnapshot(for: library).get()
+        try swap.requireCompletedOnce()
+        try assertSymbolicLink(at: targetNote, pointsTo: outsideSecret)
         XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
         XCTAssertNil(snapshot.documents[noteID], "Leaf symlink swapped mid-scan must be skipped")
         let outsideHash = DocumentRevisionHasher.sha256Hex(data: Data("TOP-SECRET-OUTSIDE-CONTENT".utf8))
@@ -650,20 +708,51 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
         let nestedID = DocumentID(libraryID: library.id, relativePath: "nested/Note.md")
 
+        let swap = MidScanSwap()
         let scanner = LibrarySnapshotScanner(
             chunkSize: 4096,
             beforeOpenFileForTesting: { relativePath in
                 guard relativePath == "nested/Note.md" else { return }
-                try? FileManager.default.removeItem(at: nestedDir)
-                try? FileManager.default.createSymbolicLink(at: nestedDir, withDestinationURL: outsideDir)
+                swap.perform {
+                    try FileManager.default.removeItem(at: nestedDir)
+                    try FileManager.default.createSymbolicLink(atPath: nestedDir.path, withDestinationPath: outsideDir.path)
+                }
             }
         )
 
         let snapshot = try await scanner.scanSnapshot(for: library).get()
+        try swap.requireCompletedOnce()
+        try assertSymbolicLink(at: nestedDir, pointsTo: outsideDir)
         XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
         XCTAssertNil(snapshot.documents[nestedID], "Intermediate directory symlink swapped mid-scan must be skipped")
         let outsideHash = DocumentRevisionHasher.sha256Hex(data: Data("ESCAPED-DIRECTORY-SECRET".utf8))
         XCTAssertFalse(snapshot.documents.values.contains { $0.revision == outsideHash })
+    }
+
+    /// An absent path produces the same scan as a rejected substitution. The swap check has to tell them apart.
+    func testMidScanSwapCheckRejectsAHalfFinishedSubstitution() async throws {
+        let workspace = try makeTempDirectory(prefix: "HalfSwap")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let targetNote = try writeUTF8("# Before\n", to: "Note.md", in: workspace)
+        try writeUTF8("# Safe\n", to: "Safe.md", in: workspace)
+        let library = LibraryRecord(displayName: "Lib", rootPath: workspace.path)
+        let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
+
+        let swap = MidScanSwap()
+        XCTAssertThrowsError(try swap.requireCompletedOnce(), "A hook that never ran must not count")
+        let scanner = LibrarySnapshotScanner(beforeOpenFileForTesting: { relativePath in
+            guard relativePath == "Note.md" else { return }
+            swap.perform {
+                try FileManager.default.removeItem(at: targetNote)
+                try FileManager.default.createSymbolicLink(
+                    atPath: workspace.appendingPathComponent("missing/Note.md").path, withDestinationPath: "/"
+                )
+            }
+        })
+
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
+        XCTAssertThrowsError(try swap.requireCompletedOnce())
     }
 
     func testScannerSkipsFIFOSwappedMidScanWithoutBlocking() async throws {
@@ -679,31 +768,42 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let safeID = DocumentID(libraryID: library.id, relativePath: "Safe.md")
         let noteID = DocumentID(libraryID: library.id, relativePath: "Note.md")
 
+        let swap = MidScanSwap()
         let scanner = LibrarySnapshotScanner(
             chunkSize: 4096,
             beforeOpenFileForTesting: { relativePath in
                 guard relativePath == "Note.md" else { return }
-                try? FileManager.default.removeItem(at: targetNote)
-                _ = Darwin.mkfifo(targetNote.path, 0o600)
+                swap.perform {
+                    try FileManager.default.removeItem(at: targetNote)
+                    guard Darwin.mkfifo(targetNote.path, 0o600) == 0 else {
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                }
             }
         )
 
-        let result: Result<LibrarySnapshot, LibraryScanError>? = await withTaskGroup(
-            of: Result<LibrarySnapshot, LibraryScanError>?.self
-        ) { group in
-            group.addTask {
-                await scanner.scanSnapshot(for: library)
-            }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(2))
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+        // An expectation can be waited on once, so each bounded wait gets its own.
+        let finished = (0..<3).map { XCTestExpectation(description: "Scan finished, wait \($0)") }
+        let scan = Task {
+            let result = await scanner.scanSnapshot(for: library)
+            for expectation in finished { expectation.fulfill() }
+            return result
+        }
+        guard await XCTWaiter().fulfillment(of: [finished[0]], timeout: 5) == .completed else {
+            // Keep a writer open to release a blocked open, then close it to end a blocked read.
+            // Never await the scan here, because it may still be stuck.
+            let writer = Darwin.open(targetNote.path, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            _ = await XCTWaiter().fulfillment(of: [finished[1]], timeout: 2)
+            if writer >= 0 { _ = Darwin.close(writer) }
+            _ = await XCTWaiter().fulfillment(of: [finished[2]], timeout: 2)
+            return XCTFail("Scanner blocked on a FIFO swapped mid-scan")
         }
 
-        let snapshot = try XCTUnwrap(result, "Scanner blocked on FIFO swapped mid-scan").get()
+        let snapshot = try await scan.value.get()
+        try swap.requireCompletedOnce()
+        var info = stat()
+        XCTAssertEqual(Darwin.lstat(targetNote.path, &info), 0)
+        XCTAssertEqual(info.st_mode & S_IFMT, S_IFIFO)
         XCTAssertEqual(Set(snapshot.documents.keys), [safeID])
         XCTAssertNil(snapshot.documents[noteID], "FIFO swapped mid-scan must be skipped")
     }
@@ -792,16 +892,22 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         try writeUTF8("# Replacement Note\n", to: "Note.md", in: replacementRoot)
 
         let library = LibraryRecord(displayName: "Lib", rootPath: libRoot.path)
+        let replacementIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: replacementRoot))
+        let swap = MidScanSwap()
         let midFileScanner = LibrarySnapshotScanner(
             chunkSize: 4096,
             beforeOpenFileForTesting: { relativePath in
                 guard relativePath == "Note.md" else { return }
-                try? FileManager.default.moveItem(at: libRoot, to: movedAside)
-                try? FileManager.default.moveItem(at: replacementRoot, to: libRoot)
+                swap.perform {
+                    try FileManager.default.moveItem(at: libRoot, to: movedAside)
+                    try FileManager.default.moveItem(at: replacementRoot, to: libRoot)
+                }
             }
         )
 
         let midFileResult = await midFileScanner.scanSnapshot(for: library)
+        try swap.requireCompletedOnce()
+        XCTAssertEqual(LibraryRootIdentity.capture(at: libRoot), replacementIdentity)
         XCTAssertEqual(
             midFileResult,
             .failure(.folderUnavailable(library.rootPath)),
@@ -816,15 +922,21 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         try writeUTF8("# Unexpected File\n", to: "Sneaky.md", in: emptyReplacement)
 
         let emptyLibrary = LibraryRecord(displayName: "EmptyLib", rootPath: emptyRoot.path)
+        let emptyReplacementIdentity = try XCTUnwrap(LibraryRootIdentity.capture(at: emptyReplacement))
+        let emptySwap = MidScanSwap()
         let afterDiscoveryScanner = LibrarySnapshotScanner(
             chunkSize: 4096,
             afterDiscoveryForTesting: {
-                try? FileManager.default.moveItem(at: emptyRoot, to: emptyMovedAside)
-                try? FileManager.default.moveItem(at: emptyReplacement, to: emptyRoot)
+                emptySwap.perform {
+                    try FileManager.default.moveItem(at: emptyRoot, to: emptyMovedAside)
+                    try FileManager.default.moveItem(at: emptyReplacement, to: emptyRoot)
+                }
             }
         )
 
         let afterDiscoveryResult = await afterDiscoveryScanner.scanSnapshot(for: emptyLibrary)
+        try emptySwap.requireCompletedOnce()
+        XCTAssertEqual(LibraryRootIdentity.capture(at: emptyRoot), emptyReplacementIdentity)
         XCTAssertEqual(
             afterDiscoveryResult,
             .failure(.folderUnavailable(emptyLibrary.rootPath)),
@@ -850,9 +962,12 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
             let movedAside = workspace.appendingPathComponent("Aside-\(stage.rawValue)", isDirectory: true)
             try writeUTF8("# Safe Original\n", to: "Note.md", in: libRoot)
 
+            let swap = MidScanSwap()
             let swapToOutsideSymlink: @Sendable () -> Void = {
-                try? FileManager.default.moveItem(at: libRoot, to: movedAside)
-                try? FileManager.default.createSymbolicLink(at: libRoot, withDestinationURL: outsideRoot)
+                swap.perform {
+                    try FileManager.default.moveItem(at: libRoot, to: movedAside)
+                    try FileManager.default.createSymbolicLink(atPath: libRoot.path, withDestinationPath: outsideRoot.path)
+                }
             }
 
             let scanner: LibrarySnapshotScanner
@@ -879,6 +994,8 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
 
             let library = LibraryRecord(displayName: stage.rawValue, rootPath: libRoot.path)
             let result = await scanner.scanSnapshot(for: library)
+            try swap.requireCompletedOnce()
+            try assertSymbolicLink(at: libRoot, pointsTo: outsideRoot)
             XCTAssertEqual(
                 result,
                 .failure(.folderUnavailable(library.rootPath)),
@@ -923,21 +1040,47 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         )
 
         // Retargeting the symlinked library path mid-scan to a different directory must be rejected.
+        let swap = MidScanSwap()
         let retargetingScanner = LibrarySnapshotScanner(
             chunkSize: 4096,
             beforeOpenFileForTesting: { relativePath in
                 guard relativePath == "Guide.md" else { return }
-                try? FileManager.default.removeItem(at: symlinkRoot)
-                try? FileManager.default.createSymbolicLink(at: symlinkRoot, withDestinationURL: realNotesB)
+                swap.perform {
+                    try FileManager.default.removeItem(at: symlinkRoot)
+                    try FileManager.default.createSymbolicLink(atPath: symlinkRoot.path, withDestinationPath: realNotesB.path)
+                }
             }
         )
 
         let retargetedResult = await retargetingScanner.scanSnapshot(for: library)
+        try swap.requireCompletedOnce()
+        try assertSymbolicLink(at: symlinkRoot, pointsTo: realNotesB)
         XCTAssertEqual(
             retargetedResult,
             .failure(.folderUnavailable(library.rootPath)),
             "Retargeting a symlinked library root mid-scan must fail before publishing a snapshot"
         )
+    }
+}
+
+/// Records a substitution made inside a scanner hook. The scanner also skips a path that merely
+/// vanished, so a test must confirm every step succeeded before trusting the scan.
+private final class MidScanSwap: Sendable {
+    private let outcomes = Mutex<[Result<Void, any Error>]>([])
+
+    func perform(_ steps: () throws -> Void) {
+        let outcome = Result<Void, any Error> { try steps() }
+        outcomes.withLock { $0.append(outcome) }
+    }
+
+    func requireCompletedOnce() throws {
+        let recorded = outcomes.withLock { $0 }
+        guard recorded.count == 1 else { throw UnexpectedRunCount(count: recorded.count) }
+        try recorded[0].get()
+    }
+
+    struct UnexpectedRunCount: Error {
+        let count: Int
     }
 }
 

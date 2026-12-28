@@ -551,9 +551,8 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         let merged = try XCTUnwrap(
             EditorConflictMerger.applyDiskHunk(secondHunk, from: snapshot, toDraft: draft, diskText: disk)
         )
-        XCTAssertTrue(merged.contains("Draft intro stays untouched."))
-        XCTAssertTrue(merged.contains("Disk rollback steps verified."))
-        XCTAssertFalse(merged.contains("Disk intro changed."))
+        let expected = "# Migration Plan\n\nDraft intro stays untouched.\n\nAlpha\nBeta\nGamma\nDelta\nEpsilon\n\nDisk rollback steps verified."
+        XCTAssertEqual(Data(merged.utf8), Data(expected.utf8), merged)
     }
 
     func testConflictMergerHandlesEmptyDraftInsertion() throws {
@@ -621,8 +620,9 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         let merged = try XCTUnwrap(
             EditorConflictMerger.applyDiskHunk(rollbackHunk, from: snapshot, toDraft: draft, diskText: disk)
         )
-        XCTAssertTrue(merged.contains("Intro draft"))
-        XCTAssertTrue(merged.contains("Disk rollback cafe\u{0301}"))
+        // Compare bytes because String equality also accepts a precomposed é.
+        let expected = "# Plan\nIntro draft\nAlpha\nBeta\nGamma\nDisk rollback cafe\u{0301}"
+        XCTAssertEqual(Data(merged.utf8), Data(expected.utf8), merged)
 
         // Stale after inserting a line in the draft before recompute finishes.
         let editedDraft = "Added line\n" + draft

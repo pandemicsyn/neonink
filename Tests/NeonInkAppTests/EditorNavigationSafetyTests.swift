@@ -102,7 +102,7 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         let (store, persistence, inbox) = try makeStore(appSupportDir: appSupport, libraries: [libA, libB])
         defer { store.shutdownMonitoring() }
 
-        let (gatedSession, enteredStream, releaseSave) = makeGatedSaveSession(
+        let (gatedSession, entered, releaseSave) = makeGatedSaveSession(
             stateURL: persistence.fileURL,
             draftStore: store.editorDraftStore
         )
@@ -121,8 +121,7 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         editor.text = savedText
         editor.save()
 
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await waitForSaveEntry(entered) else { return }
 
         // Navigate away to libB while libA's save is still in flight.
         await openAndLoad(docB, in: store)

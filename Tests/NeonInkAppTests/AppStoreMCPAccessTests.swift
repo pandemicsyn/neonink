@@ -730,6 +730,44 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         } catch { XCTAssertTrue(error is MCPReadError) }
     }
 
+    func testAccessPreviewRejectsAReplacementFolderWithoutAnnotations() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let original = workspace.appendingPathComponent("Original")
+        let replacement = workspace.appendingPathComponent("Replacement")
+        try writeUTF8("Blue hour", to: "Aurora.md", in: root)
+        try writeUTF8("Blue hour", to: "Aurora.md", in: replacement)
+        let (store, persistence) = try makeStore(appSupportDir: workspace.appendingPathComponent("State"))
+        defer { store.shutdownMonitoring() }
+        let added = try XCTUnwrap(store.addLibrary(url: root))
+        await store.lastMonitoringTask?.value
+        let library = try XCTUnwrap(store.library(for: added.id))
+        let preview = try await LibraryAccessPreview.load(library, comments: store.sharedCommentStore)
+        XCTAssertEqual(preview.sharedThreadCount, 0)
+
+        // Nothing below suspends, so monitoring can't notice the swap before the grant is checked.
+        // Without review data the root guard allows a replacement. Only the preview can refuse it.
+        let registered = try XCTUnwrap(store.library(for: library.id))
+        XCTAssertTrue(preview.matches(registered, liveIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: root))))
+        XCTAssertEqual(store.inspectM4LibraryDataPresence(for: library.id), M4LibraryDataPresence.none)
+        try FileManager.default.moveItem(at: root, to: original)
+        try FileManager.default.moveItem(at: replacement, to: root)
+        XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: library.id, preview: preview))
+        XCTAssertEqual(store.mcpGrantStatus(for: library.id), .off)
+        XCTAssertNil(try MCPAccessStore(stateURL: persistence.fileURL).sharingID(for: library.id), "No grant may be saved")
+        XCTAssertEqual(store.library(for: library.id)?.rootIdentity, registered.rootIdentity)
+        XCTAssertNil(store.library(for: library.id)?.pendingReviewReset)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertTrue(store.statusBanner?.message.contains("Check which files agents can access") == true)
+
+        // The same preview works once the folder it described is back.
+        try FileManager.default.moveItem(at: root, to: replacement)
+        try FileManager.default.moveItem(at: original, to: root)
+        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id, preview: preview))
+        XCTAssertEqual(store.mcpGrantStatus(for: library.id), .active(.readWrite))
+    }
+
     func testRuleEditsAreAtomicAndClearRestoresAnEditedRule() {
         var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["vendor", "archive"]))
         rules.edit("archive")
