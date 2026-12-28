@@ -357,7 +357,7 @@ public enum MCPToolCatalog {
     private static func requestReviewTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.requestReview.rawValue,
-            description: "Only when a person’s attention is needed, submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
+            description: "Only when a person’s attention is needed, submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. A duplicate returns created: false. The status field does not reveal the reviewer’s decision. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
