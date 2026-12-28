@@ -703,11 +703,49 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertTrue(textView.hasMarkedText())
     }
 
+    func testMountedEditorSavesVisibleTextWithCommandSAfterUndo() throws {
+        var text = "Rollback"
+        var selection = EditorSelection(location: 8, length: 0)
+        var saved: [String] = []
+        let host = NSHostingView(rootView: EditorTextViewBridge(
+            text: Binding(get: { text }, set: { text = $0 }),
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            documentID: "mounted-save",
+            themeSnapshot: lightTheme,
+            onSaveShortcut: { saved.append(text) }
+        ))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 420), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer {
+            window.contentView = nil
+            window.close()
+        }
+        host.layoutSubtreeIfNeeded()
+
+        let textView = try XCTUnwrap(findSourceTextViews(in: host).first)
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        textView.insertText(" plan", replacementRange: NSRange(location: NSNotFound, length: 0))
+        finishEventTurn()
+        XCTAssertEqual(text, "Rollback plan")
+        try XCTUnwrap(textView.undoManager).undo()
+        XCTAssertEqual(textView.string, "Rollback")
+
+        // The parent can lag behind the view. Command-S has to sync before it saves.
+        text = "Rollback plan"
+        let save = try makeKeyEvent(characters: "s", keyCode: 1, modifiers: [.command], window: window)
+        XCTAssertTrue(window.performKeyEquivalent(with: save))
+        XCTAssertEqual(saved, ["Rollback"])
+        XCTAssertEqual(text, "Rollback")
+        XCTAssertEqual(textView.string, "Rollback")
+    }
+
     func testLiveBridgeUndoRedoSynchronizesOrdinaryTypingFormattingIMEAndAvoidsEcho() {
         var text = "Rollback"
         var selection = EditorSelection(location: 8, length: 0)
         var textWriteCount = 0
-        var savedSnapshot: String?
 
         let bridge = EditorTextViewBridge(
             text: Binding(
@@ -721,8 +759,7 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             documentID: "doc-undo-sync",
             undoResetRevision: 0,
             isEditable: true,
-            themeSnapshot: lightTheme,
-            onSaveShortcut: { savedSnapshot = text }
+            themeSnapshot: lightTheme
         )
         let (coordinator, textView) = attachAndSync(
             bridge,
@@ -730,12 +767,8 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             selection: selection,
             documentID: "doc-undo-sync"
         )
-        textView.onSaveShortcut = { [weak coordinator] in
-            coordinator?.syncTextAndSelectionToParentIfNeeded()
-            coordinator?.parent.onSaveShortcut()
-        }
 
-        // 1. Ordinary typing -> undo -> echo check -> immediate Save -> redo.
+        // 1. Ordinary typing -> undo -> echo check -> redo.
         textView.insertText(" plan", replacementRange: NSRange(location: NSNotFound, length: 0))
         finishEventTurn()
         XCTAssertEqual(textView.string, "Rollback plan")
@@ -759,9 +792,6 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         XCTAssertEqual(textWriteCount, 2)
         XCTAssertTrue(coordinator.editorUndoManager.canRedo)
 
-        // Saving immediately after undo observes the exact visible post-undo text.
-        textView.onSaveShortcut?()
-        XCTAssertEqual(savedSnapshot, "Rollback")
         finishEventTurn()
 
         coordinator.editorUndoManager.redo()

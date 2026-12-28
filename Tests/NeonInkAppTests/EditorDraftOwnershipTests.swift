@@ -152,12 +152,22 @@ final class EditorDraftOwnershipTests: XCTestCase {
         _ = await editor.refreshFromDisk()
         XCTAssertTrue(editor.hasActiveConflict)
         editor.updateText("Original")
-        _ = await editor.close()
+        let closed = await editor.close()
+        XCTAssertTrue(closed)
+        XCTAssertFalse(editor.isOpen)
+
+        // A fresh session can only get the undone text from the saved recovery copy.
+        let reopened = MarkdownEditorSession(
+            stateURL: editor.stateURL, draftStore: EditorDraftStore(stateURL: editor.stateURL), draftDebounceNanoseconds: 10_000_000_000
+        )
         let document = try DocumentLoader.load(documentID: id, in: library)
-        _ = await editor.open(document: document, in: library)
-        _ = await editor.recoverDraft()
-        XCTAssertEqual(editor.text, "Original")
-        XCTAssertEqual(editor.conflict?.diskText, "External")
+        _ = await reopened.open(document: document, in: library)
+        XCTAssertEqual(reopened.text, "External")
+        XCTAssertEqual(reopened.draftRecovery?.canRecover, true)
+        let recovered = await reopened.recoverDraft()
+        XCTAssertEqual(recovered, .recovered(hasConflict: true))
+        XCTAssertEqual(reopened.text, "Original")
+        XCTAssertEqual(reopened.conflict?.diskText, "External")
     }
 
     func testUndoDuringSaveSurvivesClosingBeforeCommit() async throws {
