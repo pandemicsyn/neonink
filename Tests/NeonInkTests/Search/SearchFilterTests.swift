@@ -186,7 +186,7 @@ struct SearchFilterTests {
 
     @Test func `unfinished filters need a choice`() {
         for token in ["has:", "-HAS:ta", "has:attach", "modified:", "-modified:yes", "modified:7", "modified:2026-12", "modified:..",
-                      "modified:2026-12-26..2026-12-01", "tag:", "-tag:#", "tag:travel/"] {
+                      "modified:2026-12-26..2026-12-01", "tag:", "-tag:#", "tag:travel/", "tag:2026/", "-tag:#2026/"] {
             #expect(DocumentSearchQuery.isUnfinishedFilter(token), "\(token)")
             #expect(DocumentSearchQuery.unfinishedFilter(in: "film \(token) tag:sky") == token)
             #expect(DocumentSearchQuery.unfinishedFilter(in: "film \"\(token)\" tag:sky") == nil)

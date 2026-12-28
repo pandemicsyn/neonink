@@ -72,9 +72,8 @@ struct TagInput: Equatable {
                 if partial || DocumentSearchQuery.isTagBranch(value), fallback == nil { fallback = word }
                 continue
             }
-            let branch = !hash && value.hasSuffix("/")
-            let base = branch ? String(value.dropLast()) : value
-            guard partial || (!base.hasPrefix("#") || !hash) && MarkdownMetadata.validTag(base) != nil else { continue }
+            let branch = !hash && DocumentSearchQuery.isTagBranch(value)
+            guard partial || branch || (!value.hasPrefix("#") || !hash) && MarkdownMetadata.validTag(value) != nil else { continue }
             range = word.startIndex..<word.endIndex
             token = String(word)
             prefix = MarkdownMetadata.key(String(value.dropFirst(value.hasPrefix("#") ? 1 : 0)))

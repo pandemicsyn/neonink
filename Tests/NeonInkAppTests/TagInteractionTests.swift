@@ -76,6 +76,12 @@ final class TagInteractionTests: XCTestCase {
 
         XCTAssertNil(TagInput("tag:tra film"))
         // Every filter that holds Save Collection offers a way to finish it.
+        let numeric = try XCTUnwrap(TagInput("-tag:#2026/"))
+        XCTAssertTrue(numeric.unfinished)
+        let coast = TagSuggestion(name: "2026/coast", count: 1)
+        XCTAssertEqual(numeric.options([coast]), [coast])
+        let completed = numeric.replacing(in: "-tag:#2026/", with: coast.name).query
+        XCTAssertEqual(DocumentSearchQuery(parsing: completed).excludedTags, ["2026/coast"])
         let nested = "-tag:#Travel/ film"
         let branch = try XCTUnwrap(TagInput(nested))
         XCTAssertEqual(branch.token, DocumentSearchQuery.unfinishedFilter(in: nested))

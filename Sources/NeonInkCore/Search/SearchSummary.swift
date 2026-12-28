@@ -81,7 +81,8 @@ package extension DocumentSearchQuery {
 
     /// `travel/` asks for a nested tag. `/` and `travel//` can't start one.
     static func isTagBranch(_ value: some StringProtocol) -> Bool {
-        value.hasSuffix("/") && MarkdownMetadata.validTag(String(value.dropLast())) != nil
+        // A numeric parent becomes valid as soon as a child supplies a letter.
+        value.hasSuffix("/") && MarkdownMetadata.validTag(String(value) + "a") != nil
     }
 
     static func unfinishedFilter(in query: String) -> String? {

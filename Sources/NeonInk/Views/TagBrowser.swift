@@ -65,6 +65,8 @@ struct TagTree: Sendable {
 
     var matches: [DocumentID] { selected.flatMap { tree.documents[$0] } ?? [] }
 
+    func indexingProgress(in store: AppStore) -> SearchIndexProgress? { store.indexingProgress(for: scope) }
+
     func key(_ store: AppStore) -> TagInventoryKey? {
         guard !store.isRebuildingSearchIndex else { return nil }
         return TagInventoryKey(libraries: store.libraries.filter {
@@ -120,7 +122,7 @@ struct TagTree: Sendable {
             if expanded.contains(selected), let first = tree.children[selected]?.first { select(first) }
             else { toggle(selected) }
         case .leftArrow where needle.isEmpty:
-            if expanded.contains(selected) { toggle(selected) }
+            if expanded.contains(selected), tree.children[selected] != nil { toggle(selected) }
             else if !TagTree.parent(selected).isEmpty { select(TagTree.parent(selected)) }
         default: break
         }
@@ -232,7 +234,7 @@ struct TagBrowser: View {
             Divider()
             HStack {
                 Group {
-                    if let progress = store.indexingProgress(for: nil) {
+                    if let progress = model.indexingProgress(in: store) {
                         Text(IndexingProgressView.title(for: store.libraryLabel(for: progress.libraryID)))
                     } else if let note = Self.countFooterNote(
                         failed: model.failed,
@@ -384,7 +386,7 @@ struct TagBrowser: View {
                 .focused($focus, equals: .documents)
                 .onKeyPress(keys: [.return], action: renameKey)
             }
-        } else if store.indexingProgress(for: nil) != nil, model.tree.names.isEmpty {
+        } else if model.indexingProgress(in: store) != nil, model.tree.names.isEmpty {
             ReaderAurora(accent: colors.accent.swiftUIColor, label: "Finding tags…")
         } else if model.tree.names.isEmpty {
             ContentUnavailableView {
