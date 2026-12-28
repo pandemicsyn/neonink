@@ -341,7 +341,7 @@ public struct LibrarySnapshotScanner: Sendable {
         case .replacement(let previous, let paths), .live(let previous, let paths):
             // A moved root can retain its inode while leaving the watched path.
             let sameScope = previous.libraryID == library.id && previous.rootPath == canonicalRoot.path &&
-                previous.scannedRootIdentity == pinnedRoot.identity && previous.scannedExclusions == library.exclusions &&
+                previous.scannedRootIdentity == pinnedRoot.identity && LibraryFileSystem.sameExclusions(previous.scannedExclusions, library.exclusions) &&
                 PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: rootFD)
             if sameScope, case .replacement = cache {
                 do {

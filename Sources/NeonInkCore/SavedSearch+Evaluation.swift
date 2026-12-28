@@ -16,9 +16,8 @@ package struct SearchLibraryScope: Equatable, Sendable {
     }
 
     package static func == (lhs: Self, rhs: Self) -> Bool {
-        // fnmatch receives the original bytes, even for canonically equivalent globs.
         lhs.id == rhs.id && lhs.sameRoot(as: rhs) &&
-            lhs.exclusions.elementsEqual(rhs.exclusions) { $0.utf8.elementsEqual($1.utf8) }
+            LibraryFileSystem.sameExclusions(lhs.exclusions, rhs.exclusions)
     }
 
     package func sameRoot(as other: Self) -> Bool {

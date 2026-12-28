@@ -512,7 +512,7 @@ public actor SearchIndexCoordinator {
 
         mutating func append(_ next: Self) {
             let sameRoot = library.rootPath == next.library.rootPath && library.rootIdentity == next.library.rootIdentity
-            let sameScope = sameRoot && library.exclusions == next.library.exclusions &&
+            let sameScope = sameRoot && LibraryFileSystem.sameExclusions(library.exclusions, next.library.exclusions) &&
                 library.pendingCollectionIndex == next.library.pendingCollectionIndex &&
                 (expectedRoot == nil || next.expectedRoot == nil || expectedRoot == next.expectedRoot)
             if advancesGenerationOnly || next.advancesGenerationOnly {
@@ -655,7 +655,7 @@ public actor SearchIndexCoordinator {
         var delta: SearchIndexDelta?
         if !forceFullSync, let reconciliation {
             if !retry, reconciliation.libraryID == library.id,
-               snapshot.map({ $0.libraryID == library.id && $0.scannedExclusions == library.exclusions }) ?? true {
+               snapshot.map({ $0.libraryID == library.id && LibraryFileSystem.sameExclusions($0.scannedExclusions, library.exclusions) }) ?? true {
                 delta = SearchIndexDelta(reconciliation, snapshot: snapshot)
             }
             // A folder-only update still connects two published inventories. Ignore

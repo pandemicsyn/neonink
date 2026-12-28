@@ -440,14 +440,14 @@ public extension SearchIndex {
         var boundLibrary = library
         if boundLibrary.rootIdentity == nil { boundLibrary.rootIdentity = LibraryRootIdentity(filesystemIdentity: root) }
         let scoped = snapshot.flatMap { scan -> LibrarySnapshot? in
-            guard scan.libraryID == library.id, scan.scannedExclusions == library.exclusions,
+            guard scan.libraryID == library.id, LibraryFileSystem.sameExclusions(scan.scannedExclusions, library.exclusions),
                   scan.scannedRootIdentity == root,
                   scan.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path else { return nil }
             return scan
         }
         let follows = delta?.follows(previous?.generation) ?? true
         guard let delta, let coverage = previous, follows, coverage.root == root,
-              coverage.rootPath == library.rootPath, coverage.exclusions == library.exclusions,
+              coverage.rootPath == library.rootPath, LibraryFileSystem.sameExclusions(coverage.exclusions, library.exclusions),
               library.pendingCollectionIndex == nil || coverage.collectionReplacementID == library.pendingCollectionIndex,
               snapshot == nil || scoped != nil,
               coverage.canApply(delta, snapshot: scoped, queued: verifyMembership, limit: batchLimit) else {
@@ -543,7 +543,7 @@ public extension SearchIndex {
         let inventory: LibrarySnapshot?
         if let snapshot, !forceReindex, revisionProvider == nil,
            maxFileBytes == DocumentLoader.defaultMaxRenderBytes,
-           snapshot.libraryID == library.id, snapshot.scannedExclusions == library.exclusions,
+           snapshot.libraryID == library.id, LibraryFileSystem.sameExclusions(snapshot.scannedExclusions, library.exclusions),
            let root = snapshot.scannedRootIdentity {
             // The library can be disconnected or replaced while waiting for the index.
             guard snapshot.rootPath == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path,

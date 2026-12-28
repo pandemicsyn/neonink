@@ -881,6 +881,27 @@ struct SearchReplacementBatchTests {
         }
     }
 
+    @Test func `scan reuse respects the bytes of exclusion globs`() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("Lagoon", to: "Café.md", in: root)
+        let spelling = try #require(LibraryFileSystem.scanLibrary(library).get().first?.relativePath)
+        let pattern = String(spelling.dropLast(2)) + "*"
+        library.exclusions = [pattern]
+        let scanner = LibrarySnapshotScanner()
+        let before = try await scanner.scanSnapshot(for: library).get()
+        try #require(before.documents.isEmpty)
+        library.exclusions = [pattern.utf8.elementsEqual("Café.*".utf8) ? "Cafe\u{301}.*" : "Café.*"]
+        try #require(library.exclusions == [pattern])
+        try #require(LibraryFileSystem.scanLibrary(library).get().count == 1)
+        #expect(!before.matchesExclusions(library.exclusions))
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        _ = try await index.syncLibrary(library, snapshot: before)
+        #expect(try await index.search("Lagoon", in: [library]).count == 1)
+    }
+
     @Test(arguments: [false, true])
     func `a change in Unicode path spelling cannot leave duplicate rows or miss a date update`(sameContent: Bool) async throws {
         let workspace = try makeTempDirectory()
