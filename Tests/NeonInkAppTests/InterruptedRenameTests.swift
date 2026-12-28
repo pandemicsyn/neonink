@@ -138,7 +138,8 @@ final class InterruptedRenameTests: XCTestCase, AppStoreFactoryTestSupport {
         let folder = root.appendingPathComponent("Library")
         let support = root.appendingPathComponent("Support")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let library = LibraryRecord(displayName: "Library", rootPath: folder.path)
+        let identity = try XCTUnwrap(LibraryRootIdentity.capture(at: folder))
+        let library = LibraryRecord(displayName: "Library", rootPath: folder.path, rootIdentity: identity)
         func id(_ name: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: name + ".md") }
         let moves = [id("A"): id("B"), id("B"): id("A"), id("X"): id("Y")]
         let (store, _, inbox) = try makeStore(appSupportDir: support, libraries: [library])
