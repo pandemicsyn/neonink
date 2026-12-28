@@ -330,16 +330,40 @@ private struct NotePathPicker: View {
 struct NoteDraftRows: View {
     let store: AppStore
 
+    struct Row: Identifiable {
+        let draft: NoteDraft
+        var title: String
+        let path: String
+
+        var id: UUID { draft.id }
+        var menuLabel: String { "\(title) — \(path)" }
+    }
+
+    /// Number the full list before separating the active note from the menu.
+    var rows: [Row] {
+        var rows = store.noteDrafts.items.map { draft in
+            Row(draft: draft, title: draft.displayTitle, path: store.notePath(draft.buffer.location))
+        }
+        let groups = Dictionary(grouping: rows.indices) { rows[$0].menuLabel }
+        for indices in groups.values where indices.count > 1 {
+            for (offset, index) in indices.enumerated() {
+                rows[index].title += " (Copy \(offset + 1))"
+            }
+        }
+        return rows
+    }
+
     var body: some View {
-        let drafts = store.noteDrafts
+        let active = store.noteDrafts.active
+        let rows = self.rows
         let colors = store.activeColors
         VStack(spacing: 4) {
-            if let current = drafts.active {
-                Button { current.focus() } label: {
+            if let current = rows.first(where: { $0.draft === active }) {
+                Button { current.draft.focus() } label: {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(current.displayTitle).font(.body.weight(.semibold))
-                            Text(store.notePath(current.buffer.location)).font(.callout)
+                            Text(current.title).font(.body.weight(.semibold))
+                            Text(current.path).font(.callout)
                         }.lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
                         Text("Unsaved Note").font(.caption.weight(.semibold))
@@ -347,11 +371,11 @@ struct NoteDraftRows: View {
                         .background(colors.rowBackground(selected: true, hovered: false), in: RoundedRectangle(cornerRadius: 8))
                 }.buttonStyle(.plain).accessibilityAddTraits(.isSelected)
             }
-            let other = drafts.items.filter { $0 !== drafts.active }
+            let other = rows.filter { $0.draft !== active }
             if !other.isEmpty {
                 Menu("Resume Note (\(other.count))") {
-                    ForEach(other) { draft in
-                        Button("\(draft.displayTitle) — \(store.notePath(draft.buffer.location))") { store.showNote(draft) }
+                    ForEach(other) { row in
+                        Button(row.menuLabel) { store.showNote(row.draft) }
                     }
                 }.menuStyle(.borderlessButton)
             }

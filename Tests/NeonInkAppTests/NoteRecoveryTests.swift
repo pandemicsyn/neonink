@@ -120,6 +120,49 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertEqual(drafts.items.map(\.buffer.text), ["Local", "External"])
     }
 
+    func testResumeLabelsDistinguishCopiesAndKeepTheirDraftsWhenOpened() throws {
+        let id = UUID()
+        let name = "Lighthouse walk.md"
+        try seed([
+            NoteBuffer(id: id, text: "First body", name: name),
+            NoteBuffer(id: UUID(), text: "Other body", name: "Journal.md"),
+            NoteBuffer(id: id, text: "Second body", name: name)
+        ])
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let view = NoteDraftRows(store: store)
+        let rows = view.rows
+        let labels = [
+            "Lighthouse walk.md (Copy 1) — Choose Folder",
+            "Journal.md — Choose Folder",
+            "Lighthouse walk.md (Copy 2) — Choose Folder"
+        ]
+        XCTAssertEqual(rows.map(\.menuLabel), labels)
+        XCTAssertEqual(rows.map(\.id), store.noteDrafts.items.map(\.id))
+        let second = try XCTUnwrap(rows.last)
+        store.showNote(second.draft)
+        XCTAssertEqual(store.noteDrafts.active?.buffer.text, "Second body")
+        XCTAssertEqual(view.rows.map(\.menuLabel), labels)
+        let first = try XCTUnwrap(rows.first)
+        store.showNote(first.draft)
+        XCTAssertEqual(store.noteDrafts.active?.buffer.text, "First body")
+        XCTAssertEqual(view.rows.map(\.menuLabel), labels)
+        XCTAssertEqual(view.rows.map(\.id), rows.map(\.id))
+        XCTAssertEqual(store.noteDrafts.items.map(\.filename), [name, "Journal.md", name])
+    }
+
+    func testResumeLabelsLeaveSameFilenameInDifferentFoldersAlone() throws {
+        let library = LibraryRecord(displayName: "Journal", rootPath: profile.path)
+        try seed(["North", "South"].map {
+            NoteBuffer(id: UUID(), location: NoteLocation(library, $0), text: "Private", name: "Walk.md")
+        })
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        XCTAssertEqual(NoteDraftRows(store: store).rows.map(\.menuLabel), [
+            "Walk.md — Journal › North", "Walk.md — Journal › South"
+        ])
+    }
+
     func testConflictingIDsSurviveQueuedAndImmediateWrites() throws {
         let first = NoteBuffer(id: UUID(), text: "First")
         let second = NoteBuffer(id: first.id, text: "Second")
