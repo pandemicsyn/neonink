@@ -327,7 +327,19 @@ def run_jobs(jobs: list[Job], root: Path, xctest_workers: int) -> int:
                                 proc.terminate()
                             except OSError:
                                 pass
-                        rc = proc.wait()
+                        # The executor waits for workers before outer cleanup can run.
+                        while not interrupted_code:
+                            try:
+                                rc = proc.wait(timeout=0.2)
+                                break
+                            except subprocess.TimeoutExpired:
+                                pass
+                        else:
+                            try:
+                                rc = proc.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                                rc = proc.wait()
                     return JobResult(job=job, returncode=rc, duration=time.monotonic() - started, log_path=log_path)
                 finally:
                     if acquired:

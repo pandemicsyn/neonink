@@ -25,15 +25,29 @@ t="${{0##*/}}"; printf '%s\\t%s\\t%s\\n' "$PWD" "$t" "$*" >> "$STUB_LOG"
 if [ "$t" = swift ] && [ -n "$STUB_ENV_LOG" ]; then
   printf '%s %s %s\\n' "$1" "${{CODEX_TOOL_CALL_ID-unset}}" "$DEVELOPER_DIR" >> "$STUB_ENV_LOG"
 fi
+wait_for_runners() {{
+  if [ -n "$STUB_READY" ]; then
+    [ "$t" = xcrun ] && trap '' TERM
+    echo $$ > "$STUB_READY"
+    exec sleep 30
+  fi
+  [ -n "$STUB_BARRIER" ] || return 0
+  : > "$STUB_BARRIER/w.$$" || exit 1
+  tries=100
+  while [ -d "$STUB_BARRIER" ] && [ "$tries" -gt 0 ]; do
+    set -- "$STUB_BARRIER"/w.*
+    [ "$#" -ge "$STUB_BARRIER_COUNT" ] && return 0
+    tries=$((tries - 1))
+    sleep 0.02
+  done
+  echo "runner barrier failed" >&2
+  exit 1
+}}
 case "$t:$1:$*" in
   format.sh:*) exit "${{STUB_FMT_RC:-0}}" ;;
   python3:*) exit "${{STUB_PY_RC:-0}}" ;;
   xcrun:*)
-    [ -n "$STUB_READY" ] && {{ echo $$ > "$STUB_READY"; exec sleep 30; }}
-    if [ -n "$STUB_BARRIER" ]; then
-      : > "$STUB_BARRIER/w.$$"
-      while [ "$(ls -1 "$STUB_BARRIER" | wc -l | tr -d ' ')" -lt "$STUB_BARRIER_COUNT" ]; do :; done
-    fi
+    wait_for_runners
     case "$*" in
       *NeonInkAppTests.xctest*)
         printf '%s\\n' "$STUB_APP_OUT"; exit "${{STUB_APP_RC:-0}}" ;;
@@ -41,6 +55,10 @@ case "$t:$1:$*" in
         printf '%s\\n' "$STUB_CORE_OUT"; exit "${{STUB_CORE_RC:-0}}" ;;
     esac ;;
   swift:build:*)
+    if [ -n "$STUB_WORKER" ]; then
+      sh -c 'trap "" TERM; echo $$ > "$STUB_BUILD_READY"; exec sleep 30' &
+      wait
+    fi
     [ -n "$STUB_BUILD_READY" ] && {{ echo $$ > "$STUB_BUILD_READY"; exec sleep 30; }}
     if [ "${{STUB_BUILD_RC:-0}}${{STUB_MK_BUNDLE:-1}}" = 01 ]; then
       mkdir -p "{CORE_BUNDLE.parent}" "{APP_BUNDLE.parent}"
@@ -49,11 +67,7 @@ case "$t:$1:$*" in
     fi
     exit "${{STUB_BUILD_RC:-0}}" ;;
   swift:test:*"--disable-xctest"*)
-    [ -n "$STUB_READY" ] && {{ echo $$ > "$STUB_READY"; exec sleep 30; }}
-    if [ -n "$STUB_BARRIER" ]; then
-      : > "$STUB_BARRIER/w.$$"
-      while [ "$(ls -1 "$STUB_BARRIER" | wc -l | tr -d ' ')" -lt "$STUB_BARRIER_COUNT" ]; do :; done
-    fi
+    wait_for_runners
     printf '%s\\n' "$STUB_ST_OUT"; exit "${{STUB_ST_RC:-0}}" ;;
   swift:test:*) printf 'serial ok\\n'; exit "${{STUB_SERIAL_RC:-0}}" ;;
 esac
@@ -191,15 +205,20 @@ class LocalCommandsTests(unittest.TestCase):
             if name in ("test", "build")
             else [str(self.repo / "script" / name), *args]
         )
-        return subprocess.run(
-            cmd,
-            cwd=self.cwd,
-            env=self.make_env(with_xcrun, **extra),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        with subprocess.Popen(
+            cmd, cwd=self.cwd, env=self.make_env(with_xcrun, **extra),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        ) as proc:
+            try:
+                out, err = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.communicate()
+                raise
+            return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
     def invs(self):
         return (
@@ -270,7 +289,7 @@ class LocalCommandsTests(unittest.TestCase):
             "build unset /custom/toolchain", "test unset /custom/toolchain",
         ] * 2)
 
-    def launch_helper(self, name, *args, hold=False, jobs=""):
+    def launch_helper(self, name, *args, hold=False, jobs="", **extra):
         root = self.repo.parent / name
         (root / "script").mkdir(parents=True, exist_ok=True)
         script = root / "script" / args[0]
@@ -284,7 +303,7 @@ class LocalCommandsTests(unittest.TestCase):
             self.addCleanup(os.close, fd)
         proc = subprocess.Popen(
             [sys.executable, str(script), *args[1:]], cwd=self.cwd,
-            env=self.make_env(NEONINK_BUILD_JOBS=jobs, STUB_BUILD_READY=ready if hold else ""),
+            env=self.make_env(NEONINK_BUILD_JOBS=jobs, STUB_BUILD_READY=ready if hold else "", **extra),
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         self.addCleanup(proc.stderr.close)
@@ -359,6 +378,39 @@ class LocalCommandsTests(unittest.TestCase):
         self.stop_build(first, pid)
         self.assertEqual(successor.wait(timeout=5), 0)
         self.assertEqual(self.invs()[-1], (str(self.repo), "swift", "test --skip-build"))
+
+    def test_cancellation_stops_worker_even_if_swift_leader_exits(self):
+        proc, fd = self.launch_helper("repo", "build", hold=True, STUB_WORKER=1)
+        worker = self.build_started(fd)
+        waiting = self.launch_helper("repo", "build")
+        self.assert_waiting_for_checkout(waiting)
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=8), 143)
+        self.assertEqual(waiting.wait(timeout=5), 0)
+        self.assertRaises(ProcessLookupError, os.kill, worker, 0)
+
+    def test_cancellation_during_launch_cleans_up_new_session(self):
+        with patch.object(subprocess, "Popen") as launch:
+            def interrupt(*args, **kwargs):
+                signal.raise_signal(signal.SIGINT)
+                return launch.return_value
+
+            launch.side_effect = interrupt
+            with patch.object(swift_work, "stop_swift_group") as stop, self.assertRaises(SystemExit) as error:
+                swift_work.run_swift(["swift"], self.repo)
+            self.assertEqual(error.exception.code, 130)
+            stop.assert_called_once_with(launch.return_value)
+
+    def test_unreachable_runner_barrier_fails_and_reaps_stubs(self):
+        self.make_test_sources()
+        with tempfile.TemporaryDirectory() as barrier:
+            res = self.run_cmd("test", "--workers", "4", STUB_BARRIER=barrier, STUB_BARRIER_COUNT=6)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("runner barrier failed", res.stderr)
+            markers = list(Path(barrier).glob("w.*"))
+            self.assertEqual(len(markers), 5)
+            for marker in markers:
+                self.assertRaises(ProcessLookupError, os.kill, int(marker.suffix[1:]), 0)
 
     def test_sharded_split_covers_all_suites_and_runs_swift_testing_once(self):
         self.make_test_sources()

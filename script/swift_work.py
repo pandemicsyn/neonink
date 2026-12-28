@@ -91,18 +91,48 @@ def checkout_lock(root: Path):
         yield
 
 
+def stop_swift_group(proc):
+    # The SwiftPM leader can exit before its compilers. Reap it and
+    # check for remaining group members throughout the grace period.
+    deadline = time.monotonic() + 5
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        while time.monotonic() < deadline:
+            # Darwin can report EPERM for a group with only an exiting
+            # leader. Probe descendants once the leader has been reaped.
+            if proc.poll() is not None:
+                os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait()
+
+
 def run_swift(cmd, root: Path, on_line=None) -> int:
     """Stop SwiftPM and its compilers before releasing the checkout."""
-    def terminate(signum, _frame):
-        raise SystemExit(128 + signum)
+    proc = None
+    interrupted = None
+    launching = True
 
-    proc = subprocess.Popen(
-        cmd, cwd=root, env=swift_environment(), start_new_session=True,
-        stdout=subprocess.PIPE if on_line else None,
-        stderr=subprocess.STDOUT if on_line else None, text=True,
-    )
-    previous = signal.signal(signal.SIGTERM, terminate)
+    def terminate(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = 128 + signum
+            if not launching:
+                raise SystemExit(interrupted)
+
+    previous = {sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
+        # Defer cancellation until Popen returns the new session's PID.
+        proc = subprocess.Popen(
+            cmd, cwd=root, env=swift_environment(), start_new_session=True,
+            stdout=subprocess.PIPE if on_line else None,
+            stderr=subprocess.STDOUT if on_line else None, text=True,
+        )
+        launching = False
+        if interrupted is not None:
+            raise SystemExit(interrupted)
         if on_line:
             assert proc.stdout is not None
             with proc.stdout:
@@ -110,14 +140,10 @@ def run_swift(cmd, root: Path, on_line=None) -> int:
                     on_line(line)
         return proc.wait()
     except BaseException:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=5)
-        except ProcessLookupError:
-            proc.wait()
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+        launching = True
+        if proc is not None:
+            stop_swift_group(proc)
         raise
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
