@@ -669,6 +669,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let badRanges: [Range<Int>] = [
             0..<0,                       // empty
+            -1..<data.count,             // before start
             0..<(data.count + 1),        // past end
             (emojiStart + 1)..<data.count, // splits UTF-8 codepoint
             0..<crlfIndex                // splits CRLF

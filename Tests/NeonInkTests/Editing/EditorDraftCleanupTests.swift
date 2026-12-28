@@ -55,7 +55,13 @@ final class EditorDraftCleanupTests: XCTestCase {
         let longHash = validHash + "a"
         let nonHexHash = "g" + String(validHash.dropFirst())
 
+        var misplacedHyphen = Array(lowerUUID)
+        misplacedHyphen.swapAt(8, 9)
+        let nonHexUUID = "g" + String(lowerUUID.dropFirst())
+
         let malformedNames = [
+            "\(String(misplacedHyphen)).\(validHash).draft.json",
+            "\(nonHexUUID).\(validHash).draft.json",
             "\(upperUUID).\(validHash).draft.json",
             "\(lowerUUID).\(upperHash).draft.json",
             "\(lowerUUID).\(shortHash).draft.json",
