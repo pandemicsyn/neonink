@@ -8,16 +8,6 @@ public struct ReaderRenderBinding: Equatable, Sendable {
     public let contentRevision: String
     public let attributedStringID: ObjectIdentifier
 
-    public init(
-        documentID: DocumentID,
-        contentRevision: String,
-        attributedStringID: ObjectIdentifier
-    ) {
-        self.documentID = documentID
-        self.contentRevision = contentRevision
-        self.attributedStringID = attributedStringID
-    }
-
     public func matches(
         documentID: DocumentID?,
         contentRevision: String?,

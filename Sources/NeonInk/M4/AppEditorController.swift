@@ -256,7 +256,6 @@ public final class AppEditorController {
             return self.libraryID == libraryID || documentID?.libraryID == libraryID
         }
 
-        @discardableResult
         mutating func advanceToken(
             documentID: DocumentID? = nil,
             libraryID: UUID? = nil,
@@ -277,7 +276,6 @@ public final class AppEditorController {
             self.task = task
         }
 
-        @discardableResult
         mutating func finish(token: UInt64) -> Bool {
             guard self.token == token else { return false }
             task = nil
@@ -1905,7 +1903,6 @@ public final class AppEditorController {
         }
     }
 
-    @discardableResult
     private func awaitSettledBool(
         _ readTracked: () -> TrackedTask<Bool>,
         while predicate: () -> Bool = { true }
@@ -1922,7 +1919,6 @@ public final class AppEditorController {
         return allOK
     }
 
-    @discardableResult
     private func settleTasks(
         forLibraryID libraryID: UUID?,
         includeRefresh: Bool,

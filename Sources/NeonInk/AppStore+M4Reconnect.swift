@@ -54,7 +54,6 @@ private enum M4BlockedRootReason {
     case unverifiableStore
 }
 
-@MainActor
 extension AppStore {
     /// Populates missing `rootIdentity` values in memory off the main actor during launch for
     /// legacy libraries whose folders are currently reachable on disk, without writing `state.json`

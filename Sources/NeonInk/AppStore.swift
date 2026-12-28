@@ -2533,10 +2533,6 @@ public final class AppStore {
         )
     }
 
-    public var duplicateFileNamesInVisibleList: Set<String> {
-        WorkspaceDocumentList.duplicateFileNames(in: visibleDocuments)
-    }
-
     /// A rescan or a delayed open can change the location underneath a draft.
     /// It must not redirect the visible list and its commands away from the writer.
     func reconcileSidebar(_ selection: SidebarSelection) {
