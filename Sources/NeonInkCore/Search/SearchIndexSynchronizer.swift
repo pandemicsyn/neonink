@@ -42,6 +42,13 @@ public struct SearchRebuildSummary: Sendable, Equatable {
 }
 
 private enum BoundedDocumentReader {
+    struct InvalidByteLimit: Error {}
+
+    static func validate(_ limit: Int) throws {
+        // A full read probes one extra byte to detect growth after seekToEnd.
+        guard limit >= 0, limit < Int.max else { throw InvalidByteLimit() }
+    }
+
     struct LoadedSource {
         let source: String
         let revisionData: Data
@@ -162,8 +169,26 @@ private enum BoundedDocumentReader {
         if let exact = String(data: data, encoding: .utf8) {
             return exact
         }
+        // Only discard a prefix of a legal scalar. Complete the sequence
+        // with the smallest valid continuation bytes and let UTF-8 validation
+        // reject malformed input, overlong encodings and surrogates.
         let maxTrim = min(3, data.count)
         for trim in 1...maxTrim {
+            var suffix = Array(data.suffix(trim))
+            let lead = suffix[0]
+            let width: Int
+            switch lead {
+            case 0xC2...0xDF: width = 2
+            case 0xE0...0xEF: width = 3
+            case 0xF0...0xF4: width = 4
+            default: continue
+            }
+            guard trim < width else { continue }
+            if trim == 1 {
+                suffix.append(lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80)
+            }
+            suffix.append(contentsOf: repeatElement(0x80, count: width - suffix.count))
+            guard String(validating: suffix, as: UTF8.self) != nil else { return nil }
             let candidate = data.prefix(data.count - trim)
             if let decoded = String(data: candidate, encoding: .utf8) {
                 return decoded
@@ -270,6 +295,7 @@ public extension SearchIndex {
         forceReindex: Bool = false,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> Bool {
+        try BoundedDocumentReader.validate(maxFileBytes)
         let root = try SearchLibraryCoverage.verifiedRoot(of: library)
         let normalizedInputPath = normalizeRelativePath(relativePath)
 
@@ -510,6 +536,7 @@ public extension SearchIndex {
         onProgress: SearchIndexProgress.Handler?,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchSyncSummary {
+        try BoundedDocumentReader.validate(maxFileBytes)
         let rootIdentity = try SearchLibraryCoverage.verifiedRoot(of: library)
         var progress = SearchIndexProgressReporter(onProgress)
         defer { progress.finish() }
@@ -680,6 +707,7 @@ public extension SearchIndex {
         onProgress: SearchIndexProgress.Handler? = nil,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> SearchRebuildSummary {
+        try BoundedDocumentReader.validate(maxFileBytes)
         var progress = SearchIndexProgressReporter(onProgress)
         defer { progress.finish() }
         var summaries: [SearchSyncSummary] = []

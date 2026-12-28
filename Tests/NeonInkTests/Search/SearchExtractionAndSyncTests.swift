@@ -5,6 +5,36 @@ import Synchronization
 import Testing
 
 struct SearchExtractionAndSyncTests {
+    @Test(arguments: [-1, Int.max])
+    func `invalid byte limits leave every sync path unchanged`(_ limit: Int) async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("Original", to: "Plan.md", in: root)
+            _ = try await index.syncLibrary(library)
+            try writeUTF8("Changed", to: "Plan.md", in: root)
+            await #expect(throws: (any Error).self) { try await index.syncDocument(relativePath: "Plan.md", in: library, maxFileBytes: limit) }
+            await #expect(throws: (any Error).self) { try await index.syncLibrary(library, maxFileBytes: limit) }
+            await #expect(throws: (any Error).self) { try await index.rebuild(libraries: [library], maxFileBytes: limit) }
+            #expect(try await index.search("Original", in: [library]).count == 1)
+        }
+    }
+
+    @Test func `excerpts trim only incomplete valid UTF8 scalars`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            try writeUTF8("A🌳", to: "Valid.md", in: root)
+            try writeBytes(Data([0x41, 0xFF, 0x42, 0x43]), to: "Invalid.md", in: root)
+            try writeBytes(Data([0x41, 0xED, 0xA0, 0x80]), to: "Surrogate.md", in: root)
+            let summary = try await index.syncLibrary(library, maxFileBytes: 3)
+            #expect(summary.skippedCount == 2)
+            #expect(try await index.search("A", in: [library]).map(\.relativePath) == ["Valid.md"])
+        }
+    }
+
     @Test func `a replacement folder cannot expose or overwrite the registered library`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")
