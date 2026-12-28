@@ -37,7 +37,13 @@ public struct TagLink: Sendable {
             // position but must never become a tag action.
             var positions = Set(originals)
             for match in entity.matches(in: source, range: NSRange(location: 0, length: source.utf16.count)) {
-                let token = (source as NSString).substring(with: match.range).lowercased()
+                // CommonMark consumes backslashes in pairs. An odd final
+                // backslash makes the ampersand literal, so the source and
+                // displayed hashes already correspond for this token.
+                var start = match.range.location
+                while start > 0, raw.character(at: start - 1) == 92 { start -= 1 }
+                guard (match.range.location - start).isMultiple(of: 2) else { continue }
+                let token = raw.substring(with: match.range).lowercased()
                 positions.remove(match.range.location + 1)
                 let hex = token.hasPrefix("&#x")
                 if token == "&num;" || Int(token.dropFirst(hex ? 3 : 2).dropLast(), radix: hex ? 16 : 10) == 35 {

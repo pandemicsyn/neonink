@@ -32,6 +32,52 @@ final class TagLinkTests: XCTestCase {
         XCTAssertFalse(second.didRecoverFromCorruption)
     }
 
+    private func tagLabels(in text: NSAttributedString) -> [String] {
+        var labels: [String] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let url = value as? URL, let tag = TagLink.decode(url.absoluteString) else { return }
+            labels.append(tag)
+            XCTAssertEqual((text.string as NSString).substring(with: range), "#" + tag)
+        }
+        return labels
+    }
+
+    func testEscapedEntitiesKeepFollowingTagsInIndexReadAndLivePreview() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Entities.md")
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let markup = LivePreviewMarkup(theme: theme)
+        var lines: [String] = []
+        var expected: [String] = []
+        for count in 1...4 {
+            let slashes = String(repeating: "\\", count: count)
+            for (entity, name) in [("&#39;", "quote"), ("&num;", "number"), ("&#x23;", "hex")] {
+                let tag = name + String(count)
+                let line = "Write " + slashes + entity + "literal for #" + tag
+                lines.append(line)
+                expected.append(tag)
+                let offset = (line as NSString).range(of: "#" + tag).location
+                XCTAssertEqual(markup.link(in: line, at: offset).flatMap(TagLink.decode), tag, line)
+                XCTAssertNil(markup.link(in: line, at: (line as NSString).range(of: "literal").location), line)
+            }
+        }
+        try lines.joined(separator: "\n\n").write(to: root.appendingPathComponent(id.relativePath), atomically: true, encoding: .utf8)
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        _ = try await index.syncLibrary(library)
+        let counts = try await index.tagCounts(in: [library])
+        XCTAssertEqual(counts, Dictionary(uniqueKeysWithValues: expected.map { ($0, 1) }))
+
+        let loaded = try DocumentLoader.load(documentID: id, in: library)
+        let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: 600)
+        let text = rendered.attributedString
+        let labels = tagLabels(in: text)
+        XCTAssertEqual(labels, expected)
+    }
+
     func testReadAndLiveUseOnlyProseAndKeepText() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -48,12 +94,7 @@ final class TagLinkTests: XCTestCase {
         let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: 600)
         let text = rendered.attributedString
         XCTAssertTrue(text.string.contains("#literal #travel/iceland"))
-        var labels: [String] = []
-        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
-            guard let url = value as? URL, let tag = TagLink.decode(url.absoluteString) else { return }
-            labels.append(tag)
-            XCTAssertEqual((text.string as NSString).substring(with: range), "#" + tag)
-        }
+        let labels = tagLabels(in: text)
         let decoded = ["foo_bar", "foo-bar", "foo/bar"]
         XCTAssertEqual(labels, ["travel/iceland", "東京"] + decoded + ["foo_bar", "light", "travel", "dark", "coast"])
         let markup = LivePreviewMarkup(theme: theme)
