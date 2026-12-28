@@ -2965,7 +2965,6 @@ public final class MarkdownEditorSession {
                       !session.isApplyingExternalRename,
                       self.debounceToken == myDebounceToken,
                       session.sessionGeneration == scheduledGeneration,
-                      session.pendingRecoverableDraft == nil,
                       session.shouldEnqueueOutgoingDraft else {
                     return
                 }
