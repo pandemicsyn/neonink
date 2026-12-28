@@ -242,7 +242,7 @@ final class NoteDrafts {
 
     /// Remember the original identity even after splitting a conflict or removing
     /// a note. Do not retain discarded text or compare transient editor state.
-    private struct RecoveryKey: Hashable {
+    private struct RecoveryKey: Hashable, Sendable {
         let id: UUID
         let location: NoteLocation?
         let text: SHA256.Digest
@@ -256,6 +256,9 @@ final class NoteDrafts {
         }
     }
 
+    // Record successful writes on the recovery queue. A later edit or removal
+    // can invalidate the main-actor completion before it runs.
+    private let autosaved = OSAllocatedUnfairLock(initialState: Set<RecoveryKey>())
     @ObservationIgnored private var discarded = Set<RecoveryKey>()
     @ObservationIgnored private var origins: [UUID: RecoveryKey] = [:]
 
@@ -342,6 +345,8 @@ final class NoteDrafts {
                 seen.insert(RecoveryKey(buffer))
             }
             var ids = Set(items.map(\.id))
+            let saved = autosaved.withLock { $0 }
+            discarded.formUnion(saved.filter { !ids.contains($0.id) })
             var conflict = false
             var skippedDiscard = false
             for var record in records {
@@ -465,7 +470,7 @@ final class NoteDrafts {
         pending = nil
         generation = UUID()
         let records = items.map(\.buffer).filter { !$0.untouched }
-        return (generation, { [file, protectedFile, baseline] in
+        return (generation, { [file, protectedFile, baseline, autosaved] in
             guard !protectedFile else { return .failed }
             do {
                 let data: Data? = if records.isEmpty { nil } else { try JSONEncoder().encode(records) }
@@ -480,6 +485,10 @@ final class NoteDrafts {
                         do { return try Self.write(data, to: url, expected: &expected) }
                         catch { return .failed }
                     }
+                }
+                if result == .saved {
+                    let keys = records.map(RecoveryKey.init)
+                    autosaved.withLock { $0.formUnion(keys) }
                 }
                 return result
             } catch { return .failed }
@@ -516,6 +525,7 @@ final class NoteDrafts {
         guard token == generation else { return }
         let success = result == .saved
         dirty = !success
+        if success { changedFile = false }
         if result == .changed {
             if !needsFlush { dirty = false }
             changedFile = needsFlush

@@ -203,6 +203,67 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertEqual(try backups(), [])
     }
 
+    func testSuccessfulCleanupClearsPreviousConflict() throws {
+        let drafts = NoteDrafts(state: state)
+        try seed([NoteBuffer(id: UUID(), text: "External")])
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
+        XCTAssertFalse(drafts.flush())
+        try FileManager.default.removeItem(at: notes)
+        drafts.items.removeAll()
+        XCTAssertTrue(drafts.flush())
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
+        XCTAssertTrue(drafts.flush())
+        XCTAssertNil(drafts.recoveryError)
+        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh"])
+    }
+
+    func testDiscardSkipsEarlierAutosavesButKeepsNewerExternalVersion() async throws {
+        let id = UUID()
+        let kept = NoteBuffer(id: UUID(), text: "Keep")
+        try seed([NoteBuffer(id: id, text: "Original"), kept])
+        let drafts = NoteDrafts(state: state)
+        let draft = try XCTUnwrap(drafts.items.first)
+        draft.buffer.text = "First autosave"
+        XCTAssertTrue(drafts.flush())
+        let earlier = draft.buffer
+        draft.buffer.text = "Second autosave"
+        XCTAssertTrue(drafts.flush())
+        let newer = NoteBuffer(id: id, text: "Another session")
+        try JSONEncoder().encode([newer, earlier, draft.buffer, kept]).write(to: notes, options: .atomic)
+        draft.buffer.text = "Discard me"
+        drafts.items.removeFirst()
+        XCTAssertFalse(drafts.flush())
+        let saved = await drafts.flushBeforeClosing()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Keep", "Another session"])
+        XCTAssertEqual(try backups(), [])
+    }
+
+    func testPublishedNoteDoesNotReturnFromAnEarlierAutosave() async throws {
+        let kept = NoteBuffer(id: UUID(), text: "Keep")
+        try seed([kept])
+        let root = profile.appendingPathComponent("Journal")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let library = LibraryRecord(displayName: "Journal", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        store.libraries = [library]
+        let draft = store.resumeTestDraft(at: .library(library.id))
+        draft.buffer.text = "Autosaved"
+        await draft.probe?.value
+        XCTAssertTrue(store.noteDrafts.flush())
+        let external = NoteBuffer(id: UUID(), text: "External")
+        try JSONEncoder().encode([draft.buffer, kept, external]).write(to: notes, options: .atomic)
+        draft.buffer.text = "Published"
+        await store.saveNote(draft)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Published.md")), Data("Published".utf8))
+        XCTAssertFalse(store.noteDrafts.flush())
+        let saved = await store.noteDrafts.flushBeforeClosing()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Keep", "External"])
+        XCTAssertEqual(try backups(), [])
+    }
+
     func testExternalFileAppearingAfterLaunchSurvivesFirstWrite() throws {
         let drafts = NoteDrafts(state: state)
         let replacement = try seed([NoteBuffer(id: UUID(), text: "External")])
