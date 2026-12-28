@@ -135,7 +135,7 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     var onSystemAppearanceChange: ((ThemeAppearance) -> Void)?
     var onShouldTerminate: (() -> NSApplication.TerminateReply)?
     var onWillTerminate: (() -> Void)?
-    var shouldTerminateAfterLastWindowClosed: (() -> Bool)?
+    var onLastWindowClosed: (() -> Void)?
     var onReopen: ((Bool) -> Bool)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -188,7 +188,9 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        shouldTerminateAfterLastWindowClosed?() ?? true
+        // Closing the window leaves Neon Ink in the Dock. Only Quit ends the app.
+        onLastWindowClosed?()
+        return false
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -327,10 +329,9 @@ struct NeonInkApp: App {
             _ = coordinator.openMainWindow()
             store.openWhatsNew()
         }
-        delegate.shouldTerminateAfterLastWindowClosed = {
+        delegate.onLastWindowClosed = {
             store.noteDrafts.park()
-            let willTerminate = !store.agentServer.enabled
-            if !willTerminate, store.needsWorkspaceDraftFlush {
+            if store.needsWorkspaceDraftFlush {
                 quitCoordinator.scheduleWindowCloseDraftFlush(
                     flush: {
                         await store.flushWorkspaceDrafts()
@@ -345,7 +346,6 @@ struct NeonInkApp: App {
                     }
                 )
             }
-            return willTerminate
         }
         delegate.onReopen = { hasVisibleWindows in
             guard !hasVisibleWindows else {

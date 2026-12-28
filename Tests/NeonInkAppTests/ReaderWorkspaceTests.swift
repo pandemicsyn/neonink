@@ -28,6 +28,15 @@ final class ReaderWorkspaceTests: XCTestCase {
         }
     }
 
+    func testClosingTheLastWindowKeepsTheAppOpen() {
+        let delegate = NeonInkAppDelegate()
+        XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(.shared))
+        var closed = 0
+        delegate.onLastWindowClosed = { closed += 1 }
+        XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(.shared))
+        XCTAssertEqual(closed, 1, "Unsaved work is still kept when the window closes")
+    }
+
     // MARK: - Responsive Layout
 
     func testInspectorWidthsPreserveReviewRailAndNarrowWindowReadability() {
