@@ -313,6 +313,7 @@ public enum HumanMarkdownReadService {
         private enum CodingKeys: String, CodingKey {
             case schemaVersion
             case libraries
+            case pendingLibraryRemovals
         }
 
         init(from decoder: Decoder) throws {
@@ -323,6 +324,12 @@ public enum HumanMarkdownReadService {
                 )
             }
             self.libraries = try container.decode([LibraryRegistrationEntry].self, forKey: .libraries)
+            let removals = try container.decodeIfPresent(Set<UUID>.self, forKey: .pendingLibraryRemovals) ?? []
+            guard ValidatedState.acceptsRegistrations(libraries.lazy.map(\.id), pendingRemovals: removals) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .libraries, in: container, debugDescription: "Invalid library registrations."
+                )
+            }
         }
     }
 
@@ -332,9 +339,10 @@ public enum HumanMarkdownReadService {
         let rootPath: String
         let exclusions: [String]
         let rootIdentity: LibraryRootIdentity?
+        let pendingReviewReset: LibraryRecord.PendingReviewReset?
 
         func makeLibraryRecord() -> LibraryRecord {
-            LibraryRecord(
+            var library = LibraryRecord(
                 id: id,
                 displayName: displayName,
                 rootPath: rootPath,
@@ -343,6 +351,8 @@ public enum HumanMarkdownReadService {
                 lastDocumentPath: nil,
                 rootIdentity: rootIdentity
             )
+            library.pendingReviewReset = pendingReviewReset
+            return library
         }
     }
 
@@ -402,18 +412,7 @@ public enum HumanMarkdownReadService {
         guard let snapshot = try? JSONDecoder().decode(StateRegistrationSnapshot.self, from: data) else {
             return nil
         }
-        var seenIDs = Set<UUID>()
-        seenIDs.reserveCapacity(snapshot.libraries.count)
-        var matched: LibraryRecord?
-        for entry in snapshot.libraries {
-            guard seenIDs.insert(entry.id).inserted else {
-                return nil
-            }
-            if entry.id == id {
-                matched = entry.makeLibraryRecord()
-            }
-        }
-        return matched
+        return snapshot.libraries.first { $0.id == id }?.makeLibraryRecord()
     }
 
     // MARK: - Helpers

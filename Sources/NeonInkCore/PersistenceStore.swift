@@ -131,8 +131,12 @@ struct ValidatedState: Decodable {
 
     static func accepts(_ snapshot: AppStateSnapshot) -> Bool {
         snapshot.schemaVersion == AppStateSnapshot.currentSchemaVersion
-            && Set(snapshot.libraries.map(\.id)).count == snapshot.libraries.count
-            && snapshot.pendingLibraryRemovals.isDisjoint(with: snapshot.libraries.map(\.id))
+            && acceptsRegistrations(snapshot.libraries.lazy.map(\.id), pendingRemovals: snapshot.pendingLibraryRemovals)
+    }
+
+    static func acceptsRegistrations(_ ids: some Sequence<UUID>, pendingRemovals: Set<UUID>) -> Bool {
+        var seen = Set<UUID>()
+        return ids.allSatisfy { !pendingRemovals.contains($0) && seen.insert($0).inserted }
     }
 
     init(from decoder: Decoder) throws {
@@ -237,7 +241,7 @@ public final class PersistenceStore: Sendable {
         let databases = ["Review/review.sqlite", checkpointURL.lastPathComponent, positionsDatabaseURL.lastPathComponent]
         let records = databases.flatMap { name in ["", "-wal", "-shm", "-journal"].map { name + $0 } }
         for path in records + ["Review/state.json", "RevisionReview/state.json", "Annotations/Private/notes.json",
-                               "Annotations/Shared/threads.json", "MCP/access.json"] {
+                               "Annotations/Shared/threads.json", "MCP/access.json", "MCP/activity.json"] {
             var info = stat()
             if Darwin.lstat(base.appendingPathComponent(path).path, &info) == 0 || errno != ENOENT { return .invalid }
         }

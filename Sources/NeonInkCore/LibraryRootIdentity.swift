@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-extension LibraryRootIdentity {
+public extension LibraryRootIdentity {
     private enum CaptureOutcome {
         case captured(LibraryRootIdentity)
         case missing
@@ -10,7 +10,7 @@ extension LibraryRootIdentity {
 
     /// Captures the stable directory identity for `url` after canonicalizing path symlinks.
     /// Returns `nil` when the canonical path does not exist, is unreadable, or is not a real directory.
-    public static func capture(at url: URL) -> LibraryRootIdentity? {
+    static func capture(at url: URL) -> LibraryRootIdentity? {
         switch captureOutcome(at: url) {
         case .captured(let identity):
             return identity
@@ -60,7 +60,7 @@ extension LibraryRootIdentity {
     /// compares `volumeUUID` (surviving BSD `st_dev` changes across reboots or external volume
     /// remounts while rejecting distinct volumes reusing a device slot); otherwise requires
     /// matching `systemNumber`.
-    public func matches(_ other: LibraryRootIdentity) -> Bool {
+    func matches(_ other: LibraryRootIdentity) -> Bool {
         guard fileNumber == other.fileNumber else {
             return false
         }
@@ -70,30 +70,33 @@ extension LibraryRootIdentity {
         return systemNumber == other.systemNumber
     }
 
-    /// Captures an initial root identity for a legacy `LibraryRecord` that has not yet persisted
-    /// `rootIdentity`. Prefers file-ID bookmark resolution when the folder has moved to a different
-    /// path, and avoids binding to a leaf symlink at `library.rootPath`.
-    public static func captureInitialIdentity(for library: LibraryRecord) -> LibraryRootIdentity? {
-        if let existing = library.rootIdentity {
-            return existing
-        }
+    /// Pin a scan to the current directory. A path alone cannot authorize reconnecting private state.
+    static func captureInitialIdentity(for library: LibraryRecord) -> LibraryRootIdentity? {
+        if let known = registeredIdentity(for: library) { return known }
+        guard !isLeafSymbolicLink(atPath: library.rootURL.path) else { return nil }
+        return capture(at: library.rootURL)
+    }
 
-        let canonicalOldRoot = LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL)
-        if let movedIdentity = resolveMovedBookmarkIdentity(
-            bookmarkData: library.bookmarkData,
-            canonicalOldRootPath: canonicalOldRoot.path
-        ) {
-            return movedIdentity
+    /// Only a saved identity or a resolved bookmark can identify a previously registered folder.
+    package static func registeredIdentity(for library: LibraryRecord) -> LibraryRootIdentity? {
+        if let existing = library.rootIdentity { return existing }
+        guard let bookmarkData = library.bookmarkData else { return nil }
+        var isStale = false
+        guard let resolvedURL = try? URL(
+            resolvingBookmarkData: bookmarkData,
+            options: [.withoutUI, .withoutMounting],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else { return nil }
+        let resolved = LibraryFileSystem.canonicalDirectoryURL(for: resolvedURL)
+        if resolved.path == LibraryFileSystem.canonicalDirectoryURL(for: library.rootURL).path {
+            guard !isStale, !isLeafSymbolicLink(atPath: library.rootURL.path) else { return nil }
         }
-
-        guard !isLeafSymbolicLink(atPath: library.rootURL.path) else {
-            return nil
-        }
-        return capture(at: canonicalOldRoot)
+        return capture(at: resolved)
     }
 
     /// Evaluates whether `candidateURL` refers to the same real directory as `library`.
-    public static func evaluateReconnect(
+    static func evaluateReconnect(
         for library: LibraryRecord,
         candidateURL: URL
     ) -> (match: LibraryReconnectIdentityMatch, candidateIdentity: LibraryRootIdentity?) {
@@ -107,49 +110,14 @@ extension LibraryRootIdentity {
             return (.unverifiable, nil)
         }
 
-        // 1. Persisted root identity is authoritative across offline periods, moves, relaunches,
-        //    and in-place directory swaps at the original path.
-        if let boundIdentity = library.rootIdentity {
-            if boundIdentity.matches(candidateIdentity) {
-                return (.matched(candidateIdentity), candidateIdentity)
-            }
-            return (.mismatched(expected: boundIdentity, actual: candidateIdentity), candidateIdentity)
-        }
-
-        // 2. Legacy records without persisted `rootIdentity`: resolve moved folder via bookmark
-        //    file-ID tracking or fall back to the live non-symlink original folder.
-        if let expectedIdentity = captureInitialIdentity(for: library) {
+        if let expectedIdentity = registeredIdentity(for: library) {
             if expectedIdentity.matches(candidateIdentity) {
                 return (.matched(candidateIdentity), candidateIdentity)
             }
             return (.mismatched(expected: expectedIdentity, actual: candidateIdentity), candidateIdentity)
         }
 
-        // 3. Legacy record with an unavailable original root and no verifiable identity.
         return (.unverifiable, candidateIdentity)
-    }
-
-    private static func resolveMovedBookmarkIdentity(
-        bookmarkData: Data?,
-        canonicalOldRootPath: String
-    ) -> LibraryRootIdentity? {
-        guard let bookmarkData else {
-            return nil
-        }
-        var isStale = false
-        guard let resolvedURL = try? URL(
-            resolvingBookmarkData: bookmarkData,
-            options: [.withoutUI, .withoutMounting],
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        ) else {
-            return nil
-        }
-        let canonicalResolved = LibraryFileSystem.canonicalDirectoryURL(for: resolvedURL)
-        guard canonicalResolved.path != canonicalOldRootPath else {
-            return nil
-        }
-        return capture(at: canonicalResolved)
     }
 
     private static func isLeafSymbolicLink(atPath path: String) -> Bool {

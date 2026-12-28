@@ -42,12 +42,6 @@ enum M4LibraryDataPresence: Equatable, Sendable {
     case unverifiable
 }
 
-private struct CapturedLegacyIdentity: Sendable {
-    let id: UUID
-    let rootPath: String
-    let identity: LibraryRootIdentity
-}
-
 private enum M4BlockedRootReason {
     case mismatchedRoot
     case unverifiableRoot
@@ -55,41 +49,28 @@ private enum M4BlockedRootReason {
 }
 
 extension AppStore {
-    /// Populates missing `rootIdentity` values in memory off the main actor during launch for
-    /// legacy libraries whose folders are currently reachable on disk, without writing `state.json`
-    /// or scanning any M4 stores.
+    /// Resolve legacy bookmarks off-main. Without one, apply the same private-data checks as
+    /// reconnect before adopting the directory currently at the saved path.
     func captureMissingLibraryRootIdentitiesInMemoryAsync(generation: UInt64) async {
-        let legacyLibraries = libraries.filter { $0.rootIdentity == nil }
-        guard !legacyLibraries.isEmpty else { return }
-
-        let captured: [CapturedLegacyIdentity] = await Task.detached(
-            priority: .utility
-        ) {
-            var results: [CapturedLegacyIdentity] = []
-            results.reserveCapacity(legacyLibraries.count)
-            for library in legacyLibraries {
-                if Task.isCancelled {
-                    break
-                }
-                if let identity = LibraryRootIdentity.captureInitialIdentity(for: library) {
-                    results.append(
-                        CapturedLegacyIdentity(
-                            id: library.id,
-                            rootPath: library.rootPath,
-                            identity: identity
-                        )
-                    )
-                }
+        for library in libraries where library.rootIdentity == nil {
+            guard !Task.isCancelled, monitoringGeneration == generation else { return }
+            let identity: LibraryRootIdentity
+            if library.bookmarkData != nil, let known = await Task.detached(priority: .utility, operation: {
+                LibraryRootIdentity.registeredIdentity(for: library)
+            }).value {
+                identity = known
+            } else {
+                guard case .allowed(let candidate, false) = await evaluateM4RootGuardAsync(
+                    for: library, candidateURL: library.rootURL, context: .automaticSnapshot
+                ) else { continue }
+                identity = candidate
             }
-            return results
-        }.value
-
-        guard !Task.isCancelled, monitoringGeneration == generation else { return }
-        for entry in captured {
-            if let index = libraries.firstIndex(where: { $0.id == entry.id }),
+            guard !Task.isCancelled, monitoringGeneration == generation else { return }
+            if let index = libraries.firstIndex(where: { $0.id == library.id }),
                libraries[index].rootIdentity == nil,
-               libraries[index].rootPath == entry.rootPath {
-                libraries[index].rootIdentity = entry.identity
+               libraries[index].bookmarkData == library.bookmarkData,
+               libraries[index].rootPath == library.rootPath {
+                libraries[index].rootIdentity = identity
             }
         }
     }

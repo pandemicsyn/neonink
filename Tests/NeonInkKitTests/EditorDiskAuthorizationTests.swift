@@ -178,7 +178,7 @@ final class EditorDiskAuthorizationTests: XCTestCase {
         _ = await session.open(document: original.document, in: workspace.library)
         session.updateText("My draft")
 
-        for libraries in [[workspace.library], []] {
+        for libraries: [LibraryRecord] in [[workspace.library], []] {
             var snapshot = AppStateSnapshot(libraries: libraries)
             snapshot.pendingLibraryRemovals = [id.libraryID]
             try JSONEncoder().encode(snapshot).write(to: workspace.stateURL, options: .atomic)
