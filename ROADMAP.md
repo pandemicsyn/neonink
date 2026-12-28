@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 12](docs/releases.md#10-beta-12)** fixes a crash while editing and makes setup easier to follow.
+**[1.0 beta 13](docs/releases.md#10-beta-13)** improves library updates, search and editor recovery. [Save your work before updating](docs/install.md#install-the-beta). You’ll need to add your folders again.
+
+[1.0 beta 12](docs/releases.md#10-beta-12) fixed a crash while editing and made setup easier to follow.
 
 [1.0 beta 11](docs/releases.md#10-beta-11) added [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
 
