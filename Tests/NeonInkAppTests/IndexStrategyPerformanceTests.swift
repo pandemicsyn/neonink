@@ -40,6 +40,11 @@ final class IndexStrategyPerformanceTests: XCTestCase {
         let percentages = try values.map { raw in try XCTUnwrap(Int(raw).flatMap { (1...100).contains($0) ? $0 : nil }) }
         guard !percentages.isEmpty, percentages.count == Set(percentages).count else { return XCTFail("Specify distinct percentages from 1 to 100.") }
 
+        enum Input: String { case snapshot, replacement, disk }
+        let selected = (environment["NEONINK_INDEX_BENCH_INPUTS"] ?? "snapshot,disk").split(separator: ",")
+        let inputs = try selected.map { try XCTUnwrap(Input(rawValue: String($0))) }
+        guard !inputs.isEmpty, inputs.count == Set(inputs).count else { return XCTFail("Specify distinct scan inputs.") }
+
         let directory = try makeTempDirectory(prefix: "IndexStrategy").resolvingSymlinksInPath()
         defer { try? FileManager.default.removeItem(at: directory) }
         let folder = directory.appendingPathComponent("Notes")
@@ -64,7 +69,8 @@ final class IndexStrategyPerformanceTests: XCTestCase {
             let reverse = !sample.isMultiple(of: 2)
             for percentage in reverse ? Array(percentages.reversed()) : percentages {
                 let edits = count * percentage / 100
-                for withSnapshot in [!reverse, reverse] {
+                for input in reverse ? Array(inputs.reversed()) : inputs {
+                    let withSnapshot = input != .disk
                     if withSnapshot, needsInventory {
                         // A disk-only sync doesn't certify a scanner generation.
                         // Rejoin it outside the timer before comparing the two paths.
@@ -75,7 +81,16 @@ final class IndexStrategyPerformanceTests: XCTestCase {
                         for offset in 0..<edits {
                             try content(offset, version: version).write(to: folder.appendingPathComponent(path(offset)), options: .atomic)
                         }
-                        let snapshot = try await scanner.scanSnapshot(for: library).get()
+                        let snapshot: LibrarySnapshot
+                        if input == .replacement {
+                            let paths = Set((0..<edits).map(path))
+                            snapshot = try await scanner.scanSnapshot(for: library, reusing: .replacement(previous, paths: paths)).get()
+                            guard snapshot.hasInheritedInventory else {
+                                return XCTFail("The scanner needed full discovery for \(edits) edits. Use a smaller batch on local APFS.")
+                            }
+                        } else {
+                            snapshot = try await scanner.scanSnapshot(for: library).get()
+                        }
                         let delta = LibraryReconciler.reconcile(previous: previous, current: snapshot)
                         XCTAssertEqual(delta.modified.count, edits)
                         let changes = withSnapshot ? delta : LibraryReconciliation(libraryID: library.id, modified: delta.modified)
@@ -83,7 +98,7 @@ final class IndexStrategyPerformanceTests: XCTestCase {
                         let start = ContinuousClock.now
                         try await coordinator.enqueueSync(for: library, reconciliation: changes, forceFullSync: full, snapshot: withSnapshot ? snapshot : nil)
                         let elapsed = start.duration(to: .now).components
-                        let name = "\(withSnapshot ? "snapshot" : "disk").\(percentage).\(full ? "full" : "targeted")"
+                        let name = "\(input.rawValue).\(percentage).\(full ? "full" : "targeted")"
                         if sample > 0 {
                             timings[name, default: []].append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
                         }
