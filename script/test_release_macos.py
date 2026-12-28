@@ -56,7 +56,13 @@ class ReleaseTests(unittest.TestCase):
         stack.enter_context(patch.object(release, "build_app", side_effect=self.fake_build))
         self.verify_installer = stack.enter_context(patch.object(release, "verify_installer"))
         stack.enter_context(patch.object(release.appcast, "check_key"))
-        stack.enter_context(patch.object(release.appcast, "create", return_value=root / "appcast.xml"))
+
+        def create_feed(dmg, version, build, arch, notes_path):
+            feed = dmg.parent / release.appcast.filename(arch)
+            feed.write_text("new feed")
+            return feed
+
+        stack.enter_context(patch.object(release.appcast, "create", side_effect=create_feed))
         self.commands = []
         samples = root / "NeonInk-Review.zip"
         samples.write_bytes(b"review libraries")
@@ -213,6 +219,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("--draft", upload)
         self.assertIn("--prerelease", upload)
         samples = self.root / ".build/releases/v1.0.0-beta.1/NeonInk-Review.zip"
+        feed = samples.parent / release.appcast.filename(release.platform.machine())
+        self.assertIn(feed, upload)
+        self.assertEqual(feed.read_text(), "new feed")
         self.assertIn(samples, upload)
         self.assertEqual(samples.read_bytes(), b"review libraries")
         self.assertFalse(any(str(arg).endswith("NeonInk.zip") for arg in upload))
@@ -300,6 +309,39 @@ class ReleaseTests(unittest.TestCase):
         for name in ("NeonInk.dSYM/marker", "test.dmg", "test.dmg.sha256"):
             self.assertEqual((self.root / name).read_text(), "previous")
 
+    def test_failed_draft_preparation_preserves_complete_previous_set(self):
+        output = self.root / ".build/releases/v1.0.0-beta.1"
+        arch = release.platform.machine()
+        dmg = f"NeonInk-1.0.0-beta.1-{arch}.dmg"
+        names = ["NeonInk.dSYM/marker", dmg, dmg + ".sha256", release.appcast.filename(arch), "NeonInk-Review.zip"]
+        (output / "NeonInk.dSYM").mkdir(parents=True)
+        for name in names:
+            (output / name).write_text("previous")
+
+        for failure in ("tag", "samples"):
+            with self.subTest(failure=failure):
+                if failure == "tag":
+                    self.verify_installer.side_effect = lambda *_: self.responses.update({"ls-remote": "published"})
+                    with self.assertRaisesRegex(SystemExit, "already exists"):
+                        self.build("--draft")
+                else:
+                    self.verify_installer.side_effect = None
+                    self.responses.update({"ls-remote": "", "demo/prepare-review": "missing/NeonInk-Review.zip"})
+                    with self.assertRaises(FileNotFoundError):
+                        self.build("--draft")
+                for name in names:
+                    self.assertEqual((output / name).read_text(), "previous")
+
+    def test_stage_feed_locks_verified_files_through_copy(self):
+        def stage(output, *_):
+            with output.with_name(output.name + ".lock").open("a") as handle, self.assertRaises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        (self.root / ".build/releases/v1.0.0-beta.1").mkdir(parents=True)
+        with patch.object(release.appcast, "stage", side_effect=stage) as copy:
+            self.build("--stage-feed")
+        copy.assert_called_once()
+
     def test_output_lock_covers_replacement_and_draft_uploads(self):
         for flags, suffix in (([], "-local"), (["--notarize"], "-notarized"), (["--draft"], "")):
             output = self.root / ".build/releases" / f"v1.0.0-beta.1{suffix}"
@@ -313,6 +355,7 @@ class ReleaseTests(unittest.TestCase):
 
             def promote(directory, *files):
                 self.assertEqual(directory, output)
+                self.assertEqual(len(files), 5 if flags == ["--draft"] else 3)
                 check_lock("promote")
                 return tuple(directory / file.name for file in files)
 
@@ -323,7 +366,7 @@ class ReleaseTests(unittest.TestCase):
 
             with patch.object(release, "promote_artifacts", promote), patch.object(release, "run", run):
                 self.build(*flags)
-            self.assertEqual(probes, ["promote", "promote", "sentry", "gh"] if flags == ["--draft"] else ["promote"])
+            self.assertEqual(probes, ["promote", "sentry", "gh"] if flags == ["--draft"] else ["promote"])
             with lock.open("a") as handle:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 

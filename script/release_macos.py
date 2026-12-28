@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a local Neon Ink installer, notarize a test installer or stage a GitHub draft."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import os
@@ -168,6 +168,15 @@ def required_third_party_licenses():
             if (checkout / notice_name).is_file():
                 names.append(f"{package}-{suffix}")
     return names
+
+
+@contextmanager
+def output_lock(output):
+    # Keep the sibling lock file in place for other waiting packagers.
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.with_name(output.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def promote_artifacts(output, *files):
@@ -409,7 +418,9 @@ def main():
     if args.stage_feed:
         check_sparkle_tools()
         appcast.check_key()
-        appcast.stage(ROOT / ".build/releases" / tag, args.version, platform.machine())
+        output = ROOT / ".build/releases" / tag
+        with output_lock(output):
+            appcast.stage(output, args.version, platform.machine())
         return
     identity = "-"
     signed = args.notarize or args.draft
@@ -455,12 +466,7 @@ def main():
         verify_installer(dmg, dsym, args.version, build, commit, identity)
         checksum = dmg.with_suffix(".dmg.sha256")
         checksum.write_text(f"{hashlib.sha256(dmg.read_bytes()).hexdigest()}  {dmg.name}\n")
-        # Keep the same files in place while the draft tools read them.
-        # Leave the sibling lock file in place for other waiting packagers.
-        with output.with_name(output.name + ".lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            dsym, dmg, checksum = promote_artifacts(output, dsym, dmg, checksum)
-            print(dmg, flush=True)
+        with output_lock(output):
             if args.draft:
                 check_source(commit, tag)
                 notes_path = ROOT / appcast.RELEASE_NOTES
@@ -468,7 +474,12 @@ def main():
                 feed = appcast.create(dmg, args.version, build, platform.machine(), notes_path=notes_path)
                 samples = Path(read("bash", "demo/prepare-review"))
                 check_source(commit)
-                samples, = promote_artifacts(output, samples)
+                samples = samples.rename(Path(tmp) / samples.name)
+                dsym, dmg, checksum, feed, samples = promote_artifacts(output, dsym, dmg, checksum, feed, samples)
+            else:
+                dsym, dmg, checksum = promote_artifacts(output, dsym, dmg, checksum)
+            print(dmg, flush=True)
+            if args.draft:
                 # SENTRY_DSN names the project. Upload only after the final image and feed pass.
                 run("sentry", "debug-files", "upload", dsym, "--type", "dsym", "--wait")
                 github_notes = (
