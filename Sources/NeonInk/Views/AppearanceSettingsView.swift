@@ -383,7 +383,6 @@ private struct ThemeImportPreviewSheet: View {
                     .controlSize(.small)
             }
 
-            // Card preview + summary metadata
             HStack(alignment: .top, spacing: 18) {
                 ThemePreviewCard(
                     theme: previewDisplayTheme,
@@ -451,7 +450,6 @@ private struct ThemeImportPreviewSheet: View {
                     .clipShape(.rect(cornerRadius: 10))
             }
 
-            // Contrast warnings if any
             if preview.contrastReport.hasWarnings {
                 ThemeLowContrastWarningCard(report: preview.contrastReport)
             }

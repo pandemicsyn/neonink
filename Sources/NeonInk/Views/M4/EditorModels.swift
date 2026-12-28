@@ -178,22 +178,18 @@ public enum EditorShortcutMatcher {
             return .returnToReader
         }
 
-        // Cmd+S -> Save
         if flags == [.command], key == "s" {
             return .save
         }
 
-        // Cmd+B -> Bold
         if flags == [.command], key == "b" {
             return .format(.bold)
         }
 
-        // Cmd+I -> Italic
         if flags == [.command], key == "i" {
             return .format(.italic)
         }
 
-        // Cmd+E -> Inline Code
         if flags == [.command], key == "e" {
             return .format(.inlineCode)
         }

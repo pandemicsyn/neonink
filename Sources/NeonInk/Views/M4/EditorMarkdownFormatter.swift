@@ -585,7 +585,6 @@ public enum EditorMarkdownFormatter {
             return ATXHeadingAnalysis(level: nil, prefixUTF16Length: 0)
         }
 
-        // Only consume one canonical separator space/tab (or all spaces between # and text)
         return ATXHeadingAnalysis(
             level: hashCount,
             prefixUTF16Length: leadingSpaces + hashCount + whitespaceCount

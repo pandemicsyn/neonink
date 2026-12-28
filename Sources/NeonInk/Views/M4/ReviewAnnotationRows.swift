@@ -39,7 +39,6 @@ struct ReviewPrivateNoteRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            // Top metadata row
             HStack(spacing: 6) {
                 Label(note.isHighlightOnly ? "Highlight" : "Private", systemImage: "lock.fill")
                     .font(.caption2.weight(.semibold))
@@ -58,7 +57,6 @@ struct ReviewPrivateNoteRow: View {
                 overflowMenu
             }
 
-            // Quoted passage + jump
             ReviewQuoteLinkRow(
                 quote: note.quote,
                 anchorStatus: note.anchorStatus,
@@ -70,7 +68,6 @@ struct ReviewPrivateNoteRow: View {
                 onNavigate: { send(.navigate) }
             )
 
-            // Missing / ambiguous inline alert + quick reattach button
             if note.anchorStatus.needsReattachment && !row.isReattaching {
                 ReviewAnchorWarningBar(
                     status: note.anchorStatus,
@@ -81,7 +78,6 @@ struct ReviewPrivateNoteRow: View {
                 )
             }
 
-            // Explicit reattachment confirmation bar
             if row.isReattaching {
                 ReviewReattachStrip(
                     kindLabel: note.isHighlightOnly ? "highlight" : "private note",
@@ -95,7 +91,6 @@ struct ReviewPrivateNoteRow: View {
                 )
             }
 
-            // Body or Inline Edit
             if editDraft != nil {
                 ReviewDraftContent {
                     if let current = session.draftStore.bucket(for: document.documentID).noteEdits[note.id] {
@@ -265,7 +260,6 @@ struct ReviewSharedThreadRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            // Top metadata row
             HStack(spacing: 6) {
                 Label(
                     thread.isResolved ? "Shared · Resolved" : "Shared",
@@ -293,7 +287,6 @@ struct ReviewSharedThreadRow: View {
                 overflowMenu
             }
 
-            // Quoted passage + jump
             ReviewQuoteLinkRow(
                 quote: thread.quote,
                 anchorStatus: thread.anchorStatus,
@@ -305,7 +298,6 @@ struct ReviewSharedThreadRow: View {
                 onNavigate: { send(.navigate) }
             )
 
-            // Missing / ambiguous inline alert + quick reattach button
             if thread.anchorStatus.needsReattachment && !row.isReattaching {
                 ReviewAnchorWarningBar(
                     status: thread.anchorStatus,
@@ -337,7 +329,6 @@ struct ReviewSharedThreadRow: View {
             }
             .padding(.top, 1)
 
-            // Quiet inline footer actions (Reply + Resolve/Reopen)
             HStack(spacing: 12) {
                 if thread.canReply && document.availability.isAvailable && replyDraft?.isExpanded != true {
                     Button {
@@ -389,7 +380,6 @@ struct ReviewSharedThreadRow: View {
                 Spacer(minLength: 0)
             }
 
-            // Inline Reply Composer
             if replyDraft?.isExpanded == true {
                 ReviewDraftContent {
                     if let current = session.draftStore.bucket(for: document.documentID).replies[thread.id] {

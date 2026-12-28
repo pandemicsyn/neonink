@@ -2,7 +2,6 @@ import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
-/// Display layout style for `DocumentChangesView`.
 public enum DocumentChangesDisplayStyle: String, CaseIterable, Identifiable, Sendable {
     case unified
     case split
@@ -459,7 +458,6 @@ public struct DocumentChangesView: View {
 
     private func hunkCard(hunk: DiffHunk) -> some View {
         VStack(spacing: 0) {
-            // Hunk header
             HStack(spacing: 8) {
                 Text(hunk.changeTitle).font(.callout.weight(.semibold)).lineLimit(1)
                 ChangeRangeDetails(hunk: hunk)
@@ -494,7 +492,6 @@ public struct DocumentChangesView: View {
                 .fill(colors.border.swiftUIColor)
                 .frame(height: 1)
 
-            // Hunk body (Unified or Split)
             switch displayStyle {
             case .unified:
                 unifiedHunkBody(hunk: hunk)
@@ -528,7 +525,6 @@ public struct DocumentChangesView: View {
                 .fill(stripeColor)
                 .frame(width: 3)
 
-            // Prior & current line numbers
             HStack(spacing: 4) {
                 Text(line.priorLineNumber.map(String.init) ?? "")
                     .frame(width: 34, alignment: .trailing)

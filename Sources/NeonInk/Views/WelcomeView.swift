@@ -180,7 +180,6 @@ struct WelcomeView: View {
     }
 }
 
-/// The main action on each step. It lifts and glows under the pointer.
 private struct WelcomePrimaryStyle: ButtonStyle {
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -203,7 +202,6 @@ private struct WelcomePrimaryStyle: ButtonStyle {
     }
 }
 
-/// Back, motion, music and skip. A quiet fill appears under the pointer.
 private struct WelcomeControlStyle: ButtonStyle {
     @State private var hovered = false
 
