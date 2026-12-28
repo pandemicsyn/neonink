@@ -301,7 +301,7 @@ struct TagRenameSheet: View {
                 nameFocused = true
             }
             .onDisappear { nameFocused = false }
-        if !name.isEmpty, rename == nil { Text("Use letters, numbers, hyphens or underscores. Separate nested tags with a slash.").fixedSize(horizontal: false, vertical: true) }
+        if let hint = TagRenamePresentation.nameHint(name) { Text(hint).fixedSize(horizontal: false, vertical: true) }
     }
 
     private func failure(_ message: String) -> some View {

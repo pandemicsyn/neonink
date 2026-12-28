@@ -44,6 +44,18 @@ final class TagRenameTests: XCTestCase {
         try check("| a | b |\n|---|---|\n| x\\|y #travel | `#travel` |", "| a | b |\n|---|---|\n| x\\|y #trips | `#travel` |")
     }
 
+    func testRenameExplainsDestinationLimits() {
+        XCTAssertTrue(TagRenamePresentation.nameHint("2026")?.contains("letter, hyphen or underscore") == true)
+        XCTAssertNil(TagRenamePresentation.nameHint("2026/travel"))
+        XCTAssertNotNil(TagRename(from: "travel", to: "2026/travel"))
+        let levels = Array(repeating: "a", count: 16).joined(separator: "/")
+        XCTAssertNil(TagRenamePresentation.nameHint(levels))
+        XCTAssertTrue(TagRenamePresentation.nameHint(levels + "/a")?.contains("16 levels") == true)
+        let limit = String(repeating: "a", count: 256)
+        XCTAssertNil(TagRenamePresentation.nameHint(limit))
+        XCTAssertTrue(TagRenamePresentation.nameHint(limit + "a")?.contains("256 UTF-8 bytes") == true)
+    }
+
     func testNormalizationCaseAndBranches() throws {
         try check("#travel #TRAVEL #Travel", "#Travel #Travel #Travel", to: "Travel")
         try check("#cafe\u{301}/海 #CAFÉ", "#trips/海 #trips", from: "café")
