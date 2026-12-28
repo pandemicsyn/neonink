@@ -238,7 +238,6 @@ actor MCPHTTPListener {
                 acceptTask: acceptTask
             )
         )
-        resumeStartSettlementWaiters()
         return boundPort
     }
 
