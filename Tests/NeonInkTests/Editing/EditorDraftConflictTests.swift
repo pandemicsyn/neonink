@@ -148,6 +148,62 @@ final class EditorDraftConflictTests: XCTestCase {
         XCTAssertEqual(saved, .saved(next))
     }
 
+    func testColdReadDuringStagingAndOrphanCleanupContention() async throws {
+        let root = try makeTempDirectory()
+        defer { try? files.removeItem(at: root) }
+        let state = root.appendingPathComponent("state.json")
+        let store = EditorDraftStore(stateURL: state)
+        let original = draft("A.md")
+        try await store.save(original)
+        let dir = store.draftsDirectoryURL
+        let fd = try await store.openSafeDraftsDirectoryForWrite()
+        defer { Darwin.close(fd) }
+        try await store.lockDraftDirectory(fd)
+
+        let transaction = UUID().uuidString.lowercased()
+        for (name, stale) in [(".draft.\(UUID().uuidString).tmp", false), (".draft.backup.\(transaction).0.tmp", true),
+                              (".draft.stage.\(transaction).0.tmp", true), (".draft.\(UUID().uuidString).tmp", true)] {
+            let url = dir.appendingPathComponent(name)
+            _ = try await store.stageDraftTempFile(draft("A.md", version: 2), fileName: name, inDirectoryFD: fd)
+            if stale { try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path) }
+            let before = try directorySnapshot(at: dir)
+            let loaded = await EditorDraftStore(stateURL: state).loadResult(for: original.documentID)
+            XCTAssertEqual(loaded, .loaded(original), name)
+            let listed = await EditorDraftStore(stateURL: state).listDrafts()
+            XCTAssertEqual(listed, [original], name)
+            XCTAssertEqual(try directorySnapshot(at: dir), before)
+            try files.removeItem(at: url)
+        }
+    }
+
+    func testColdReadWaitsForLockedCycleJournalBeforeRecovery() async throws {
+        let root = try makeTempDirectory()
+        defer { try? files.removeItem(at: root) }
+        let state = root.appendingPathComponent("state.json")
+        let store = EditorDraftStore(stateURL: state)
+        let a = draft("A.md"), b = draft("B.md")
+        try await store.save(a)
+        try await store.save(b)
+        await store.setCycleCrashAfterRenamesForTesting(1)
+        do {
+            try await store.applyRenames([a.documentID: b.documentID, b.documentID: a.documentID])
+            XCTFail("Expected interruption")
+        } catch EditorDraftStoreError.persistenceFailed("simulated cycle commit crash", _) {}
+        let fd = try await store.openSafeDraftsDirectoryForWrite()
+        defer { Darwin.close(fd) }
+        try await store.lockDraftDirectory(fd)
+        let before = try directorySnapshot(at: store.draftsDirectoryURL)
+        let reader = EditorDraftStore(stateURL: state)
+        let blocked = await reader.loadResult(for: a.documentID)
+        guard case .invalid(.unreadableFile) = blocked else { return XCTFail("Read an unfinished swap") }
+        XCTAssertEqual(try directorySnapshot(at: store.draftsDirectoryURL), before)
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        let recovered = await reader.loadDraft(for: a.documentID)
+        XCTAssertEqual(recovered?.editedText, b.editedText)
+        let other = await reader.loadDraft(for: b.documentID)
+        XCTAssertEqual(other?.editedText, a.editedText)
+    }
+
     func testPublicSavePreservesUnsupportedSlotUntilDiscard() async throws {
         let root = try makeTempDirectory()
         defer { try? files.removeItem(at: root) }

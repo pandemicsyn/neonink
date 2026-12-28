@@ -70,12 +70,41 @@ extension EditorDraftStore {
         }
         defer { _ = Darwin.close(dirFD) }
 
-        recoverPendingCycleJournals(inDirectoryFD: dirFD, sweepStaleTemps: false)
+        guard (try? lockDraftDirectory(dirFD)) != nil else {
+            hasCompletedStartupRecovery = false
+            return 0
+        }
+        recoverPendingCycleJournals(inLockedDirectoryFD: dirFD, sweepStaleTemps: false)
 
         guard hasCompletedStartupRecovery else { return 0 }
         let entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: true)
         return try sweepTemporaryFiles(inDirectoryFD: dirFD, entries: entries,
                                        olderThan: minimumAge, now: now, checkCancellation: true)
+    }
+
+    func isStaleTemporaryFile(_ entry: String, inDirectoryFD dirFD: Int32, cutoff: TimeInterval) throws -> Bool {
+        // Only a verified transaction can establish that its recovery files are expendable.
+        guard Self.isOwnedTempFileName(entry), !entry.hasPrefix(".draft.backup."), !entry.hasPrefix(".draft.stage.") else {
+            return false
+        }
+
+        var st = stat()
+        if Darwin.fstatat(dirFD, entry, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+            let err = errno
+            if err == ENOENT {
+                return false
+            }
+            throw EditorDraftStoreError.persistenceFailed(
+                operation: "inspect temporary draft file",
+                underlyingDescription: Self.posixErrorDescription(err)
+            )
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+
+        let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
+        return mtime <= cutoff
     }
 
     func sweepTemporaryFiles(inDirectoryFD dirFD: Int32, entries: [String],
@@ -89,30 +118,7 @@ extension EditorDraftStore {
 
         for entry in entries {
             if checkCancellation { try Task.checkCancellation() }
-            // Only a verified transaction can establish that its recovery files are expendable.
-            guard Self.isOwnedTempFileName(entry), !entry.hasPrefix(".draft.backup."), !entry.hasPrefix(".draft.stage.") else {
-                continue
-            }
-
-            var st = stat()
-            if Darwin.fstatat(dirFD, entry, &st, AT_SYMLINK_NOFOLLOW) != 0 {
-                let err = errno
-                if err == ENOENT {
-                    continue
-                }
-                throw EditorDraftStoreError.persistenceFailed(
-                    operation: "inspect temporary draft file",
-                    underlyingDescription: Self.posixErrorDescription(err)
-                )
-            }
-            guard (st.st_mode & S_IFMT) == S_IFREG else {
-                continue
-            }
-
-            let mtime = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1_000_000_000.0
-            guard mtime <= cutoff else {
-                continue
-            }
+            guard try isStaleTemporaryFile(entry, inDirectoryFD: dirFD, cutoff: cutoff) else { continue }
 
             if Darwin.unlinkat(dirFD, entry, 0) != 0 {
                 let err = errno
@@ -160,7 +166,7 @@ extension EditorDraftStore {
 
         try lockDraftDirectory(dirFD)
         if !hasCompletedStartupRecovery {
-            recoverPendingCycleJournals(inDirectoryFD: dirFD, sweepStaleTemps: false)
+            recoverPendingCycleJournals(inLockedDirectoryFD: dirFD, sweepStaleTemps: false)
         }
 
         let entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: true)

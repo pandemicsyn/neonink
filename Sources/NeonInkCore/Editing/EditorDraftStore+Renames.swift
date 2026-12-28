@@ -193,14 +193,25 @@ extension EditorDraftStore {
             return
         }
         defer { _ = Darwin.close(dirFD) }
-        // A cold reader must not contend with an autosave for the exclusive
-        // writer lock. If recovery might mutate files, rescan under the lock.
         let entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
-        guard entries.contains(where: { Self.isSafeCycleJournalFileName($0) || Self.isOwnedTempFileName($0) }) else {
+        let hasJournal = entries.contains(where: Self.isSafeCycleJournalFileName)
+        // Only stale, sweepable temps justify competing with an autosave.
+        let cutoff = Date().timeIntervalSince1970 - Self.defaultStaleTempFileAge
+        guard hasJournal || entries.contains(where: { (try? isStaleTemporaryFile($0, inDirectoryFD: dirFD, cutoff: cutoff)) == true }) else {
             hasCompletedStartupRecovery = true
             return
         }
-        recoverPendingCycleJournals(inDirectoryFD: dirFD, sweepStaleTemps: true)
+        do {
+            try lockDraftDirectory(dirFD)
+        } catch {
+            // Housekeeping can wait, but never bypass a newly published journal.
+            guard !hasJournal else { throw error }
+            let current = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
+            guard !current.contains(where: Self.isSafeCycleJournalFileName) else { throw error }
+            hasCompletedStartupRecovery = true
+            return
+        }
+        recoverPendingCycleJournals(inLockedDirectoryFD: dirFD, sweepStaleTemps: true)
         guard hasCompletedStartupRecovery else {
             throw EditorDraftStoreError.persistenceFailed(
                 operation: "recover editor drafts", underlyingDescription: "Recovery storage could not be verified."
@@ -208,11 +219,10 @@ extension EditorDraftStore {
         }
     }
 
-    func recoverPendingCycleJournals(inDirectoryFD dirFD: Int32, sweepStaleTemps: Bool) {
+    func recoverPendingCycleJournals(inLockedDirectoryFD dirFD: Int32, sweepStaleTemps: Bool) {
         hasCompletedStartupRecovery = false
         let entries: [String]
         do {
-            try lockDraftDirectory(dirFD)
             entries = try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
         } catch {
             return
