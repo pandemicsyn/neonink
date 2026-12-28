@@ -543,9 +543,17 @@ public final class MarkdownSourceTextView: NSTextView {
     override public func becomeFirstResponder() -> Bool {
         guard !researchCovered else { return false }
         let accepted = super.becomeFirstResponder()
-        if accepted { livePreview?.selectionDidChange() }
+        // AppKit focuses the view before a click moves the caret. Wait for mouseDown so the
+        // old caret’s line, usually the title, doesn’t show its Markdown during the press.
+        if accepted, !isFocusingFromClick { livePreview?.selectionDidChange() }
         modelHint?.refresh()
         return accepted
+    }
+
+    private var isFocusingFromClick: Bool {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDown,
+              let window, event.window === window, let frame = window.contentView?.superview else { return false }
+        return frame.hitTest(event.locationInWindow) === self
     }
 
     override public func resignFirstResponder() -> Bool {
@@ -557,6 +565,10 @@ public final class MarkdownSourceTextView: NSTextView {
     }
 
     override public func mouseDown(with event: NSEvent) {
+        // The caret may not have moved, so reveal its line even without a selection change.
+        defer {
+            livePreview?.selectionDidChange(focused: window?.firstResponder === self || enclosingScrollView?.isFindBarVisible == true)
+        }
         linkPoint = convert(event.locationInWindow, from: nil)
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         if event.clickCount == 1, flags.isEmpty || (flags == .command && onOpenLink != nil),

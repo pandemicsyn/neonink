@@ -441,7 +441,7 @@ struct DocumentListView: View {
                 .foregroundStyle(colors.text.swiftUIColor)
                 .multilineTextAlignment(.center)
 
-            Text("Choose a folder of Markdown or HTML files. Adding it leaves your files unchanged and keeps agent access off.")
+            Text("Choose a folder of Markdown or HTML files. Your files stay in place.")
                 .font(.system(size: 12))
                 .foregroundStyle(colors.mutedText.swiftUIColor)
                 .multilineTextAlignment(.center)

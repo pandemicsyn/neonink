@@ -53,8 +53,8 @@ final class ReaderWorkspaceQuitCoordinator {
         flushTimeoutTask?.cancel()
     }
 
-    /// Triggers a best-effort draft flush when the last window closes while the app stays alive
-    /// in the menu bar (`agentServer.enabled == true`).
+    /// Triggers a best-effort draft flush when the last window closes. The app stays
+    /// open until someone quits it.
     func scheduleWindowCloseDraftFlush(
         flush: @escaping @MainActor () async -> Bool,
         onFailure: @escaping @MainActor () -> Void

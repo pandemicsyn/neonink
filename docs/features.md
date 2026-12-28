@@ -10,6 +10,8 @@ If your sidebar still says **Recently Changed**, choose **Neon Ink → Check for
 
 Neon Ink shows every [theme](themes.md) in one gallery and marks HTML files with a code icon. Quick opens skip the loading indicator. If a document takes longer than 350 milliseconds, a soft band of color appears under the toolbar. Saving your own Markdown edits keeps the reader quiet. When someone else changes the file, **Mark Read** clears the update banner. You can still compare revisions from Review.
 
+Closing the window keeps Neon Ink open in the Dock. Click its icon to bring the window back, or choose **Neon Ink → Quit Neon Ink** (`⌘Q`) when you’re done.
+
 - Choose a typeface, text size, line spacing and reading width in **Settings → Reading**. **Comfortable** aims for 70 characters per line and leaves extra space for wide blocks. **Custom** remembers an exact point width. You can also switch widths from the document title. Use Focus (`⇧⌘F`) to hide the navigation and inspector panes.
 - Pair independent light and dark themes, including the warm sepia Parchment theme. Adjust the lights in the [empty reader](themes.md#empty-reader) or switch to a still or plain background. Preview, customize, import and export [themes](themes.md).
 - Jump to a heading from the document title or choose **Navigate → Show Outline**. When you open a search result or follow a heading link, the outline scrolls to the matching section. As you scroll through the note, it follows along. Toggle the inspector with `⌥⌘O`.
@@ -332,7 +334,7 @@ Add up to 100 items at once. Images can be up to 25 MiB and STL files up to 64 M
 
 ## Agent tools
 
-In **Settings → Agents**, check each library’s access and [connect your agent](mcp.md#set-up-access). Choose **Manage…** to share a library with all clients as **Read Only** or **Read & Write**. New libraries stay private until you share them. Closing the reader window leaves Neon Ink in the menu bar where you can pause access or quit to disconnect.
+In **Settings → Agents**, check each library’s access and [connect your agent](mcp.md#set-up-access). Choose **Manage…** to share a library with all clients as **Read Only** or **Read & Write**. New libraries stay private until you share them. While the server is on, you can close the reader window and pause access from the menu bar. Quit Neon Ink to disconnect.
 
 An agent can browse nested tags, narrow a search by tag or folder, check a file’s availability and follow wiki backlinks. It can give you a Markdown note link without opening the app or downloading a cloud-only file. Your favorites, unsaved changes and approval history stay private.
 

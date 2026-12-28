@@ -74,8 +74,6 @@ struct WelcomeView: View {
                             .controlSize(.large)
                             Text("Make Markdown copies of your Bear notes in a new folder.")
                         }
-                        Label("Adding a library doesn’t give agents access through Neon Ink.", systemImage: "lock")
-                            .foregroundStyle(.white.opacity(0.86))
                     }
                     .padding(22)
                     .frame(width: 450)

@@ -160,7 +160,7 @@ The app stores the Exa key in Keychain separately from the MCP token. Library pe
 
 ## Server lifecycle
 
-The app owns one MCP server across all reader windows. The server is off by default. When enabled, it stays available in the menu bar after the last window closes. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
+The app owns one MCP server across all reader windows. The server is off by default. Closing the last window never quits the app, so an enabled server keeps running and stays available in the menu bar. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
 
 SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. `neonink mcp` lets clients that still use the `initialize` handshake connect over stdio. It forwards tool requests to the same endpoint with the shared token, so every server check still applies. Grant changes affect the next read. Only shared catalog changes wake subscribers. Shared comment activity and revision approvals emit no subscription events.
 
