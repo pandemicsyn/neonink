@@ -39,7 +39,7 @@ final class TagLinkTests: XCTestCase {
         let library = LibraryRecord(displayName: "Journal", rootPath: root.path)
         let id = DocumentID(libraryID: library.id, relativePath: "Daybreak.md")
         let source = "🌊 \\#literal #travel/iceland `#code` [#label](a.md) [[Note#Heading]] **#東京** #123 C#sharp"
-        let escaped = #"🌊 #foo\_bar #foo\-bar #foo\/bar \#plain"#
+        let escaped = ##"🌊 #foo\_bar #foo\-bar #foo\/bar \#plain"##
         let combined = #"It&#39;s #foo\_bar &num;fake"#
         let full = source + "\n\n" + escaped + "\n\n" + combined + "\n\nIt&#39;s #light &num;fake #tra&#118;el [[Note]]#skip #dark\n| Place |\n| --- |\n| #coast |"
         try full.write(to: root.appendingPathComponent(id.relativePath), atomically: true, encoding: .utf8)
