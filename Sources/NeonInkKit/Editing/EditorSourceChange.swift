@@ -28,25 +28,59 @@ package struct EditorSourceChange {
         // Several disjoint edits can leave the paragraph in between unchanged.
         let line = old.paragraphRange(for: NSRange(location: position, length: 0))
         let projected = min(position, newEnd)
-        if line.length > 1 {
-            let snippet = old.substring(with: line)
-            let match = Self.nearest(snippet, in: new, to: max(0, projected - (position - line.location)))
-            if let match { return match + position - line.location }
+        if line.length > 1, let match = survivingRange(line) {
+            return match.location + position - line.location
         }
         return projected
     }
 
-    package func remap(_ selection: EditorSelection) -> EditorSelection {
-        let start = offset(selection.location)
-        let end = selection.isEmpty ? start : offset(selection.endLocation, trailing: true)
-        var range = NSRange(location: start, length: max(0, end - start))
-        // An insertion beginning with the same characters as the selection
-        // can make the common prefix end partway through that selection.
-        if !selection.isEmpty, selection.endLocation <= old.length, range.length != selection.length,
-           let match = Self.nearest(old.substring(with: selection.nsRange), in: new, to: start) {
-            range = NSRange(location: match, length: selection.length)
+    /// A match in the unchanged prefix or suffix already belongs to another
+    /// occurrence. Within the replacement require a unique match on both sides.
+    private func survivingRange(_ range: NSRange) -> NSRange? {
+        guard range.location >= prefix, NSMaxRange(range) <= oldEnd,
+              range.length <= newEnd - prefix else { return nil }
+        let snippet = old.substring(with: range)
+        func uniqueMatch(in text: NSString, end: Int) -> NSRange? {
+            let bounds = NSRange(location: prefix, length: end - prefix)
+            let first = text.range(of: snippet, options: .literal, range: bounds)
+            guard first.location != NSNotFound,
+                  first == text.range(of: snippet, options: [.literal, .backwards], range: bounds) else { return nil }
+            return first
         }
+        guard uniqueMatch(in: old, end: oldEnd) == range else { return nil }
+        return uniqueMatch(in: new, end: newEnd)
+    }
+
+    package func remap(_ selection: EditorSelection) -> EditorSelection {
+        let selection = selection.clamped(toUTF16Length: old.length)
+        let range = remappedRange(selection)
         return EditorSelection(EditorSelection.safeRange(range, in: new))
+    }
+
+    private func remappedRange(_ selection: EditorSelection) -> NSRange {
+        let start = selection.location
+        let end = selection.endLocation
+        if selection.isEmpty { return NSRange(location: offset(start), length: 0) }
+        if end <= prefix { return selection.nsRange }
+        if start >= oldEnd { return NSRange(location: newEnd + (start - oldEnd), length: selection.length) }
+        if start >= prefix, end <= oldEnd {
+            return survivingRange(selection.nsRange) ?? NSRange(location: prefix, length: 0)
+        }
+
+        // A shared prefix can put an insertion inside the selection. Only
+        // recover the exact shifted occurrence attached to the original suffix.
+        if prefix == oldEnd {
+            let shifted = NSRange(location: start + (newEnd - oldEnd), length: selection.length)
+            if new.range(of: old.substring(with: selection.nsRange), options: .literal, range: shifted) == shifted {
+                return shifted
+            }
+        }
+
+        // Preserve surviving endpoints. If just one side was replaced, trim
+        // that side to the edit boundary instead of selecting unrelated text.
+        let lower = start < prefix ? start : newEnd
+        let upper = end > oldEnd ? newEnd + (end - oldEnd) : prefix
+        return NSRange(location: lower, length: upper - lower)
     }
 
     package static func nearest(_ snippet: String, in text: NSString, to offset: Int) -> Int? {

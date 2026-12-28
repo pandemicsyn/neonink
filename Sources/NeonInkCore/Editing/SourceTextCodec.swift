@@ -150,7 +150,6 @@ public enum SourceTextCodec {
 
     private struct RawLine {
         let content: Data
-        let endingBytes: Data
         let ending: SourceLineEnding?
     }
 
@@ -293,13 +292,24 @@ public enum SourceTextCodec {
             maxEditBudget: editBudget
         )
 
-        let preferredBytes = profile.preferredLineEnding.utf8Bytes
         var output = Data()
         let estimatedEndingGrowth = profile.preferredLineEnding == .crlf ? editedLines.count : 0
         output.reserveCapacity((profile.hasUTF8BOM ? 3 : 0) + editedData.count + estimatedEndingGrowth)
 
         if profile.hasUTF8BOM {
             output.append(contentsOf: utf8BOM)
+        }
+
+        func appendLine(_ line: EditedLine, ending: SourceLineEnding?) {
+            output.append(line.content)
+            guard line.hasLineBreak else { return }
+            let style = ending ?? profile.preferredLineEnding
+            // An empty LF line after a bare CR would decode as a single CRLF.
+            // Expand just that LF to CRLF so both breaks survive the first save.
+            if line.content.isEmpty, style == .lf, output.last == 0x0D {
+                output.append(0x0D)
+            }
+            output.append(contentsOf: style.utf8Bytes)
         }
 
         var deletedInHunk: [Int] = []
@@ -311,16 +321,8 @@ public enum SourceTextCodec {
                 return
             }
             for (offset, editedIndex) in insertedInHunk.enumerated() {
-                let editedLine = editedLines[editedIndex]
-                output.append(editedLine.content)
-                if editedLine.hasLineBreak {
-                    if offset < deletedInHunk.count,
-                       let replacedEnding = baseLines[deletedInHunk[offset]].ending {
-                        output.append(contentsOf: replacedEnding.utf8Bytes)
-                    } else {
-                        output.append(contentsOf: preferredBytes)
-                    }
-                }
+                let ending = offset < deletedInHunk.count ? baseLines[deletedInHunk[offset]].ending : nil
+                appendLine(editedLines[editedIndex], ending: ending)
             }
             deletedInHunk.removeAll(keepingCapacity: true)
             insertedInHunk.removeAll(keepingCapacity: true)
@@ -330,16 +332,7 @@ public enum SourceTextCodec {
             switch op {
             case .equal(let priorIndex, let editedIndex):
                 flushHunk()
-                let baseLine = baseLines[priorIndex]
-                let editedLine = editedLines[editedIndex]
-                output.append(baseLine.content)
-                if editedLine.hasLineBreak {
-                    if !baseLine.endingBytes.isEmpty {
-                        output.append(baseLine.endingBytes)
-                    } else {
-                        output.append(contentsOf: preferredBytes)
-                    }
-                }
+                appendLine(editedLines[editedIndex], ending: baseLines[priorIndex].ending)
             case .delete(let priorIndex):
                 deletedInHunk.append(priorIndex)
             case .insert(let editedIndex):
@@ -457,10 +450,7 @@ public enum SourceTextCodec {
                     let contentSlice = body[
                         body.index(baseStart, offsetBy: lineStart)..<body.index(baseStart, offsetBy: contentEnd)
                     ]
-                    let endingSlice = body[
-                        body.index(baseStart, offsetBy: contentEnd)..<body.index(baseStart, offsetBy: contentEnd + endingLength)
-                    ]
-                    lines.append(RawLine(content: contentSlice, endingBytes: endingSlice, ending: endingStyle))
+                    lines.append(RawLine(content: contentSlice, ending: endingStyle))
                     i += endingLength
                     lineStart = i
                 } else {
@@ -472,7 +462,7 @@ public enum SourceTextCodec {
                 let contentSlice = body[
                     body.index(baseStart, offsetBy: lineStart)..<body.index(baseStart, offsetBy: count)
                 ]
-                lines.append(RawLine(content: contentSlice, endingBytes: Data(), ending: nil))
+                lines.append(RawLine(content: contentSlice, ending: nil))
             }
         }
 

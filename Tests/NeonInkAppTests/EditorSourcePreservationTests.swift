@@ -7,9 +7,9 @@ import XCTest
 @MainActor
 final class EditorSourcePreservationTests: XCTestCase {
     func testMergeKeepsDraftBytesOnBothSidesOfSavedChange() throws {
-        for context in ["café", "cafe\u{301}"] {
+        for (context, ending) in [("café", ""), ("cafe\u{301}", "\n"), ("cafe\u{301}", "")] {
             let draft = "\(context)\nLocal\n\(context)"
-            let disk = "café\nDisk\ncafé\n"
+            let disk = "café\nDisk\ncafé\(ending)"
             let diff = DocumentDiffEngine.diff(
                 prior: draft, current: disk, format: .markdown, limits: DocumentDiffLimits(contextLines: 1)
             )
@@ -54,7 +54,27 @@ final class EditorSourcePreservationTests: XCTestCase {
 
     func testDeletingWholeParagraphDoesNotRecoverDuplicateOutsideEdit() {
         let change = EditorSourceChange(from: "fox\nkeep\nfox\nend", to: "fox\nkeep\nend")
+        XCTAssertEqual(change.offset(10), 9)
         XCTAssertEqual(change.remap(EditorSelection(location: 9, length: 3)), EditorSelection(location: 9))
+    }
+
+    func testReloadRequiresUniqueSurvivorBetweenDisjointEdits() {
+        let selection = EditorSelection(location: 2, length: 3)
+        let old = "A\nfox\nB"
+        let updated = "Longer\nfox\nC"
+        let change = EditorSourceChange(from: old, to: updated)
+        XCTAssertEqual(change.remap(selection), EditorSelection(location: 7, length: 3))
+        XCTAssertEqual(change.offset(3), 8)
+        for (before, after) in [(old, "D\nfox fox\nC"), ("A\nfox fox\nB", updated)] {
+            let ambiguous = EditorSourceChange(from: before, to: after)
+            XCTAssertEqual(ambiguous.remap(selection), EditorSelection())
+        }
+    }
+
+    func testPartialDeletionKeepsOnlySurvivingSelection() {
+        let change = EditorSourceChange(from: "abcDEFghi", to: "abcXghi")
+        XCTAssertEqual(change.remap(EditorSelection(location: 1, length: 4)), EditorSelection(location: 1, length: 2))
+        XCTAssertEqual(change.remap(EditorSelection(location: 4, length: 4)), EditorSelection(location: 4, length: 2))
     }
 
     func testSharedPrefixInsertionKeepsOriginalEvenWithEarlierDuplicate() {
