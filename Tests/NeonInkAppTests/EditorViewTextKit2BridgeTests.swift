@@ -119,7 +119,6 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
             textView.accessibilityHelp(),
             "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task, shows image options or previews a 3D model. Changes save automatically. Command-S saves now."
         )
-        XCTAssertFalse((textView.accessibilityHelp() ?? "").contains("caret"))
 
         textView.setPresentation(nil, theme: lightTheme)
         XCTAssertEqual(textView.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
@@ -907,8 +906,6 @@ final class EditorViewTextKit2BridgeTests: XCTestCase {
         var selection = EditorSelection(location: 8, length: 4)
         let diskText = "# Plan\n\nAgent revision on disk.\n"
         let actions = EditorPaneActions(
-            onSave: {},
-            onReturnToReader: { _ in },
             onRecoverDraft: {},
             onDiscardDraft: {},
             onSaveAfterConflictReview: {},

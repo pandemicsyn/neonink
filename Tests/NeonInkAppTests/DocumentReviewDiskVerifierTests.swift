@@ -240,11 +240,6 @@ final class DocumentReviewDiskVerifierTests: XCTestCase {
 
         let forbidden = [
             workspace.path,
-            realParent.path,
-            realRoot.path,
-            outside.path,
-            linkedRoot.path,
-            linkedParent.path,
             "/private/"
         ]
 

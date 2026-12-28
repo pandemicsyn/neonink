@@ -19,7 +19,6 @@ final class ReviewInspectorTests: XCTestCase {
         availability: ReviewDocumentAvailability = .available,
         version: ReviewVersionSummary? = nil,
         items: [ReviewAnnotationItem] = [],
-        canCreatePrivateNote: Bool = true,
         canCreateSharedComment: Bool = true
     ) -> ReviewDocumentContext {
         ReviewDocumentContext(
@@ -29,7 +28,6 @@ final class ReviewInspectorTests: XCTestCase {
             availability: availability,
             version: version ?? ReviewVersionSummary(currentRevision: Self.rev1),
             items: items,
-            canCreatePrivateNote: canCreatePrivateNote,
             canCreateSharedComment: canCreateSharedComment
         )
     }

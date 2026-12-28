@@ -601,8 +601,6 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(topRow.accessibilityLabel, "Top level of Harbor, Cove.md")
         XCTAssertEqual(nestedRow.title, "Trips")
         XCTAssertEqual(nestedRow.accessibilityLabel, "Trips, Trips/Cove.md")
-        XCTAssertNotEqual(topRow.title, nestedRow.title)
-        XCTAssertNotEqual(topRow.accessibilityLabel, nestedRow.accessibilityLabel)
 
         let cloudItem = DocumentItem(
             id: nested,
@@ -631,7 +629,6 @@ final class WorkspaceNavigationTests: XCTestCase {
         let cloudHint = DocumentListView.rowAccessibilityHint(for: cloudItem)
         XCTAssertEqual(cloudLabel, "Cove.md, Markdown document, in Harbor, path Trips/Cove.md, in iCloud")
         XCTAssertEqual(cloudHint, "Download and open")
-        XCTAssertFalse(cloudHint.contains("iCloud"))
 
         let localLabel = DocumentListView.rowAccessibilityLabel(for: localItem, libraryName: "Harbor")
         let localHint = DocumentListView.rowAccessibilityHint(for: localItem)

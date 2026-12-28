@@ -433,7 +433,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             renderedDocument: nil,
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
-            isSourceMode: false,
             controller: controller
         )
         defer { withExtendedLifetime((coordinator, scrollView)) {} }
@@ -582,7 +581,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             sel.addRange(range);
             document.dispatchEvent(new Event('selectionchange'));
             document.dispatchEvent(new Event('mouseup'));
-            return sel.toString();
             """,
             arguments: [:],
             in: nil,
@@ -1251,7 +1249,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             sourceText: loaded.sourceText,
             sourceRevision: loaded.contentRevision,
             findMatches: [findRange],
-            activeFindMatchIndex: 0,
             findRevision: 1,
             controller: controller
         )

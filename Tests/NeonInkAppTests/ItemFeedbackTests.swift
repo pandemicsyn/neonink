@@ -259,7 +259,6 @@ final class ItemFeedbackTests: XCTestCase {
         let copyDenied = store.itemErrorPresentation(for: ItemOperationError.unavailable, command: .copy, itemName: "Blue Hour.md", destinationFolder: "Trips")
         XCTAssertEqual(copyDenied.title, "Couldn’t copy “Blue Hour.md”")
         XCTAssertEqual(copyDenied.informativeText, "Check that you can open the original and add files to “Trips”.")
-        XCTAssertFalse(copyDenied.informativeText.contains("Trash"))
 
         let renameDenied = store.itemErrorPresentation(for: ItemOperationError.unavailable, command: .rename, itemName: "Blue Hour.md", destinationFolder: "Trips")
         XCTAssertEqual(renameDenied.title, "Couldn’t rename “Blue Hour.md”")
@@ -314,7 +313,6 @@ final class ItemFeedbackTests: XCTestCase {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
         XCTAssertNil(remainingPartial.revealURL)
         XCTAssertEqual(store.makeItemErrorAlert(remainingPartial).buttons.map(\.title), ["OK", "Details…"])
-        XCTAssertTrue(remainingPartial.informativeText.contains("may contain part of the copy"))
 
         let cleanedPartial = store.itemErrorPresentation(
             for: ItemOperationError.partial(.init(

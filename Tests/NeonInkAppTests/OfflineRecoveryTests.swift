@@ -376,9 +376,6 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
                   readState: read, reviewState: .needsReview, isReviewRequested: true)
         }
         store.middlePane = .reviewInbox
-        store.scanningLibraryIDs = []
-        store.isRefreshingReviewInbox = false
-        store.reviewStoreErrorMessage = nil
 
         store.reviewBaselineEstablished = false
         expect("Inbox, checking for requests")

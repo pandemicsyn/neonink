@@ -144,8 +144,6 @@ final class EditorUndoLifecycleTests: XCTestCase {
         var draft = "# Rollout\n\nInitial step.\n"
         var selection = EditorSelection(location: 11, length: 7) // "Initial"
         let actions = EditorPaneActions(
-            onSave: {},
-            onReturnToReader: { _ in },
             onSaveAfterConflictReview: {},
             onUseDiskVersion: {}
         )

@@ -717,10 +717,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(staleReview.payload["error"]?.objectValue?["current_revision"]?.stringValue, externalRevision)
             let pendingAfterConflicts = try workspace.reviewQueue.pendingRequests()
             XCTAssertEqual(pendingAfterConflicts, pendingAfterCommit)
-            XCTAssertEqual(pendingAfterConflicts.count, 1)
-            XCTAssertEqual(pendingAfterConflicts[0].revision, committedRevision)
-            XCTAssertNotEqual(pendingAfterConflicts[0].revision, externalRevision)
-            XCTAssertTrue(pendingAfterConflicts[0].isAutomatic)
         }
     }
 

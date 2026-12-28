@@ -1171,7 +1171,6 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, BoolWaitUntilTestSupport {
                 current: comparison.currentText,
                 format: .markdown
             )
-            XCTAssertFalse(readerDiff.hunks.isEmpty)
             let addedLines = readerDiff.hunks.flatMap(\.lines).filter { $0.kind == .added }.map(\.text)
             let removedLines = readerDiff.hunks.flatMap(\.lines).filter { $0.kind == .removed }.map(\.text)
             XCTAssertTrue(addedLines.contains("Second rollout updated with automated rollback verification."))

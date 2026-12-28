@@ -3178,7 +3178,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Now exclude "docs" in library settings: editor must close while preserving the unsaved draft.
         XCTAssertTrue(store.updateLibraryExclusions(id: library.id, exclusions: ["docs"]))
-        editor.libraryDidChange(library.id)
 
         XCTAssertFalse(editor.isEditing)
         let flushed = await editor.flushPendingDraft()

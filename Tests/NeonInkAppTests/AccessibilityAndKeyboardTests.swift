@@ -784,7 +784,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
     func testFileCommandsFollowArrowsAcrossScreens() async throws {
         let base = try makeTempDir(prefix: "ArrowNavigation").resolvingSymlinksInPath()
-        defer { try? FileManager.default.removeItem(at: base) }
         let root = base.appendingPathComponent("Library")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         for i in 1...25 { try Data("Trip".utf8).write(to: root.appendingPathComponent("Trip \(i).md")) }

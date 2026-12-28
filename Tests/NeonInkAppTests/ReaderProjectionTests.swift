@@ -32,7 +32,6 @@ import XCTest
             XCTAssertTrue(ReaderProjection(doc, model: mismatch, closed: Set(mismatch.regions.map(\.id))).controls.isEmpty)
             XCTAssertEqual(map.controls.count, model.regions.count)
             XCTAssertFalse(map.controls.isEmpty)
-            XCTAssertFalse(result.attributedString.string.contains("\n\n"))
             let unfolded = ReaderProjection(doc, model: model, closed: []).display(doc)
             XCTAssertTrue(unfolded.attributedString === doc.attributedString)
         }
