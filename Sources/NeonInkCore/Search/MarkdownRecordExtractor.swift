@@ -88,7 +88,6 @@ enum MarkdownRecordExtractor {
             func append(_ node: MarkdownNode) {
                 if let value = node as? TextNode { text += value.text }
                 else if let code = node as? InlineCodeNode { text += code.code }
-                else if let math = node as? MathNode { text += math.equation }
                 else if let image = node as? ImageNode {
                     if let source = image.source {
                         facts.inspect(source)
@@ -173,22 +172,6 @@ enum MarkdownRecordExtractor {
                 return
             }
 
-            if let diagram = node as? DiagramNode {
-                let text = diagram.source.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    bodySegments.append(text)
-                }
-                return
-            }
-
-            if let math = node as? MathNode {
-                let text = math.equation.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    bodySegments.append(text)
-                }
-                return
-            }
-
             if let row = node as? TableRowNode {
                 var cells: [String] = []
                 for child in row.children {
@@ -199,27 +182,6 @@ enum MarkdownRecordExtractor {
                 }
                 if !cells.isEmpty {
                     bodySegments.append(cells.joined(separator: " "))
-                }
-                return
-            }
-
-            if let details = node as? DetailsNode {
-                if let summary = details.summary {
-                    let summaryText = WhitespaceNormalizer.inline(collectInlineText(summary))
-                    if !summaryText.isEmpty {
-                        bodySegments.append(summaryText)
-                    }
-                }
-                for child in details.children {
-                    visitBlock(child)
-                }
-                return
-            }
-
-            if let summary = node as? SummaryNode {
-                let summaryText = WhitespaceNormalizer.inline(collectInlineText(summary))
-                if !summaryText.isEmpty {
-                    bodySegments.append(summaryText)
                 }
                 return
             }

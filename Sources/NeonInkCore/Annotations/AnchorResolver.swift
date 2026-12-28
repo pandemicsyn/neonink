@@ -148,7 +148,6 @@ enum AnchorResolver {
             // A missing normalized core rules out even exact matches. Reuse that search
             // when the batch already has a normalized document.
             let spec = NormalizedAnchorSpec(prefix: prefixUnits, quote: quoteUnits, suffix: suffixUnits)
-            guard !spec.quote.isEmpty else { return .missing }
             let cachedSearch = cachedNormalizedDoc.map {
                 QuoteSearch(quote: spec.quote, units: $0.units, normalized: $0, nsString: nsString)
             }
@@ -492,7 +491,6 @@ enum AnchorResolver {
         guard range.location != NSNotFound,
               range.location >= 0,
               range.length > 0,
-              range.location <= totalLength,
               range.length <= totalLength - range.location
         else {
             return false

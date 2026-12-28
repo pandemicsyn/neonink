@@ -550,7 +550,6 @@ public actor SearchIndex {
         let modified: Int64?
 
         func matches(_ scanned: DocumentSnapshot, maxFileBytes: Int) -> Bool {
-            guard scanned.fileVersion != nil else { return false }
             let expected = scanned.item.fileSize > maxFileBytes ? excerptSourceRevision : revision
             return expected == scanned.revision
         }
