@@ -452,6 +452,9 @@ final class NoteDrafts {
 
     func schedule() {
         dirty = true
+        // A new note can supersede the cleanup completion. End the old merge
+        // request now. Every queued write still checks the file against its baseline.
+        if changedFile, !needsFlush { changedFile = false }
         generation = UUID()
         guard pending == nil else { return }
         pending = Task { [weak self] in

@@ -260,6 +260,36 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh"])
     }
 
+    func testNewNoteSupersedesAsyncCleanupAfterConflict() throws {
+        let drafts = NoteDrafts(state: state)
+        try seed([NoteBuffer(id: UUID(), text: "External")])
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
+        XCTAssertFalse(drafts.flush())
+        try FileManager.default.removeItem(at: notes)
+        drafts.items.removeAll()
+        drafts.persist()
+        // Stay on the main actor until the next flush so cleanup cannot call finish first.
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
+        XCTAssertTrue(drafts.flush())
+        XCTAssertNil(drafts.recoveryError)
+        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh"])
+    }
+
+    func testSupersededCleanupStillProtectsExternalFile() async throws {
+        let drafts = NoteDrafts(state: state)
+        let external = try seed([NoteBuffer(id: UUID(), text: "External")])
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
+        XCTAssertFalse(drafts.flush())
+        drafts.items.removeAll()
+        drafts.persist()
+        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
+        XCTAssertFalse(drafts.flush())
+        XCTAssertEqual(try Data(contentsOf: notes), external)
+        let saved = await drafts.flushBeforeClosing()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh", "External"])
+    }
+
     func testDiscardSkipsEarlierAutosavesButKeepsNewerExternalVersion() async throws {
         let id = UUID()
         let kept = NoteBuffer(id: UUID(), text: "Keep")
