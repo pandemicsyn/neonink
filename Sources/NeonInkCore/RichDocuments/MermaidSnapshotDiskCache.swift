@@ -99,7 +99,6 @@ public actor MermaidSnapshotDiskCache {
     }
 
     private static func encode(_ snap: MermaidSnapshot, for key: MermaidCacheKey) -> Data? {
-        guard !snap.pngData.isEmpty else { return nil }
         var out = Data(capacity: headerBytes + snap.pngData.count)
         out.append(contentsOf: magic)
         var ver = version.bigEndian

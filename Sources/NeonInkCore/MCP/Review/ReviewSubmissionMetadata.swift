@@ -290,7 +290,6 @@ public struct ReviewSubmissionMetadata: Codable, Equatable, Hashable, Sendable {
         case 0x034F, // COMBINING GRAPHEME JOINER
              0x115F, // HANGUL CHOSEONG FILLER
              0x1160, // HANGUL JUNGSEONG FILLER
-             0x180E, // MONGOLIAN VOWEL SEPARATOR
              0x3164, // HANGUL FILLER
              0xFFA0: // HALFWIDTH HANGUL FILLER
             return true

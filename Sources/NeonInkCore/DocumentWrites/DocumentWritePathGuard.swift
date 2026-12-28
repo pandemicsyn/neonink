@@ -89,9 +89,6 @@ enum DocumentWritePathGuard {
         // A combining mark can join a slash in one Swift Character. Each openat
         // argument must still be exactly one filesystem component.
         let components = LibraryFileSystem.pathComponents(path)
-        guard !components.isEmpty else {
-            throw DocumentWriteError.invalidPath(reason: "Path must not be empty.")
-        }
         guard components.count <= maxComponentCount else {
             throw DocumentWriteError.invalidPath(reason: "Path exceeds maximum directory depth.")
         }
@@ -769,17 +766,10 @@ enum DocumentWritePathGuard {
     private static func rawParentAndFileName(
         of realPath: String
     ) -> (parentPath: String, fileName: String)? {
-        guard realPath.unicodeScalars.first == "/" else { return nil }
         let scalars = realPath.unicodeScalars
         guard let lastSlash = scalars.lastIndex(of: "/") else { return nil }
         let afterSlash = scalars.index(after: lastSlash)
         let fileName = String(String.UnicodeScalarView(scalars[afterSlash...]))
-        guard !fileName.isEmpty,
-              fileName != ".",
-              fileName != "..",
-              !fileName.utf8.contains(0) else {
-            return nil
-        }
         let parentPath: String
         if lastSlash == scalars.startIndex {
             parentPath = "/"

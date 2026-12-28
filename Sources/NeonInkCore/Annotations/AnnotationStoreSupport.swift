@@ -129,9 +129,6 @@ enum AnnotationValidation {
         }
 
         let components = rawPath.split(separator: "/", omittingEmptySubsequences: false)
-        guard !components.isEmpty else {
-            return .malformed
-        }
         for component in components {
             if component.isEmpty || component == "." || component == ".." {
                 return .malformed
@@ -408,7 +405,6 @@ struct ValidatedAnnotationReconciliation: Sendable {
             } else if recreated.contains(currentID) {
                 let recordAnchorRevision = anchoredRevision(record)
                 if let incomingRevision = restores[currentID],
-                   incomingRevision != DocumentRevisionHasher.emptyContentRevision,
                    recordAnchorRevision == incomingRevision {
                     updatedActive.append(record)
                 } else {
@@ -440,7 +436,6 @@ struct ValidatedAnnotationReconciliation: Sendable {
             for tombstone in existingTombstones {
                 let docID = tombstone.record[keyPath: keyPath]
                 if let incomingRevision = restores[docID],
-                   incomingRevision != DocumentRevisionHasher.emptyContentRevision,
                    tombstone.deletedRevision == incomingRevision,
                    !validRenameDestinations.contains(docID),
                    !overwrittenActiveDocumentIDs.contains(docID),

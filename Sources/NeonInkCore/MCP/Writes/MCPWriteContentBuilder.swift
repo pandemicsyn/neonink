@@ -70,7 +70,6 @@ enum MCPWriteContentBuilder {
     }
 
     static func isValidUTF8Boundary(_ offset: Int, in data: Data) -> Bool {
-        guard offset >= 0 && offset <= data.count else { return false }
         if offset == 0 || offset == data.count {
             return true
         }

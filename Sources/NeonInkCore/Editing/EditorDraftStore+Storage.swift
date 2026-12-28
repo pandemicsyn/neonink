@@ -819,14 +819,6 @@ extension EditorDraftStore {
         guard bytes[36] == 0x2E else {
             return nil
         }
-        for index in 0..<36 {
-            let byte = bytes[index]
-            if index == 8 || index == 13 || index == 18 || index == 23 {
-                guard byte == 0x2D else { return nil }
-            } else {
-                guard isLowercaseHexByte(byte) else { return nil }
-            }
-        }
         for index in 37..<101 {
             guard isLowercaseHexByte(bytes[index]) else { return nil }
         }

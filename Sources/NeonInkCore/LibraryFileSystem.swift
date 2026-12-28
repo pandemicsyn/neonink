@@ -149,7 +149,6 @@ public extension LibraryFileSystem {
 
         // A combining mark may share a Swift Character with a separator.
         let components = cleaned.unicodeScalars.split(separator: "/").map(String.init)
-        guard !components.isEmpty else { return false }
 
         // Hidden files and directories are always excluded, matching FileManager `.skipsHiddenFiles`.
         if components.contains(where: { $0.unicodeScalars.first == "." }) {
