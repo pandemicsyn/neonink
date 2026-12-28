@@ -241,7 +241,7 @@ struct DocumentListView: View {
     }
 
     static func rowAccessibilityLabel(for item: DocumentItem, libraryName: String, finished: Bool = false) -> String {
-        (finished ? "All tasks done, " : "") + "\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)"
+        (finished ? "No unfinished tasks, " : "") + "\(item.fileName), \(M2FormatIcons.accessibleDescription(for: item.format)), in \(libraryName), path \(item.relativePath)"
             + (item.isCloudOnly ? ", in iCloud" : "")
     }
 
@@ -556,7 +556,7 @@ private struct DocumentRowView: View {
                             Text("Open").font(.caption.weight(.semibold)).fixedSize()
                         }
                     }
-                    MatchedName(name: isFinished ? "All tasks done" : detail, query: query)
+                    MatchedName(name: isFinished ? "No unfinished tasks" : detail, query: query)
                         .font(.callout)
                         .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
                         .lineLimit(1)
