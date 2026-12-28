@@ -383,7 +383,7 @@ dialog.viewer{width:96vw;max-width:2000px;max-height:95vh}
  nav .navlink{font-size:12px}
 }
 .embed .bar{padding-inline:0}
-.embed .page{padding-top:15px;padding-bottom:4px}
+html.embed .page{padding-top:15px;padding-bottom:4px}
 .embed .scene-foot{margin-top:20px}
 .embed .visuals{position:relative;top:auto}
 .embed .capture{max-width:min(100%,calc(var(--aspect)*470px))}

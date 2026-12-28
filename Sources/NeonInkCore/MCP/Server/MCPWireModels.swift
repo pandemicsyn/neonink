@@ -22,11 +22,11 @@ public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sen
 public struct MCPInputLimits: Equatable, Sendable {
     public static let `default` = MCPInputLimits()
 
-    public static let defaultMaxMetaTitleBytes = 160
-    public static let defaultMaxMetaMessageBytes = 1000
-    public static let defaultMaxMetaAgentBytes = 80
-    public static let defaultMaxMetaSessionProviderBytes = 64
-    public static let defaultMaxMetaSessionIDBytes = 256
+    public static let defaultMaxMetaTitleBytes = ReviewSubmissionMetadata.maxTitleUTF8Bytes
+    public static let defaultMaxMetaMessageBytes = ReviewSubmissionMetadata.maxMessageUTF8Bytes
+    public static let defaultMaxMetaAgentBytes = ReviewSubmissionMetadata.maxAgentUTF8Bytes
+    public static let defaultMaxMetaSessionProviderBytes = ReviewSessionReference.maxProviderUTF8Bytes
+    public static let defaultMaxMetaSessionIDBytes = ReviewSessionReference.maxIDUTF8Bytes
     public static let defaultCommentsLimit = 50
     public static let defaultMaxCommentsLimit = 100
     public static let defaultMessagesPerThread = 50
@@ -82,15 +82,19 @@ public struct MCPInputLimits: Equatable, Sendable {
         self.maxListOffset = max(0, maxListOffset)
         self.maxSearchLimit = max(1, maxSearchLimit)
         self.maxBacklinksLimit = max(1, maxBacklinksLimit)
-        self.maxMetaTitleBytes = max(1, maxMetaTitleBytes)
-        self.maxMetaMessageBytes = max(1, maxMetaMessageBytes)
-        self.maxMetaAgentBytes = max(1, maxMetaAgentBytes)
-        self.maxMetaSessionProviderBytes = max(1, maxMetaSessionProviderBytes)
-        self.maxMetaSessionIDBytes = max(1, maxMetaSessionIDBytes)
+        self.maxMetaTitleBytes = min(Self.defaultMaxMetaTitleBytes, max(1, maxMetaTitleBytes))
+        self.maxMetaMessageBytes = min(Self.defaultMaxMetaMessageBytes, max(1, maxMetaMessageBytes))
+        self.maxMetaAgentBytes = min(Self.defaultMaxMetaAgentBytes, max(1, maxMetaAgentBytes))
+        self.maxMetaSessionProviderBytes = min(Self.defaultMaxMetaSessionProviderBytes, max(1, maxMetaSessionProviderBytes))
+        self.maxMetaSessionIDBytes = min(Self.defaultMaxMetaSessionIDBytes, max(1, maxMetaSessionIDBytes))
         self.maxCommentsLimit = max(1, maxCommentsLimit)
         self.maxMessagesPerThread = max(1, maxMessagesPerThread)
         self.maxReplyBodyBytes = max(1, maxReplyBodyBytes)
     }
+
+    public var defaultListLimit: Int { min(100, maxListLimit) }
+    public var defaultSearchLimit: Int { min(20, maxSearchLimit) }
+    public var defaultBacklinksLimit: Int { min(50, maxBacklinksLimit) }
 
     /// Default per-page thread count for `get_comments`, clamped to `maxCommentsLimit`.
     public var defaultCommentsPageLimit: Int {

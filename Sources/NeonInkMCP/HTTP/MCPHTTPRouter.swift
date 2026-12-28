@@ -40,6 +40,7 @@ actor MCPHTTPRouter {
         InitializedNotification.name
     ]
 
+    private let depthLimit: Int
     private let expectedToken: String
     private let desktopToken: String?
     private let onEvent: MCPHTTPObserver
@@ -59,6 +60,7 @@ actor MCPHTTPRouter {
 
     init(
         handler: any MCPToolHandler,
+        limits: MCPInputLimits = .default,
         token: String,
         desktopToken: String? = nil,
         onEvent: @escaping MCPHTTPObserver
@@ -67,11 +69,12 @@ actor MCPHTTPRouter {
             token: token,
             desktopToken: desktopToken,
             onEvent: onEvent,
+            depthLimit: limits.maxJSONDepth,
             maxSubscriptionStreams: Self.defaultMaxSubscriptionStreams,
             maxBufferedSubscriptionChunks: Self.defaultMaxBufferedSubscriptionChunks,
             keepAliveInterval: Self.defaultKeepAliveInterval,
             serverFactory: {
-                try await NeonInkMCPTools.makeServer(handler: handler)
+                try await NeonInkMCPTools.makeServer(handler: handler, configuration: .init(limits: limits))
             }
         )
     }
@@ -80,11 +83,13 @@ actor MCPHTTPRouter {
         token: String,
         desktopToken: String? = nil,
         onEvent: @escaping MCPHTTPObserver,
+        depthLimit: Int = maxJSONDepth,
         maxSubscriptionStreams: Int = defaultMaxSubscriptionStreams,
         maxBufferedSubscriptionChunks: Int = defaultMaxBufferedSubscriptionChunks,
         keepAliveInterval: Duration? = defaultKeepAliveInterval,
         serverFactory: @escaping @Sendable () async throws -> MCP.Server
     ) {
+        self.depthLimit = min(Self.maxJSONDepth, depthLimit)
         self.expectedToken = token
         self.desktopToken = desktopToken
         self.onEvent = onEvent
@@ -122,7 +127,7 @@ actor MCPHTTPRouter {
 
         if let body = request.body, !body.isEmpty {
             do {
-                try MCPJSONCodec.validateDepth(in: body, maxDepth: Self.maxJSONDepth)
+                try MCPJSONCodec.validateDepth(in: body, maxDepth: depthLimit)
             } catch {
                 let response = MCP.HTTPResponse.error(
                     statusCode: 400,

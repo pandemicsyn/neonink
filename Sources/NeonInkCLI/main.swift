@@ -199,6 +199,9 @@ do {
         let data = try JSONSerialization.data(withJSONObject: result, options: json ? [.sortedKeys, .withoutEscapingSlashes] : [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         print(String(decoding: data, as: UTF8.self))
         if words.first == "doctor", let missing = result["missing_tools"] as? [String], !missing.isEmpty {
+            if json {
+                throw Failure("Some tools are missing. Check that the CLI and Neon Ink app versions match.", "service_unavailable")
+            }
             exit(69)
         }
     }

@@ -34,7 +34,7 @@
   const heading = (label, title, description) =>
     `<div class="page-title"><span class="over">${esc(label)}</span><h1>${esc(title)}</h1><p>${esc(description)}</p></div>`;
   // Only our bundled icons and validated drawing elements are inserted as markup.
-  const study = key => mock[key].replace(/@@([a-z0-9-]+)@@/g, (_, name) => media[name]);
+  const study = key => mock[key].replace(/ href="@@([a-z0-9-]+)@@"/g, (_, name) => ` href="${media[name]}"`);
   const route = (s, index = 1, mode = 0, take = 0) => `s/${s.key}/${index}/${mode}/${take}`;
   const shot = (s, take) => take ? s.more[take - 1].shot : s.shot;
   const filters = () => ({ q: "", kind: "", level: "", area: "" });
@@ -64,7 +64,7 @@
     $("#masthead").innerHTML = `<div class="bar">${link(route(screens[0]), brand, "brand")}
       <nav aria-label="Report">${nav}</nav>
       <div class="tools"><span class="ed">${esc(audit.version)} · ${plural(count, "capture")}</span>
-      ${embedded ? "" : button("print", "Print the complete audit", icon("Printer", 17))}
+      ${embedded ? "" : button("print", "Print audit summary", icon("Printer", 17))}
       ${button("keys", "Keyboard shortcuts", icon("CircleHelp", 18))}</div></div>`;
   }
 
@@ -125,9 +125,10 @@
   function figure(proposed) {
     const { s, f, mode, take } = current;
     const crop = detail && !take && !proposed;
+    const marked = pins && !crop;
     const annotations = take || proposed ? "" :
-      button("pins", pins ? "Hide annotations" : "Show annotations",
-        icon(pins ? "Eye" : "EyeOff") + "<span>Marks</span>", pins && !crop ? "tool active" : "tool", pressed(pins && !crop)) +
+      button("pins", marked ? "Hide annotations" : "Show annotations",
+        icon(marked ? "Eye" : "EyeOff") + "<span>Marks</span>", marked ? "tool active" : "tool", pressed(marked)) +
       button("detail", crop ? "Return to the whole app window" : "Magnify the marked area",
         icon(crop ? "Minimize2" : "ScanSearch") + (crop ? "<span>Whole</span>" : "<span>Detail</span>"),
         crop ? "tool active" : "tool", pressed(crop));
@@ -158,7 +159,7 @@
       ${icon(pair ? "Crosshair" : active ? "ChevronUp" : "ChevronDown", 17)}`;
     const toggle = pair ? pressed(active) : attr("aria-expanded", active) + attr("aria-controls", id);
     return `<article class="finding${active ? " chosen" : ""}">
-      ${button("pin-" + f.index, f.title, label, "finding-head", toggle)}
+      ${button("pin-" + f.index, `${f.index}. ${f.kind}, ${levels[f.level]}. ${f.title}`, label, "finding-head", toggle)}
       <div id="${id}" class="finding-body"${active || pair ? "" : " hidden"}><p>${esc(f.problem)}</p>
       <div class="advice"><b>${icon("ArrowRight", 15)} Recommendation</b><p>${esc(f.change)}</p></div>
       <details class="check"><summary>${icon("CircleCheck", 15)} How to verify</summary><p>${esc(f.check)}</p></details></div></article>`;
@@ -357,7 +358,7 @@
     if (printing) return;
     printing = true;
     const intro = `<section class="print-intro"><img width="54" height="54" alt="" src="${media.logo}">
-      <h1>${esc(audit.title)}</h1><p>${totals}<br>${esc(audit.date)} · ${esc(audit.version)}
+      <h1>${esc(audit.title)}</h1><p>Audit summary · ${plural(screens.length, "screen")} · ${plural(all.length, "finding")}<br>${esc(audit.date)} · ${esc(audit.version)}
       · Build ${esc(audit.build)} · ${esc(audit.environment)}</p>
       <h2>${esc(audit.headline)}</h2>${text(audit.summary)}<h2>Method</h2>${text(audit.method)}
       <h2>Limits</h2>${text(audit.limits)}</section>`;

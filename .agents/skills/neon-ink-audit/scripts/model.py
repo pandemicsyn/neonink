@@ -24,6 +24,7 @@ Box = tuple[Number, Number, Length, Length]
 
 def public_link(value: str) -> str:
     url = urlsplit(value)
+    _ = url.port  # urlsplit validates the port only on access.
     if (
         url.scheme != "https"
         or not url.hostname
@@ -155,7 +156,7 @@ class Audit(Record):
                 key, _, index = ref.partition("#")
                 if (
                     key not in screens
-                    or not re.fullmatch(r"[1-9]\d*", index)
+                    or not re.fullmatch(r"[1-9][0-9]*", index)
                     or int(index) > len(screens[key].findings)
                 ):
                     raise ValueError(

@@ -59,7 +59,7 @@ public enum MCPToolCatalog {
                     ),
                     "format": formatSchema("Optional document format filter ('markdown' or 'html')."),
                     "limit": integerSchema(
-                        "Maximum number of documents to return (default 100).",
+                        "Maximum number of documents to return (default \(limits.defaultListLimit)).",
                         minimum: 1,
                         maximum: limits.maxListLimit
                     ),
@@ -88,7 +88,7 @@ public enum MCPToolCatalog {
                 properties: [
                     "library_id": uuidSchema("Optional shared library identifier."),
                     "prefix": stringSchema("Case-insensitive tag path prefix, such as travel/.", minLength: 1, maxBytes: limits.maxQueryBytes),
-                    "limit": integerSchema("Maximum tags per page (default \(min(100, limits.maxListLimit))).", minimum: 1, maximum: limits.maxListLimit),
+                    "limit": integerSchema("Maximum tags per page (default \(limits.defaultListLimit)).", minimum: 1, maximum: limits.maxListLimit),
                     "offset": integerSchema("Zero-based pagination offset (default 0).", minimum: 0, maximum: limits.maxListOffset)
                 ],
                 required: []
@@ -112,7 +112,7 @@ public enum MCPToolCatalog {
                     "path_prefix": stringSchema("Optional relative folder prefix.", maxBytes: limits.maxPathBytes),
                     "format": formatSchema("Optional document format filter ('markdown' or 'html')."),
                     "limit": integerSchema(
-                        "Maximum number of matches to return (default 20).",
+                        "Maximum number of matches to return (default \(limits.defaultSearchLimit)).",
                         minimum: 1,
                         maximum: limits.maxSearchLimit
                     )
@@ -243,7 +243,7 @@ public enum MCPToolCatalog {
                         maxBytes: limits.maxPathBytes
                     ),
                     "limit": integerSchema(
-                        "Maximum number of backlinks to return (default 50).",
+                        "Maximum number of backlinks to return (default \(limits.defaultBacklinksLimit)).",
                         minimum: 1,
                         maximum: limits.maxBacklinksLimit
                     )
@@ -357,7 +357,7 @@ public enum MCPToolCatalog {
     private static func requestReviewTool(limits: MCPInputLimits) -> MCP.Tool {
         MCP.Tool(
             name: MCPToolName.requestReview.rawValue,
-            description: "Only when a person’s attention is needed, submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
+            description: "Only when a person’s attention is needed, submit a Markdown document or standalone HTML file in a read/write shared library to Inbox after verifying expected_revision, or enrich an already-queued revision with optional meta. A duplicate returns created: false. The status field does not reveal the reviewer’s decision. Include meta.session only if you know both the provider and ID. Omit if unknown and never invent identifiers.",
             inputSchema: objectSchema(
                 properties: [
                     "library_id": uuidSchema("Identifier of a read/write shared library."),
@@ -397,7 +397,7 @@ public enum MCPToolCatalog {
                         defaultValue: true
                     ),
                     "limit": integerSchema(
-                        "Maximum number of shared comment threads to return (default 50).",
+                        "Maximum number of shared comment threads to return (default \(limits.defaultCommentsPageLimit)).",
                         minimum: 1,
                         maximum: limits.maxCommentsLimit
                     ),
@@ -407,7 +407,7 @@ public enum MCPToolCatalog {
                         maximum: limits.maxListOffset
                     ),
                     "max_messages_per_thread": integerSchema(
-                        "Optional maximum number of recent messages to return per thread (default 50).",
+                        "Optional maximum number of recent messages to return per thread (default \(limits.defaultMessagesPerThreadLimit)).",
                         minimum: 1,
                         maximum: limits.maxMessagesPerThread
                     )
@@ -479,14 +479,15 @@ public enum MCPToolCatalog {
     }
 
     private static func reviewMetadataSchema(limits: MCPInputLimits) -> MCP.Value {
+        let spelling = "Start with an ASCII letter or digit. Use only ASCII letters, digits, hyphens, periods and underscores."
         let sessionSchema = objectSchema(
             properties: [
                 "provider": stringSchema(
-                    "Session provider identifier (for example, 'codex' or 'claude-code').",
+                    "Session provider identifier (for example, 'codex' or 'claude-code'). \(spelling)",
                     maxBytes: limits.maxMetaSessionProviderBytes
                 ),
                 "id": stringSchema(
-                    "Original session or thread ID from your runtime.",
+                    "Original session or thread ID from your runtime. \(spelling)",
                     maxBytes: limits.maxMetaSessionIDBytes
                 )
             ],
