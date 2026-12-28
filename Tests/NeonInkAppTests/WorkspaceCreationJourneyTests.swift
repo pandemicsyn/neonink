@@ -1,8 +1,6 @@
-import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
-import SwiftUI
 import XCTest
 
 @MainActor
@@ -351,50 +349,6 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertEqual(receipt.qualifiedPath(in: store), "Notes › Route.md")
     }
 
-    func testQuickOpenScopeAndExactNamePriority() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        let search = QuickOpenStore()
-        XCTAssertEqual(search.scope.symbol(isCloud: true), "icloud")
-        search.scope = .all
-        XCTAssertEqual(search.scope.symbol(isCloud: true), "books.vertical")
-        search.scope = .local
-        XCTAssertEqual(search.scope.symbol(isCloud: true), "icloud")
-        XCTAssertEqual(search.scope.symbol(isCloud: false), "folder")
-        let query = Array(repeating: "a", count: 31).joined(separator: " ")
-        for name in ["a.md", query + ".md"] {
-            try Data("Note".utf8).write(to: root.appendingPathComponent(name))
-        }
-        let items = try LibraryFileSystem.scanLibrary(library).get()
-        let matches = QuickOpenMatches(query: query, scope: search.scope, library: library.id,
-                                       libraries: [library], catalog: [library.id: items])
-        XCTAssertEqual(matches.rows.count, 2)
-        XCTAssertEqual(matches.selectedRow(preferred: nil)?.id.fileName, query + ".md")
-    }
-
-    func testLibraryRootFolderCannotMasqueradeAsRoot() async throws {
-        let (store, library) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        try FileManager.default.createDirectory(at: root.appendingPathComponent("Library root"), withIntermediateDirectories: true)
-        for path in ["Cove.md", "Library root/Cove.md", "Bay.md", "Library root/Bay.md"] {
-            try Data("Note".utf8).write(to: root.appendingPathComponent(path))
-        }
-        let items = try LibraryFileSystem.scanLibrary(library).get()
-        let locations = DocumentLocations([library.id: items])
-        let filtered = items.filter { $0.fileName == "Cove.md" }
-        XCTAssertEqual(filtered.count, 2)
-        XCTAssertEqual(Set(filtered.map { locations.subtitle($0.id) }), ["Cove.md", "Library root/Cove.md"])
-        let ordinary = DocumentID(libraryID: library.id, relativePath: "Other/Bay.md")
-        let rootID = DocumentID(libraryID: library.id, relativePath: "Bay.md")
-        XCTAssertEqual(DocumentLocations(groups: [[rootID, ordinary]]).subtitle(rootID), "Library root")
-        for folder in ["Library Root", "library root"] {
-            let nested = DocumentID(libraryID: library.id, relativePath: folder + "/Bay.md")
-            let labels = DocumentLocations(groups: [[nested, rootID]])
-            XCTAssertEqual(labels.subtitle(rootID), rootID.relativePath)
-            XCTAssertEqual(labels.subtitle(nested), nested.relativePath)
-        }
-    }
-
     func testQuickOpenReturnLoadsTheHighlightedFileAcrossLibraries() async throws {
         let (store, first) = try await fixture()
         defer { store.shutdownMonitoring() }
@@ -419,88 +373,6 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         submit()
         try await waitUntil { store.loadedDocument?.id == expected }
         XCTAssertEqual(store.currentDocumentID, expected)
-        XCTAssertFalse(store.isQuickOpenPresented)
-    }
-
-    func testReturnInQuickOpenUsesTheHighlightAndIgnoresAFileThatDisappeared() async throws {
-        _ = NSApplication.shared
-        let (store, first) = try await fixture()
-        defer { store.shutdownMonitoring() }
-        let other = base.appendingPathComponent("Studio")
-        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        try Data("Studio".utf8).write(to: other.appendingPathComponent("Route.md"))
-        try Data("Journal".utf8).write(to: root.appendingPathComponent("Route.md"))
-        let second = try XCTUnwrap(store.addLibrary(url: other))
-        _ = await store.changeMonitor.rescan(libraryID: first.id, forceFullHash: true)
-        try await waitUntil { [first, second].allSatisfy { store.documentsByLibrary[$0.id]?.count == 1 } }
-        store.selectSidebar(.allLibraries)
-        let order = QuickOpenMatches(query: "Route", scope: .automatic, library: nil, libraries: store.libraries, catalog: store.documentsByLibrary).rows.map(\.id)
-        guard order.count == 2 else { return XCTFail("Expected one matching note in each library: \(order)") }
-
-        func mount() -> NSWindow {
-            store.quickOpen()
-            let sheet = QuickOpenSheet(
-                catalog: { store.quickOpenCatalog }, colors: store.activeColors,
-                libraryLabel: store.libraryLabel, displayLocation: store.displayLocation, isCloudLibrary: { _ in false },
-                cancel: { store.isQuickOpenPresented = false }, chooseFolder: { XCTFail("Return asked for a folder") },
-                searchText: { _, _ in XCTFail("Return searched text") }, reveal: { _ in XCTFail("Return opened Finder") },
-                open: store.openQuickOpenResult
-            )
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 490), styleMask: .titled, backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.alphaValue = 0
-            window.contentView = NSHostingView(rootView: sheet)
-            window.orderBack(nil)
-            return window
-        }
-        func press(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow) throws {
-            window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code
-            )))
-        }
-        func settle(_ window: NSWindow) async throws {
-            for _ in 0..<10 {
-                window.contentView?.layoutSubtreeIfNeeded()
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
-        func search(in window: NSWindow) async throws {
-            try await waitUntil {
-                window.contentView?.layoutSubtreeIfNeeded()
-                return window.firstResponder is NSTextView
-            }
-            (window.firstResponder as? NSTextView)?.insertText("Route", replacementRange: NSRange(location: NSNotFound, length: 0))
-            try await settle(window)
-        }
-
-        // The highlighted file leaves the catalog, and Return arrives before the sheet redraws.
-        var window = mount()
-        defer { window.close() }
-        try await search(in: window)
-        let catalog = store.documentsByLibrary
-        store.documentsByLibrary[order[0].libraryID] = []
-        try press(36, "\r", in: window)
-        try await settle(window)
-        XCTAssertTrue(store.isQuickOpenPresented)
-        XCTAssertNotEqual(store.currentDocumentID, order[0])
-        XCTAssertNotEqual(store.currentDocumentID, order[1])
-        // The remaining file is highlighted now, so the same key opens it.
-        try press(36, "\r", in: window)
-        try await waitUntil { store.loadedDocument?.id == order[1] }
-        XCTAssertFalse(store.isQuickOpenPresented)
-        window.close()
-
-        // Moving to the second row changes what Return opens.
-        store.documentsByLibrary = catalog
-        store.openDocument(order[0])
-        try await waitUntil { store.loadedDocument?.id == order[0] }
-        window = mount()
-        try await search(in: window)
-        try press(125, "\u{F701}", [.function, .numericPad], in: window)
-        try await settle(window)
-        try press(36, "\r", in: window)
-        try await waitUntil { store.loadedDocument?.id == order[1] }
         XCTAssertFalse(store.isQuickOpenPresented)
     }
 

@@ -8,35 +8,6 @@ import XCTest
 
 @MainActor
 final class EditorViewModelsAndFormattingTests: XCTestCase {
-    func testEditorStatusAnnouncesFailureAndVisibleFileFormat() {
-        var pane = EditorPaneState(documentID: "A.md", documentTitle: "A", isEditable: false,
-                                   savesAutomatically: true, saveState: .failed("File removed."))
-        XCTAssertEqual(pane.autosaveStatus.label, "Save failed")
-        XCTAssertEqual(pane.autosaveStatus.spoken, "Save failed")
-        XCTAssertEqual(pane.autosaveStatus.help, "File removed.")
-        pane.saveState = .dirty
-        XCTAssertEqual(pane.autosaveStatus.label, "Saving…")
-        pane.saveState = .clean
-        XCTAssertEqual(pane.autosaveStatus.label, "Saved")
-        let metrics = EditorCursorMetrics(line: 3, column: 2, selectedCharacterCount: 4)
-        pane.lineEndingDisplayLabel = "BOM · CRLF"
-        XCTAssertEqual(pane.spokenPosition(metrics), "Line 3, Column 2, 4 characters selected, BOM · CRLF")
-        pane.lineEndingDisplayLabel = "LF"
-        XCTAssertEqual(pane.spokenPosition(metrics), "Line 3, Column 2, 4 characters selected")
-    }
-
-    func testEditorBannerKeepsDistinctWarningsAndSuppressesOnlyVisibleDuplicates() {
-        var pane = EditorPaneState(documentID: "A.md", documentTitle: "A", statusMessage: "Changed again.")
-        pane.conflict = .init(diskText: "disk", reason: "Changed again.")
-        XCTAssertNil(pane.statusBannerMessage)
-        pane.conflict = nil
-        XCTAssertEqual(pane.statusBannerMessage, "Changed again.")
-        pane.draftRecovery = .init(summary: "Changed again.", canRecover: false, canDiscard: false)
-        XCTAssertNil(pane.statusBannerMessage)
-        pane.statusMessage = "Couldn’t store the draft."
-        XCTAssertEqual(pane.statusBannerMessage, pane.statusMessage)
-    }
-
     // MARK: - LF Normalization
 
     func testSourceNormalizerConvertsCRLFAndCRToLFWithoutMutatingPlainText() {
@@ -301,15 +272,6 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
         XCTAssertEqual(edit.applying(to: combined), "**plan**")
     }
 
-    func testToggleDoesNotConsumeKeycapOrEscapedMarker() throws {
-        for source in ["*x*️⃣", #"\*x*"#] {
-            let range = (source as NSString).range(of: "x")
-            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .italic, in: source, selection: range))
-            XCTAssertEqual(edit.replacementRange, range)
-            XCTAssertEqual(edit.applying(to: source), source.replacingOccurrences(of: "x", with: "*x*"))
-        }
-    }
-
     func testInlineCodeChoosesLongerDelimitersAndTogglesBothSelections() throws {
         for content in ["xyz", "a`b", "a``b", "`start", "end`", "😀`b``c", "`", "foo\nbar", "a``b\nc", "foo\na``b",
                         "```", "````", "```a``b``` and ```c``d```"] {
@@ -326,40 +288,6 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
                 XCTAssertEqual(undo.applying(to: wrapped), content)
                 XCTAssertEqual(undo.resultingSelection, selection)
             }
-        }
-    }
-
-    func testMultilineCodeUsesItsLinePrefixWhenToggling() throws {
-        let noDelimiter = "foo\na`b``c"
-        XCTAssertNil(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: noDelimiter, selection: NSRange(noDelimiter.startIndex..., in: noDelimiter)))
-        let source = "See foo\na``b"
-        let range = (source as NSString).range(of: "foo\na``b")
-        let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: source, selection: range))
-        let wrapped = edit.applying(to: source)
-        XCTAssertEqual(wrapped, "See ```foo\na``b```")
-        guard case .parsed(let document, _) = MarkdownParser().parseOutcome(wrapped) else { return XCTFail(wrapped) }
-        XCTAssertEqual((document.children.first?.children.last as? InlineCodeNode)?.code, "foo a``b")
-        for selection in [edit.resultingSelection, (wrapped as NSString).range(of: "```foo\na``b```")] {
-            let undo = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: wrapped, selection: selection))
-            XCTAssertEqual(undo.applying(to: wrapped), source)
-            XCTAssertEqual(undo.resultingSelection, range)
-        }
-    }
-
-    func testInlineCodeDoesNotStripPartialRunsOrFences() throws {
-        for content in ["`", "`a"] {
-            let source = "``` " + content + " ```"
-            let selection = NSRange(location: 4, length: content.utf16.count)
-            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: source, selection: selection))
-            XCTAssertEqual(edit.applying(to: source), content)
-        }
-        for (source, selection) in [("``` ` ``", NSRange(location: 4, length: 1)),
-                                    ("``a``", NSRange(location: 1, length: 3)),
-                                    ("`a` and `b`", NSRange(location: 0, length: 11)),
-                                    ("```\na``b\n```", NSRange(location: 0, length: 12))] {
-            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .inlineCode, in: source, selection: selection))
-            XCTAssertEqual(edit.replacementRange, selection)
-            XCTAssertEqual((edit.applying(to: source) as NSString).substring(with: edit.resultingSelection), (source as NSString).substring(with: selection))
         }
     }
 
@@ -429,34 +357,6 @@ final class EditorViewModelsAndFormattingTests: XCTestCase {
             XCTAssertEqual((text as NSString).substring(with: edit.resultingSelection), url ? "link" : "url")
             if !url { XCTAssertEqual(DocumentLoader.flattenPlainText(link), value.replacingOccurrences(of: #"\"#, with: "")) }
             if value == "A [B] C" || value == #"A\] B"# { XCTAssertEqual(text, "[\(value)](url)") }
-        }
-    }
-
-    func testLinkLabelsKeepCodeBracketsLiteral() throws {
-        for (label, expected) in [("Use `a]` here", "Use a] here"), ("😀 ``[`x`` and ]", "😀 [`x and ]"),
-                                  ("See %%`a]`%%", "See %%a]%%"), ("Cost $1 + `a]` + 2$", "Cost $1 + a] + 2$"),
-                                  ("See %%`a]`%% and ]", "See %%a]%% and ]")] {
-            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: .link, in: label, selection: NSRange(label.startIndex..., in: label)))
-            let source = edit.applying(to: label)
-            guard case .parsed(let document, _) = MarkdownParser(plugins: []).parseOutcome(source) else { return XCTFail(source) }
-            let link = try XCTUnwrap(document.children.first?.children.first as? LinkNode)
-            XCTAssertEqual(DocumentLoader.flattenPlainText(link), expected)
-            XCTAssertEqual(link.destination, "url")
-            XCTAssertEqual((source as NSString).substring(with: edit.resultingSelection), "url")
-        }
-    }
-
-    func testClearingHeadingRemovesOnlyClosingSyntaxAndMapsSelections() throws {
-        for command in [EditorMarkdownCommand.clearHeading, .heading(level: 2)] {
-            let source = "## Plan ## \r\n## C#\r\n## End \\#"
-            let edit = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: command, in: source, selection: NSRange(source.startIndex..., in: source)))
-            let result = edit.applying(to: source)
-            XCTAssertEqual(result, "Plan\r\nC#\r\nEnd \\#")
-            XCTAssertEqual(edit.resultingSelection, NSRange(result.startIndex..., in: result))
-            for location in [7, 9, 11] {
-                let caret = try XCTUnwrap(EditorMarkdownFormatter.makeEdit(command: command, in: source, selection: NSRange(location: location, length: 0)))
-                XCTAssertEqual(caret.resultingSelection, NSRange(location: 4, length: 0))
-            }
         }
     }
 

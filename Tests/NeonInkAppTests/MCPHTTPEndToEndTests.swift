@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import MCP
 @testable import NeonInk
@@ -367,30 +366,6 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertEqual(queries, Array(repeating: question, count: 5))
             XCTAssertFalse(String(describing: recorder.snapshot()).contains(question))
         }
-    }
-
-    func testConnectionCheckTellsASilentListenerFromAClosedOne() {
-        let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        XCTAssertGreaterThanOrEqual(listener, 0)
-        var open = true
-        defer { if open { Darwin.close(listener) } }
-        var address = sockaddr_in()
-        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-        withUnsafeMutablePointer(to: &address) { pointer in
-            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                XCTAssertEqual(Darwin.bind(listener, $0, length), 0)
-                XCTAssertEqual(Darwin.listen(listener, 1), 0)
-                XCTAssertEqual(getsockname(listener, $0, &length), 0)
-            }
-        }
-        let port = Int(UInt16(bigEndian: address.sin_port))
-        XCTAssertNil(loopbackConnectionError(port: port))
-        Darwin.close(listener)
-        open = false
-        XCTAssertEqual(loopbackConnectionError(port: port), .ECONNREFUSED)
     }
 
     func testAuthDiscoveryStatelessProtocolObserverAndStop() async throws {

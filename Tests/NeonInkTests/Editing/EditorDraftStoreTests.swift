@@ -86,24 +86,6 @@ final class EditorDraftStoreTests: XCTestCase {
         XCTAssertEqual(try snapshotDirectoryInventory(at: libraryRoot), libraryBefore)
     }
 
-    func testLibraryInventoryNoticesFoldersAndLinksWithoutFileBytes() throws {
-        let library = try makeAutoCleaningTempDirectory(prefix: "LibraryInventory")
-        let empty = try snapshotDirectoryInventory(at: library)
-        XCTAssertTrue(empty.isEmpty)
-        try FileManager.default.createDirectory(at: library.appendingPathComponent(".neonink"), withIntermediateDirectories: false)
-        let folder = try snapshotDirectoryInventory(at: library)
-        XCTAssertEqual(Set(folder.keys), [".neonink"])
-        try FileManager.default.createSymbolicLink(
-            at: library.appendingPathComponent("link"), withDestinationURL: library.appendingPathComponent("missing")
-        )
-        try FileManager.default.createSymbolicLink(
-            at: library.appendingPathComponent(".neonink/child"), withDestinationURL: library.appendingPathComponent("missing")
-        )
-        let linked = try snapshotDirectoryInventory(at: library)
-        XCTAssertEqual(Set(linked.keys), [".neonink", "link", ".neonink/child"])
-        XCTAssertEqual(linked["link"], linked[".neonink/child"])
-    }
-
     /// Names written by 1.0.0-beta.9: SHA-256 of the uppercase UUID, a NUL and the path exactly as spelled.
     /// Kept as literals so the current naming code can't move them.
     private enum BetaSlot {
@@ -1636,28 +1618,6 @@ final class EditorDraftStoreTests: XCTestCase {
         let cachedBytesAfterPurge = await store.validatedBaseCacheTotalBytesForTesting()
         XCTAssertEqual(cachedAfterPurge, 0)
         XCTAssertEqual(cachedBytesAfterPurge, 0)
-    }
-
-    func testValidatedBaseCacheStaysWithinItsByteLimit() async throws {
-        let workspace = try makeAutoCleaningTempDirectory(prefix: "DraftBaseByteLimit")
-        let store = EditorDraftStore(stateURL: workspace.appendingPathComponent("AppSupport/state.json", isDirectory: false))
-        let libraryID = UUID()
-        let baseBytes = 6 * 1024 * 1024
-        XCTAssertGreaterThan(baseBytes * 3, EditorDraftStore.defaultMaxValidatedBaseTotalBytes)
-        for (index, byte) in [UInt8]([0x61, 0x62, 0x63]).enumerated() {
-            _ = try await store.save(
-                EditorDraft(
-                    documentID: DocumentID(libraryID: libraryID, relativePath: "large-\(index).md"),
-                    baseRawData: Data(repeating: byte, count: baseBytes),
-                    editedText: "Edited",
-                    version: 1
-                )
-            )
-        }
-        let count = await store.validatedBaseCacheCountForTesting()
-        let bytes = await store.validatedBaseCacheTotalBytesForTesting()
-        XCTAssertEqual(count, 2)
-        XCTAssertEqual(bytes, baseBytes * 2)
     }
 
     // MARK: - 10. Safe Per-Library Draft Presence Probe

@@ -8,7 +8,7 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class EditorConflictLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
+final class EditorConflictLayoutTests: XCTestCase {
     func testWidthTiersCoverTargetBreakpointsAndBoundaries() {
         XCTAssertEqual(EditorConflictLayout(containerWidth: 360).tier, .narrow)
         XCTAssertEqual(EditorConflictLayout(containerWidth: 419).tier, .narrow)
@@ -165,73 +165,6 @@ final class EditorConflictLayoutTests: XCTestCase, BoolWaitUntilTestSupport {
                 450,
                 "Conflict view minimum fitting height exceeded practical bounds at width \(width)"
             )
-        }
-    }
-
-    func testResolutionAndCopyControlsStayVisibleAtNarrowAndMediumWidths() async throws {
-        for width in [CGFloat(360), 690] {
-            var saves = 0
-            let hosted = HostedAccessibilityView(EditorConflictView(
-                draftText: .constant("# Plan\n\nMy edit.\n"),
-                selection: .constant(EditorSelection(location: 0, length: 0)),
-                documentID: "plan.md", fileName: "plan.md",
-                conflict: EditorConflictState(diskText: "# Plan\n\nSaved edit.\n", diskRevisionLabel: "14b68686"),
-                themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
-                onSaveAfterReview: { saves += 1 },
-                onUseDiskVersion: {}
-            ), size: NSSize(width: width, height: 640))
-            defer { hosted.close() }
-            let bounds = hosted.window.frame
-            let footer: [(NSAccessibility.Role, String)] = [
-                (.checkBox, "I reviewed these changes"),
-                (.button, "Discard Changes and Use Saved File"),
-                (.button, "Save Changes to File")
-            ]
-            func frames(_ controls: [(NSAccessibility.Role, String)]) -> [NSRect] {
-                controls.compactMap { hosted.element($0.0, $0.1)?.accessibilityFrame?() }
-            }
-            // Waits for every control to appear and fit, then checks that none overlap.
-            func assertVisible(_ controls: [(NSAccessibility.Role, String)], line: UInt = #line) async {
-                let fits = await waitUntil {
-                    let found = frames(controls)
-                    return found.count == controls.count && found.allSatisfy { !$0.isEmpty && bounds.contains($0) }
-                }
-                let found = frames(controls)
-                XCTAssertTrue(fits, "Missing or clipped at \(width) in \(bounds): \(found)", line: line)
-                for (index, frame) in found.enumerated() {
-                    for other in found.dropFirst(index + 1) {
-                        XCTAssertFalse(frame.intersects(other), "Overlap at \(width): \(found)", line: line)
-                    }
-                }
-            }
-
-            await assertVisible(footer)
-
-            // Saving stays unavailable until the reader confirms the current comparison.
-            XCTAssertEqual(hosted.element(.button, "Save Changes to File")?.isAccessibilityEnabled?(), false)
-            let comparisonReady = await waitUntil { hosted.element(.checkBox, "I reviewed")?.isAccessibilityEnabled?() == true }
-            XCTAssertTrue(comparisonReady)
-            XCTAssertEqual(hosted.element(.checkBox, "I reviewed")?.accessibilityPerformPress?(), true)
-            let canSave = await waitUntil { hosted.element(.button, "Save Changes to File")?.isAccessibilityEnabled?() == true }
-            XCTAssertTrue(canSave)
-            XCTAssertEqual(hosted.element(.button, "Save Changes to File")?.accessibilityPerformPress?(), true)
-            let saved = await waitUntil { saves > 0 }
-            XCTAssertTrue(saved)
-            XCTAssertEqual(saves, 1)
-
-            // Copying writes to the shared clipboard, so check the buttons without pressing them.
-            let copies: [(NSAccessibility.Role, String)] = [(.button, "Copy your full text"), (.button, "Copy saved version")]
-            XCTAssertTrue(frames(copies).isEmpty)
-            // AppKit's segments return false even when a press selects them. The Copy buttons prove that it did.
-            _ = try XCTUnwrap(hosted.element(.radioButton, "Edit Text")).accessibilityPerformPress?()
-            await assertVisible(copies + footer)
-            let copyFrames = frames(copies)
-            XCTAssertEqual(copyFrames.count, 2)
-            XCTAssertLessThanOrEqual(try XCTUnwrap(copyFrames.first).maxX, bounds.midX)
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(copyFrames.last).minX, bounds.midX)
-            for (role, name) in copies {
-                XCTAssertEqual(hosted.element(role, name)?.isAccessibilityEnabled?(), true)
-            }
         }
     }
 

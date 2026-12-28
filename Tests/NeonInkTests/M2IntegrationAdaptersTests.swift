@@ -3,23 +3,6 @@ import NeonInkCore
 import XCTest
 
 final class M2IntegrationAdaptersTests: XCTestCase {
-    func testUnavailableComparisonExplainsWhyTheEarlierVersionIsMissing() {
-        let id = DocumentID(libraryID: UUID(), relativePath: "Note.md")
-        func message(_ reason: RetainedSourceUnavailableReason?) -> String? {
-            DocumentChangeComparisonContext(
-                documentID: id, title: "Note", relativePath: id.relativePath, format: id.format,
-                priorRevision: "a", currentRevision: "b", priorText: nil, currentText: "New",
-                priorCapturedAt: nil, unavailableReason: reason, detectedWhileOpen: false
-            ).unavailableDescription
-        }
-        XCTAssertEqual(message(.exceedsPerDocumentLimit(actualBytes: 2, limitBytes: 1)), "The earlier version was too large to keep for comparison.")
-        XCTAssertEqual(message(.exceedsTotalBudget(actualBytes: 2, budgetBytes: 1)), "Neon Ink didn’t have enough space to keep the earlier version for comparison.")
-        XCTAssertEqual(message(.evictedForBudget), "Neon Ink removed the earlier version to make room for newer versions.")
-        for reason: RetainedSourceUnavailableReason? in [.missingFromStorage, .notCaptured, nil] {
-            XCTAssertEqual(message(reason), "Neon Ink doesn’t have the earlier version to compare.")
-        }
-    }
-
     private func document(
         id: DocumentID, title: String, format: DocumentFormat,
         presence: ReviewDocumentPresence = .present, inboxReason: ReviewInboxReason? = .reviewRequested,

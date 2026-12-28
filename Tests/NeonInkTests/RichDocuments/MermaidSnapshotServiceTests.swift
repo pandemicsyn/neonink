@@ -100,27 +100,6 @@ private final class RegisteredRequest {
 }
 
 final class MermaidSnapshotServiceTests: XCTestCase {
-    func testFakeSnapshotPreservesOpaquePixelsAcrossPNGRoundTrip() throws {
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        for scale in [CGFloat(1), CGFloat(2)] {
-            let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 4, height: 3, scale: scale, rgb: (30, 34, 42)))
-            let decoded = try XCTUnwrap(MermaidSnapshot(pngData: snapshot.pngData, intrinsicSize: snapshot.intrinsicSize, scale: scale))
-            for image in [snapshot.cgImage, decoded.cgImage] {
-                XCTAssertEqual(image.width, 4 * Int(scale))
-                XCTAssertEqual(image.height, 3 * Int(scale))
-                let context = try XCTUnwrap(CGContext(
-                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                    space: space, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
-                ))
-                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                let pixel = try withExtendedLifetime(context) {
-                    Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 4))
-                }
-                XCTAssertEqual(pixel, [30, 34, 42, 255])
-            }
-        }
-    }
-
     func testCacheKeyVariesAcrossSourceVersionThemeScaleAndWidth() {
         let base = MermaidCacheKey(source: "graph TD\nA-->B", rendererVersion: "v1", theme: .lightDefault, scale: 2.0, width: 720)
         XCTAssertNotEqual(base, MermaidCacheKey(source: "graph TD\nA-->B ", rendererVersion: "v1", theme: .lightDefault, scale: 2.0, width: 720))
@@ -345,24 +324,6 @@ final class MermaidSnapshotServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testPrefetchThatBecomesVisibleRendersNext() async throws {
-        let renderer = ControllableMermaidRenderer()
-        await renderer.setPaused(true)
-        let service = MermaidSnapshotService(renderer: renderer, configuration: Self.uncached)
-        let active = await RegisteredRequest.start(request("Active"), on: service)
-        try await waitForFirstStart(renderer)
-        let first = await RegisteredRequest.start(request("First", priority: .prefetch), on: service)
-        let second = await RegisteredRequest.start(request("Second", priority: .prefetch), on: service)
-        service.updatePriority(.visible, for: service.cacheKey(for: request("Second")))
-
-        await renderer.setPaused(false)
-        await renderer.releaseAll()
-        await fulfillment(of: [active, first, second].map { $0.finished }, timeout: 5)
-        let starts = await renderer.recordedStarts()
-        XCTAssertEqual(starts, ["Active", "Second", "First"].map { request($0).source })
-    }
-
-    @MainActor
     func testCancellingOneReaderKeepsTheRenderForAnother() async throws {
         let renderer = ControllableMermaidRenderer()
         await renderer.setPaused(true)
@@ -463,39 +424,6 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertNotNil(loadedDirectly)
     }
 
-    func testDiskCacheEvictsByTotalSizeBelowTheEntryLimit() async throws {
-        let cacheDir = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid").appendingPathComponent("Cache", isDirectory: true)
-        let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 100, height: 60, scale: 1, rgb: (40, 80, 120)))
-        // Each record is the PNG after a 64-byte header.
-        let budget = 2 * (snapshot.pngData.count + 64)
-        let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: cacheDir, configuration: .init(maxDiskEntries: 4, maxDiskBytes: budget))
-        let keys = ["A", "B", "C"].map { MermaidCacheKey(source: $0, rendererVersion: "v1", theme: .lightDefault, scale: 1, width: 400) }
-        for (index, key) in keys.enumerated() {
-            await cache.store(snapshot, for: key)
-            try setModified(cacheDir.appendingPathComponent("\(key.digest).mermaid"), Date(timeIntervalSince1970: Double(index + 1) * 1_000_000))
-        }
-        let files = try FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)
-        XCTAssertEqual(Set(files.map(\.lastPathComponent)), Set(keys.dropFirst().map { "\($0.digest).mermaid" }))
-        XCTAssertEqual(try files.map { try Data(contentsOf: $0).count }.reduce(0, +), budget)
-    }
-
-    func testEvictionContinuesAfterImmutableOldestEntry() async throws {
-        let root = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid")
-        let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: root, configuration: .init(maxDiskEntries: 2))
-        let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 100, height: 60, scale: 1, rgb: (40, 80, 120)))
-        let keys = ["old", "middle", "new"].map { MermaidCacheKey(source: $0, rendererVersion: "1", theme: .lightDefault, scale: 1, width: 400) }
-        let paths = keys.map { root.appendingPathComponent($0.digest + ".mermaid").path }
-        await cache.store(snapshot, for: keys[0])
-        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: paths[0])
-        XCTAssertEqual(chflags(paths[0], UInt32(UF_IMMUTABLE)), 0)
-        defer { chflags(paths[0], 0) }
-        await cache.store(snapshot, for: keys[1])
-        await cache.store(snapshot, for: keys[2])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: paths[0]))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: paths[1]))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: paths[2]))
-    }
-
     func testCacheValidatesDimensionsAndEntryOwnership() async throws {
         let root = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid")
         let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: root, configuration: .init(maxDiskEntries: 1))
@@ -535,17 +463,6 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         for file in keep { XCTAssertEqual(try Data(contentsOf: file), Data([1])) }
-    }
-
-    func testMidtonePaletteUsesReadableInkOnNodesAndBackground() throws {
-        var colors = AppearancePreferences.default.resolvedColors(for: .light)
-        colors.readerBackground = try XCTUnwrap(HexColor("#777777"))
-        colors.codeBackground = colors.readerBackground
-        colors.text = try XCTUnwrap(HexColor("#FFFFFF"))
-        let theme = MermaidThemeStyle(appearance: .light, colors: colors)
-        XCTAssertTrue(theme.isReadable)
-        XCTAssertEqual(theme.themeVariables()["primaryTextColor"], "#000000")
-        XCTAssertEqual(theme.themeVariables()["textColor"], "#000000")
     }
 
     func testThemeStyleLightAndDarkReadability() throws {

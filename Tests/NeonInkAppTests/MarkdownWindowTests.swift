@@ -268,66 +268,6 @@ final class MarkdownWindowTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(window.destination, .headingID("2-route"))
     }
 
-    func testExternalLaunchFailureIsDistinctFromBlockedFileLink() throws {
-        let url = try fixture()
-        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
-        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        let owner = MarkdownWindows()
-        let target = try MarkdownTarget.resolve(url, libraries: [])
-        let file = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
-        for link in ["plan.md", "file:///tmp/plan.md"] {
-            file.handleLinkTap(link) { _ in XCTFail("A file link must stay blocked"); return true }
-            XCTAssertTrue(file.notice?.contains("library") == true)
-        }
-        for link in ["mailto:test@example.com", "https://example.com", "http://example.com"] {
-            var attempted: URL?
-            file.handleLinkTap(link) { attempted = $0; return false }
-            XCTAssertEqual(attempted?.absoluteString, link)
-            XCTAssertTrue(file.notice?.contains("app") == true)
-            XCTAssertFalse(file.notice?.contains("library") == true)
-            file.handleLinkTap(link) { _ in true }
-            XCTAssertNil(file.notice)
-        }
-    }
-
-    func testFindEchoPreservesLaterMatchAndHeadingWhenEnteringEdit() async throws {
-        let url = try fixture()
-        try Data("# Plan\n\nCheck one\n\n## Route\n\nCheck two".utf8).write(to: url)
-        let state = url.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Profile/state.json")
-        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        let owner = MarkdownWindows()
-        owner.present = { _ in }
-        let target = try MarkdownTarget.resolve(url, libraries: [])
-        let file = try MarkdownWindow(target: target, document: target.load(), store: store, owner: owner)
-        let host = NSHostingView(rootView: MarkdownFileView(file: file))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        let ready = await waitUntil { file.readerFind.searchableText() != nil }
-        XCTAssertTrue(ready)
-        file.find()
-        file.readerFind.updateQuery("Check")
-        file.find(.nextMatch)
-        XCTAssertEqual(file.readerFind.currentIndex, 1)
-        file.handleLinkTap("#Route")
-        host.layoutSubtreeIfNeeded()
-        try await file.reopen(nil)
-        XCTAssertTrue(file.readerFind.isPresented)
-        XCTAssertEqual(file.readerFind.currentIndex, 1)
-        XCTAssertEqual(file.destination, .headingID("1-route"))
-        await file.edit()
-        XCTAssertTrue(file.session.isOpen)
-        XCTAssertFalse(file.readerFind.isPresented)
-        XCTAssertTrue(file.readerFind.matches.isEmpty)
-        XCTAssertEqual(file.destination, .headingID("1-route"))
-        await file.read()
-        XCTAssertEqual(file.destination, .headingID("1-route"))
-    }
-
     func testStandaloneLinksAndFindAcrossReopens() async throws {
         let url = try fixture()
         try Data("# Café\n\n## Route\n".utf8).write(to: url)

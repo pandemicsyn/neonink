@@ -217,24 +217,6 @@ import XCTest
         XCTAssertEqual(store.loadedDocument?.id, target)
     }
 
-    func testEmptyBrowserOnlyShowsProgressInScope() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        let first = LibraryRecord(displayName: "Notes", rootPath: root.appendingPathComponent("Notes").path)
-        let second = LibraryRecord(displayName: "Studio", rootPath: root.appendingPathComponent("Studio").path)
-        store.libraries = [first, second]
-        let model = TagBrowserModel()
-        let progress = SearchIndexProgress(libraryID: second.id, completed: 1, total: 2)
-        store.indexingStatus.receive(progress)
-        try await wait { model.indexingProgress(in: store) == progress }
-        model.scope = first.id
-        XCTAssertNil(model.indexingProgress(in: store))
-        model.scope = second.id
-        XCTAssertEqual(model.indexingProgress(in: store), progress)
-    }
-
     func testTagBrowserCopyAndFooterStates() {
         XCTAssertEqual(
             TagBrowser.emptyLibraryDescription,

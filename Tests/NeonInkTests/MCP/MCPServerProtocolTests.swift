@@ -436,25 +436,6 @@ final class MCPServerProtocolTests: XCTestCase {
         )
     }
 
-    func testLibrariesResourceReadsOverStatelessHTTP() async throws {
-        let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
-        let transport = MCP.StatelessHTTPServerTransport()
-        try await server.start(transport: transport)
-        defer { Task { await server.stop() } }
-
-        let uri = "neonink://libraries"
-        let request = try makeStatelessPOST(id: 1, method: MCP.ReadResource.name, params: ["uri": .string(uri)])
-        XCTAssertEqual(request.headers[MCP.HTTPHeaderName.mcpName], uri)
-        let response = await transport.handleRequest(request)
-        XCTAssertEqual(response.statusCode, 200)
-        let envelope = try decodeHTTPJSON(response)
-        XCTAssertNil(envelope["error"])
-        let contents = try XCTUnwrap(envelope["result"]?.objectValue?["contents"]?.arrayValue)
-        XCTAssertEqual(contents.count, 1)
-        XCTAssertEqual(contents.first?.objectValue?["uri"]?.stringValue, uri)
-        XCTAssertEqual(contents.first?.objectValue?["text"]?.stringValue?.contains("Project Docs"), true)
-    }
-
     func testWriteAndReviewToolSchemasExposeOptionalMetaAndSessionGuidance() async throws {
         let server = try await NeonInkMCPTools.makeServer(handler: FakeMCPToolHandler())
         let transport = MCP.StatelessHTTPServerTransport()

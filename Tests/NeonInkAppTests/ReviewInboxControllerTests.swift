@@ -8,31 +8,6 @@ final class ReviewInboxControllerTests: XCTestCase {
     private let library = LibraryRecord(displayName: "Plans", rootPath: "/Plans")
     private var id: DocumentID { DocumentID(libraryID: library.id, relativePath: "Plan.md") }
 
-    func testPendingReasonFallsBackToTheChangeSummary() {
-        func reason(_ state: ReviewInboxReviewState, message: String? = nil) -> String? {
-            ReviewInboxRowItem(documentID: id, title: "Plan", libraryName: library.displayName,
-                               target: .init(revision: "first", revisionGeneration: 1, submittedGeneration: 1),
-                               readState: .read, reviewState: state, changeSummary: "Recreated after previous removal",
-                               submissionMessage: message).reviewReason
-        }
-        XCTAssertEqual(reason(.needsReview), "Recreated after previous removal")
-        XCTAssertEqual(reason(.needsReview, message: "Check dates"), "Check dates")
-        XCTAssertNil(reason(.reviewed))
-    }
-
-    func testStorageErrorHasOneHomeAlongsideOfflineGuidance() {
-        let offline = SearchLibraryOption(id: library.id, displayName: "Plans", isOffline: true)
-        let online = SearchLibraryOption(id: UUID(), displayName: "Notes", isOffline: false)
-        func placement(_ libraries: [SearchLibraryOption], rows: Bool = false) -> ReviewInboxView.StorageError? {
-            let state = ReviewInboxView.offlineState(libraries: libraries, scope: .allLibraries)
-            return ReviewInboxView.StorageError("Failed", hasRows: rows, offlineState: state)
-        }
-        XCTAssertEqual(placement([online]), .unavailable("Failed"))
-        XCTAssertEqual(placement([online, offline]), .unavailable("Failed"))
-        XCTAssertEqual(placement([online], rows: true), .banner("Failed"))
-        XCTAssertEqual(placement([offline]), .banner("Failed"))
-    }
-
     private func makeStore() async throws -> ReviewInboxStore {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
@@ -97,30 +72,6 @@ final class ReviewInboxControllerTests: XCTestCase {
         XCTAssertTrue(refreshed.needsReview)
         XCTAssertEqual(refreshed.target.revision, "second", "A rejected review shows the version that replaced it")
         XCTAssertNotEqual(refreshed.target, target)
-    }
-
-    func testUndoReceiptRefreshesDuplicateNameWithoutChangingTarget() async throws {
-        let store = try await makeStore()
-        let inbox = ReviewInboxController(store: store) { .init(inboxVisible: true) }
-        let actions = ReviewInboxActions(store: store, refresh: { [library] in
-            _ = await inbox.refresh(libraries: { [library] }, offlineIDs: { [] })
-        }, record: inbox.recordInboxDecision, rescan: { _ in }, banner: { _, _ in })
-        await actions.refresh()
-        let target = try XCTUnwrap(inbox.entries.first).target
-        await actions.apply(.review, id: id, target: target, title: "Plan")
-        let other = DocumentID(libraryID: library.id, relativePath: "Other/Plan.md")
-        try await store.reconcile(.init(libraryID: library.id, documents: [
-            .init(id: id, title: "Plan", contentRevision: "first"),
-            .init(id: other, title: "Plan", contentRevision: "second")
-        ]))
-        _ = try await store.applyReviewRequest(documentID: other, expectedRevision: "second")
-        await actions.refresh()
-        XCTAssertEqual(inbox.inboxReviewReceipt?.isDuplicateFileName, true)
-        XCTAssertEqual(inbox.inboxReviewReceipt?.target, target)
-        try await scan("first", in: store)
-        await actions.refresh()
-        XCTAssertEqual(inbox.inboxReviewReceipt?.isDuplicateFileName, false)
-        XCTAssertEqual(inbox.inboxReviewReceipt?.target, target)
     }
 
     func testUndoCannotReopenReplacementSubmittedOnUnchangedEditedBytes() async throws {

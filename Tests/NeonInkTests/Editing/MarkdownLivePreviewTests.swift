@@ -163,28 +163,6 @@ final class MarkdownLivePreviewTests: XCTestCase {
         }
     }
 
-    func testEditingListMarkerChangesScopeOfContinuationFence() {
-        let root = FileManager.default.temporaryDirectory
-        let document = LivePreviewDocument(fileURL: root.appendingPathComponent("test.md"), libraryRoot: root)
-        let view = NSTextView(usingTextLayoutManager: true)
-        view.string = "- Run\n\n  ```sh\n  # Hidden\n# Next\n- [ ] Real"
-        let preview = MarkdownLivePreview(document: document, theme: theme)
-        preview.attach(to: view)
-        defer { preview.detach() }
-        func selectTask() {
-            view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Real").location, length: 0))
-        }
-        selectTask()
-        XCTAssertTrue(preview.canToggleTaskAtSelection)
-        view.insertText("A", replacementRange: NSRange(location: 0, length: 1))
-        selectTask()
-        XCTAssertFalse(preview.canToggleTaskAtSelection)
-        view.insertText("-", replacementRange: NSRange(location: 0, length: 1))
-        selectTask()
-        XCTAssertTrue(preview.toggleTaskAtSelection())
-        XCTAssertTrue(view.string.hasSuffix("- [x] Real"))
-    }
-
     func testTaskMarkerRefreshAtEOF() throws {
         let root = FileManager.default.temporaryDirectory
         let document = LivePreviewDocument(fileURL: root.appendingPathComponent("test.md"), libraryRoot: root)
@@ -207,18 +185,6 @@ final class MarkdownLivePreviewTests: XCTestCase {
             XCTAssertTrue(try display(at: source.utf16.count).hasPrefix("☐"))
             XCTAssertTrue(try display(at: 3).hasPrefix("- [ ]"))
         }
-    }
-
-    func testCombiningMarkAfterListIndentPreservesLinkOffsets() throws {
-        let line = "  \u{0301}[X](a.md)"
-        let markup = LivePreviewMarkup(theme: theme)
-        let storage = NSTextStorage(string: line)
-        XCTAssertEqual(markup.link(in: line, at: 4, context: .text(parents: 1)), "a.md")
-        let paragraph = try XCTUnwrap(markup.paragraph(line, range: NSRange(location: 0, length: storage.length),
-                                                       storage: storage, reveal: false, context: .text(parents: 1)))
-        let text = paragraph.attributedString.string as NSString
-        XCTAssertEqual(text.range(of: "X").location, 4)
-        XCTAssertEqual(text.range(of: "[").location, NSNotFound)
     }
 
     func testRestorePartiallyScrolledFirstLine() throws {

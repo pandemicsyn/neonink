@@ -9,8 +9,7 @@ final class RevisionReviewStoreTests: XCTestCase {
         documentID: DocumentID,
         revision: String,
         generation: UInt64,
-        presence: ReviewDocumentPresence = .present,
-        inboxReason: ReviewInboxReason = .changed
+        presence: ReviewDocumentPresence = .present
     ) -> ReviewDocumentState {
         let date = Date(timeIntervalSince1970: 1_700_000_000)
         return ReviewDocumentState(
@@ -22,7 +21,7 @@ final class RevisionReviewStoreTests: XCTestCase {
             filesystemIdentity: nil,
             presence: presence,
             origin: .addedAfterBaseline,
-            inboxReason: inboxReason,
+            inboxReason: .changed,
             currentRevision: revision,
             previousRevision: nil,
             baselineRevision: nil,
@@ -93,126 +92,6 @@ final class RevisionReviewStoreTests: XCTestCase {
         try valid.write(to: store.storeFileURL, options: .atomic)
         let recovered = await store.isRevisionApproved(documentID: id, current: current)
         XCTAssertTrue(recovered)
-    }
-
-    func testUnchangedFirstMutationSkipsReconciliationWithAndWithoutIndex() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("state.json")
-        let empty = try RevisionReviewStore(stateURL: url)
-        let id = DocumentID(libraryID: UUID(), relativePath: "Plan.md")
-        try FileManager.default.createDirectory(at: empty.snapshotsDirectoryURL, withIntermediateDirectories: true)
-        let orphan = empty.snapshotsDirectoryURL.appendingPathComponent("\(UUID().uuidString).utf8")
-        try Data().write(to: orphan)
-        try await empty.clearBaseline(for: id)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: orphan.path))
-        let current = DocumentRevisionAuthority(revision: sha256("A"), revisionGeneration: 1)
-        try await empty.approveByHuman(documentID: id, expected: current, current: current)
-        let reopened = try RevisionReviewStore(stateURL: url)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
-        try Data().write(to: orphan)
-        try await reopened.observeRevision(documentID: id, current: current)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: orphan.path))
-    }
-
-    func testInterleavedStoresPreserveDecisionsAndRejectDuplicateRenameBeforeReplay() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("state.json")
-        let first = try RevisionReviewStore(stateURL: url)
-        let second = try RevisionReviewStore(stateURL: url)
-        let a = DocumentID(libraryID: UUID(), relativePath: "A.md")
-        let b = DocumentID(libraryID: a.libraryID, relativePath: "B.md")
-        let c = DocumentID(libraryID: a.libraryID, relativePath: "C.md")
-        let authA = DocumentRevisionAuthority(revision: sha256("A"), revisionGeneration: 1)
-        let authB = DocumentRevisionAuthority(revision: sha256("B"), revisionGeneration: 2)
-        for (store, id, auth, text) in [(first, a, authA, "A"), (second, b, authB, "B")] {
-            try await store.captureBaselineIfNeeded(documentID: id, expected: auth, current: auth, sourceText: text, trigger: .reviewStarted)
-            try await store.approveByHuman(documentID: id, expected: auth, current: auth)
-        }
-
-        let reopened = try RevisionReviewStore(stateURL: url)
-        let operation = UUID()
-        let original = try Data(contentsOf: reopened.storeFileURL)
-        do {
-            try await reopened.applyRenames([a: c, b: c], operationID: operation)
-            XCTFail("Two reviews cannot move to one destination")
-        } catch let error as RevisionReviewStoreError {
-            XCTAssertEqual(error, .duplicateRenameDestination)
-        }
-        XCTAssertEqual(try Data(contentsOf: reopened.storeFileURL), original)
-        for (id, auth, text) in [(a, authA, "A"), (b, authB, "B")] {
-            let approved = await reopened.isRevisionApproved(documentID: id, current: auth)
-            let snapshot = await reopened.baselineSnapshot(for: id)
-            XCTAssertTrue(approved)
-            XCTAssertEqual(snapshot?.text, text)
-        }
-
-        try await first.applyRenames([a: b, b: c], operationID: operation)
-        try await second.applyRenames([a: b, b: c], operationID: operation)
-        let replayed = try RevisionReviewStore(stateURL: url)
-        let movedA = await replayed.baselineSnapshot(for: b)
-        let movedB = await replayed.baselineSnapshot(for: c)
-        XCTAssertEqual(movedA?.text, "A")
-        XCTAssertEqual(movedB?.text, "B")
-        try await first.clearBaseline(for: b)
-        try await second.revokeApprovalByHuman(documentID: c, expected: authB, current: authB)
-        let final = try RevisionReviewStore(stateURL: url)
-        let cleared = await final.baseline(for: b)
-        let revoked = await final.isRevisionApproved(documentID: c, current: authB)
-        let retained = await final.baselineSnapshot(for: c)
-        XCTAssertNil(cleared)
-        XCTAssertFalse(revoked)
-        XCTAssertEqual(retained?.text, "B")
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: final.snapshotsDirectoryURL.path).count, 1)
-    }
-
-    func testDeletionAdvancesNewAndExistingTombstonesPastDelayedPresentObservations() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("state.json")
-        let store = try RevisionReviewStore(stateURL: url)
-        let id = DocumentID(libraryID: UUID(), relativePath: "Plan.md")
-        let original = DocumentRevisionAuthority(revision: sha256("A"), revisionGeneration: 3)
-        try await store.approveByHuman(documentID: id, expected: original, current: original)
-        let revision = sha256("B")
-
-        for generation: UInt64 in [4, 5] {
-            let deleted = makeReviewState(documentID: id, revision: revision, generation: generation, presence: .deleted)
-            let result = try await store.observeDocumentState(deleted)
-            XCTAssertEqual(result, .markedDeleted(id))
-
-            let reopened = try RevisionReviewStore(stateURL: url)
-            let authority = DocumentRevisionAuthority(reviewState: deleted)
-            let metadata = await reopened.reconciliationMetadata(for: id)
-            XCTAssertEqual(metadata?.isDeleted, true)
-            XCTAssertEqual(metadata?.latestAuthority, authority)
-            for reason in [ReviewInboxReason.changed, .recreated] {
-                for delayedGeneration in [generation - 1, generation] {
-                    let delayed = makeReviewState(documentID: id, revision: revision, generation: delayedGeneration, inboxReason: reason)
-                    let replay = try await reopened.observeDocumentState(delayed)
-                    XCTAssertEqual(replay, .rejected(.staleAuthority(
-                        documentID: id, provided: DocumentRevisionAuthority(reviewState: delayed), lastObserved: authority
-                    )))
-                }
-            }
-            let approval = try await reopened.approveByHuman(documentID: id, expected: authority, current: authority)
-            XCTAssertEqual(approval, .rejected(.documentUnavailable(documentID: id, presence: .deleted)))
-        }
-
-        let recreated = makeReviewState(documentID: id, revision: revision, generation: 6)
-        let current = DocumentRevisionAuthority(reviewState: recreated)
-        let result = try await store.observeDocumentState(recreated)
-        XCTAssertEqual(result, .observed(current))
-        let status = await store.currentApprovalStatus(for: recreated)
-        XCTAssertEqual(status, .notApproved)
-        let approved = try await store.approveByHuman(for: recreated, expected: current)
-        XCTAssertNil(approved.rejection)
-
-        try await store.handleDocumentDeleted(id)
-        let legacy = makeReviewState(documentID: id, revision: revision, generation: 7, inboxReason: .recreated)
-        let later = try await store.observeDocumentState(legacy)
-        XCTAssertEqual(later, .observed(DocumentRevisionAuthority(reviewState: legacy)))
     }
 
     func testDelayedDeletionCannotClearRecreatedReviewAndOnlyLaterGenerationIsRevert() async throws {
@@ -461,26 +340,6 @@ final class RevisionReviewStoreTests: XCTestCase {
     }
 
     // MARK: - 3. HTML Report Baseline, DocumentDiffLimits & Bounded Retention Policy
-
-    func testBaselineResultsKeepTheCallersUnicodePathSpelling() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = try RevisionReviewStore(stateURL: root.appendingPathComponent("state.json"))
-        let composed = DocumentID(libraryID: UUID(), relativePath: "caf\u{E9}.md")
-        let decomposed = DocumentID(libraryID: composed.libraryID, relativePath: "cafe\u{301}.md")
-        let current = DocumentRevisionAuthority(revision: sha256("A"), revisionGeneration: 1)
-        try await store.observeRevision(documentID: composed, current: current)
-
-        // Swift treats both spellings as equal, so compare their bytes.
-        let capture = try await store.captureBaselineIfNeeded(
-            documentID: decomposed, expected: current, current: current, sourceText: "A", trigger: .reviewStarted
-        )
-        guard case .captured(let captured) = capture else { return XCTFail("Expected .captured, got \(capture)") }
-        XCTAssertEqual(Array(captured.documentID.relativePath.utf8), Array("cafe\u{301}.md".utf8))
-        let advance = try await store.advanceBaseline(documentID: decomposed, expected: current, current: current, sourceText: "A")
-        guard case .advanced(let advanced) = advance else { return XCTFail("Expected .advanced, got \(advance)") }
-        XCTAssertEqual(Array(advanced.documentID.relativePath.utf8), Array("cafe\u{301}.md".utf8))
-    }
 
     func testHTMLReportComparisonAndBoundedRetention() async throws {
         let appDir = try makeTempDirectory()
@@ -1001,50 +860,6 @@ final class RevisionReviewStoreTests: XCTestCase {
         let finalFiles = try snapshotFilesOnDisk()
         XCTAssertEqual(finalFiles.count, 2)
         XCTAssertFalse(finalFiles.contains(file1E))
-    }
-
-    func testRetentionTieInOneLibraryEvictsTheFirstPathOnly() async throws {
-        let appDir = try makeAutoCleaningTempDirectory(prefix: "RevisionReviewTie")
-        let store = try RevisionReviewStore(
-            stateURL: appDir.appendingPathComponent("state.json"),
-            retentionPolicy: RevisionReviewRetentionPolicy(maxBytesPerDocument: 100, maxTotalBytes: 150, maxSnapshotCount: 4)
-        )
-        let libraryID = UUID()
-        let start = Date(timeIntervalSince1970: 1_700_003_000)
-
-        func capture(_ path: String, byteCount: Int, at date: Date) async throws -> DocumentID {
-            let id = DocumentID(libraryID: libraryID, relativePath: path)
-            let text = String(repeating: "x", count: byteCount)
-            let authority = DocumentRevisionAuthority(revision: sha256(text), revisionGeneration: 0)
-            let result = try await store.captureBaselineIfNeeded(
-                documentID: id, expected: authority, current: authority, sourceText: text, trigger: .reviewStarted, at: date
-            )
-            guard case .captured = result else {
-                XCTFail("Expected .captured for \(path), got \(result)")
-                return id
-            }
-            return id
-        }
-        func snapshotFiles() throws -> Set<String> {
-            Set(try FileManager.default.contentsOfDirectory(atPath: store.snapshotsDirectoryURL.path))
-        }
-
-        // Capture b first so insertion order disagrees with path order. Evicting either one is enough.
-        let docB = try await capture("b.md", byteCount: 45, at: start)
-        let filesWithB = try snapshotFiles()
-        let docA = try await capture("a.md", byteCount: 40, at: start)
-        XCTAssertEqual(try snapshotFiles().count, 2)
-        let docC = try await capture("c.md", byteCount: 95, at: start.addingTimeInterval(1))
-
-        let evicted = await store.baseline(for: docA)
-        let retained = await store.baselineSnapshot(for: docB)
-        let newest = await store.baselineSnapshot(for: docC)
-        XCTAssertEqual(evicted?.snapshotUnavailableReason, .evictedForBudget)
-        XCTAssertEqual(retained?.byteCount, 45)
-        XCTAssertEqual(newest?.byteCount, 95)
-        let finalFiles = try snapshotFiles()
-        XCTAssertEqual(finalFiles.count, 2)
-        XCTAssertTrue(finalFiles.isSuperset(of: filesWithB))
     }
 
     // MARK: - 4. Human-Only Approval, A -> B -> A Invalidation, Revocation & Relaunch

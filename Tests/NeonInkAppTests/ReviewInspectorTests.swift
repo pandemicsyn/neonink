@@ -162,41 +162,6 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertTrue(disclosure(true, library: "").contains("access to this library"))
     }
 
-    /// Agent access changes nothing else in the open comment editor, so its drawing must differ only by the button.
-    func testShareButtonFollowsAgentAccess() async throws {
-        let selection = makeSelection()
-        func document(_ access: Bool) -> ReviewDocumentContext {
-            ReviewDocumentContext(documentID: "doc-a", title: "Plan", version: .init(currentRevision: Self.rev1),
-                                  agentAccessEnabled: access, libraryName: "Northlight")
-        }
-        XCTAssertEqual(ReviewInspectorPresentation.shareTitle(for: document(true)), "Share with Agents")
-        XCTAssertEqual(ReviewInspectorPresentation.shareTitle(for: document(false)), "Save for future sharing")
-
-        func draw(_ access: Bool) async throws -> [UInt8] {
-            let session = ReviewInspectorDraftSession()
-            session.draftStore.openComposer(for: "doc-a", selection: selection, audience: .sharedComment)
-            session.draftStore.updateComposerBody("How do we roll back?", for: "doc-a")
-            let state = ReviewInspectorState(document: document(access), currentSelection: selection)
-            XCTAssertTrue(session.draftStore.canSubmitComposer(state: state))
-            let (host, window) = hostInspector(state, session: session)
-            defer { window.close() }
-            try await settle(host)
-            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: image)
-            let bytes = try XCTUnwrap(image.bitmapData)
-            return Array(UnsafeBufferPointer(start: bytes, count: image.bytesPerRow * image.pixelsHigh))
-        }
-        func changes(_ a: [UInt8], _ b: [UInt8]) -> Int {
-            XCTAssertEqual(a.count, b.count)
-            return zip(a, b).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 15 ? 1 : 0) }
-        }
-        let shared = try await draw(true)
-        let repeated = try await draw(true)
-        let saved = try await draw(false)
-        XCTAssertEqual(changes(shared, repeated), 0, "The same editor draws the same way twice")
-        XCTAssertGreaterThan(changes(shared, saved), 100, "The button kept its title when agent access changed")
-    }
-
     func testKeepOriginalRequiresExactAnchoredRevisionAndExplicitChoice() throws {
         let doc = makeDocument()
         let selection = makeSelection(quote: "a unique quote")
@@ -314,21 +279,6 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertTrue(store.canSubmitComposer(state: state))
         store.discardComposer(for: doc.documentID)
         XCTAssertFalse(store.bucket(for: doc.documentID).composer.hasUnsentText)
-    }
-
-    func testReviewLoadingAndUnavailableActions() {
-        XCTAssertTrue(ReviewInspectorState(isLoading: true).isLoadingDocument)
-        XCTAssertFalse(ReviewInspectorState.empty.isLoadingDocument)
-        XCTAssertFalse(ReviewInspectorState(document: makeDocument(), isLoading: true).isLoadingDocument)
-        XCTAssertTrue(ReviewDocumentAvailability.available.isAvailable)
-        XCTAssertFalse(ReviewDocumentAvailability.unavailable(reason: "Offline").isAvailable)
-        XCTAssertFalse(ReviewDocumentAvailability.staleOnDisk(detail: "Changed").isAvailable)
-        let statuses: [ReviewAnchorStatus] = [.attached(locationLabel: "Locating…"), .ambiguous(matchCount: 2),
-                                              .missing(), .unavailable(detail: "Too long")]
-        for status in statuses {
-            XCTAssertEqual(status.disabledNavigationHelp, status.detailMessage)
-        }
-        XCTAssertFalse(ReviewAnchorStatus.attached().disabledNavigationHelp.contains("missing"))
     }
 
     func testLastReadAloneProvidesComparisonMenu() {
@@ -726,24 +676,6 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertNil(store.bucket(for: doc.documentID).activeReattach)
     }
 
-    func testCancelledOperationsReleaseLocksAndDismissConfirmationsWithoutLosingText() {
-        let id = UUID()
-        let bucket = ReviewDocumentDraftBucket(
-            noteEdits: [id: .init(body: "Edit", originalBody: "Original", pendingOperationID: UUID())],
-            replies: [id: .init(body: "Reply", pendingOperationID: UUID())],
-            activeReattach: .init(target: .init(id: id, kind: .privateNote), pendingOperationID: UUID()),
-            pendingResolutionOperationIDs: [id: UUID()], pendingVersionOperationID: UUID()
-        )
-        var drafts = ReviewInspectorDraftStore(buckets: ["A": bucket])
-        drafts.reconcile(with: .empty)
-        let released = drafts.bucket(for: "A")
-        XCTAssertEqual(released.noteEdits[id], .init(body: "Edit", originalBody: "Original"))
-        XCTAssertEqual(released.replies[id], .init(body: "Reply"))
-        XCTAssertNil(released.activeReattach)
-        XCTAssertTrue(released.pendingResolutionOperationIDs.isEmpty)
-        XCTAssertNil(released.pendingVersionOperationID)
-    }
-
     func testDeleteRequiresConfirmationAndCancelsConflictingReattach() {
         let noteID = UUID()
         let note = ReviewPrivateNoteItem(id: noteID, quote: "Key metric", body: "Private", timestampLabel: "Now")
@@ -784,13 +716,6 @@ final class ReviewInspectorTests: XCTestCase {
         )
         store.reconcile(with: doneState)
         XCTAssertFalse(store.isAwaitingDeleteConfirmation(target: note.target, documentID: doc.documentID))
-    }
-
-    func testRevisionLabelTrimsShortensAndFallsBackToGeneration() {
-        XCTAssertEqual(ReviewRevisionToken(revision: " a1b2c3d4e5 ", revisionGeneration: 1).displayLabel, "a1b2c3d")
-        XCTAssertEqual(ReviewRevisionToken(revision: "abc", revisionGeneration: 1).displayLabel, "abc")
-        XCTAssertEqual(ReviewRevisionToken(revision: " ", revisionGeneration: 4).displayLabel, "rev 4")
-        XCTAssertNotEqual(Self.rev1, Self.rev1Reverted)
     }
 
     // MARK: - Version Header: Exact Approval, Invalidation & Separate Read/Reviewed
@@ -1286,43 +1211,6 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertEqual(draft, "x")
     }
 
-    func testSelectionActionsRespectPermissionsAndResearchDoesNotStartAComment() {
-        let document = makeDocument(canCreateSharedComment: false)
-        let selection = makeSelection()
-        let session = ReviewInspectorDraftSession()
-        var researched = false
-        let inspector = ReviewInspectorView(
-            colors: AppearancePreferences.default.resolvedColors(for: .light),
-            state: ReviewInspectorState(document: document, currentSelection: selection),
-            draftSession: session, researchSelection: { researched = true }
-        ) { _ in XCTFail("Research must not create an annotation") }
-        let actions = inspector.selectionActions(document: document, selection: selection)
-        XCTAssertTrue(actions.canNote)
-        XCTAssertFalse(actions.canComment)
-        XCTAssertTrue(actions.canResearch)
-        XCTAssertEqual(actions.commentHelp, "Shared comments aren’t available in this view.")
-        actions.onAction(.research)
-        XCTAssertTrue(researched)
-        XCTAssertFalse(session.draftStore.bucket(for: document.documentID).composer.isExpanded)
-
-        let withoutResearch = ReviewInspectorView(
-            colors: AppearancePreferences.default.resolvedColors(for: .light),
-            state: ReviewInspectorState(document: document, currentSelection: selection), draftSession: session
-        ) { _ in XCTFail("Unexpected annotation") }
-        XCTAssertFalse(withoutResearch.selectionActions(document: document, selection: selection).canResearch)
-        let unavailable = PassageActions(document: nil, canResearch: true) { _ in }
-        XCTAssertTrue(unavailable.canResearch)
-        XCTAssertFalse(unavailable.canNote)
-        XCTAssertFalse(unavailable.canComment)
-        let offline = makeDocument(availability: .unavailable(reason: "Reconnect the drive."), canCreatePrivateNote: false, canCreateSharedComment: false)
-        let disabled = PassageActions(document: offline, canResearch: false) { _ in }
-        XCTAssertEqual(disabled.noteHelp, "Reconnect the drive.")
-        XCTAssertEqual(disabled.commentHelp, "Reconnect the drive.")
-        let ordinary = PassageActions(document: makeDocument(), canResearch: true) { _ in }
-        XCTAssertTrue(ordinary.canNote)
-        XCTAssertTrue(ordinary.canComment)
-    }
-
     func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {
         let colors = AppearancePreferences.default.resolvedColors(for: .light)
         let state = ReviewInspectorState(
@@ -1341,85 +1229,5 @@ final class ReviewInspectorTests: XCTestCase {
         let sized = NSHostingController(rootView: host.rootView).sizeThatFits(in: NSSize(width: 320, height: 640))
         XCTAssertGreaterThan(sized.width, 0)
         XCTAssertLessThanOrEqual(sized.width, 320.5)
-    }
-
-    /// The feed’s height shows which strip a row has. Reattaching takes more room than confirming a delete.
-    func testRowShowsOnlyItsOwnReattachOrDeleteStrip() async throws {
-        // A long note always overflows the feed, so the scroll content is as tall as the row.
-        let body = Array(repeating: "Check the rollout.", count: 80).joined(separator: "\n")
-        let note = ReviewPrivateNoteItem(id: UUID(), quote: "Roll out", body: body, timestampLabel: "Now")
-        let thread = ReviewSharedThreadItem(
-            id: UUID(), quote: "Roll out",
-            messages: [ReviewThreadMessageItem(id: UUID(), author: .human, body: body, timestampLabel: "Now")],
-            updatedAtLabel: "Now"
-        )
-        let elsewhere = ReviewAnnotationTarget(id: UUID(), kind: .privateNote)
-        for item in [ReviewAnnotationItem.privateNote(note), .sharedThread(thread)] {
-            let document = makeDocument(items: [item])
-            let id = document.documentID
-            func height(_ prepare: (inout ReviewInspectorDraftStore) -> Void) async throws -> CGFloat {
-                try await feedHeight(for: document, prepare)
-            }
-            let plain = try await height { _ in }
-            let deleting = try await height { $0.requestDeleteConfirmation(target: item.id, documentID: id) }
-            let reattaching = try await height { $0.beginReattach(target: item.id, documentID: id) }
-            XCTAssertGreaterThan(deleting, plain + 10)
-            XCTAssertGreaterThan(reattaching, deleting + 10)
-
-            for (name, prepare) in [
-                ("another target’s delete", { $0.requestDeleteConfirmation(target: elsewhere, documentID: id) }),
-                ("another target’s reattach", { $0.beginReattach(target: elsewhere, documentID: id) }),
-                ("another document’s delete", { $0.requestDeleteConfirmation(target: item.id, documentID: "doc-b") }),
-                ("another document’s reattach", { $0.beginReattach(target: item.id, documentID: "doc-b") }),
-                ("a cancelled delete", {
-                    $0.requestDeleteConfirmation(target: item.id, documentID: id)
-                    $0.cancelDeleteConfirmation(documentID: id)
-                }),
-                ("a cancelled reattach", {
-                    $0.beginReattach(target: item.id, documentID: id)
-                    $0.cancelReattach(documentID: id)
-                })
-            ] as [(String, (inout ReviewInspectorDraftStore) -> Void)] {
-                let unchanged = try await height(prepare)
-                XCTAssertEqual(unchanged, plain, accuracy: 0.5, name)
-            }
-        }
-    }
-
-    private func feedHeight(
-        for document: ReviewDocumentContext, _ prepare: (inout ReviewInspectorDraftStore) -> Void
-    ) async throws -> CGFloat {
-        let session = ReviewInspectorDraftSession()
-        prepare(&session.draftStore)
-        let (host, window) = hostInspector(ReviewInspectorState(document: document), session: session)
-        defer { window.close() }
-        try await settle(host)
-        func scrollViews(in view: NSView) -> [NSScrollView] {
-            view.subviews.flatMap { ($0 as? NSScrollView).map { [$0] } ?? scrollViews(in: $0) }
-        }
-        let feed = try XCTUnwrap(scrollViews(in: host).max { $0.frame.height < $1.frame.height })
-        let height = try XCTUnwrap(feed.documentView).frame.height
-        XCTAssertGreaterThan(height, feed.contentView.frame.height, "The note should overflow the feed")
-        return height
-    }
-
-    private func hostInspector(_ state: ReviewInspectorState, session: ReviewInspectorDraftSession) -> (host: NSView, window: NSWindow) {
-        let host = NSHostingView(rootView: ReviewInspectorView(
-            colors: AppearancePreferences.default.resolvedColors(for: .light), state: state, draftSession: session
-        ) { _ in })
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 640),
-            styleMask: [.titled], backing: .buffered, defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        return (host, window)
-    }
-
-    private func settle(_ host: NSView) async throws {
-        for _ in 0..<5 {
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }

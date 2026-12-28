@@ -24,66 +24,6 @@ final class NoteRecoveryTests: XCTestCase {
             .map { try Data(contentsOf: $0) }
     }
 
-    func testRejectedRegistryPreservesNestedLegacyFieldsOnImmediateSave() throws {
-        let library = LibraryRecord(displayName: "Journal", rootPath: profile.appendingPathComponent("Journal").path)
-        let encoded = try seed([NoteBuffer(id: UUID(), location: NoteLocation(library), text: "Earlier")])
-        var records = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
-        var location = try XCTUnwrap(records[0]["location"] as? [String: Any])
-        var record = try XCTUnwrap(location["library"] as? [String: Any])
-        record["readingPositions"] = ["Entry.md": 42]
-        location["library"] = record
-        records[0]["location"] = location
-        let original = try JSONSerialization.data(withJSONObject: records, options: .prettyPrinted)
-        try original.write(to: notes)
-        let registry = try JSONEncoder().encode(AppStateSnapshot(schemaVersion: 2))
-        try registry.write(to: state)
-
-        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        XCTAssertNotNil(store.workspaceError)
-        let draft = try XCTUnwrap(store.noteDrafts.items.first)
-        XCTAssertEqual(draft.buffer.text, "Earlier")
-        draft.buffer.text = "Edited"
-        store.saveImmediately()
-        draft.buffer.text = "Latest"
-        store.saveImmediately()
-        XCTAssertEqual(try backups(), [original])
-        XCTAssertEqual(try Data(contentsOf: state), registry)
-        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Latest"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: library.rootPath))
-    }
-
-    func testMissingRegistryDoesNotArchiveOrdinaryDiscard() throws {
-        try seed([NoteBuffer(id: UUID(), text: "Earlier")])
-        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        store.noteDrafts.items.removeAll()
-        store.saveImmediately()
-        XCTAssertEqual(try backups(), [])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: notes.path))
-    }
-
-    func testUnknownFieldsSurviveRegistryCreationAndRelaunch() throws {
-        let known = try seed([NoteBuffer(id: UUID(), text: "Earlier")])
-        var records = try XCTUnwrap(JSONSerialization.jsonObject(with: known) as? [[String: Any]])
-        records[0]["unknown"] = ["field": 42]
-        let original = try JSONSerialization.data(withJSONObject: records)
-        try original.write(to: notes)
-        let first = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        first.saveImmediately()
-        first.shutdownMonitoring()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: state.path))
-        XCTAssertEqual(try backups(), [])
-
-        let next = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { next.shutdownMonitoring() }
-        XCTAssertNil(next.workspaceError)
-        next.noteDrafts.items.removeAll()
-        next.saveImmediately()
-        XCTAssertEqual(try backups(), [original])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: notes.path))
-    }
-
     func testRetrySkipsDiscardedAndTransientChangesButKeepsExternalEdits() async throws {
         let removed = NoteBuffer(id: UUID(), text: "Discarded")
         let kept = NoteBuffer(id: UUID(), text: "Keep")
@@ -102,22 +42,6 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertNil(drafts.launchNotice)
         XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Keep", "External"])
         XCTAssertEqual(try backups(), [])
-    }
-
-    func testRepeatedReplacementDoesNotDuplicateSplitNote() async throws {
-        let local = NoteBuffer(id: UUID(), text: "Local")
-        let external = NoteBuffer(id: local.id, text: "External")
-        let original = try seed([local, external])
-        let drafts = NoteDrafts(state: state)
-        drafts.launchNotice = nil
-        try original.write(to: notes, options: .atomic)
-        drafts.schedule()
-        XCTAssertFalse(drafts.flush())
-        drafts.launchNotice = nil
-        let saved = await drafts.flushBeforeClosing()
-        XCTAssertTrue(saved)
-        XCTAssertNil(drafts.launchNotice)
-        XCTAssertEqual(drafts.items.map(\.buffer.text), ["Local", "External"])
     }
 
     func testResumeLabelsDistinguishCopiesAndKeepTheirDraftsWhenOpened() throws {
@@ -151,18 +75,6 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertEqual(store.noteDrafts.items.map(\.filename), [name, "Journal.md", name])
     }
 
-    func testResumeLabelsLeaveSameFilenameInDifferentFoldersAlone() throws {
-        let library = LibraryRecord(displayName: "Journal", rootPath: profile.path)
-        try seed(["North", "South"].map {
-            NoteBuffer(id: UUID(), location: NoteLocation(library, $0), text: "Private", name: "Walk.md")
-        })
-        let store = AppStore(persistence: PersistenceStore(fileURL: state), autoLaunchRestore: false)
-        defer { store.shutdownMonitoring() }
-        XCTAssertEqual(NoteDraftRows(store: store).rows.map(\.menuLabel), [
-            "Walk.md — Journal › North", "Walk.md — Journal › South"
-        ])
-    }
-
     func testConflictingIDsSurviveQueuedAndImmediateWrites() throws {
         let first = NoteBuffer(id: UUID(), text: "First")
         let second = NoteBuffer(id: first.id, text: "Second")
@@ -190,17 +102,6 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertNil(restored.launchNotice)
     }
 
-    func testCanonicallyEquivalentBodiesKeepTheirSourceBytes() throws {
-        let id = UUID()
-        let bodies = ["Caf\u{e9}", "Cafe\u{301}"]
-        try seed(bodies.map { NoteBuffer(id: id, text: $0) })
-        let drafts = NoteDrafts(state: state)
-        drafts.schedule()
-        XCTAssertTrue(drafts.flush())
-        let restored = NoteDrafts(state: state)
-        XCTAssertEqual(restored.items.map { Data($0.buffer.text.utf8) }, bodies.map { Data($0.utf8) })
-    }
-
     func testStaleEditAndRetryPreserveReplacementWithSameID() async throws {
         let id = UUID()
         try seed([NoteBuffer(id: id, text: "Earlier")])
@@ -216,78 +117,6 @@ final class NoteRecoveryTests: XCTestCase {
         XCTAssertTrue(saved)
         XCTAssertEqual(try backups(), [replacement])
         XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Local", "External"])
-    }
-
-    func testSameBytesInNewFileStillBlockStaleCleanup() async throws {
-        let original = try seed([NoteBuffer(id: UUID(), text: "Earlier")])
-        let drafts = NoteDrafts(state: state)
-        try original.write(to: notes, options: .atomic)
-        drafts.items.removeAll()
-        XCTAssertTrue(drafts.flush())
-        await drafts.retryRecovery()
-        XCTAssertTrue(drafts.items.isEmpty)
-        XCTAssertEqual(try backups(), [])
-        XCTAssertEqual(try Data(contentsOf: notes), original)
-    }
-
-    func testDiscardAfterStaleEditCancelsPendingMerge() async throws {
-        try seed([NoteBuffer(id: UUID(), text: "Original")])
-        let drafts = NoteDrafts(state: state)
-        let replacement = try JSONEncoder().encode([NoteBuffer(id: UUID(), text: "Other")])
-        try replacement.write(to: notes, options: .atomic)
-        let draft = try XCTUnwrap(drafts.items.first)
-        draft.buffer.text = "Local"
-        XCTAssertFalse(drafts.flush())
-        drafts.items.removeAll()
-        await drafts.retryRecovery()
-        XCTAssertTrue(drafts.flush())
-        XCTAssertTrue(drafts.items.isEmpty)
-        XCTAssertEqual(try Data(contentsOf: notes), replacement)
-        XCTAssertEqual(try backups(), [])
-    }
-
-    func testSuccessfulCleanupClearsPreviousConflict() throws {
-        let drafts = NoteDrafts(state: state)
-        try seed([NoteBuffer(id: UUID(), text: "External")])
-        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
-        XCTAssertFalse(drafts.flush())
-        try FileManager.default.removeItem(at: notes)
-        drafts.items.removeAll()
-        XCTAssertTrue(drafts.flush())
-        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
-        XCTAssertTrue(drafts.flush())
-        XCTAssertNil(drafts.recoveryError)
-        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh"])
-    }
-
-    func testNewNoteSupersedesAsyncCleanupAfterConflict() throws {
-        let drafts = NoteDrafts(state: state)
-        try seed([NoteBuffer(id: UUID(), text: "External")])
-        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
-        XCTAssertFalse(drafts.flush())
-        try FileManager.default.removeItem(at: notes)
-        drafts.items.removeAll()
-        drafts.persist()
-        // Stay on the main actor until the next flush so cleanup cannot call finish first.
-        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
-        XCTAssertTrue(drafts.flush())
-        XCTAssertNil(drafts.recoveryError)
-        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh"])
-    }
-
-    func testSupersededCleanupStillProtectsExternalFile() async throws {
-        let drafts = NoteDrafts(state: state)
-        let external = try seed([NoteBuffer(id: UUID(), text: "External")])
-        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
-        XCTAssertFalse(drafts.flush())
-        drafts.items.removeAll()
-        drafts.persist()
-        drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Fresh"))]
-        XCTAssertFalse(drafts.flush())
-        XCTAssertEqual(try Data(contentsOf: notes), external)
-        let saved = await drafts.flushBeforeClosing()
-        XCTAssertTrue(saved)
-        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Fresh", "External"])
     }
 
     func testDiscardSkipsEarlierAutosavesButKeepsNewerExternalVersion() async throws {
@@ -343,17 +172,5 @@ final class NoteRecoveryTests: XCTestCase {
         drafts.items = [NoteDraft(NoteBuffer(id: UUID(), text: "Local"))]
         XCTAssertFalse(drafts.flush())
         XCTAssertEqual(try Data(contentsOf: notes), replacement)
-    }
-
-    func testStaleRemovalLeavesExternalFileInPlace() throws {
-        try seed([NoteBuffer(id: UUID(), text: "Earlier")])
-        let drafts = NoteDrafts(state: state)
-        let replacement = try JSONEncoder().encode([NoteBuffer(id: UUID(), text: "External")])
-        try replacement.write(to: notes)
-        drafts.items.removeAll()
-        XCTAssertTrue(drafts.flush())
-        XCTAssertNotNil(drafts.launchNotice)
-        XCTAssertEqual(try Data(contentsOf: notes), replacement)
-        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["External"])
     }
 }

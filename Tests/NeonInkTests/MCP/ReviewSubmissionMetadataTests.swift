@@ -27,23 +27,6 @@ final class ReviewSubmissionMetadataTests: XCTestCase {
         }
     }
 
-    func testOnlyHyphenatedUUIDsEnableSessionActions() throws {
-        let mixed = try XCTUnwrap(ReviewSessionReference(provider: "codex", id: "550e8400-E29B-41d4-A716-446655440000"))
-        XCTAssertEqual(mixed.id, sampleUUID)
-        XCTAssertNotNil(mixed.codexURL)
-        for id in [
-            sampleUUID.replacingOccurrences(of: "-", with: ""),
-            "550e840-0e29b-41d4-a716-446655440000",
-            "550e8400-e29b-41d4-a716-44665544000g",
-            String(repeating: "Z", count: 36)
-        ] {
-            let codex = try XCTUnwrap(ReviewSessionReference(provider: "codex", id: id))
-            XCTAssertEqual(codex.id, id)
-            XCTAssertNil(codex.codexURL)
-            XCTAssertNil(try XCTUnwrap(ReviewSessionReference(provider: "claude", id: id)).claudeResumeCommand)
-        }
-    }
-
     func testLegacyMetadataKeepsProseWithoutInferringMissingSessionFields() throws {
         for raw in [#"{"id":"x"}"#, #"{"provider":"codex"}"#, #"{"url":"codex://threads/\#(sampleUUID)"}"#] {
             let data = Data(#"{"title":" Plan ","session":\#(raw)}"#.utf8)

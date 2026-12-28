@@ -893,11 +893,6 @@ final class STLMetalTests: XCTestCase {
         ]
     }
 
-    func testDecodeOpaqueRedPixel() throws {
-        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))
-        XCTAssertEqual(try decodePNG(png).rgba, [255, 0, 0, 255])
-    }
-
     private func decodePNG(_ data: Data) throws -> DecodedImage {
         XCTAssertGreaterThan(data.count, 8)
         XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])

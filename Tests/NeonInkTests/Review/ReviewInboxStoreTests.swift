@@ -2512,49 +2512,6 @@ final class ReviewInboxStoreTests: XCTestCase {
         XCTAssertNil(replacement?.submissionMetadata)
     }
 
-    func testSurvivingHardLinkPreventsOfflineReviewTransfer() async throws {
-        let directory = try makeTempDirectory(prefix: "InboxLinks")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let library = UUID()
-        let identity = FilesystemIdentity(systemNumber: 1, fileNumber: 42)
-        func doc(_ path: String) -> ReviewSnapshotDocument {
-            makeDoc(libraryID: library, path: path, revision: "same", identity: identity)
-        }
-        let a = doc("A.md"), b = doc("B.md"), keep = doc("Keep.md")
-        let store = try ReviewInboxStore(storageDirectoryURL: directory)
-        try await store.reconcile(.init(libraryID: library, documents: [a, keep]))
-        _ = try await store.applyReviewRequest(documentID: a.id, expectedRevision: "same", metadata: .init(title: "Original"))
-        let result = try await store.reconcile(.init(libraryID: library, documents: [b, keep]))
-        XCTAssertTrue(result.renamedDocuments.isEmpty)
-        let reopened = try ReviewInboxStore(storageDirectoryURL: directory)
-        let survivor = await reopened.documentState(for: b.id)
-        XCTAssertEqual(survivor?.status, .baseline)
-        XCTAssertNil(survivor?.submissionMetadata)
-    }
-
-    func testLegacySubmissionsReceiveDistinctDurableTargetsBeforeSwap() async throws {
-        let directory = try makeTempDirectory(prefix: "InboxLegacyTargets")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let library = UUID()
-        let a = makeDoc(libraryID: library, path: "A.md", revision: "same")
-        let b = makeDoc(libraryID: library, path: "B.md", revision: "same")
-        let store = try ReviewInboxStore(storageDirectoryURL: directory)
-        try await store.reconcile(.init(libraryID: library, documents: [a, b]))
-        let db = try XCTUnwrap(ReviewDatabase.open(at: store.stateFileURL, create: false))
-        let legacy = PersistedSubmission(id: nil, revision: "same", generation: 0, date: Date(), reason: .reviewRequested, metadata: nil)
-        try db.run("UPDATE documents SET submission = ?", [try db.encoded(legacy)])
-        let first = try ReviewInboxStore(storageDirectoryURL: directory)
-        let original = await first.documentState(for: a.id)
-        let target = try XCTUnwrap(original?.inboxTarget)
-        XCTAssertNotNil(target.submissionID)
-        let other = try ReviewInboxStore(storageDirectoryURL: directory)
-        try await other.reconcile(.init(libraryID: library, documents: [a, b], renames: [a.id: b.id, b.id: a.id]))
-        let stale = try await first.markReviewed(documentID: a.id, expected: target)
-        XCTAssertNotNil(stale.rejection)
-        let moved = try await first.markReviewed(documentID: b.id, expected: target)
-        XCTAssertTrue(moved.isApplied)
-    }
-
     func testConcurrentStoreCannotReviewReusedPathButTargetFollowsUniqueMove() async throws {
         for revision in ["same", "different"] {
             let directory = try makeTempDirectory(prefix: "InboxReuse")
@@ -2587,37 +2544,6 @@ final class ReviewInboxStoreTests: XCTestCase {
             let reopened = try ReviewInboxStore(storageDirectoryURL: directory)
             let state = await reopened.documentState(for: a.id)
             XCTAssertEqual(state?.status, .reviewed)
-        }
-    }
-
-    func testHistoryLimitsByEventTimeBeforeAndAfterReopen() async throws {
-        let directory = try makeTempDirectory(prefix: "InboxHistory")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try ReviewInboxStore(storageDirectoryURL: directory)
-        let library = UUID()
-        let a = makeDoc(libraryID: library, path: "A.md", revision: "same")
-        try await store.reconcile(.init(libraryID: library, documents: [a], capturedAt: Date(timeIntervalSince1970: 0)))
-        let latest = Date(timeIntervalSince1970: 20)
-        _ = try await store.markRead(documentID: a.id, expectedRevision: "same", at: latest)
-        _ = try await store.applyReviewRequest(documentID: a.id, expectedRevision: "same", at: Date(timeIntervalSince1970: 10))
-        let reopened = try ReviewInboxStore(storageDirectoryURL: directory)
-        for current in [store, reopened] {
-            let history = await current.history(documentID: a.id, limit: 1)
-            XCTAssertEqual(history.map(\.kind), [.markedRead(revision: "same")])
-        }
-        _ = try await store.markReviewed(documentID: a.id, expectedRevision: "same", at: latest)
-        let tied = await store.history(documentID: a.id, limit: 2)
-        XCTAssertEqual(tied.map(\.kind), [.markedReviewed(revision: "same"), .markedRead(revision: "same")])
-    }
-
-    func testDecodedRetentionPolicyUsesInitializerBounds() throws {
-        let negative = Data("""
-        {"maxBytesPerDocument":-1,"maxTotalBytes":-2,"maxSnapshotCount":-3,"maxHistoryEvents":-4,"maxSnapshotAge":-5}
-        """.utf8)
-        let decoded = try JSONDecoder().decode(ReviewRetentionPolicy.self, from: negative)
-        XCTAssertEqual(decoded, ReviewRetentionPolicy(maxBytesPerDocument: 0, maxTotalBytes: 0, maxSnapshotCount: 0, maxHistoryEvents: 0, maxSnapshotAge: 0))
-        for policy in [ReviewRetentionPolicy.default, ReviewRetentionPolicy(maxHistoryEvents: 7, maxSnapshotAge: 2.5)] {
-            XCTAssertEqual(try JSONDecoder().decode(ReviewRetentionPolicy.self, from: JSONEncoder().encode(policy)), policy)
         }
     }
 

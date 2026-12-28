@@ -672,14 +672,6 @@ protocol TestRequestGate: Actor {
 /// Hosts a SwiftUI view in an invisible window and drives it through accessibility.
 @MainActor
 final class HostedAccessibilityView<Content: View> {
-    /// Keeps the window off screen, along with any sheet the view presents.
-    private final class HiddenWindow: NSWindow {
-        override func beginSheet(_ sheetWindow: NSWindow, completionHandler handler: ((NSApplication.ModalResponse) -> Void)? = nil) {
-            sheetWindow.alphaValue = 0
-            super.beginSheet(sheetWindow, completionHandler: handler)
-        }
-    }
-
     private let previousAssistiveClient = TestAccessibility.isEnabled
     let host: NSHostingView<Content>
     let window: NSWindow
@@ -687,7 +679,7 @@ final class HostedAccessibilityView<Content: View> {
     init(_ content: Content, size: NSSize) {
         host = NSHostingView(rootView: content)
         host.sizingOptions = []
-        window = HiddenWindow(
+        window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
             styleMask: [.borderless], backing: .buffered, defer: false
         )
@@ -703,10 +695,10 @@ final class HostedAccessibilityView<Content: View> {
         TestAccessibility.isEnabled = previousAssistiveClient
     }
 
-    /// Finds the first element whose label or title starts with `name`, in the view or in `root`.
-    func element(_ role: NSAccessibility.Role, _ name: String, in root: NSView? = nil) -> AnyObject? {
+    /// Finds the first element whose label or title starts with `name`.
+    func element(_ role: NSAccessibility.Role, _ name: String) -> AnyObject? {
         host.layoutSubtreeIfNeeded()
-        return TestAccessibility.element(role, name, in: root ?? host)
+        return TestAccessibility.element(role, name, in: host)
     }
 }
 

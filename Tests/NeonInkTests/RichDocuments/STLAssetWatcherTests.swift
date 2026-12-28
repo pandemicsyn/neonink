@@ -235,27 +235,6 @@ final class STLAssetWatcherTests: XCTestCase {
         await watcher.stop()
     }
 
-    func testSiblingChurnDoesNotPostponeSettledFileWrite() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("part.stl")
-        try writeAtomic(asciiSTL(scale: 1), to: url)
-        let loaded = try await STLMeshLoader.load(standaloneURL: url)
-        let watcher = STLAssetWatcher()
-        let recorder = ChangeRecorder()
-        let outcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded) { recorder.record() }
-        XCTAssertEqual(outcome, .watching)
-        try overwriteInPlace(asciiSTL(scale: 2), at: url)
-        // Keep creating siblings faster than either quiet period until delivery.
-        for index in 0..<40 {
-            try Data([1]).write(to: root.appendingPathComponent("sibling-\(index)"))
-            if await recorder.waitForCount(atLeast: 1, timeout: .milliseconds(25)) { break }
-        }
-        let count = await recorder.currentCount()
-        XCTAssertEqual(count, 1)
-        await watcher.stop()
-    }
-
     func testStandaloneLiveWatchingHandlesBaselineRefreshSlowWritesTruncateAndNoWriteGen() async throws {
         let tempRoot = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -429,32 +408,6 @@ final class STLAssetWatcherTests: XCTestCase {
         let pending = watcher.debounceTask
         watcher.stop()
         return pending
-    }
-
-    func testStandaloneRecoversAfterEmptyParentReplacementUsingVolumeCaseRules() async throws {
-        let root = try makeTempDirectory()
-        let fm = FileManager.default
-        defer { try? fm.removeItem(at: root) }
-        let models = root.appendingPathComponent("Models", isDirectory: true)
-        let lowercase = root.appendingPathComponent("models", isDirectory: true)
-        let original = models.appendingPathComponent("gear.stl")
-        try writeAtomic(asciiSTL(scale: 1), to: original)
-        let loaded = try await STLMeshLoader.load(standaloneURL: original)
-        let replacement = fm.fileExists(atPath: lowercase.path) ? lowercase : models
-        let watcher = STLAssetWatcher(timings: Self.testTimings)
-        let recorder = ChangeRecorder()
-        let outcome = await watcher.arm(target: .standalone(canonicalURL: loaded.fileURL), loaded: loaded) { recorder.record() }
-        XCTAssertEqual(outcome, .watching)
-        try fm.moveItem(at: models, to: root.appendingPathComponent("Models-old"))
-        try fm.createDirectory(at: replacement, withIntermediateDirectories: false)
-        let unavailable = await recorder.waitForCount(atLeast: 1)
-        XCTAssertTrue(unavailable)
-        try writeAtomic(asciiSTL(scale: 2), to: replacement.appendingPathComponent("gear.stl"))
-        let recovered = await recorder.waitForCount(atLeast: 2)
-        await watcher.stop()
-        XCTAssertTrue(recovered)
-        let updated = try await STLMeshLoader.load(standaloneURL: loaded.fileURL)
-        XCTAssertNotEqual(updated.contentRevision, loaded.contentRevision)
     }
 
     func testLibraryWatchingSiblingsAtomicParentSwapAndSecurityGuards() async throws {

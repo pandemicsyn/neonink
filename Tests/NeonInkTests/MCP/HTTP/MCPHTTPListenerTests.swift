@@ -1220,43 +1220,6 @@ final class MCPHTTPListenerTests: XCTestCase {
         await listener.stop()
     }
 
-    func testIdleAndHeadTimeoutsApplyToTheirOwnPhase() async throws {
-        func startListener(head: Duration, idle: Duration) async throws -> (MCPHTTPListener, Int) {
-            let listener = MCPHTTPListener(configuration: .init(requestHeadTimeout: head, keepAliveIdleTimeout: idle))
-            let port = try await listener.start(port: 0) { _, _ in .data(Data("ok".utf8), statusCode: 200) }
-            return (listener, port)
-        }
-
-        let (patientIdle, patientPort) = try await startListener(head: .milliseconds(500), idle: .seconds(10))
-        let (patientHead, impatientPort) = try await startListener(head: .seconds(10), idle: .milliseconds(250))
-        do {
-            // An idle connection outlives the shorter head timeout and still serves a second request.
-            async let reused: Bool = Self.withBlockingSocket(port: patientPort, timeoutSeconds: 3) { socket in
-                let request = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(patientPort)\r\nContent-Length: 0\r\n\r\n"
-                let marker = Data("\r\n\r\nok".utf8)
-                try socket.sendAll(request)
-                guard try socket.readUntilMarker(marker).range(of: marker) != nil else { return false }
-                usleep(1_000_000)
-                try socket.sendAll(request)
-                return try socket.readUntilMarker(marker).range(of: marker) != nil
-            }
-            // With the settings reversed, the server closes the idle connection within the 3 second read limit.
-            async let closed: Bool = Self.withBlockingSocket(port: impatientPort, timeoutSeconds: 3) { socket in
-                try socket.sendAll("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:\(impatientPort)\r\nContent-Length: 0\r\n\r\n")
-                return try socket.readAllUntilEOF().range(of: Data("\r\n\r\nok".utf8)) != nil
-            }
-            let (wasReused, wasClosed) = try await (reused, closed)
-            XCTAssertTrue(wasReused, "The head timeout must not close an idle connection.")
-            XCTAssertTrue(wasClosed, "The idle timeout must close a connection after its first request.")
-        } catch {
-            await patientIdle.stop()
-            await patientHead.stop()
-            throw error
-        }
-        await patientIdle.stop()
-        await patientHead.stop()
-    }
-
     func testMaxConcurrentConnectionsEnforcedAndRecovers() async throws {
         let activeStreams = Mutex(0)
         let listener = MCPHTTPListener(

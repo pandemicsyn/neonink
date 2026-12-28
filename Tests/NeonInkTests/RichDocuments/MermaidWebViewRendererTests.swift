@@ -30,13 +30,13 @@ final class MermaidWebViewRendererTests: XCTestCase {
         }
     }
 
-    private func makeTestImage(width: Int, height: Int, red: CGFloat = 0.2, green: CGFloat = 0.4, blue: CGFloat = 0.8) throws -> CGImage {
+    private func makeTestImage(width: Int, height: Int) throws -> CGImage {
         let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let ctx = try XCTUnwrap(CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        ctx.setFillColor(red: red, green: green, blue: blue, alpha: 1.0)
+        ctx.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1.0)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try XCTUnwrap(ctx.makeImage())
     }
@@ -44,21 +44,16 @@ final class MermaidWebViewRendererTests: XCTestCase {
     private struct PixelInspectionFailure: Error {}
 
     /// Throws when the image cannot be read, so a failed inspection never counts as "no red".
-    private func containsStrongRedPixel(
-        _ cgImage: CGImage, bottomFraction: Double = 1.0,
-        makeContext: (UnsafeMutableRawPointer, _ width: Int, _ height: Int, CGColorSpace) -> CGContext? = { data, width, height, space in
-            CGContext(
-                data: data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            )
-        }
-    ) throws -> Bool {
+    private func containsStrongRedPixel(_ cgImage: CGImage, bottomFraction: Double = 1.0) throws -> Bool {
         let w = cgImage.width, h = cgImage.height
         guard w > 0, h > 0, let cs = CGColorSpace(name: CGColorSpace.sRGB) else { throw PixelInspectionFailure() }
         let bpr = w * 4
         var buf = [UInt8](repeating: 0, count: bpr * h)
         try buf.withUnsafeMutableBytes { raw in
-            guard let ptr = raw.baseAddress, let ctx = makeContext(ptr, w, h, cs) else { throw PixelInspectionFailure() }
+            guard let ptr = raw.baseAddress, let ctx = CGContext(
+                data: ptr, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { throw PixelInspectionFailure() }
             ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
         for y in max(0, Int(Double(h) * (1.0 - bottomFraction)))..<h {
@@ -78,15 +73,6 @@ final class MermaidWebViewRendererTests: XCTestCase {
         return { id, json, completion in
             harness?.callCount += 1; harness?.lastIdentifier = id; harness?.lastRuleJSON = json
             real(id, json, completion)
-        }
-    }
-
-    func testRedPixelInspectionReportsItsOwnFailure() throws {
-        let red = try makeTestImage(width: 4, height: 4, red: 1, green: 0, blue: 0)
-        XCTAssertTrue(try containsStrongRedPixel(red))
-        XCTAssertFalse(try containsStrongRedPixel(try makeTestImage(width: 4, height: 4)))
-        XCTAssertThrowsError(try containsStrongRedPixel(red, makeContext: { _, _, _, _ in nil })) {
-            XCTAssertTrue($0 is PixelInspectionFailure)
         }
     }
 

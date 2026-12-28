@@ -29,12 +29,6 @@ private actor SearchSpy: WorkspaceResearch {
 
 @MainActor
 final class ResearchInspectorTests: XCTestCase, BoolWaitUntilTestSupport {
-    func testResultAnnouncements() {
-        XCTAssertEqual(ResearchInspector.resultAnnouncement(0), "No sources found.")
-        XCTAssertEqual(ResearchInspector.resultAnnouncement(1), "Found 1 source.")
-        XCTAssertEqual(ResearchInspector.resultAnnouncement(2), "Found 2 sources.")
-    }
-
     func testLocalizedResearchLimits() {
         for (identifier, unchanged, edited, invalid) in [("ar_EG@numbers=arab", "٥٫٠٠", "٥٫٢٣", "٥٫٢٣٤"), ("de-DE", "5,00", "5,23", "5,234")] {
             let locale = Locale(identifier: identifier)

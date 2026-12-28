@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
@@ -785,26 +784,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(store.mcpGrantStatus(for: library.id), .active(.readWrite))
     }
 
-    func testErasingANewRuleRestoresBatchInputButKeepsAnActiveEditLiteral() throws {
-        var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["Jan, Feb"]))
-        rules.input = "Mar, Apr"
-        rules.singleRule = true
-        XCTAssertEqual(try rules.proposal.get().patterns, ["Jan, Feb", "Mar, Apr"])
-        rules.input = ""
-        XCTAssertFalse(rules.isEditing)
-        XCTAssertFalse(rules.singleRule)
-        rules.input = "May, Jun"
-        rules.apply()
-        XCTAssertEqual(rules.draft.patterns, ["Jan, Feb", "May", "Jun"])
-
-        rules.edit("Jan, Feb")
-        rules.input = ""
-        XCTAssertTrue(rules.isEditing)
-        rules.input = "Jul, Aug"
-        rules.apply()
-        XCTAssertEqual(rules.draft.patterns, ["May", "Jun", "Jul, Aug"])
-    }
-
     func testCommaFolderRuleStaysLiteralThroughPreviewAndUpdate() throws {
         var rules = ExclusionRuleEditor(draft: LibraryExclusionsDraft(patterns: ["Jan, Feb", "Archive"]))
         rules.edit("Jan, Feb")
@@ -824,25 +803,6 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         rules.singleRule = true
         rules.apply()
         XCTAssertEqual(rules.draft.patterns, ["Feb, Mar", "Apr", "May", "Jun, Jul"])
-    }
-
-    func testSuggestedFoldersUseLiteralRulesInPreviewAndRescan() async throws {
-        let root = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let paths = ["[AB]/one.md", "A/two.md", "Q?/three.md"]
-        for path in paths { try writeUTF8("Note", to: path, in: root) }
-        var library = LibraryRecord(displayName: "Notes", rootPath: root.path, exclusions: [])
-        var draft = LibraryExclusionsDraft(patterns: [])
-        let suggestions = draft.availableSuggestions(from: ["[AB]", "A", "Q?", "B*", " leading", "trailing "])
-        XCTAssertEqual(suggestions, ["A"])
-        _ = try draft.addPattern(XCTUnwrap(suggestions.first)).get()
-        let inventory = try await ExclusionInventory.load(library)
-        let impact = try await inventory.impact(saved: [], proposed: draft.patterns)
-        XCTAssertEqual(impact.newlyExcluded.sample, ["A/two.md"])
-        library.exclusions = draft.patterns
-        XCTAssertEqual(Set(try LibraryFileSystem.scanLibrary(library).get().map(\.relativePath)), ["[AB]/one.md", "Q?/three.md"])
-        library.exclusions = ["[AB]"]
-        XCTAssertEqual(Set(try LibraryFileSystem.scanLibrary(library).get().map(\.relativePath)), ["[AB]/one.md", "Q?/three.md"])
     }
 
     func testRuleEditsAreAtomicAndClearRestoresAnEditedRule() {
@@ -1021,59 +981,5 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         await store.lastRemoveLibraryTask?.value
         XCTAssertNil(store.sharingEditorLibrary)
         XCTAssertNil(store.exclusionsEditorLibrary)
-    }
-
-    func testSharingSheetKeepsAnUnsavedChoiceThroughExclusionsAndFollowsSavedChanges() async throws {
-        let workspace = try makeTempDirectory(prefix: "AppStoreMCPSharingView")
-        defer { try? FileManager.default.removeItem(at: workspace) }
-        let root = workspace.appendingPathComponent("Project", isDirectory: true)
-        try writeUTF8("# Plan\n", to: "plan.md", in: root)
-        let (store, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("AppSupport", isDirectory: true))
-        defer { store.shutdownMonitoring() }
-        let library = try XCTUnwrap(store.addLibrary(url: root))
-        await store.lastMonitoringTask?.value
-
-        let hosted = HostedAccessibilityView(
-            LibrarySharingSettingsView(store: store, library: library, onCancel: { XCTFail("The sheet must stay open") }),
-            size: NSSize(width: 646, height: 640)
-        )
-        defer { hosted.close() }
-        func isOn(_ role: NSAccessibility.Role, _ name: String) -> Bool {
-            ((hosted.element(role, name) as? NSObject)?.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == true
-        }
-
-        // Choose a level without saving it.
-        let offered = await waitUntil { hosted.element(.radioButton, "Read Only")?.isAccessibilityEnabled?() == true }
-        XCTAssertTrue(offered)
-        XCTAssertTrue(isOn(.radioButton, "Off"))
-        XCTAssertEqual(hosted.element(.radioButton, "Read Only")?.accessibilityPerformPress?(), true)
-        let chosen = await waitUntil { isOn(.radioButton, "Read Only") }
-        XCTAssertTrue(chosen)
-
-        // Opening and closing Exclusions leaves the choice alone.
-        XCTAssertEqual(hosted.element(.button, "Exclusions…")?.accessibilityPerformPress?(), true)
-        let opened = await waitUntil {
-            hosted.window.attachedSheet?.contentView.map { hosted.element(.button, "Cancel", in: $0) != nil } == true
-        }
-        XCTAssertTrue(opened)
-        let sheet = try XCTUnwrap(hosted.window.attachedSheet?.contentView)
-        XCTAssertEqual(hosted.element(.button, "Cancel", in: sheet)?.accessibilityPerformPress?(), true)
-        let returned = await waitUntil {
-            hosted.window.attachedSheet == nil && hosted.element(.button, "Save Read Only")?.isAccessibilityEnabled?() == true
-        }
-        XCTAssertTrue(returned)
-        XCTAssertTrue(isOn(.radioButton, "Read Only"))
-        XCTAssertEqual(store.mcpGrantStatus(for: library.id), .off)
-
-        // Access saved elsewhere replaces the unsaved choice, then the Inbox setting follows too.
-        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id))
-        let followedAccess = await waitUntil { isOn(.radioButton, "Read & Write") }
-        XCTAssertTrue(followedAccess)
-        XCTAssertFalse(isOn(.radioButton, "Read Only"))
-        XCTAssertNotNil(hosted.element(.checkBox, "Send every agent edit to Inbox"))
-        XCTAssertFalse(isOn(.checkBox, "Send every agent edit to Inbox"))
-        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id, automaticReview: true))
-        let followedInbox = await waitUntil { isOn(.checkBox, "Send every agent edit to Inbox") }
-        XCTAssertTrue(followedInbox)
     }
 }

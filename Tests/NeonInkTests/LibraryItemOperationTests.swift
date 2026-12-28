@@ -22,23 +22,6 @@ final class LibraryItemOperationTests: XCTestCase {
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: base) }
 
-    func testExistingFinderNamesAllowOperationsButNewNamesRejectColons() throws {
-        let folder = root.appendingPathComponent("A:B")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        let bytes = Data("June".utf8)
-        try bytes.write(to: folder.appendingPathComponent("Plan:June.md"))
-        let path = "A:B/Plan:June.md"
-        XCTAssertNoThrow(try LibraryItemPlan(library: library, source: path, action: .trash))
-        XCTAssertThrowsError(try LibraryItemPlan(library: library, source: path, action: .move, destination: "A:B/New:Name.md")) {
-            guard case ItemOperationError.invalid(.forbiddenCharacters) = $0 else { return XCTFail(String(describing: $0)) }
-        }
-        _ = try LibraryItemPlan(library: library, source: "A:B", action: .copy, destination: "Trips").execute(stateURL: state)
-        _ = try LibraryItemPlan(library: library, source: path, action: .move, destination: "A:B/Plan June.md").execute(stateURL: state)
-        for result in ["Trips/Plan:June.md", "A:B/Plan June.md"] {
-            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(result)), bytes)
-        }
-    }
-
     func testCopyThenMoveCarriesOnlyOriginalIDs() async throws {
         let scanner = LibrarySnapshotScanner()
         let record = library

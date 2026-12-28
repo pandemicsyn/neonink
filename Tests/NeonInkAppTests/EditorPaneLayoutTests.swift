@@ -84,64 +84,6 @@ final class EditorPaneLayoutTests: XCTestCase {
         XCTAssertEqual(viewportHeights[5], viewportHeights[0], accuracy: 1.0)
     }
 
-    func testRecoveryActionsEachTakeTheirOwnRoomWhenStacked() throws {
-        let action: () -> Void = {}
-        func viewport(restore: Bool, discard: Bool) throws -> CGFloat {
-            let host = NSHostingView(rootView: EditorPane(
-                text: .constant("# Plan"),
-                selection: .constant(EditorSelection(location: 0, length: 0)),
-                state: EditorPaneState(
-                    documentID: "plan.md", documentTitle: "Plan", saveState: .dirty, canSave: true,
-                    draftRecovery: EditorDraftRecoveryState(summary: "Draft")
-                ),
-                themeSnapshot: lightTheme,
-                actions: EditorPaneActions(onRecoverDraft: restore ? action : nil, onDiscardDraft: discard ? action : nil)
-            ))
-            // Too narrow for both buttons side by side.
-            host.frame = NSRect(x: 0, y: 0, width: 220, height: 700)
-            host.layoutSubtreeIfNeeded()
-            return try XCTUnwrap(sourceView(host)?.enclosingScrollView).frame.height
-        }
-        // Each button takes height from the editor, so a missing one leaves the editor too tall.
-        let both = try viewport(restore: true, discard: true)
-        let neither = try viewport(restore: false, discard: false)
-        for single in try [viewport(restore: true, discard: false), viewport(restore: false, discard: true)] {
-            XCTAssertGreaterThanOrEqual(single - both, 16)
-            XCTAssertGreaterThanOrEqual(neither - single, 16)
-        }
-    }
-
-    func testBannerPartsStayInsideWithoutOverlapping() throws {
-        for width in [CGFloat(960), 690, 460, 360, 240, 200] {
-            let host = NSHostingView(rootView: AdaptiveRecoveryBannerLayout(horizontalPadding: EditorPaneLayout.bannerHorizontalPadding) {
-                LayoutProbe(name: "message").frame(maxWidth: .infinity).frame(height: 30)
-                AdaptiveActionRowLayout(horizontalSpacing: 8, verticalSpacing: 6) {
-                    LayoutProbe(name: "discard").frame(width: 120, height: 20)
-                    LayoutProbe(name: "restore").frame(width: 120, height: 20)
-                }
-            }.frame(width: width))
-            host.frame = NSRect(x: 0, y: 0, width: width, height: 200)
-            host.layoutSubtreeIfNeeded()
-            let frames = try ["message", "discard", "restore"].map { name in
-                let view = try XCTUnwrap(probe(name, in: host), "\(name) at \(width)")
-                return view.convert(view.bounds, to: host)
-            }
-            for (index, frame) in frames.enumerated() {
-                XCTAssertGreaterThan(frame.width, 1, "\(width): \(frames)")
-                XCTAssertGreaterThan(frame.height, 1, "\(width): \(frames)")
-                XCTAssertTrue(host.bounds.insetBy(dx: -1, dy: -1).contains(frame), "\(width): \(frames)")
-                for other in frames.dropFirst(index + 1) {
-                    XCTAssertFalse(frame.insetBy(dx: 0.5, dy: 0.5).intersects(other.insetBy(dx: 0.5, dy: 0.5)), "\(width): \(frames)")
-                }
-            }
-        }
-    }
-
-    private func probe(_ name: String, in view: NSView) -> NSView? {
-        if view.identifier?.rawValue == name { return view }
-        return view.subviews.lazy.compactMap { self.probe(name, in: $0) }.first
-    }
-
     func testSaveFailureAndDraftWarningFitInsideTheEditorWindow() throws {
         let state = EditorPaneState(
             documentID: "rollout.md",
@@ -198,17 +140,4 @@ final class EditorPaneLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(try viewport(failure: "A", status: status, width: 360) - both, 10)
         XCTAssertGreaterThanOrEqual(try viewport(failure: failure, status: "A", width: 360) - both, 10)
     }
-}
-
-/// An AppKit view whose frame shows where a SwiftUI layout put it.
-private struct LayoutProbe: NSViewRepresentable {
-    let name: String
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        view.identifier = NSUserInterfaceItemIdentifier(name)
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
 }

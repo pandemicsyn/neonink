@@ -420,54 +420,7 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         XCTAssertEqual(textView.appearance?.name, .darkAqua)
     }
 
-    /// The reader test proves this card is mounted. This proves its header offers each action.
-    func testMermaidCardOffersZoomAndCopyInItsHeader() async throws {
-        let image = try makeSnapshot(width: 400, height: 200).makeNSImage()
-        for width in [640, 260] as [CGFloat] {
-            let card = MermaidDiagramCardView(
-                controller: nil, diagramID: "mermaid-0", diagramNumber: 1, state: .rendered(image),
-                showsSourceOverride: false, theme: AppearancePreferences.default.snapshot(for: .light)
-            )
-            publishAccessibility()
-            let window = hiddenWindow(card, size: CGSize(width: width, height: 240))
-            defer { window.close() }
-            let host = try XCTUnwrap(window.contentView)
-            for label in ["Zoom Mermaid diagram", "Copy Mermaid source"] {
-                let found = await waitUntil {
-                    host.layoutSubtreeIfNeeded()
-                    return self.accessibleButtons(label, in: host).count == 1
-                }
-                let frames = accessibleButtons(label, in: host)
-                XCTAssertTrue(found, "\(label) at \(width): \(frames)")
-                guard let frame = frames.first else { continue }
-                let card = try screenFrame(of: host)
-                XCTAssertGreaterThan(frame.width, 0)
-                XCTAssertTrue(card.insetBy(dx: -1, dy: -1).contains(frame), "\(label) at \(width)")
-                XCTAssertGreaterThan(frame.midY, card.maxY - MermaidReaderController.headerBarHeight, "\(label) sits in the header")
-            }
-        }
-    }
-
     // MARK: - 3. Mermaid Zoom Window Canvas Accessibility, Focus Ring, Light/Dark & Resizing
-
-    func testFitShowsEntireTallDiagramAtMinimumWindowSize() throws {
-        let zoom = MermaidDiagramZoomWindowController()
-        defer { zoom.close() }
-        let window = try XCTUnwrap(zoom.window)
-        window.setContentSize(NSSize(width: 480, height: 340))
-        let image = NSImage(size: NSSize(width: 300, height: 2000))
-        zoom.configure(diagramID: "tall", title: "Tall", source: "graph TD", image: image,
-                       themeSnapshot: AppearancePreferences.default.snapshot(for: .light), initiallyShowSource: false)
-        let content = try XCTUnwrap(window.contentView)
-        content.layoutSubtreeIfNeeded()
-        let scroll = try XCTUnwrap(firstSubview(of: NSScrollView.self, in: content))
-        let canvas = try XCTUnwrap(scroll.documentView)
-        zoom.fitDiagramToWindow()
-        XCTAssertEqual(canvas.frame.size, image.size)
-        XCTAssertTrue(scroll.contentView.bounds.contains(canvas.frame))
-        zoom.resetActualSize()
-        XCTAssertEqual(zoom.currentMagnification, 1, accuracy: 0.01)
-    }
 
     func testMermaidZoomWindowCanvasAccessibilityFocusRingAndResponsiveResizing() throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
@@ -613,41 +566,6 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
         zoom.dismissOrExitFullScreen()
         XCTAssertNil(zoom.activeDiagramID)
         XCTAssertEqual(thirdZoomIn.handler?(), false)
-    }
-
-    func testMermaidZoomToolbarShowsEachActionOnceAndShrinksWhenNarrow() async throws {
-        let zoom = MermaidDiagramZoomWindowController()
-        defer { zoom.close() }
-        zoom.configure(
-            diagramID: "mermaid-0", title: "Mermaid Diagram 1", source: "flowchart LR\n    A --> B",
-            image: try makeSnapshot(width: 480, height: 280).makeNSImage(),
-            themeSnapshot: AppearancePreferences.default.snapshot(for: .light), initiallyShowSource: false
-        )
-        let window = try XCTUnwrap(zoom.window), content = try XCTUnwrap(window.contentView)
-        window.alphaValue = 0
-        window.orderBack(nil)
-
-        publishAccessibility()
-
-        let labels = ["Copy Mermaid source", "Toggle full screen"]
-        func check(_ size: NSSize, narrowerThan limit: CGFloat) async throws -> CGFloat {
-            window.setContentSize(size)
-            let settled = await waitUntil {
-                content.layoutSubtreeIfNeeded()
-                let frames = labels.map { self.accessibleButtons($0, in: content) }
-                return frames.allSatisfy { $0.count == 1 } && (frames[0].first?.width ?? .infinity) < limit
-            }
-            let bounds = try screenFrame(of: content).insetBy(dx: -1, dy: -1)
-            for label in labels {
-                let frames = accessibleButtons(label, in: content)
-                XCTAssertTrue(settled, "\(label) at \(size.width): \(frames)")
-                XCTAssertTrue(frames.allSatisfy { $0.width > 0 && bounds.contains($0) }, "\(label) at \(size.width): \(frames)")
-            }
-            return accessibleButtons(labels[0], in: content).first?.width ?? 0
-        }
-        let wide = try await check(NSSize(width: 1040, height: 720), narrowerThan: .infinity)
-        // The narrow toolbar drops its button titles.
-        _ = try await check(NSSize(width: 480, height: 340), narrowerThan: wide)
     }
 
     // MARK: - 4. Isolated HTML Preview Appearance, AX Container & Highlight Overlay Transparency

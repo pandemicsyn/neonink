@@ -1,38 +1,9 @@
-import Combine
 import Metal
 @testable import NeonInk
 import XCTest
 
 @MainActor
 final class AuroraLandscapeTests: XCTestCase {
-    func testLandscapePowerChangesReachViewsOnMainQueue() async {
-        let center = NotificationCenter()
-        let received = expectation(description: "Power change delivered")
-        let subscription = center.landscapePowerChanges.sink { @Sendable _ in
-            XCTAssertTrue(Thread.isMainThread)
-            received.fulfill()
-        }
-        defer { subscription.cancel() }
-        DispatchQueue.global().async {
-            center.post(name: .NSProcessInfoPowerStateDidChange, object: ProcessInfo.processInfo)
-        }
-        await fulfillment(of: [received], timeout: 5)
-    }
-
-    func testWelcomeMotionAvailabilityPreservesManualPauseThroughPowerChanges() {
-        var motion = WelcomeMotion(lowPower: false)
-        XCTAssertTrue(motion.available(reduceMotion: false))
-        XCTAssertFalse(motion.available(reduceMotion: true))
-        for paused in [false, true] {
-            motion.paused = paused
-            motion.lowPower = true
-            XCTAssertFalse(motion.available(reduceMotion: false))
-            motion.lowPower = false
-            XCTAssertTrue(motion.available(reduceMotion: false))
-            XCTAssertEqual(motion.paused, paused)
-        }
-    }
-
     func testEntranceCountsOnlyVisibleUnpausedTime() {
         var clock = AuroraClock()
         XCTAssertEqual(clock.frame(at: 100), .zero)

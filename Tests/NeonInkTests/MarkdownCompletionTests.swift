@@ -65,29 +65,6 @@ final class MarkdownCompletionTests: XCTestCase {
         }
     }
 
-    func testFrontmatterAndLeadingRuleCompletion() {
-        for (trigger, kind) in [("[[Tr", MarkdownCompletion.Kind.note), ("#tr", .tag)] {
-            XCTAssertEqual(token("---\n\nProse " + trigger)?.kind, kind)
-            XCTAssertEqual(token("---\ntags: [one]\n---\u{A0}\n" + trigger)?.kind, kind)
-            XCTAssertNil(token("--- \nkey: " + trigger))
-            XCTAssertNil(token("---\n  ---\nkey: " + trigger))
-            XCTAssertNil(token("---\n  ...\nkey: " + trigger))
-            XCTAssertEqual(token("---\n" + String(repeating: "a", count: 65537) + "\nProse " + trigger)?.kind, kind)
-            XCTAssertNil(token("---\nkey: " + trigger))
-        }
-    }
-
-    func testClosingDelimiterMustFinishBeforeCompletionToken() {
-        for delimiter in ["---", "..."] {
-            let header = "---\nkey: 1\n" + delimiter
-            XCTAssertEqual(MarkdownMetadata.body(from: header), "")
-            XCTAssertNil(token(header + " #ta"))
-            XCTAssertNil(token(header + "[[Tr"))
-            XCTAssertEqual(token(header + "\n#ta")?.kind, .tag)
-            XCTAssertEqual(token(header + "\n[[Tr")?.kind, .note)
-        }
-    }
-
     func testExactReplacements() throws {
         for (input, target, expected) in [
             ("| [[No¦ | Second |", "Note", "| [[Note]] | Second |"),

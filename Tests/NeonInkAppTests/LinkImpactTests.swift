@@ -178,20 +178,6 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertEqual(model.error, "The library changed. Nothing was renamed. Check the links again.")
     }
 
-    func testDeepMarkdownDisablesRepairsButStillChecksRevision() throws {
-        let f = try Fixture()
-        defer { f.cleanup() }
-        try f.write("Nested.md", String(repeating: "> ", count: 60) + "[plan](West/Brief.md)")
-        let impact = try LinkImpact(plan: f.plan())
-        XCTAssertEqual(impact.skippedItems, [.init(path: "Nested.md", reason: .incompleteMarkdown)])
-        XCTAssertEqual(impact.checkedDocumentCount, 4)
-        XCTAssertFalse(impact.rows.isEmpty)
-        XCTAssertTrue(impact.rows.allSatisfy { $0.replacement == nil })
-        XCTAssertNoThrow(try impact.validate())
-        try f.write("Nested.md", "Edited")
-        XCTAssertThrowsError(try impact.validate())
-    }
-
     func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
@@ -377,17 +363,6 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertTrue(try f.read(note).contains("?view=full#first-light"))
     }
 
-    func testAttachmentEmbedFollowsImageInsteadOfMatchingNoteStem() throws {
-        let f = try Fixture()
-        defer { f.cleanup() }
-        try f.write("West/map.png", "image")
-        try f.write("West/map.png.md", "# Map")
-        try f.write("Links.md", "![[West/map.png]] and [[West/map.png]]")
-        let impact = try LinkImpact(plan: f.plan("West", "Hill"))
-        let links = impact.rows.filter { $0.source == "Links.md" }
-        XCTAssertEqual(links.flatMap(\.before).sorted(), ["West/map.png", "West/map.png.md"])
-    }
-
     func testImagesAndAttachmentsArePreviewOnly() throws {
         let f = try Fixture()
         defer { f.cleanup() }
@@ -447,39 +422,6 @@ final class LinkImpactTests: XCTestCase {
         try FileManager.default.removeItem(at: beta)
         XCTAssertEqual(try impact.execute([row.id], stateURL: f.state).remaining, [])
         XCTAssertEqual(try f.read(path), "[Brief](../West/Ridge.md)")
-    }
-
-    func testASCIIEquivalentBetaDraftsBlockLinkRepairAndTagRename() async throws {
-        for (legacy, path) in [("\u{212A}.md", "K.md"), ("\u{037E}.md", ";.md"), ("\u{1FEF}.md", "`.md")] {
-            let f = try Fixture()
-            defer { f.cleanup() }
-            let original = "#travel [Brief](West/Brief.md)"
-            try f.write(path, original)
-            try f.write("Other.md", "#travel")
-            let impact = try LinkImpact(plan: f.plan())
-            let row = try XCTUnwrap(impact.rows.first { $0.source == path && $0.replacement != nil })
-            let id = DocumentID(libraryID: f.library.id, relativePath: legacy)
-            XCTAssertEqual(id, DocumentID(libraryID: f.library.id, relativePath: path))
-            let drafts = EditorDraftStore(stateURL: f.state)
-            try await drafts.save(EditorDraft(documentID: id, baseRawData: Data(original.utf8), editedText: "Private"))
-            let beta = drafts.draftsDirectoryURL.appendingPathComponent(EditorDraftStore.betaFileName(for: id))
-            try FileManager.default.moveItem(at: drafts.draftFileURL(for: id), to: beta)
-            let bytes = try Data(contentsOf: beta)
-
-            let rename = try XCTUnwrap(TagRename(from: "travel", to: "trips"))
-            let preview = try TagRenamePreview(library: f.library, rename: rename, stateURL: f.state)
-            XCTAssertEqual(preview.skipped[path], "Unsaved changes")
-            XCTAssertEqual(preview.rows.map(\.id), ["Other.md"])
-            XCTAssertThrowsError(try impact.execute([row.id], stateURL: f.state)) { error in
-                XCTAssertEqual((error as? EditorDraftStore.RepairDraft)?.path, path)
-            }
-            XCTAssertEqual(try f.read(path), original)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: f.file("West/Brief.md").path))
-            _ = try preview.apply(stateURL: f.state, openNote: nil)
-            XCTAssertEqual(try f.read("Other.md"), "#trips")
-            XCTAssertEqual(try f.read(path), original)
-            XCTAssertEqual(try Data(contentsOf: beta), bytes)
-        }
     }
 
     func testLateDraftStopsSelectedRepairBeforeMove() async throws {

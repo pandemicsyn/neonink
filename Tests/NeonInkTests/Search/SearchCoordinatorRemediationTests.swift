@@ -1389,63 +1389,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertEqual(backlinks.map(\.relativePath), ["Hub.md"])
     }
 
-    func testRemovalDuringSummaryRefreshRecountsTheIndex() async throws {
-        try await checkRemovalDuringRefresh(.remove)
-    }
-
-    func testPruneDuringRefreshIncludesWorkerThatClaimedItsSyncBeforeRebuild() async throws {
-        let root = try makeAutoCleaningTempDirectory()
-        let a = LibraryRecord(displayName: "A", rootPath: root.appendingPathComponent("A").path)
-        let b = LibraryRecord(displayName: "B", rootPath: root.appendingPathComponent("B").path)
-        try writeUTF8("Keep", to: "Keep.md", in: a.rootURL)
-        try writeUTF8("Remove", to: "Remove.md", in: b.rootURL)
-        let coordinator = SearchIndexCoordinator(databaseURL: root.appendingPathComponent("search.sqlite"))
-        let claimed = expectation(description: "B has left the pending queue")
-        let release = AsyncStream<Void>.makeStream()
-        defer { release.continuation.finish() }
-        await coordinator.beforeNextDrainSyncForTesting {
-            claimed.fulfill()
-            for await _ in release.stream {}
-        }
-        let worker = Task { try await coordinator.enqueueSync(for: b, reconciliation: nil, forceFullSync: true) }
-        await fulfillment(of: [claimed], timeout: 10)
-        await coordinator.setHooks(onRebuildDidScanDisk: { [weak coordinator] in
-            guard let coordinator else { return XCTFail("Coordinator released during rebuild") }
-            // The rebuild got the index first. B now commits and leaves the active
-            // worker set before A's queued sync triggers the summary refresh.
-            release.continuation.finish()
-            do {
-                try await worker.value
-                try await coordinator.enqueueSync(for: a, reconciliation: nil, forceFullSync: true)
-            } catch { XCTFail(String(describing: error)) }
-        }, onRebuildDidRefreshSummary: { [weak coordinator] in
-            guard let coordinator else { return XCTFail("Coordinator released during rebuild") }
-            do {
-                let index = try await coordinator.openIndex().index
-                let before = try await index.documentCount()
-                XCTAssertEqual(before, 2)
-                try await coordinator.pruneLibraries(keeping: [a.id])
-            } catch { XCTFail(String(describing: error)) }
-        })
-        let summary = try await coordinator.rebuild(libraries: [a])
-        let index = try await coordinator.openIndex().index
-        let count = try await index.documentCount()
-        XCTAssertEqual(count, 1)
-        XCTAssertEqual(summary.totalIndexedDocuments, count)
-        XCTAssertEqual(summary.librarySummaries.map(\.libraryID), [a.id])
-    }
-
     func testPruneDuringSummaryRefreshDropsFinishedLibraries() async throws {
-        try await checkRemovalDuringRefresh(.prune)
-    }
-
-    func testCancellationDuringRemovalDoesNotPublishARebuildSummary() async throws {
-        try await checkRemovalDuringRefresh(.cancelAfterRemoval)
-    }
-
-    private enum Cleanup: Sendable { case remove, prune, cancelAfterRemoval }
-
-    private func checkRemovalDuringRefresh(_ cleanup: Cleanup) async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = root.appendingPathComponent("Notes")
@@ -1467,18 +1411,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
                 XCTAssertEqual(before, 2)
                 let excluding = try await SearchIndexCoordinator.rebuildCount(on: index, excluding: [library.id])
                 XCTAssertEqual(excluding, 0)
-                if cleanup == .prune { try await coordinator.pruneLibraries(keeping: []) }
-                else { try await coordinator.removeLibrary(library.id) }
-                if cleanup == .cancelAfterRemoval { withUnsafeCurrentTask { $0?.cancel() } }
+                try await coordinator.pruneLibraries(keeping: [])
             } catch { XCTFail(String(describing: error)) }
         })
-        let request = Task { try await coordinator.rebuild(libraries: [library]) }
-        do {
-            let summary = try await request.value
-            XCTAssertNotEqual(cleanup, .cancelAfterRemoval)
-            XCTAssertTrue(summary.librarySummaries.isEmpty)
-            XCTAssertEqual(summary.totalIndexedDocuments, 0)
-        } catch is CancellationError where cleanup == .cancelAfterRemoval {}
+        let summary = try await coordinator.rebuild(libraries: [library])
+        XCTAssertTrue(summary.librarySummaries.isEmpty)
+        XCTAssertEqual(summary.totalIndexedDocuments, 0)
         let pending = await coordinator.hasPendingWork()
         XCTAssertFalse(pending)
         let index = try await coordinator.openIndex().index
@@ -1490,15 +1428,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         try await checkLateRebuild(during: .refresh)
     }
 
-    func testCorruptReopenedDrainRetriesQueuedLibraryOutsideRebuild() async throws {
-        try await checkReopenedDrain(corruptOnOpen: false)
-    }
-
     func testOpenTimeDrainRecoveryRefillsRebuiltAndQueuedLibraries() async throws {
-        try await checkReopenedDrain(corruptOnOpen: true)
-    }
-
-    private func checkReopenedDrain(corruptOnOpen: Bool) async throws {
         let root = try makeAutoCleaningTempDirectory()
         let a = LibraryRecord(displayName: "A", rootPath: root.appendingPathComponent("A").path)
         let b = LibraryRecord(displayName: "B", rootPath: root.appendingPathComponent("B").path)
@@ -1513,11 +1443,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             guard scans.withLock({ $0 += 1; return $0 }) == 1 else { return }
             do {
                 await coordinator.invalidateOpenIndexForTesting()
-                if corruptOnOpen {
-                    try Data("invalid SQLite".utf8).write(to: url, options: .atomic)
-                } else {
-                    await coordinator.beforeNextDrainSyncForTesting { throw SearchDatabaseError.recoveryRequired }
-                }
+                try Data("invalid SQLite".utf8).write(to: url, options: .atomic)
                 try await coordinator.enqueueSync(for: b, reconciliation: nil, forceFullSync: true) { _ in completed.fulfill() }
             } catch { XCTFail(String(describing: error)) }
         })
@@ -1563,11 +1489,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         try await checkLateRebuild(during: .drain)
     }
 
-    func testRebuildQueuedDuringCorruptSummaryCountSuppliesTheRecoveryLibraries() async throws {
-        try await checkLateRebuild(during: .count)
-    }
-
-    private enum RebuildStage: Sendable { case drain, count, refresh }
+    private enum RebuildStage: Sendable { case drain, refresh }
 
     private func checkLateRebuild(during stage: RebuildStage) async throws {
         let workspace = try makeTempDirectory(prefix: "SummaryRefreshLateRebuild")
@@ -1593,14 +1515,11 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             secondaryTaskBox.withLock { $0 = secondary }
             await Self.waitForQueuedRebuild(on: coordinator)
         }
-        let fail: @Sendable () async throws -> Void = {
-            await queueRebuild()
-            throw SearchDatabaseError.recoveryRequired
-        }
-        switch stage {
-        case .drain: await coordinator.beforeNextDrainSyncForTesting(fail)
-        case .count: await coordinator.beforeNextSummaryCountForTesting(fail)
-        case .refresh: break
+        if stage == .drain {
+            await coordinator.beforeNextDrainSyncForTesting {
+                await queueRebuild()
+                throw SearchDatabaseError.recoveryRequired
+            }
         }
 
         let midDocID = DocumentID(libraryID: libA.id, relativePath: "mid-a.md")

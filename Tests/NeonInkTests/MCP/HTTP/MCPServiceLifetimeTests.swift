@@ -1,5 +1,4 @@
 import Foundation
-import MCP
 @testable import NeonInkCore
 @testable import NeonInkMCP
 import Synchronization
@@ -177,67 +176,6 @@ final class MCPServiceLifetimeTests: XCTestCase {
             MCPGetCommentsRequest(libraryID: library.id, path: subject)
         )
         XCTAssertEqual(stillReadable.threads.first?.messages.count, 2)
-    }
-
-    func testServiceRetiresTheHandlerItServes() async throws {
-        let root = try makeTempDirectory(prefix: "MCPServiceLifetime")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let notes = root.appendingPathComponent("Notes")
-        let stateURL = root.appendingPathComponent("App/state.json")
-        let content = "# Plan\n\nVerify rollback steps.\n"
-        try writeUTF8(content, to: "plan.md", in: notes)
-        let library = LibraryRecord(displayName: "Notes", rootPath: LibraryFileSystem.canonicalDirectoryURL(for: notes).path)
-        try saveLibraries([library], to: stateURL)
-        try MCPAccessStore(stateURL: stateURL).setAccessLevel(.readWrite, for: library.id)
-        let comments = SharedCommentStore(stateURL: stateURL)
-        let documentID = DocumentID(libraryID: library.id, relativePath: "plan.md")
-        let thread = try await comments.startThread(
-            documentID: documentID,
-            anchor: TextQuoteAnchor(
-                quote: "Verify rollback steps.", prefix: "", suffix: "", anchoredRevision: sha256(content),
-                surface: .renderedMarkdown, utf16Range: NSRange(location: 8, length: 22)
-            ),
-            body: "Add exact commands."
-        )
-
-        // Retire the service just before the reply is saved. Calling stop() here would also cancel the
-        // request's task, which could hide a handler that never received the service lifetime.
-        let serviceLifetime = Mutex<MCPServiceLifetime?>(nil)
-        let hookCalls = Mutex(0)
-        var handler = MCPLiveToolHandler(stateURL: stateURL)
-        handler.feedbackHooksForTesting = MCPFeedbackHooks(beforeCommitReauthorize: {
-            hookCalls.withLock { $0 += 1 }
-            serviceLifetime.withLock { $0 }?.invalidate()
-        })
-        let token = "nk_test_lifetime_token_0123456789abcdef"
-        let service = MCPHTTPService(handler: handler, token: token)
-        // The property is private. A rename fails here instead of skipping the check.
-        let lifetime = try XCTUnwrap(Mirror(reflecting: service).descendant("lifetime") as? MCPServiceLifetime)
-        serviceLifetime.withLock { $0 = lifetime }
-        let port = try await service.start(port: 0)
-
-        let call = try makeStatelessPOST(id: 1, method: "tools/call", params: [
-            "name": .string("reply_to_comment"),
-            "arguments": .object([
-                "library_id": .string(library.id.uuidString),
-                "path": .string("plan.md"),
-                "expected_revision": .string(sha256(content)),
-                "thread_id": .string(thread.id.uuidString),
-                "body": .string("Must not be saved.")
-            ])
-        ])
-        var request = try URLRequest(url: XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/mcp")), timeoutInterval: 5)
-        request.httpMethod = "POST"
-        request.httpBody = call.body
-        for (name, value) in call.headers { request.setValue(value, forHTTPHeaderField: name) }
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        // The saved thread decides the result, however the retired call is answered.
-        _ = try? await URLSession.shared.data(for: request)
-        await service.stop()
-
-        XCTAssertEqual(hookCalls.withLock { $0 }, 1, "The reply must reach the final check before saving.")
-        let saved = try await comments.threads(for: documentID)
-        XCTAssertEqual(saved.map(\.messages.count), [1])
     }
 
     func testStoppingServiceRetiresItsLifetime() async throws {

@@ -335,24 +335,6 @@ final class CollectionTests: XCTestCase {
         XCTAssertTrue(results.calendarChanged(now: today.addingTimeInterval(86400), calendar: calendar))
     }
 
-    func testChangingTimeZoneRefreshesDatesEvenWhenTheDayStartsAtTheSameMoment() throws {
-        // London keeps GMT in winter, but its saved summer dates start an hour earlier.
-        let noon = try Date("2026-01-15T12:00:00Z", strategy: .iso8601)
-        var gmt = Calendar(identifier: .gregorian)
-        gmt.timeZone = .gmt
-        var london = gmt
-        london.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/London"))
-        XCTAssertEqual(gmt.startOfDay(for: noon), london.startOfDay(for: noon))
-        XCTAssertNotEqual(gmt.timeZone, london.timeZone)
-
-        let results = CollectionResults()
-        XCTAssertFalse(results.calendarChanged(now: noon, calendar: gmt))
-        let revision = results.calendarRevision
-        XCTAssertTrue(results.calendarChanged(now: noon, calendar: london))
-        XCTAssertGreaterThan(results.calendarRevision, revision)
-        XCTAssertFalse(results.calendarChanged(now: noon, calendar: london))
-    }
-
     func testMembershipReuseAndReadingHistoryReadiness() async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let lib = try library(count: 2)

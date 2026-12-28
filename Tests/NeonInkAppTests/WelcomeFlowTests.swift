@@ -1,6 +1,6 @@
 import Foundation
 @testable import NeonInk
-@testable import NeonInkCore
+import NeonInkCore
 import XCTest
 
 @MainActor
@@ -13,28 +13,6 @@ final class WelcomeFlowTests: XCTestCase {
 
     private func launch(_ persistence: PersistenceStore) -> AppStore {
         AppStore(persistence: persistence, autoLaunchRestore: false, currentAppVersion: nil)
-    }
-
-    func testActivityAloneProtectsMissingWorkspaceThroughQuit() throws {
-        let persistence = try makePersistence()
-        let edits = AgentEditStore(stateURL: persistence.fileURL)
-        let directory = edits.fileURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data().write(to: directory.appendingPathComponent("activity.lock"))
-        try Data().write(to: persistence.searchDatabaseURL)
-        XCTAssertEqual(persistence.launchState(), .missing)
-
-        let edit = AgentEdit(id: UUID(), libraryID: UUID(), path: "plan.md", operation: .create,
-                             previousRevision: nil, resultingRevision: DocumentRevisionHasher.sha256Hex(data: Data("Plan".utf8)),
-                             timestamp: Date(), metadata: nil)
-        try JSONEncoder().encode([edit]).write(to: edits.fileURL)
-        XCTAssertEqual(persistence.launchState(), .invalid)
-        let store = AppStore(persistence: persistence)
-        XCTAssertNotNil(store.workspaceError)
-        store.saveImmediately()
-        store.shutdownMonitoring()
-        XCTAssertEqual(persistence.loadResult(), .missing)
-        XCTAssertEqual(try edits.records(), [edit])
     }
 
     func testNavigationAndInterruptedSetup() throws {

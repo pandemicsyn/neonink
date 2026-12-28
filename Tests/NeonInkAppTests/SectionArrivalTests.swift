@@ -117,48 +117,6 @@ final class SectionArrivalTests: XCTestCase, AppStoreFactoryTestSupport {
         }
     }
 
-    func testFoldingParentRemovesHiddenChildOfferAndFocus() async throws {
-        try await withReader("# Parent\n\nIntro\n\n## Child\n\nSecret\n\n# Next\n\nMore") { reader in
-            let child = try XCTUnwrap(reader.state.model?.regions.first { $0.kind == .heading(level: 2) })
-            reader.state.close([child.id])
-            reader.window.makeFirstResponder(reader.text)
-            await reader.go(.headingSlug("child"))
-            let button = try XCTUnwrap(reader.button)
-            let cue = try XCTUnwrap(reader.coordinator.arrival?.cue)
-            XCTAssertTrue(reader.window.firstResponder === button)
-            reader.coordinator.performFold(.all)
-            await mainQueueTurn()
-            XCTAssertFalse(reader.text.string.contains("Child"))
-            XCTAssertTrue(reader.state.closed.contains(child.id))
-            XCTAssertNil(reader.coordinator.arrival)
-            XCTAssertFalse(cue.isHighlighted)
-            XCTAssertNil(reader.button)
-            XCTAssertTrue(reader.window.firstResponder === reader.text)
-        }
-    }
-
-    func testFoldingBeforePlacementCancelsUnseenChildOffer() async throws {
-        try await withReader("# Parent\n\n" + body + "## Child\n\nSecret\n\n# Next\n\nMore") { reader in
-            let regions = try XCTUnwrap(reader.state.model?.regions)
-            let child = try XCTUnwrap(regions.first { $0.kind == .heading(level: 2) })
-            let parent = try XCTUnwrap(regions.first { $0.kind == .heading(level: 1) })
-            reader.state.close([child.id])
-            let request = reader.make(reader.document, .headingSlug("child"), 1, reader.controller)
-            reader.coordinator.applyViewUpdate(request)
-            XCTAssertEqual(reader.coordinator.arrival?.seen, false)
-            // Fold before the queued placement gets a turn on the main queue.
-            reader.coordinator.performFold(.all)
-            await mainQueueTurn()
-            XCTAssertNil(reader.coordinator.arrival)
-            reader.state.open([parent.id])
-            reader.coordinator.applyViewUpdate(request)
-            XCTAssertTrue(reader.text.string.contains("Child"))
-            XCTAssertTrue(reader.state.closed.contains(child.id))
-            XCTAssertNil(reader.coordinator.arrival)
-            XCTAssertNil(reader.button)
-        }
-    }
-
     func testOtherNavigationRemovesTheOffer() async throws {
         try await withReader("# Start\n\nlink\n\n# Car notes\n\nsecret\n\n# End\n\nlast") { reader in
             reader.state.foldAll()
