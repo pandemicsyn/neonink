@@ -1809,8 +1809,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
             XCTAssertTrue(reachedWriteWait)
 
             // Replace persisted threads with an empty valid file and revoke access before releasing lock.
-            try Data("{\"schemaVersion\":1,\"threads\":[]}\n".utf8)
-                .write(to: commentStore.storageFileURL, options: .atomic)
+            let emptiedBytes = Data("{\"schemaVersion\":1,\"threads\":[]}\n".utf8)
+            try emptiedBytes.write(to: commentStore.storageFileURL, options: .atomic)
             try accessStore.revokeAccess(for: lib.id)
             _ = Darwin.close(lockFD)
             lockClosed = true
@@ -1822,6 +1822,8 @@ final class MCPFeedbackServiceTests: XCTestCase {
                 XCTAssertEqual(error, .accessDenied)
                 assertNoLeak(error, forbiddenSubstrings: forbidden)
             }
+            // Check before restoring the baseline, which would hide a write made ahead of the denial.
+            XCTAssertEqual(try Data(contentsOf: commentStore.storageFileURL), emptiedBytes)
         }
 
         // Restore baseline thread and re-grant access for root swap test.
