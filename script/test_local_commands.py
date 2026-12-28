@@ -408,8 +408,10 @@ class LocalCommandsTests(unittest.TestCase):
         self.assertIsNotNone(suites)
         self.assertEqual([s for s, _ in suites], ["NeonInkTests.ChildTests", "NeonInkTests.SharedBase"])
 
+        (tdir / "Aliases.swift").write_text("typealias Case = XCTest.XCTestCase\n")
         # @objc renamed, nested, or generic XCTestCase declarations trigger safe fallback.
         for name, body in (
+            ("Alias.swift", "final class AliasTests: Case { func testExample() {} }\n"),
             ("Renamed.swift", "@objc(CustomName)\nfinal class RenamedTests: XCTestCase {}\n"),
             ("Nested.swift", "enum Outer {\n    final class NestedTests: XCTestCase {}\n}\n"),
             ("Generic.swift", "final class GenericTests<T>: XCTestCase {}\n"),

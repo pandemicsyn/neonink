@@ -104,6 +104,7 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
     if not swift_files:
         return None
 
+    aliases: set[str] = set()
     parents: dict[str, set[str]] = {}
     method_counts: dict[str, int] = {}
     for path in swift_files:
@@ -113,6 +114,7 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
             return None
         if OBJC_RENAMED_XCTEST_RE.search(text):
             return None
+        aliases.update(re.findall(r"\btypealias\s+(\w+)", text))
         file_methods = len(TEST_METHOD_RE.findall(text))
         matches = list(CLASS_DECL_RE.finditer(text))
         matched_direct_xctest = 0
@@ -136,6 +138,11 @@ def discover_xctest_suites(tests_dir: Path, target: str) -> list[tuple[str, floa
         # XCTestCase declaration was not captured by the top-level regex.
         if len(ANY_XCTEST_CLASS_RE.findall(text)) != matched_direct_xctest:
             return None
+
+    # An alias can hide XCTestCase or a shared test base in another file.
+    # Protocol conformances on unrelated helpers need no resolution.
+    if any(bases & aliases for bases in parents.values()):
+        return None
 
     # Transitive closure of XCTestCase subclasses.
     xctest_classes: set[str] = set()
