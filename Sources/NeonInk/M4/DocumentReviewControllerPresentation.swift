@@ -64,7 +64,7 @@ enum ReviewPresentationMapper {
 
             if reviewState.currentRevision != liveRevision {
                 return (
-                    .staleOnDisk(detail: "Review state is still syncing with the latest revision on disk."),
+                    .staleOnDisk(detail: DocumentReviewFormatting.checkingVersion),
                     false,
                     ReviewRevisionToken(revision: liveRevision, revisionGeneration: reviewState.revisionGeneration),
                     nil
@@ -174,16 +174,16 @@ enum ReviewPresentationMapper {
             canApprove = false
         case .available:
             if store.revisionReviewStore == nil {
-                approval = .unavailable(reason: "Revision approval storage is unavailable.")
+                approval = .unavailable(reason: DocumentReviewFormatting.reviewUnavailable)
                 canApprove = false
             } else if store.reviewInboxStore == nil {
-                approval = .unavailable(reason: "Review store is unavailable.")
+                approval = .unavailable(reason: DocumentReviewFormatting.reviewUnavailable)
                 canApprove = false
             } else if reviewState == nil {
-                approval = .unavailable(reason: "Waiting for review store to index this document’s revision.")
+                approval = .unavailable(reason: DocumentReviewFormatting.checkingVersion)
                 canApprove = false
             } else if !authoritySynced {
-                approval = .staleRevision(detail: "Review store is still syncing with the latest revision on disk.")
+                approval = .staleRevision(detail: DocumentReviewFormatting.checkingVersion)
                 canApprove = false
             } else if let snapshot = revisionSnapshot {
                 switch snapshot.approvalStatus {
@@ -232,19 +232,20 @@ enum ReviewPresentationMapper {
                     canApprove = false
                 }
             } else {
-                approval = .notApproved
-                canApprove = true
+                approval = .unavailable(reason: DocumentReviewFormatting.checkingVersion)
+                canApprove = false
             }
         }
 
         // 2. Pinned review baseline (independent of M2 last-read diff).
-        let isStaleInRevisionStore: Bool
-        if case .staleAuthority = revisionSnapshot?.approvalStatus {
-            isStaleInRevisionStore = true
-        } else {
-            isStaleInRevisionStore = false
+        let historyIssue: String? = switch revisionSnapshot?.approvalStatus {
+        case .staleAuthority: "A newer revision has already been observed."
+        case .documentUnavailable(let presence): DocumentReviewFormatting.presenceMessage(presence)
+        case nil: DocumentReviewFormatting.checkingVersion
+        case .approved, .notApproved, .invalidatedByChange: nil
         }
-
+        let canSetBaseline = availability.isAvailable && authoritySynced
+            && historyIssue == nil && store.revisionReviewStore != nil
         let baselineSummary: ReviewBaselineSummary?
         let baselineOptions: [ReviewBaselineOption]
         let canAdvanceBaseline: Bool
@@ -262,9 +263,9 @@ enum ReviewPresentationMapper {
             if !availability.isAvailable {
                 comparisonUnavailableReason = availability.bannerMessage
             } else if !authoritySynced {
-                comparisonUnavailableReason = "Review store is syncing with the latest revision on disk."
-            } else if isStaleInRevisionStore {
-                comparisonUnavailableReason = "A newer revision has already been observed."
+                comparisonUnavailableReason = DocumentReviewFormatting.checkingVersion
+            } else if let historyIssue {
+                comparisonUnavailableReason = historyIssue
             } else if loaded.isTruncatedExcerpt {
                 comparisonUnavailableReason = "You can’t compare versions in a partial preview."
             } else if let reason = baselineMeta.snapshotUnavailableReason {
@@ -295,18 +296,11 @@ enum ReviewPresentationMapper {
                     canSelect: false
                 )
             ]
-            canAdvanceBaseline = availability.isAvailable
-                && authoritySynced
-                && !isStaleInRevisionStore
-                && store.revisionReviewStore != nil
-                && snapshot.hasChangesSinceBaseline
+            canAdvanceBaseline = canSetBaseline && snapshot.hasChangesSinceBaseline
         } else {
             baselineSummary = nil
             baselineOptions = []
-            canAdvanceBaseline = availability.isAvailable
-                && authoritySynced
-                && !isStaleInRevisionStore
-                && store.revisionReviewStore != nil
+            canAdvanceBaseline = canSetBaseline
         }
 
         // 3. Per-revision reading status (distinct from inbox review & approval).
@@ -360,6 +354,7 @@ enum ReviewPresentationMapper {
             readingStatus: readingStatus,
             inboxReviewStatus: inboxStatus,
             submittedGeneration: reviewState?.submittedGeneration,
+            submissionID: reviewState?.submissionID,
             canMarkRead: canMarkRead,
             canMarkInboxReviewed: canMarkInboxReviewed,
             canReopenInboxReview: canReopenInboxReview

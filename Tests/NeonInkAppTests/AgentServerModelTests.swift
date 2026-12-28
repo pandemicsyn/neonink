@@ -120,9 +120,9 @@ final class AgentServerModelTests: XCTestCase {
         let (store, defaults, tokens) = try fixture()
         store.researchService = ExaResearchService(
             stateURL: store.persistence.fileURL, keys: ResearchKeys(),
-            registeredRoot: { store.library(for: $0)?.rootIdentity },
-            sharingID: { try? store.mcpAccessStore.sharingID(for: $0) },
-            root: { id, _ in store.library(for: id)?.rootIdentity }
+            registeredRoot: { [weak store] id in store?.library(for: id)?.rootIdentity },
+            sharingID: { [access = store.mcpAccessStore] id in try? access.sharingID(for: id) },
+            root: { [weak store] id, _ in store?.library(for: id)?.rootIdentity }
         )
         let research = store.researchService
         store.agentServer = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
@@ -331,7 +331,8 @@ final class AgentServerModelTests: XCTestCase {
 
     func testChoosingAnotherAppDuringAFailedPairingClearsTheEarlierResult() async throws {
         let (store, defaults, tokens) = try fixture()
-        let desktop = ClaudeDesktop(tokens: MemoryTokens(), updateHelper: { _ in }, prepare: {
+        let desktop = ClaudeDesktop(tokens: MemoryTokens(), updateHelper: { _ in }, prepare: { [weak store] in
+            let store = try XCTUnwrap(store)
             // The picker stays available while Neon Ink prepares the extension.
             XCTAssertTrue(store.agentServer.isBusy)
             store.agentServer.setupClient = .cursor

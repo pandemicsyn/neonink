@@ -196,7 +196,7 @@ final class ReaderToolbarTests: XCTestCase {
             XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
 
             for (index, mode) in [(2, MarkdownWorkspaceMode.source), (0, .read), (1, .live)] {
-                let item = try choices()[index]
+                let item = try XCTUnwrap(choices().dropFirst(index).first, Self.modes[index])
                 let menu = try XCTUnwrap(item.menu)
                 menu.performActionForItem(at: index)
                 try await workspace.waitFor("Choosing \(item.title) did not switch modes") {
@@ -206,7 +206,7 @@ final class ReaderToolbarTests: XCTestCase {
             }
 
             // Choosing the current mode again leaves it alone.
-            try choices()[1].menu?.performActionForItem(at: 1)
+            try XCTUnwrap(choices().dropFirst().first?.menu).performActionForItem(at: 1)
             try await workspace.settle()
             XCTAssertEqual(store.sourceEditor.mode, .live)
             XCTAssertEqual(try choices().map { $0.state }, [.off, .on, .off])
@@ -289,7 +289,7 @@ final class ReaderToolbarTests: XCTestCase {
 
     func testSaveControlsStayInsideTheEditorRowWithTextSelected() {
         // The editor column can be 220 points wide with the inspector open.
-        let widths: [CGFloat] = [220, 304, 305, 339, 340, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
+        let widths: [CGFloat] = [220, 304, 305, 339, 340, 349, 350, 384, 385, 424, 425, 444, 445, 479, 480, 509, 510, 599, 600, 900]
         for save in [EditorSaveState.clean, .dirty, .saving, .saved(nil), .failed("Check write permissions.")] {
             for automatic in [true, false] {
                 let pane = EditorPane(

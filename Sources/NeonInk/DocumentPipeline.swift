@@ -89,7 +89,7 @@ final class DocumentPipeline {
         }
         isLoading = document == nil
         let previous = document.flatMap { loaded in
-            revision.map { (revision: $0, text: loaded.sourceText) }
+            revision.map { (revision: $0, text: loaded.isTruncatedExcerpt ? nil : loaded.sourceText) }
         }
         let generation = token
         task = Task { [weak self] in

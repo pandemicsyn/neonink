@@ -5,6 +5,17 @@ import XCTest
 
 @MainActor
 final class LibraryItemLifecycleTests: XCTestCase {
+    func testEmptyCopyNameHasSameErrorInEveryFolder() throws {
+        for directory in ["", "Trips"] {
+            XCTAssertThrowsError(try AppStore.copyDestination(name: "", directory: directory)) {
+                guard case ItemOperationError.invalid(.emptyName) = $0 else { return XCTFail(String(describing: $0)) }
+            }
+            XCTAssertThrowsError(try AppStore.copyDestination(name: "A/B", directory: directory)) {
+                guard case ItemOperationError.invalid(.containsSlash) = $0 else { return XCTFail(String(describing: $0)) }
+            }
+        }
+    }
+
     func testReaderFindClearsActiveAndPendingFolderCommands() async {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -78,6 +89,20 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let anchor = TextQuoteAnchor(quote: "Trail", prefix: "", suffix: "", anchoredRevision: draft.baseRevision, surface: .markdownSource, utf16Range: NSRange(location: 0, length: 5))
         let note = try await store.privateNoteStore.createNote(documentID: old, anchor: anchor)
         let thread = try await store.sharedCommentStore.startThread(documentID: old, anchor: anchor, body: "Check the trail")
+        let oldKey = DocumentReviewFormatting.documentKey(for: old)
+        let session = store.reviewDraftSession
+        let selection = ReviewSelectionContext(selectionID: "original", documentID: oldKey,
+                                               revision: .init(revision: draft.baseRevision, revisionGeneration: 1), quote: "Trail")
+        session.draftStore.openComposer(for: oldKey, selection: selection)
+        session.draftStore.rememberAnchor(anchor, for: selection)
+        session.draftStore.updateComposerBody("Earlier draft", for: oldKey)
+        session.draftStore.discardComposer(for: oldKey)
+        session.draftStore.openComposer(for: oldKey, selection: selection)
+        session.draftStore.rememberAnchor(anchor, for: selection)
+        session.draftStore.updateComposerBody("Private question", for: oldKey)
+        session.draftStore.cancelComposer(for: oldKey)
+        session.draftStore.openReply(for: thread.id, documentID: oldKey)
+        session.draftStore.updateReplyBody("Unsent reply", threadID: thread.id, documentID: oldKey)
         let revisionStore = try XCTUnwrap(store.revisionReviewStore)
         let inbox = try XCTUnwrap(store.reviewInboxStore)
         let initialState = await inbox.documentState(for: old)
@@ -142,6 +167,21 @@ final class LibraryItemLifecycleTests: XCTestCase {
         let copiedApproval = await revisionStore.currentApprovalStatus(for: try XCTUnwrap(copiedState))
         XCTAssertEqual(movedApproval, .approved(RevisionApprovalRecord(documentID: moved, authority: authority, approvedAt: approvedAt)))
         XCTAssertEqual(copiedApproval, .notApproved)
+
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Field/Day"), withIntermediateDirectories: true)
+        try Data("Replacement".utf8).write(to: root.appendingPathComponent(old.relativePath))
+        let replacement = try await scanner.scanAndReconcile(library, against: outcome.snapshot).get()
+        await store.applySuccessfulSnapshot(replacement.snapshot, reconciliation: replacement.reconciliation, isInitialBaseline: false)
+        XCTAssertTrue(session.draftStore.bucket(for: oldKey).isEmpty)
+        XCTAssertTrue(session.draftStore.bucket(for: DocumentReviewFormatting.documentKey(for: copied)).isEmpty)
+        let bucket = session.draftStore.bucket(for: DocumentReviewFormatting.documentKey(for: moved))
+        XCTAssertEqual(bucket.composer.body, "Private question")
+        XCTAssertFalse(bucket.composer.isExpanded)
+        XCTAssertNil(bucket.composer.capturedSelection)
+        XCTAssertNil(bucket.composer.anchor)
+        XCTAssertEqual(bucket.discardedComposer?.body, "Earlier draft")
+        XCTAssertNil(bucket.discardedComposer?.anchor)
+        XCTAssertEqual(bucket.replies[thread.id]?.body, "Unsent reply")
     }
 
     func testCopyThenTrashDoesNotTransferHistoryOrCreateInbox() async throws {

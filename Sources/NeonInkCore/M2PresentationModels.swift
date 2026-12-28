@@ -891,7 +891,7 @@ public struct ReviewInboxRowItem: Identifiable, Hashable, Sendable {
             )
             ?? cleanDocTitle
 
-        let submission = target.submittedGeneration.map(String.init) ?? "none"
+        let submission = (target.submittedGeneration.map(String.init) ?? "none") + (target.submissionID.map { "::" + $0.uuidString } ?? "")
         self.id = "\(documentID.libraryID.uuidString)::\(resolvedRelativePath)::\(target.revision)::\(target.revisionGeneration)::\(submission)"
         self.documentID = documentID
         self.title = cleanDisplayTitle

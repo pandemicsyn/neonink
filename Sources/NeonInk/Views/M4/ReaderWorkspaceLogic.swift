@@ -50,7 +50,7 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
         documentFormat == .html
     }
 
-    /// True only when an open non-HTML document can transition into the Markdown source editor.
+    /// True only when an open non-HTML document can open in Live or Source.
     var canStartEditing: Bool {
         hasDocument && !isHTMLDocument && !isEditing && canBeginEditing
     }
@@ -88,7 +88,7 @@ struct ReaderWorkspaceCapabilities: Equatable, Sendable {
 
 // MARK: - Review Inspector Summary Projection
 
-/// Compact counts derived from `ReviewInspectorState` for inspector tab badges and toolbar cues.
+/// Compact counts derived from `ReviewInspectorState` for the Review toolbar button.
 struct ReaderWorkspaceReviewSummary: Equatable, Sendable {
     let itemCount: Int
     let needsAttentionCount: Int

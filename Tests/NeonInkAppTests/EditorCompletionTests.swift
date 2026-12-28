@@ -594,12 +594,68 @@ extension EditorCompletionTests {
         XCTAssertEqual(plain.map(\.title), ["Secret", "Next step"])
     }
 
-    func testLocalSuggestionsSkipHeadingsNumberedDifferentlyInTheEditor() async throws {
+    func testLocalSuggestionsAndNavigationShareSetextNumbering() async throws {
         let text = "Plan\n====\n\n## Plan\n\n## Finish\n\n[[#"
         let provider = EditorCompletionProvider(.buffer)
         let token = try XCTUnwrap(MarkdownCompletion.token(in: text as NSString, caret: text.utf16.count))
         let rows = await provider.results(token, text: text)
-        XCTAssertEqual(rows.map(\.target), ["Finish"])
+        XCTAssertEqual(rows.map(\.target), ["Plan", "plan-1", "Finish"])
+        let headings = SourceHeadingExtractor.readerHeadings(in: text, dialect: MarkdownDialect())
+        XCTAssertEqual(SourceHeadingExtractor.resolve("Plan", in: headings)?.utf16Range.location, 0)
+        XCTAssertEqual(SourceHeadingExtractor.resolve("plan-1", in: headings)?.utf16Range.location, (text as NSString).range(of: "## Plan").location)
+        XCTAssertEqual(SourceHeadingExtractor.extractMarkdownHeadings(from: text).map(\.title), ["Plan", "Finish"])
+    }
+
+    func testSetextNumberingExcludesRulesFrontMatterAndCode() {
+        let source = "---\r\ntitle: Plan\r\n---\r\n\r\n```\r\nPlan\r\n====\r\n```\r\n\r\n---\r\n\r\n🪐 Plan\r\n----\r\n## Plan"
+        let headings = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect())
+        XCTAssertEqual(headings.map(\.title), ["🪐 Plan", "Plan"])
+        XCTAssertEqual(headings.map(\.level), [2, 2])
+        XCTAssertEqual(headings.map(\.utf16Range.location), ["🪐", "## Plan"].map { (source as NSString).range(of: $0).location })
+    }
+
+    func testSetextPreflightSkipsRulesFencesAndIndentedMarkers() {
+        let examples = "Text\n\n---\n\n```md\nTitle\n===\n```\n\n~~~\nTitle\n---\n~~~\nText\n    ===\nText\n\t---\n"
+        let lines = UTF16TextUtilities.splitLines(String(repeating: examples, count: 100)).lines
+        XCTAssertFalse(SourceHeadingExtractor.hasSetextCandidate(lines[...]))
+        let heading = "First line\n    ===\nSecond line\n   ==="
+        XCTAssertTrue(SourceHeadingExtractor.hasSetextCandidate(UTF16TextUtilities.splitLines(heading).lines[...]))
+        let entries = SourceHeadingExtractor.readerHeadings(in: heading, dialect: MarkdownDialect())
+        XCTAssertEqual(entries.map(\.title), ["First line === Second line"])
+        XCTAssertEqual(SourceHeadingExtractor.resolve("first-line-second-line", in: entries)?.index, 0)
+    }
+
+    func testSetextAfterDedentingFromListFenceMatchesReader() {
+        let source = "- item\n\n  ```\n  code\n\nHeading\n==="
+        let headings = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect())
+        XCTAssertEqual(headings.map(\.title), ["Heading"])
+        XCTAssertEqual(headings.map(\.title), DocumentLoader.preview(source, path: "Example.md", in: nil).outline.map(\.title))
+        XCTAssertEqual(SourceHeadingExtractor.resolve("heading", in: headings)?.utf16Range.location,
+                       (source as NSString).range(of: "Heading").location)
+
+        let topLevel = "  ```\n  code\n\nHeading\n==="
+        XCTAssertFalse(SourceHeadingExtractor.hasSetextCandidate(UTF16TextUtilities.splitLines(topLevel).lines[...]))
+        XCTAssertTrue(SourceHeadingExtractor.readerHeadings(in: topLevel, dialect: MarkdownDialect()).isEmpty)
+    }
+
+    func testHeadingCodeKeepsLiteralLinkSyntax() {
+        let source = "## `[label](url)`\n\n## [**label**](url)\n\n## ``[a__b](url)``"
+        let headings = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect())
+        XCTAssertEqual(headings.map(\.title), ["[label](url)", "label", "[a__b](url)"])
+        XCTAssertEqual(headings.map(\.title), DocumentLoader.preview(source, path: "Example.md", in: nil).outline.map(\.title))
+        XCTAssertEqual(SourceHeadingExtractor.resolve("labelurl", in: headings)?.index, 0)
+        XCTAssertEqual(SourceHeadingExtractor.resolve("label", in: headings)?.index, 1)
+    }
+
+    func testCodeSpanHeadingPreservesLiteralEmphasisMarkers() {
+        let source = "## `a__b`\n\n## ab\n\n## __Bold__ and ``a**b``"
+        let headings = SourceHeadingExtractor.readerHeadings(in: source, dialect: MarkdownDialect())
+        XCTAssertEqual(headings.map(\.title), ["a__b", "ab", "Bold and a**b"])
+        let outline = DocumentLoader.preview(source, path: "Example.md", in: nil).outline
+        XCTAssertEqual(outline.map(\.slug), ["a-b", "ab", "bold-and-ab"])
+        XCTAssertEqual(headings.map(\.title), outline.map(\.title))
+        XCTAssertEqual(SourceHeadingExtractor.resolve("a-b", in: headings)?.index, 0)
+        XCTAssertEqual(SourceHeadingExtractor.resolve("ab", in: headings)?.index, 1)
     }
 
     func testBreaksInHeadingTitlesMatchTheReader() async throws {

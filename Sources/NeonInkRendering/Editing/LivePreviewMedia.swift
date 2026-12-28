@@ -68,11 +68,12 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     private var renderer: any MermaidSnapshotRendering { injectedRenderer ?? defaultRenderer }
 
     private var fences: [Fence] = []
+    private var listDependencies: [NSRange] = []
     private var pendingFenceRefresh: NSRange?
     private var loading: [String: Task<Void, Never>] = [:]
     private var failed: Set<String> = []
     private var pendingImageRanges: [String: [NSRange]] = [:]
-    private var imageMonitor: LivePreviewImageMonitor?
+    private(set) var imageMonitor: LivePreviewImageMonitor?
     private var observedLines: [String] = []
     private weak var trackedStorage: NSTextStorage?
     private var storageGeneration: UInt64 = 0
@@ -170,9 +171,16 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             checkRange = NSUnionRange(lines, following)
         }
 
-        if Self.containsFenceMarker(in: text, range: checkRange) {
+        // A list marker or dedent above an indented fence can change its scope.
+        if Self.containsFenceMarker(in: text, range: checkRange) || listDependencies.contains(where: {
+            oldEnd >= $0.location && oldStart <= NSMaxRange($0)
+        }) {
             reindexAfterEdit(storage, range: range, delta: delta)
             return
+        }
+
+        for i in listDependencies.indices where oldEnd < listDependencies[i].location {
+            listDependencies[i].location += delta
         }
 
         for i in fences.indices {
@@ -337,28 +345,33 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 
     private func observeImage(path: String, line: String) async {
         if imageMonitor == nil {
-            imageMonitor = LivePreviewImageMonitor(document: document, root: libraryRoot) { [weak self] monitor, lines in
+            imageMonitor = LivePreviewImageMonitor(document: document, root: libraryRoot, wiki: wikiImages?.context) { [weak self] monitor, lines in
                 guard let self, self.imageMonitor === monitor else { return }
                 self.resetWikiImages()
                 for line in lines { self.invalidateImage(line) }
             }
         }
-        // Bound path metadata independently of the 16-entry thumbnail cache
-        // and the 64 failed loads. Never evict a decode still in flight.
         observedLines.removeAll { $0 == line }
-        let old = observedLines.count >= 96 ? observedLines.first { loading[RequestPayload.imageKey($0)] == nil } : nil
-        if let old {
-            observedLines.removeAll { $0 == old }
-            let key = RequestPayload.imageKey(old)
-            images.removeObject(forKey: key as NSString)
-            actions[key] = nil
-            failed.remove(key)
-        }
         observedLines.append(line)
-        await imageMonitor?.observe(path, line: line, forgetting: old)
+        await imageMonitor?.observe(path, line: line)
+    }
+
+    /// Limit completed observations independently of the thumbnail cache.
+    /// In-flight decodes keep their registrations until they finish or cancel.
+    private func trimObservations() async {
+        guard observedLines.count > 96 else { return }
+        let completed = observedLines.filter { loading[RequestPayload.imageKey($0)] == nil }
+        guard completed.count > 96, let old = completed.first else { return }
+        observedLines.removeAll { $0 == old }
+        let key = RequestPayload.imageKey(old)
+        images.removeObject(forKey: key as NSString)
+        actions[key] = nil
+        failed.remove(key)
+        await imageMonitor?.forget(old)
     }
 
     func refreshAttachments() {
+        imageMonitor = nil
         resetWikiImages()
         for line in observedLines { invalidateImage(line) }
     }
@@ -457,8 +470,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             if let image {
                 let cost = image.representations.first.map { $0.pixelsWide * $0.pixelsHigh * 4 } ?? 0
                 self.images.setObject(image, forKey: cacheKey as NSString, cost: cost)
-                guard generation == self.storageGeneration else { return }
-                self.notifyReady(for: payload)
+                if generation == self.storageGeneration { self.notifyReady(for: payload) }
             } else {
                 if self.failed.count >= 64 { self.failed.removeAll(keepingCapacity: true) }
                 self.failed.insert(cacheKey)
@@ -466,6 +478,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     self.pendingImageRanges.removeValue(forKey: lineKey)
                 }
             }
+            if case .image = payload { await self.trimObservations() }
         }
     }
 
@@ -583,6 +596,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 
     func index(_ text: NSString) {
         indexCount += 1
+        listDependencies.removeAll(keepingCapacity: true)
         fences.removeAll(keepingCapacity: true)
         let totalLength = text.length
         guard totalLength >= 3 else { return }
@@ -593,6 +607,32 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             let character: Character
             let count: Int
             let isMermaid: Bool
+        }
+
+        var lists = MarkdownContainerFence.ListContext()
+        var listCursor = 0, contextStart = 0
+        func containerFence(_ line: NSRange, _ source: String) -> MarkdownContainerFence? {
+            // Only inspect intervening prose for indented candidates. A flush
+            // left opener resets list context. Never parse a fence body as a list.
+            if source.first == " " || source.first == "\t" {
+                // An unindented nonblank line resets the stack. Edits above
+                // that line only shift the fence, as for top-level blocks.
+                while listCursor < line.location {
+                    let row = text.paragraphRange(for: NSRange(location: listCursor, length: 0))
+                    if lists.consume(text.substring(with: row))?.column == 0 { contextStart = row.location }
+                    listCursor = NSMaxRange(row)
+                }
+                let dependency = NSRange(location: contextStart, length: line.location - contextStart)
+                if listDependencies.last?.location == contextStart {
+                    listDependencies.removeLast()
+                }
+                listDependencies.append(dependency)
+            } else {
+                contextStart = line.location
+            }
+            listCursor = NSMaxRange(line)
+            guard let context = lists.consume(source), context.indent > 0, context.column - context.indent <= 3 else { return MarkdownContainerFence(source) }
+            return MarkdownContainerFence(source, continuationIndent: context.indent)
         }
 
         var opening: OpenFence?
@@ -615,7 +655,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
 
             let prefixLength = nextRange.location - line.location
             let lineText = text.substring(with: line)
-            if opening == nil, prefixLength > 0, let container = MarkdownContainerFence(lineText) {
+            if opening == nil, let container = containerFence(line, lineText) {
                 // Consume the matching closer so it cannot start a new fence.
                 var closingLength = 0
                 while cursor < totalLength {
@@ -628,6 +668,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                         break
                     }
                 }
+                listCursor = cursor
                 fences.append(Fence(range: NSRange(location: line.location, length: cursor - line.location),
                                     openingLength: line.length, closingLength: closingLength,
                                     kind: .code, isContainer: true))
@@ -648,6 +689,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                             kind: open.isMermaid ? .mermaid : .code
                         )
                     )
+                    listCursor = cursor
                     opening = nil
                 }
             } else {

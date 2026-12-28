@@ -5,6 +5,22 @@ import XCTest
 
 @MainActor
 final class CloudAttachmentTests: XCTestCase {
+    func testNoteEmbedsKeepTheirLinksWithoutTrackingMedia() async throws {
+        let (root, context) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for source in ["![[Plan.md]]", "![[Map.png]]", "![](Missing.png)"] {
+            try Data(source.utf8).write(to: root.appendingPathComponent(context.source.relativePath))
+            let loaded = try DocumentLoader.load(documentID: context.source, in: context.library)
+            let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [],
+                                                                 snapshot: AppearancePreferences.default.snapshot(for: .light), contentWidth: 640, images: WikiImages(context))
+            XCTAssertEqual(rendered.hasEmbeddedFiles, source != "![[Plan.md]]")
+            if source == "![[Plan.md]]" {
+                let url = try XCTUnwrap(rendered.attributedString.attribute(.link, at: 0, effectiveRange: nil) as? URL)
+                XCTAssertEqual(WikiLink.decode(url.absoluteString)?.path, "Plan.md")
+            }
+        }
+    }
+
     func testDiscoveryChecksOnlyConfirmedPlaceholdersAndKeepsChoices() throws {
         let (root, context) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

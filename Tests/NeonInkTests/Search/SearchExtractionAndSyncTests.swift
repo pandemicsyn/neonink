@@ -1392,8 +1392,9 @@ struct SearchExtractionAndSyncTests {
 
             // Inject a trigger that aborts mid-rebuild when inserting the link to `fail-target.md`.
             var connection: OpaquePointer?
-            try #require(sqlite3_open(dbURL.path, &connection) == SQLITE_OK)
-            defer { sqlite3_close(connection) }
+            let openResult = sqlite3_open(dbURL.path, &connection)
+            defer { if let connection { sqlite3_close(connection) } }
+            try #require(openResult == SQLITE_OK)
             let createTrigger = """
             CREATE TRIGGER fail_mid_rebuild BEFORE INSERT ON links WHEN new.target = 'fail-target.md'
             BEGIN SELECT RAISE(ABORT, 'simulated mid-rebuild failure'); END

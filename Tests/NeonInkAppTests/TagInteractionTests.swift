@@ -195,11 +195,11 @@ final class TagInteractionTests: XCTestCase {
     }
 
     func testHoverNamesTagAndLibraryButKeepsOrdinaryAddresses() throws {
-        func reader(library: String?) -> SelectableReaderView {
+        func reader(library: String?, source: Bool = false) -> SelectableReaderView {
             SelectableReaderView(
-                renderedDocument: nil, sourceText: nil, sourceRevision: nil, documentFormat: .markdown, isSourceMode: false,
+                renderedDocument: nil, sourceText: source ? "#film" : nil, sourceRevision: nil, documentFormat: source ? .html : .markdown, isSourceMode: source,
                 themeSnapshot: AppearancePreferences.default.snapshot(for: .light), findMatches: [], activeFindMatchIndex: 0,
-                findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, tagLibrary: library,
+                findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, passageSelectionController: PassageSelectionController(), tagLibrary: library,
                 onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in }
             )
         }
@@ -228,11 +228,22 @@ final class TagInteractionTests: XCTestCase {
         XCTAssertEqual(hover("#trip/north"), "Find #trip/north in Northlight")
         XCTAssertEqual(hover("site"), address)
         view.setSelectedRange(range("#travel"))
-        XCTAssertTrue(view.accessibilityCustomActions()?.contains { $0.name == "Find #travel in Northlight" } == true)
+        let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name == "Find #travel in Northlight" })
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Control T") == true)
         // Release notes and standalone files have no library to search.
         coordinator.parent = reader(library: nil)
         XCTAssertNil(hover("#travel"))
+        XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name.hasPrefix("Find #") } == true)
+        XCTAssertEqual(action.handler?(), false)
         XCTAssertEqual(hover("site"), address)
+        coordinator.applyViewUpdate(reader(library: "Northlight", source: true))
+        XCTAssertFalse(view.accessibilityHelp()?.contains("Control T") == true)
+        XCTAssertFalse(view.selectTag(backwards: false))
+        coordinator.applyViewUpdate(reader(library: "Northlight"))
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Control T") == true)
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Review") == true)
+        coordinator.applyViewUpdate(reader(library: nil))
+        XCTAssertFalse(view.accessibilityHelp()?.contains("Control T") == true)
     }
 
     func testTagNavigationSpansStyleRunsAndStopsOnlyOnce() throws {

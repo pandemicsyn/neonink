@@ -367,10 +367,10 @@ final class ReaderAndHTMLTests: XCTestCase {
                 (attr.attribute(.font, at: heading.range.location, effectiveRange: nil) as? NSFont)?.pointSize
             }
             XCTAssertEqual(headingFontSizes.count, 6, "[\(label)] Expected fonts on all 6 headings.")
-            for i in 0..<(headingFontSizes.count - 1) {
+            for (i, pair) in zip(headingFontSizes, headingFontSizes.dropFirst()).enumerated() {
                 XCTAssertGreaterThan(
-                    headingFontSizes[i],
-                    headingFontSizes[i + 1],
+                    pair.0,
+                    pair.1,
                     "[\(label)] Heading H\(i + 1) font size should exceed H\(i + 2)."
                 )
             }
@@ -569,8 +569,10 @@ final class ReaderAndHTMLTests: XCTestCase {
         let nsText = textView.string as NSString
         let startRange = nsText.range(of: "Selection Heading")
         let endRange = nsText.range(of: "selectionSentinel = 42")
-        XCTAssertNotEqual(startRange.location, NSNotFound)
-        XCTAssertNotEqual(endRange.location, NSNotFound)
+        guard startRange.location != NSNotFound, endRange.location != NSNotFound,
+              startRange.location < endRange.location else {
+            return XCTFail("Expected Selection Heading before selectionSentinel = 42")
+        }
 
         let spanningRange = NSRange(
             location: startRange.location,
@@ -1116,7 +1118,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(harness.pendingCompletions.count, 2)
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
 
             harness.pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(harness.loadedURLs.isEmpty, "Stale completion for old.html must not load old.html.")
@@ -1136,7 +1138,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(harness.pendingCompletions.count, 2)
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
 
             harness.pendingCompletions[1](.compiled(realRuleList))
             XCTAssertEqual(harness.loadedURLs, [newURL])
@@ -1155,6 +1157,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
 
+            guard harness.pendingCompletions.count == 2 else { return XCTFail("Expected two rule compilations") }
             harness.pendingCompletions[0](.failed("stale transient error"))
             XCTAssertEqual(controller.state, .preparing, "Stale error must not put newer request into failed state.")
             XCTAssertTrue(harness.loadedURLs.isEmpty)
@@ -1171,6 +1174,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
             controller.invalidate()
 
+            guard harness.pendingCompletions.count == 1 else { return XCTFail("Expected one rule compilation") }
             harness.pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(harness.loadedURLs.isEmpty, "Invalidated controller must ignore late async completion.")
             XCTAssertFalse(controller.hasInstalledContentRules)
@@ -1197,11 +1201,11 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             controller.attach(webView: webView1)
             controller.load(documentURL: oldURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(pendingCompletions.count, 1)
+            guard pendingCompletions.count == 1 else { return XCTFail("Expected one rule compilation") }
             pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(controller.hasInstalledContentRules)
             XCTAssertEqual(loadedPairs.count, 1)
-            XCTAssertEqual(loadedPairs[0].0, ObjectIdentifier(webView1))
+            XCTAssertEqual(try XCTUnwrap(loadedPairs.first).0, ObjectIdentifier(webView1))
 
             controller.attach(webView: webView2)
             XCTAssertFalse(controller.hasInstalledContentRules, "Reattaching to a different WKWebView must reset hasInstalledContentRules.")
@@ -1211,7 +1215,7 @@ final class ReaderAndHTMLTests: XCTestCase {
 
             // Loading on webView2 MUST compile rules again instead of reusing webView1's installed flag
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
-            XCTAssertEqual(pendingCompletions.count, 2, "Reattached WKWebView must compile and install rules before loading.")
+            guard pendingCompletions.count == 2 else { return XCTFail("Reattached WKWebView must compile and install rules before loading.") }
             XCTAssertEqual(loadedPairs.count, 1, "webView2 must not load before its own rules are installed.")
 
             // Fail compilation on webView2 -> must fail closed on webView2
@@ -1223,7 +1227,7 @@ final class ReaderAndHTMLTests: XCTestCase {
             // Also verify in-flight compilation on webView2 is invalidated if reattached to webView3
             let webView3 = WKWebView(frame: .zero, configuration: HTMLIsolation.makeIsolatedWebViewConfiguration())
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot, forceReload: true)
-            XCTAssertEqual(pendingCompletions.count, 3)
+            guard pendingCompletions.count == 3 else { return XCTFail("Expected a third rule compilation on reload") }
             controller.attach(webView: webView3)
             pendingCompletions[2](.compiled(realRuleList))
             XCTAssertFalse(controller.hasInstalledContentRules)

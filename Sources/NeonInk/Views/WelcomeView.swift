@@ -1,10 +1,19 @@
 import AppKit
 import SwiftUI
 
+struct WelcomeMotion {
+    var paused = false
+    var lowPower: Bool
+
+    func available(reduceMotion: Bool) -> Bool {
+        !reduceMotion && !lowPower
+    }
+}
+
 struct WelcomeView: View {
     let store: AppStore
     @State private var selection = 0
-    @State private var paused = false
+    @State private var motion = WelcomeMotion(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
     @State private var music = WelcomeMusic()
     @AppStorage("NeonInk.welcomeMuted") private var muted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,7 +25,7 @@ struct WelcomeView: View {
 
     var body: some View {
         ZStack {
-            AuroraLandscape(paused: paused || store.showsBearImport || store.showsVaultImport)
+            AuroraLandscape(paused: !motion.available(reduceMotion: reduceMotion) || motion.paused || store.showsBearImport || store.showsVaultImport)
                 .opacity(opening ? 1 : 0.36)
             RadialGradient(colors: [.black.opacity(0.56), .clear], center: .center, startRadius: 24, endRadius: 370)
                 .allowsHitTesting(false)
@@ -98,6 +107,9 @@ struct WelcomeView: View {
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: flow.step)
+        .onReceive(NotificationCenter.default.landscapePowerChanges) { _ in
+            motion.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
         .onAppear {
             primaryFocused = true
         }
@@ -121,9 +133,9 @@ struct WelcomeView: View {
                 }
             }
             Spacer()
-            if !reduceMotion {
-                Button(paused ? "Play motion" : "Pause motion", systemImage: paused ? "play" : "pause") {
-                    paused.toggle()
+            if motion.available(reduceMotion: reduceMotion) {
+                Button(motion.paused ? "Play motion" : "Pause motion", systemImage: motion.paused ? "play" : "pause") {
+                    motion.paused.toggle()
                 }
             }
             if !flow.isComplete, let url = WelcomeResources.soundtrack {

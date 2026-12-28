@@ -142,9 +142,7 @@ final class ReviewInboxController {
         )
         entryIndices = Dictionary(uniqueKeysWithValues: entries.indices.map { (entries[$0].documentID, $0) })
 
-        if let receipt = reviewedReceipt, !entries.contains(where: { $0.id == receipt.id && $0.isReviewed }) {
-            reviewedReceipt = nil
-        }
+        refreshReviewedReceipt()
         if connectedIDs.isEmpty {
             reviewBaselineEstablished = false
         } else {
@@ -194,11 +192,17 @@ final class ReviewInboxController {
             if comparableRevisions[id] != revision { comparableRevisions[id] = revision }
         }
         for (index, row) in rows { entries[index] = row }
-        if let receipt = reviewedReceipt, ids.contains(receipt.documentID),
-           states[receipt.documentID]?.inboxTarget != receipt.target || states[receipt.documentID]?.status != .reviewed {
-            reviewedReceipt = nil
-        }
+        refreshReviewedReceipt()
         return true
+    }
+
+    private func refreshReviewedReceipt() {
+        guard let receipt = reviewedReceipt else { return }
+        reviewedReceipt = entryIndices[receipt.documentID].flatMap { index in
+            guard entries.indices.contains(index) else { return nil }
+            let row = entries[index]
+            return row.id == receipt.id && row.isReviewed ? row : nil
+        }
     }
 
     private nonisolated static func comparableRevision(_ doc: ReviewDocumentState) -> String? {

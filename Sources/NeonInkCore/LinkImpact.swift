@@ -11,6 +11,7 @@ package struct LinkImpact: Sendable {
         package enum Reason: Equatable, Sendable {
             case notDownloaded
             case tooLarge
+            case incompleteMarkdown
             case unreadable
             case unavailable
         }
@@ -49,11 +50,11 @@ package struct LinkImpact: Sendable {
         var caseSensitive = true
 
         private enum ReadResult: Sendable {
-            case checked(revision: String, aliases: [String], links: [String])
+            case checked(revision: String, aliases: [String], links: [String]?)
             case skipped(SkippedItem.Reason)
         }
 
-        init(_ library: LibraryRecord, collect: ((String, [String], [String]) -> Void)? = nil) throws {
+        init(_ library: LibraryRecord, collect: ((String, [String], [String]?) -> Void)? = nil) throws {
             let root = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { root.close() }
             guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd) else { throw ItemOperationError.changed }
@@ -169,14 +170,15 @@ package struct LinkImpact: Sendable {
         }
     }
 
-    private static func links(_ source: String, markdown: Bool) -> [String] {
+    private static func links(_ source: String, markdown: Bool) -> [String]? {
         bodyLinks(markdown ? MarkdownMetadata.body(from: source) : source, markdown: markdown)
     }
 
-    private static func bodyLinks(_ source: String, markdown: Bool) -> [String] {
+    private static func bodyLinks(_ source: String, markdown: Bool) -> [String]? {
         var links = [String]()
         if markdown {
-            _ = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "", includeImages: true) { links.append($0) }
+            let result = MarkdownRecordExtractor.extract(source: source, fallbackTitle: "", includeImages: true) { links.append($0) }
+            guard !result.incompleteMarkdown else { return nil }
         } else {
             _ = HTMLRecordExtractor.extract(source: source, fallbackTitle: "", includeImages: true) { links.append($0) }
         }
@@ -188,13 +190,19 @@ package struct LinkImpact: Sendable {
         self.plan = plan
         var aliases = [String: [String]]()
         var references = [String: [String]]()
+        // Parsing is preview-only. Keep revisions for stale checks under the move lock.
+        var incomplete = [SkippedItem]()
         let inventory = try Inventory(plan.library) { path, names, links in
             if !names.isEmpty { aliases[path] = names }
+            guard let links else {
+                incomplete.append(SkippedItem(path: path, reason: .incompleteMarkdown))
+                return
+            }
             if !links.isEmpty { references[path] = links }
         }
         self.inventory = inventory
-        skippedItems = inventory.skippedReasons.map { SkippedItem(path: $0.key, reason: $0.value) }.sorted { $0.path < $1.path }
-        checkedDocumentCount = inventory.revisions.count
+        skippedItems = (incomplete + inventory.skippedReasons.map { SkippedItem(path: $0.key, reason: $0.value) }).sorted { $0.path < $1.path }
+        checkedDocumentCount = inventory.revisions.count - incomplete.count
         let mapping = plan.mapping
         let old = Resolver(inventory, aliases: aliases, library: plan.library, mapping: [:])
         let new = Resolver(inventory, aliases: aliases, library: plan.library, mapping: mapping)
@@ -288,7 +296,7 @@ package struct LinkImpact: Sendable {
 
     private func edited(_ path: String, rows: [Row]) throws -> Data {
         guard let text = Self.read(path, plan.library), DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)) == inventory.revisions[path] else { throw ItemOperationError.changed }
-        var expected = Self.links(text, markdown: true)
+        guard var expected = Self.links(text, markdown: true) else { throw ItemOperationError.changed }
         var result = text
         for row in rows.reversed() {
             guard let replacement = row.replacement, expected.indices.contains(row.order), expected[row.order] == row.href,

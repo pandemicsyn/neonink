@@ -3,19 +3,30 @@ import NeonInkCore
 public extension ReviewInboxStore {
     /// Best effort per submission. Keep the revision captured by the selection across each suspension.
     nonisolated func reviewPending(_ entries: [ReviewInboxRowItem]) async -> (applied: Int, stale: Int) {
-        var applied = 0
-        var stale = 0
+        let result = await reviewPendingDetails(entries)
+        return (result.applied, result.stale)
+    }
+}
+
+package extension ReviewInboxStore {
+    nonisolated func reviewPendingDetails(_ entries: [ReviewInboxRowItem]) async -> (applied: Int, stale: Int, unavailable: Int, failed: Int) {
+        var counts = (applied: 0, stale: 0, unavailable: 0, failed: 0)
         for entry in entries where entry.needsReview {
-            guard let result = try? await markReviewed(documentID: entry.documentID, expected: entry.target) else { continue }
-            if result.isApplied {
-                applied += 1
-            } else if case .staleRevision = result.rejection {
-                stale += 1
+            do {
+                switch try await markReviewed(documentID: entry.documentID, expected: entry.target) {
+                case .applied: counts.applied += 1
+                case .rejected(.staleRevision): counts.stale += 1
+                case .rejected(.unknownDocument), .rejected(.documentUnavailable): counts.unavailable += 1
+                }
+            } catch {
+                counts.failed += 1
             }
         }
-        return (applied, stale)
+        return counts
     }
+}
 
+public extension ReviewInboxStore {
     /// Called only after disk validation. A rejected request stays queued until a scan catches up.
     func applyValidatedSubmission(_ request: MCPReviewRequest) throws -> (resolution: MCPReviewRequestResolution, changed: Bool, appliedMetadata: ReviewSubmissionMetadata?)? {
         let outcome = try applyReviewRequest(

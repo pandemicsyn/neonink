@@ -29,6 +29,8 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
 
         // Corrupt RevisionReview/state.json -> AppStore must initialize gracefully with nil store + error message + banner on launch.
         let brokenAppSupport = workspace.appendingPathComponent("Broken", isDirectory: true)
+        // Keep the library list healthy so only the review store fails at launch.
+        try PersistenceStore(fileURL: brokenAppSupport.appendingPathComponent("state.json")).save(AppStateSnapshot(libraries: []))
         let revDir = brokenAppSupport.appendingPathComponent("RevisionReview", isDirectory: true)
         try FileManager.default.createDirectory(at: revDir, withIntermediateDirectories: true)
         try Data("{not valid json".utf8).write(
@@ -50,7 +52,26 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         XCTAssertNil(brokenStore.revisionReviewStore)
         XCTAssertNotNil(brokenStore.revisionReviewStoreErrorMessage)
         XCTAssertEqual(brokenStore.statusBanner?.kind, .warning)
-        XCTAssertTrue(brokenStore.statusBanner?.message.contains("revision review store") == true)
+        let warning = try XCTUnwrap(brokenStore.statusBanner?.message)
+        XCTAssertEqual(warning, "Neon Ink couldn’t open your review history and approvals. Quit and reopen Neon Ink to try again.")
+        XCTAssertFalse(warning.contains(revDir.path))
+        XCTAssertFalse(warning.contains("state.json"))
+    }
+
+    func testInboxOpenFailureOffersARetryAtLaunch() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = PersistenceStore(fileURL: root.appendingPathComponent("state.json"))
+        try persistence.save(AppStateSnapshot(libraries: []))
+        let inbox = try ReviewInboxStore(storageDirectoryURL: persistence.reviewStorageDirectoryURL)
+        try FileManager.default.createDirectory(at: inbox.storageDirectoryURL, withIntermediateDirectories: true)
+        try Data("Invalid review data".utf8).write(to: inbox.stateFileURL)
+        let store = AppStore(persistence: persistence)
+        defer { store.shutdownMonitoring() }
+        await store.restoreOnLaunchTask?.value
+        XCTAssertNil(store.reviewInboxStore)
+        XCTAssertEqual(store.reviewStoreErrorMessage, "Neon Ink couldn’t open your Inbox. Quit and reopen Neon Ink to try again.")
+        XCTAssertEqual(store.statusBanner?.message, store.reviewStoreErrorMessage)
     }
 
     func testFirstSaveRequiresNoSurvivingLibraryDataAndRejectsConflictingRemoval() throws {
@@ -674,7 +695,9 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         store.removeLibrary(id: libA.id)
         let interrupted = persistence.load()
         XCTAssertEqual(interrupted.pendingLibraryRemovals, [libA.id])
+        XCTAssertEqual(store.statusBanner?.message, "Removed “\(libA.displayName)” from Neon Ink. Your files and folders are unchanged.")
         await store.flushPendingLibraryRemovalCleanup()
+        XCTAssertTrue(store.statusBanner?.message.contains("cleared this library’s unsaved changes") == true)
         XCTAssertTrue(persistence.load().pendingLibraryRemovals.isEmpty)
 
         let notesA = try await store.privateNoteStore.allNotes(in: libA.id)
@@ -1006,7 +1029,7 @@ final class AppStoreM4LifecycleTests: XCTestCase, AppStoreFactoryTestSupport, Bo
         let snapV1 = try await scanSnapshot(for: library)
         await store.applySuccessfulSnapshot(snapV1, reconciliation: nil, isInitialBaseline: true)
 
-        // Seed private note, shared thread (with agent reply + resolved state), and human approval on v1.
+        // Seed a private note and a resolved shared thread with an agent reply on v1.
         let anchorV1 = try captureAnchor(in: planV1, quote: "drain connections", surface: .markdownSource, revision: planV1Rev)
         let privateNote = try await store.privateNoteStore.createNote(
             documentID: planID,

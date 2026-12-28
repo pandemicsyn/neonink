@@ -526,7 +526,9 @@ final class AgentUILogicTests: XCTestCase {
         for alias in ["Privacy & Reports", "reports", "HTML"] {
             XCTAssertEqual(NeonInkSettingsTab.fromLaunchArgument(alias), .privacy)
         }
-        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Codex") }, [.agents])
+        for query in ["Codex", "Command Line", "Launch at Login", "Activity"] {
+            XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches(query) }, [.agents], query)
+        }
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Dock icon") }, [.appearance])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("landscape motion") }, [.appearance])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("HTML files") }, [.privacy])

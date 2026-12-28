@@ -412,6 +412,25 @@ final class AccessibilityAndKeyboardTests: XCTestCase {
 
     // MARK: - 3. Mermaid Zoom Window Canvas Accessibility, Focus Ring, Light/Dark & Resizing
 
+    func testFitShowsEntireTallDiagramAtMinimumWindowSize() throws {
+        let zoom = MermaidDiagramZoomWindowController()
+        defer { zoom.close() }
+        let window = try XCTUnwrap(zoom.window)
+        window.setContentSize(NSSize(width: 480, height: 340))
+        let image = NSImage(size: NSSize(width: 300, height: 2000))
+        zoom.configure(diagramID: "tall", title: "Tall", source: "graph TD", image: image,
+                       themeSnapshot: AppearancePreferences.default.snapshot(for: .light), initiallyShowSource: false)
+        let content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(firstSubview(of: NSScrollView.self, in: content))
+        let canvas = try XCTUnwrap(scroll.documentView)
+        zoom.fitDiagramToWindow()
+        XCTAssertEqual(canvas.frame.size, image.size)
+        XCTAssertTrue(scroll.contentView.bounds.contains(canvas.frame))
+        zoom.resetActualSize()
+        XCTAssertEqual(zoom.currentMagnification, 1, accuracy: 0.01)
+    }
+
     func testMermaidZoomWindowCanvasAccessibilityFocusRingAndResponsiveResizing() throws {
         let light = AppearancePreferences.default.snapshot(for: .light)
         let customDarkSurface = makeCustomDarkSurfaceLightTaggedSnapshot()

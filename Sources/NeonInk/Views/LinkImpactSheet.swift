@@ -49,6 +49,7 @@ enum LinkImpactPresentation {
         switch reason {
         case .notDownloaded: "Not downloaded from iCloud"
         case .tooLarge: "Too large to check"
+        case .incompleteMarkdown: "Couldn’t check all Markdown links"
         case .unreadable: "Couldn’t read file"
         case .unavailable: "Unavailable on this Mac"
         }
@@ -367,6 +368,8 @@ final class MoveReview {
                 finish()
             } catch let stale as LinkImpact.StalePreview {
                 invalidate(changedPath: stale.path)
+            } catch ItemOperationError.changed {
+                invalidate(changedPath: nil)
             } catch {
                 self.error = previewError(error)
             }

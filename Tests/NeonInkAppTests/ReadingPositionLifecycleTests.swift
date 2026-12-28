@@ -11,6 +11,15 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         return LibraryRecord(displayName: folder.lastPathComponent, rootPath: folder.path, rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: folder)))
     }
 
+    func testSourceProjectionBoundsMutatedReadingFractions() {
+        let snapshot = AnchorDocumentSnapshot.markdownSource("abc")
+        var anchor = ReadingAnchor()
+        for (fraction, offset) in [(1e30, 2), (-1e30, 0), (0.5, 1), (Double.nan, 0)] {
+            anchor.scrollFraction = fraction
+            XCTAssertEqual(snapshot.sourceOffset(for: anchor, rendered: nil, revision: nil), offset)
+        }
+    }
+
     func testDebounceUpdatesOnlyTheAnchorAndNeverInvokesWorkspaceSave() async throws {
         let root = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -446,7 +455,10 @@ final class ReadingPositionLifecycleTests: XCTestCase, AppStoreFactoryTestSuppor
         let sql = try SearchDatabase(url: persistence.positionsDatabaseURL)
         try sql.run("CREATE TRIGGER interrupt BEFORE DELETE ON positions BEGIN SELECT RAISE(ABORT, 'test'); END")
         store.removeLibrary(id: library.id)
+        XCTAssertEqual(store.statusBanner?.message, "Removed “\(library.displayName)” from Neon Ink. Your files and folders are unchanged.")
         await store.lastRemoveLibraryTask?.value
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertTrue(store.statusBanner?.message.contains("couldn’t clear this library’s reading positions") == true)
         store.shutdownMonitoring()
         XCTAssertTrue(persistence.hasPendingRemoval(library.id))
         try sql.run("DROP TRIGGER interrupt")

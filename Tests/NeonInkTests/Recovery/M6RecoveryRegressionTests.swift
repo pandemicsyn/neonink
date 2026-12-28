@@ -313,7 +313,8 @@ final class M6RecoveryRegressionTests: XCTestCase {
         var postRebuildSearchTask: Task<Void, Never>?
         var postRebuildBacklinksTask: Task<Void, Never>?
 
-        session.onCorruptionDetected = {
+        session.onCorruptionDetected = { [weak session] in
+            guard let session else { return }
             rebuildTask = session.rebuildSearchIndex(
                 libraries: libraries,
                 hasActiveDocument: { true },

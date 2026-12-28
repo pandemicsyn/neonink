@@ -84,16 +84,21 @@ public extension AppStore {
             guard !offlineLibraryIDs.contains(library.id), library.pendingReviewReset == nil else { return nil }
             return (library.id, library)
         })
-        let pending: [MCPReviewRequest] = await Task.detached(priority: .utility) {
-            (try? queue.pendingRequests(forLibraryID: targetLibraryID)) ?? []
+        let batch = await Task.detached(priority: .utility) {
+            try? queue.pendingBatch(forLibraryID: targetLibraryID)
         }.value
-
-        guard !Task.isCancelled, monitoringGeneration == generation, !pending.isEmpty else { return false }
+        guard !Task.isCancelled, monitoringGeneration == generation else { return false }
+        guard let batch else {
+            updateQueueWarning(failed: true)
+            return false
+        }
+        var queueFailed = batch.incomplete
+        let drive = ICloudDrive.current
 
         var didMutate = false
         var rescanRequestIDsByLibrary: [UUID: [String]] = [:]
 
-        for request in pending {
+        for request in batch.requests {
             guard !Task.isCancelled, monitoringGeneration == generation else { break }
             guard let library = eligible[request.libraryID],
                   isLibraryRegistrationUnchanged(library) else {
@@ -111,7 +116,7 @@ public extension AppStore {
             }
 
             let diskValidation: MCPReviewDiskValidation = await Task.detached(priority: .utility) {
-                MCPReviewQueue.validateOnDisk(request, in: library)
+                ICloudDrive.$current.withValue(drive) { MCPReviewQueue.validateOnDisk(request, in: library) }
             }.value
 
             guard !Task.isCancelled,
@@ -127,9 +132,10 @@ public extension AppStore {
 
             case .stale:
                 clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
-                await Task.detached(priority: .utility) {
-                    try? queue.complete(request, resolution: .stale)
+                let completed = await Task.detached(priority: .utility) {
+                    (try? queue.complete(request, resolution: .stale)) != nil
                 }.value
+                if !completed { queueFailed = true }
                 continue
 
             case .matchesCurrentDisk:
@@ -143,9 +149,10 @@ public extension AppStore {
                     if let outcome {
                         if outcome.changed { didMutate = true }
                         clearMCPCatchUpRescanAttempt(forRequestID: request.id, libraryID: library.id)
-                        await Task.detached(priority: .utility) {
-                            try? queue.complete(request, resolution: outcome.resolution, appliedMetadata: outcome.appliedMetadata)
+                        let completed = await Task.detached(priority: .utility) {
+                            (try? queue.complete(request, resolution: outcome.resolution, appliedMetadata: outcome.appliedMetadata)) != nil
                         }.value
+                        if !completed { queueFailed = true }
                     } else {
                         // Disk already contains `request.revision`, so `ReviewInboxStore` may simply
                         // be waiting on a filesystem scan (e.g., direct write followed immediately by
@@ -173,6 +180,9 @@ public extension AppStore {
             return didMutate
         }
 
+        // A scoped drain cannot confirm recovery of another library's receipts.
+        if queueFailed || targetLibraryID == nil { updateQueueWarning(failed: queueFailed) }
+
         for (libID, requestIDs) in rescanRequestIDsByLibrary {
             guard library(for: libID) != nil else { continue }
             scheduleMCPRescan(for: libID) { store in
@@ -193,6 +203,19 @@ public extension AppStore {
         }
 
         return didMutate
+    }
+
+    private func updateQueueWarning(failed: Bool) {
+        if failed {
+            guard mcpQueueWarningID == nil else { return }
+            mcpQueueWarningID = banners.showBanner(
+                "Neon Ink couldn’t process some review requests. Check available disk space and reopen Neon Ink to try again.",
+                kind: .warning
+            )
+        } else if let id = mcpQueueWarningID {
+            if statusBanner?.id == id { banners.dismissBanner() }
+            mcpQueueWarningID = nil
+        }
     }
 
     internal func scheduleMCPRescan(for libraryID: UUID, operation: @escaping @MainActor (AppStore) async -> Void) {

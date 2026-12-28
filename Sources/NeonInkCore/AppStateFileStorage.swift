@@ -492,18 +492,15 @@ package enum AppStateFileStorage {
         return candidates
     }
 
+    @discardableResult
     static func unlinkRegularFile(
         named fileName: String,
         inDirectoryFD dirFD: Int32
-    ) {
+    ) -> Bool {
         var st = stat()
-        guard Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
-            return
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            return
-        }
-        _ = Darwin.unlinkat(dirFD, fileName, 0)
+        guard Darwin.fstatat(dirFD, fileName, &st, AT_SYMLINK_NOFOLLOW) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        return Darwin.unlinkat(dirFD, fileName, 0) == 0
     }
 
     static func posixErrorDescription(_ err: Int32) -> String {

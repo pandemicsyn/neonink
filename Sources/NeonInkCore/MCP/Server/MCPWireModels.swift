@@ -1385,7 +1385,7 @@ public enum MCPArgumentValidator {
                 trimmed.removeLast()
             }
         }
-        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        let segments = LibraryFileSystem.pathComponents(trimmed)
         for segment in segments {
             if segment.isEmpty || segment == "." || segment == ".." {
                 throw MCPArgumentValidationError(

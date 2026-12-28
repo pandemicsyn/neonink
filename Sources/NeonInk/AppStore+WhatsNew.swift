@@ -55,6 +55,11 @@ public extension AppStore {
         }
     }
 
+    internal var isWhatsNewRenderPending: Bool {
+        guard let loaded = whatsNewDocument, loaded.canRenderRichMarkdown else { return false }
+        return currentRenderedWhatsNewDocument(for: loaded) == nil
+    }
+
     func currentRenderedWhatsNewDocument(for loaded: LoadedDocument) -> RenderedMarkdownDocument? {
         guard let rendered = whatsNewRenderedDocument,
               let binding = whatsNewRenderedDocumentBinding,
@@ -69,14 +74,18 @@ public extension AppStore {
     }
 
     func handleWhatsNewLinkTap(_ target: String) {
+        if let url = Self.externalLinkURL(target) { NSWorkspace.shared.open(url) }
+    }
+
+    internal static func externalLinkURL(_ target: String) -> URL? {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               scheme == "https" || scheme == "http" || scheme == "mailto" else {
-            return
+            return nil
         }
-        NSWorkspace.shared.open(url)
+        return url
     }
 
     internal func startWhatsNewRender(

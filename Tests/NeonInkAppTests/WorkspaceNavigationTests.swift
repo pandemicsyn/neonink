@@ -102,6 +102,16 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertNil(store.restingReader)
         store.searchState = .results([])
         XCTAssertEqual(store.restingReader, .noText("green", canBroaden: true))
+        store.offlineLibraryIDs = [studio.id]
+        XCTAssertEqual(store.offlineSearchLibraries?.single?.id, studio.id)
+        XCTAssertEqual(store.restingReader, .listGuidance(.search))
+        store.searchScope = .allLibraries
+        XCTAssertNil(store.offlineSearchLibraries)
+        XCTAssertEqual(store.restingReader, .noText("green", canBroaden: false))
+        store.offlineLibraryIDs.insert(field.id)
+        XCTAssertEqual(store.offlineSearchLibraries?.items.count, 2)
+        XCTAssertEqual(store.restingReader, .listGuidance(.search))
+        store.offlineLibraryIDs = []
         store.updateSearchQuery("")
         XCTAssertEqual(store.restingReader, .listGuidance(.search))
         store.middlePane = .documents

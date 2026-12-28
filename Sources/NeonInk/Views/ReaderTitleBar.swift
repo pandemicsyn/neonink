@@ -85,13 +85,13 @@ struct ReaderTitleBar: ToolbarContent {
                     }
                 }
                 ToolbarItem(placement: .automatic) {
-                    Button("Find in Document", systemImage: "magnifyingglass") {
+                    Button(store.findActionTitle, systemImage: "magnifyingglass") {
                         if capabilities.shouldDisplayEditorPane { store.sourceEditor.find(.showFindPanel) }
                         else if store.find.isPresented { store.find.close() }
                         else { store.openFind() }
                     }
                     .disabled(!capabilities.canFindInDocument)
-                    .help("Find in Document (⌘F)")
+                    .help(store.findActionTitle + " (⌘F)")
                 }
                 if !capabilities.isHTMLDocument {
                     ToolbarSpacer(.fixed, placement: .primaryAction)

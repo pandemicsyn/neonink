@@ -50,6 +50,89 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         return sources
     }
 
+    func testFindInHTMLShowsSourceAndClosesOnReturnToPreview() async throws {
+        let workspace = try makeTempDirectory(prefix: "HTMLFind")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Reports")
+        let html = "<!-- HiddenToken -->" + String(repeating: "<p>Line</p>\n", count: 100) + "<p>VisibleToken</p>"
+        _ = try writeUTF8(html, to: "Report.html", in: root)
+        let library = LibraryRecord(displayName: "Reports", rootPath: root.path)
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(DocumentID(libraryID: library.id, relativePath: "Report.html"))
+        await flushDocumentWork(store)
+        XCTAssertEqual(store.presentationMode, .isolatedHTML)
+        XCTAssertEqual(store.findActionTitle, "Find in HTML Source")
+        XCTAssertNil(store.find.searchableText())
+        store.openFind()
+        XCTAssertEqual(store.presentationMode, .source(isForcedFallback: false))
+        XCTAssertTrue(store.find.isPresented)
+        for token in ["HiddenToken", "VisibleToken"] {
+            store.find.updateQuery(token)
+            let range = (html as NSString).range(of: token)
+            XCTAssertEqual(store.find.matches, [range])
+            XCTAssertEqual(store.pendingScrollTarget, .range(range))
+        }
+        XCTAssertTrue(store.toggleSourceView())
+        XCTAssertEqual(store.presentationMode, .isolatedHTML)
+        XCTAssertFalse(store.find.isPresented)
+        XCTAssertFalse(store.find.canNavigate)
+        store.openFind()
+        XCTAssertEqual(store.find.matches, [(html as NSString).range(of: "VisibleToken")])
+    }
+
+    func testShowDiagramInDocumentDismissesReviewComparisonAndOnlyCoveringResearch() async throws {
+        let workspace = try makeTempDirectory(prefix: "DiagramOverlays")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let markdown = "# Plan\n\n```mermaid\ngraph LR\nA --> B\n```\n"
+        _ = try writeUTF8(markdown, to: id.relativePath, in: library.rootURL)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(id, targetSlug: "plan")
+        await flushDocumentWork(store)
+        let loaded = try XCTUnwrap(store.loadedDocument)
+        let rendered = try XCTUnwrap(store.renderedDocument)
+        let first = try XCTUnwrap(rendered.mermaidDiagrams.first)
+        let origin = DiagramWindowOrigin(document: id, revision: loaded.contentRevision, diagramID: first.id,
+                                         ordinal: 1, source: first.source, section: nil)
+        let token = store.activeLoadToken
+        store.documentReview.comparison = ReviewBaselineSheet(
+            title: "Plan", relativePath: id.relativePath, format: .markdown, priorText: "# Earlier",
+            currentText: markdown, priorLabel: "Review version", currentLabel: "Current"
+        )
+        XCTAssertFalse(store.isDocumentChangesPresented)
+        await store.showDiagramInDocument(origin)
+        XCTAssertNil(store.documentReview.comparison)
+        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
+
+        let visible = rendered.attributedString.string
+        let research = PassageResearch(document: loaded, visible: visible, selection: (visible as NSString).range(of: "Plan"),
+                                       generation: store.passageSelection.documentGeneration, viewport: nil)
+        store.readerContainerWidth = 760
+        store.passageResearch = research
+        await store.showDiagramInDocument(origin)
+        XCTAssertTrue(store.passageResearch === research)
+        store.readerContainerWidth = 759
+        store.pendingScrollTarget = nil
+        await store.showDiagramInDocument(origin)
+        XCTAssertNil(store.passageResearch)
+        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
+
+        let previous = DiagramWindowOrigin(document: id, revision: "earlier", diagramID: first.id,
+                                           ordinal: 1, source: "graph LR\nA --> C", section: nil)
+        store.passageResearch = research
+        XCTAssertTrue(store.researchCoversReader)
+        store.pendingScrollTarget = nil
+        await store.showDiagramInDocument(previous)
+        XCTAssertNil(store.passageResearch)
+        XCTAssertNil(store.pendingScrollTarget)
+        XCTAssertEqual(store.statusBanner?.kind, .warning)
+        XCTAssertEqual(store.statusBanner?.message, "The original diagram has changed. Check the current document.")
+        XCTAssertEqual(store.activeLoadToken, token, "Same-note Read navigation must not reload or reset review state")
+    }
+
     func testShowDiagramInDocumentResolvesTheOriginalFileAndContent() async throws {
         let workspace = try makeTempDirectory(prefix: "DiagramJump")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -68,14 +151,55 @@ final class AppStoreReaderAndReviewTests: XCTestCase, AppStoreFactoryTestSupport
         let first = try XCTUnwrap(store.renderedDocument?.mermaidDiagrams.first)
         let origin = DiagramWindowOrigin(document: photo, revision: store.currentDocumentRevision,
                                          diagramID: first.id, ordinal: 1, source: first.source, section: "Exposure")
-        for _ in 0..<2 {
+        for showingReleaseNotes in [false, true] {
             store.openDocument(other)
             await flushDocumentWork(store)
             XCTAssertEqual(store.currentDocumentID, other)
+            store.isPresentingWhatsNew = showingReleaseNotes
             await store.showDiagramInDocument(origin)
+            XCTAssertFalse(store.isPresentingWhatsNew)
+            await store.presentDefaultMarkdownMode()
+            await store.sourceEditor.waitForEditorOpen()
+            XCTAssertEqual(store.sourceEditor.mode, .read)
             XCTAssertEqual(store.currentDocumentID, photo)
             XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
         }
+        let parked = store.resumeTestDraft()
+        parked.buffer.text = "Keep this private note"
+        await parked.probe?.value
+        store.openDocument(other)
+        let superseded = store.loadTask
+        await store.showDiagramInDocument(origin)
+        await superseded?.value
+        XCTAssertEqual(store.currentDocumentID, photo)
+        XCTAssertNil(store.noteDrafts.active)
+        XCTAssertTrue(store.noteDrafts.items.contains { $0 === parked && $0.buffer.text == "Keep this private note" })
+        store.isPresentingWhatsNew = true
+        store.isDocumentChangesPresented = true
+        await store.showDiagramInDocument(origin)
+        XCTAssertFalse(store.isPresentingWhatsNew)
+        XCTAssertFalse(store.isDocumentChangesPresented)
+        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
+
+        let editor = store.sourceEditor
+        editor.selectMode(.live)
+        await editor.waitForEditorOpen()
+        XCTAssertEqual(editor.mode, .live)
+        let edited = editor.text + "\nKeep this draft"
+        editor.text = edited
+        store.readerContainerWidth = 600
+        editor.selection = EditorSelection(location: 2, length: 8)
+        store.researchSelection()
+        XCTAssertEqual(store.passageResearch?.query, "Exposure")
+        await store.showDiagramInDocument(origin)
+        XCTAssertNil(store.passageResearch)
+        await editor.waitForDraftProbe()
+        await store.presentDefaultMarkdownMode()
+        XCTAssertEqual(editor.mode, .read)
+        XCTAssertTrue(editor.hasRecoverableDraft)
+        let draft = await store.editorDraftStore.loadDraft(for: photo)
+        XCTAssertEqual(draft?.editedText, edited)
+        XCTAssertEqual(store.pendingScrollTarget, .diagram(first.id))
         let another = DiagramWindowOrigin(document: other, revision: nil, diagramID: first.id, ordinal: 1, source: first.source, section: nil)
         XCTAssertEqual(another.title, "Diagram 1")
         let a = store.diagramWindows.viewer(for: origin, show: {})

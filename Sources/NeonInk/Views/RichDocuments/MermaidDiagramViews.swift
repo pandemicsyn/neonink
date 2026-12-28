@@ -28,10 +28,6 @@ struct MermaidDiagramCardView: View {
         }
     }
 
-    private var canRetry: Bool {
-        if case .failed(let reason) = state { reason != .emptySource } else { false }
-    }
-
     var body: some View {
         let colors = theme.colors
         VStack(spacing: 0) {
@@ -113,7 +109,7 @@ struct MermaidDiagramCardView: View {
                 .accessibilityLabel(showsSourceOverride ? "Show rendered Mermaid diagram" : "Show Mermaid source")
                 .accessibilityValue(showsSourceOverride ? "Showing source" : "Showing diagram")
             }
-            if canRetry {
+            if state.canRetry {
                 Button("Retry", systemImage: "arrow.clockwise") {
                     controller?.retryDiagram(for: diagramID)
                 }
@@ -337,10 +333,11 @@ final class MermaidDiagramZoomWindowController: NSWindowController, NSWindowDele
     func fitDiagramToWindow() {
         imageScrollView.layoutSubtreeIfNeeded()
         guard let image = state.image, image.size.width > 0, image.size.height > 0,
-              imageScrollView.contentSize.width > 40, imageScrollView.contentSize.height > 40 else { setMagnification(1.0); return }
+              imageScrollView.contentSize.width > 48, imageScrollView.contentSize.height > 48 else { setMagnification(1.0); return }
         let vp = imageScrollView.contentSize
         let scale = min((vp.width - 48) / image.size.width, (vp.height - 48) / image.size.height)
-        setMagnification(min(max(scale, imageScrollView.minMagnification), 2.0))
+        imageScrollView.minMagnification = min(0.25, scale)
+        setMagnification(min(scale, 2.0))
         let clip = imageScrollView.contentView
         clip.scroll(to: NSPoint(x: canvasView.frame.midX - clip.bounds.width / 2, y: canvasView.frame.midY - clip.bounds.height / 2))
         imageScrollView.reflectScrolledClipView(clip)
@@ -771,7 +768,7 @@ private final class MermaidPannableImageView: NSImageView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let scrollView = enclosingScrollView, let start = dragStart else { return }
-        let mag = max(0.25, scrollView.magnification)
+        let mag = scrollView.magnification
         let current = event.locationInWindow
         scrollView.contentView.scroll(to: NSPoint(
             x: start.origin.x + (start.point.x - current.x) / mag,

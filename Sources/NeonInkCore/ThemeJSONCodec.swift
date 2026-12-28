@@ -121,7 +121,23 @@ public enum ThemeJSONCodec {
         "~/"
     ]
 
+    static let maximumNameLength = 80
+
+    package static func nameProblem(_ name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Enter a theme name." }
+        if trimmed.count > maximumNameLength { return "Use \(maximumNameLength) characters or fewer for the theme name." }
+        if trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            return "Remove control characters from the theme name."
+        }
+        if let pattern = unsafePattern(in: trimmed) {
+            return "Remove “\(pattern)” from the theme name."
+        }
+        return nil
+    }
+
     public static func exportJSON(theme: ThemeDefinition) throws -> Data {
+        if let problem = nameProblem(theme.name) { throw ThemeImportError.invalidName(problem) }
         let basePaletteID = ThemeCatalog.builtInTheme(id: theme.basePaletteID)?.id
             ?? ThemeCatalog.defaultThemeID(for: theme.appearance)
 
@@ -131,7 +147,7 @@ public enum ThemeJSONCodec {
         }
 
         let payload = ThemeExportPayload(
-            name: theme.name,
+            name: theme.name.trimmingCharacters(in: .whitespacesAndNewlines),
             appearance: theme.appearance,
             basePalette: basePaletteID,
             colors: encodedColors,
@@ -140,7 +156,9 @@ public enum ThemeJSONCodec {
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try encoder.encode(payload)
+        let data = try encoder.encode(payload)
+        guard data.count <= maxPayloadBytes else { throw ThemeImportError.payloadTooLarge }
+        return data
     }
 
     public static func validateAndPreview(
@@ -225,15 +243,7 @@ public enum ThemeJSONCodec {
             return .failure(.invalidName("Theme name must be a string."))
         }
         let trimmedName = nameString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else {
-            return .failure(.invalidName("Theme name cannot be empty."))
-        }
-        guard trimmedName.count <= 80 else {
-            return .failure(.invalidName("Theme name must be 80 characters or fewer."))
-        }
-        if trimmedName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) {
-            return .failure(.invalidName("Theme name cannot contain control characters."))
-        }
+        if let problem = nameProblem(trimmedName) { return .failure(.invalidName(problem)) }
 
         guard let rawAppearance = root["appearance"] else {
             return .failure(.missingField("appearance"))
@@ -354,13 +364,12 @@ public enum ThemeJSONCodec {
         return nil
     }
 
-    private static func unsafePatternMatch(in string: String) -> String? {
+    private static func unsafePattern(in string: String) -> String? {
         let lowered = string.lowercased()
-        for pattern in unsafeSubstrings {
-            if lowered.contains(pattern) {
-                return "Disallowed pattern '\(pattern)' found in theme data."
-            }
-        }
-        return nil
+        return unsafeSubstrings.first { lowered.contains($0) }
+    }
+
+    private static func unsafePatternMatch(in string: String) -> String? {
+        unsafePattern(in: string).map { "Disallowed pattern '\($0)' found in theme data." }
     }
 }

@@ -153,28 +153,47 @@ enum AnnotationValidation {
         }
     }
 
-    static func validateRevision(_ revision: String) throws {
+    static func validateRevision(_ revision: String, allowLegacyPadding: Bool = false) throws {
         let trimmed = revision.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !revision.contains("\0"),
               revision.utf16.count <= TextQuoteAnchor.maxRevisionUTF16Length,
               !trimmed.isEmpty,
-              trimmed == revision else {
+              allowLegacyPadding || trimmed == revision else {
             throw AnnotationStoreError.invalidAnchor
         }
     }
 
-    static func validateAnchor(_ anchor: TextQuoteAnchor) throws {
+    static func validateAnchor(_ anchor: TextQuoteAnchor, persisted: Bool = false) throws {
+        // Earlier versions accepted padded anchor IDs. Preserve their exact identity on disk.
+        try validateRevision(anchor.anchoredRevision, allowLegacyPadding: persisted)
         guard !anchor.quote.contains("\0"),
               anchor.quote.utf16.count <= TextQuoteAnchor.maxQuoteUTF16Length,
               !anchor.quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !anchor.prefix.contains("\0"),
               anchor.prefix.utf16.count <= TextQuoteAnchor.maxContextUTF16Length,
               !anchor.suffix.contains("\0"),
-              anchor.suffix.utf16.count <= TextQuoteAnchor.maxContextUTF16Length,
-              !anchor.anchoredRevision.contains("\0"),
-              anchor.anchoredRevision.utf16.count <= TextQuoteAnchor.maxRevisionUTF16Length,
-              !anchor.anchoredRevision.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              anchor.suffix.utf16.count <= TextQuoteAnchor.maxContextUTF16Length else {
             throw AnnotationStoreError.invalidAnchor
+        }
+    }
+
+    private struct CreationKey: Hashable {
+        let documentID: DocumentID
+        let createdAt: Date
+    }
+
+    /// Legacy staged renames could combine multiple batches on a document, but never
+    /// split records created at the same instant across the staging cutoff. Keep those
+    /// batches readable within the file and total record limits so users can reduce them.
+    static func validatePersistedCounts(_ records: [some AnnotationSortableRecord], maxPerDocument: Int) throws {
+        guard records.count > maxPerDocument else { return }
+        var counts: [CreationKey: Int] = [:]
+        for record in records {
+            let key = CreationKey(documentID: record.documentID, createdAt: record.createdAt)
+            counts[key, default: 0] += 1
+            guard counts[key, default: 0] <= maxPerDocument else {
+                throw AnnotationStoreError.corruptedStorage
+            }
         }
     }
 
@@ -357,6 +376,30 @@ struct ValidatedAnnotationReconciliation: Sendable {
         )
     }
 
+    /// Called under the store lock. Receipts are saved only with the resulting records.
+    func pendingReconciliation(operationID: UUID?, receipts: inout [String: UUID]?) -> Self {
+        guard let operationID else { return self }
+        let libraries = Set(overwrittenDestinations.map(\.libraryID))
+            .union(tombstonedUnsupportedRenames.keys.map(\.libraryID))
+        let completed = libraries.filter { receipts?[$0.uuidString] == operationID }
+        for library in libraries.subtracting(completed) {
+            if receipts == nil { receipts = [:] }
+            receipts?[library.uuidString] = operationID
+        }
+        guard !completed.isEmpty else { return self }
+        func pending(_ document: DocumentID) -> Bool { !completed.contains(document.libraryID) }
+        return Self(
+            deletes: deletes.filter(pending),
+            tombstones: tombstones.filter { pending($0.key) },
+            restores: restores.filter { pending($0.key) },
+            recreated: recreated.filter(pending),
+            renames: renames.filter { pending($0.key) },
+            validRenameDestinations: validRenameDestinations.filter(pending),
+            overwrittenDestinations: overwrittenDestinations.filter(pending),
+            tombstonedUnsupportedRenames: tombstonedUnsupportedRenames.filter { pending($0.key) }
+        )
+    }
+
     func apply<Record: AnnotationSortableRecord & Codable & Equatable & Sendable>(
         activeRecords: [Record],
         existingTombstones: [PersistedAnnotationTombstone<Record>],
@@ -374,6 +417,7 @@ struct ValidatedAnnotationReconciliation: Sendable {
         var overwrittenActiveDocumentIDs = Set<DocumentID>()
         var deletedCount = 0
         var renamedCount = 0
+        var movedDestinations = Set<DocumentID>()
         var tombstonedCount = 0
 
         for var record in activeRecords {
@@ -386,6 +430,7 @@ struct ValidatedAnnotationReconciliation: Sendable {
                 record[keyPath: keyPath] = destination
                 updatedActive.append(record)
                 renamedCount += 1
+                movedDestinations.insert(destination)
             } else if let maybeRevision = tombstonedUnsupportedRenames[currentID] {
                 let revision = maybeRevision ?? anchoredRevision(record)
                 newlyCreatedTombstones.append(
@@ -415,6 +460,19 @@ struct ValidatedAnnotationReconciliation: Sendable {
                 }
             } else {
                 updatedActive.append(record)
+            }
+        }
+
+        // Count after routing: late destination records survive even if encountered
+        // after the incoming records. Leave unrelated legacy overages recoverable.
+        if !movedDestinations.isEmpty {
+            var counts: [DocumentID: Int] = [:]
+            for record in updatedActive where movedDestinations.contains(record.documentID) {
+                let next = counts[record.documentID, default: 0] + 1
+                guard next <= maxPerDocument else {
+                    throw AnnotationStoreError.capacityExceeded(limit: maxPerDocument)
+                }
+                counts[record.documentID] = next
             }
         }
 

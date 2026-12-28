@@ -15,6 +15,7 @@ public struct ReviewInspectorView: View {
     private let state: ReviewInspectorState
     private let draftSession: ReviewInspectorDraftSession
     private let onAction: (ReviewInspectorAction) -> Void
+    private let researchSelection: (() -> Void)?
     private let previewSaved: (() -> Void)?
     private let compareLastRead: (() -> Void)?
 
@@ -29,6 +30,7 @@ public struct ReviewInspectorView: View {
         colors: ThemePaletteColors,
         state: ReviewInspectorState,
         draftSession: ReviewInspectorDraftSession,
+        researchSelection: (() -> Void)? = nil,
         previewSaved: (() -> Void)? = nil,
         captureAnchor: ((ReviewSelectionContext) async -> TextQuoteAnchor?)? = nil,
         markOriginal: ((TextQuoteAnchor?) -> Void)? = nil,
@@ -39,6 +41,7 @@ public struct ReviewInspectorView: View {
         self.state = state
         self.draftSession = draftSession
         self.onAction = onAction
+        self.researchSelection = researchSelection
         self.previewSaved = previewSaved
         self.compareLastRead = compareLastRead
         self.captureAnchor = captureAnchor
@@ -62,6 +65,9 @@ public struct ReviewInspectorView: View {
 
             if let document = state.document {
                 documentInspectorContent(document: document)
+            } else if state.isLoadingDocument {
+                ProgressView("Loading review…").controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 noDocumentEmptyState
             }
@@ -351,21 +357,28 @@ public struct ReviewInspectorView: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(preview)")
 
-            PassageActions(canNote: document.canCreatePrivateNote, canComment: document.canCreateSharedComment) { intent in
-                if intent == .highlight {
-                    onAction(.createAnnotation(.init(operationID: UUID(), documentID: document.documentID,
-                                                     revision: selection.revision, selectionID: selection.selectionID,
-                                                     audience: .privateNote, body: "")))
-                } else {
-                    draftStore.openComposer(for: document.documentID, selection: selection,
-                                            audience: intent == .privateNote ? .privateNote : .sharedComment)
-                    activeEditor = .composer
-                }
-            }
+            selectionActions(document: document, selection: selection)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(colors.windowBackground.swiftUIColor.opacity(0.35))
+    }
+
+    func selectionActions(document: ReviewDocumentContext, selection: ReviewSelectionContext) -> PassageActions {
+        PassageActions(document: document, canResearch: researchSelection != nil) { intent in
+            switch intent {
+            case .research:
+                researchSelection?()
+            case .highlight:
+                onAction(.createAnnotation(.init(operationID: UUID(), documentID: document.documentID,
+                                                 revision: selection.revision, selectionID: selection.selectionID,
+                                                 audience: .privateNote, body: "")))
+            case .privateNote, .sharedComment:
+                draftStore.openComposer(for: document.documentID, selection: selection,
+                                        audience: intent == .privateNote ? .privateNote : .sharedComment)
+                activeEditor = .composer
+            }
+        }
     }
 
     private func composerPanel(
@@ -394,13 +407,13 @@ public struct ReviewInspectorView: View {
                 audienceSelector(
                     selected: draft.audience,
                     canCreatePrivateNote: document.canCreatePrivateNote,
-                    canCreateSharedComment: document.canCreateSharedComment,
+                    canCreateSharedComment: document.canCreateSharedComment && draft.capturedSelection != nil,
                     isDisabled: isInFlight
                 ) { chosen in
                     // Review the text as typed, even if this view hasn’t rendered it yet.
                     let current = draftStore.bucket(for: document.documentID).composer
                     if !draftStore.setComposerAudience(chosen, for: document.documentID),
-                       chosen == .sharedComment, current.hasUnsentText {
+                       chosen == .sharedComment, current.hasUnsentText, current.capturedSelection?.documentID == document.documentID {
                         conversion = current
                     }
                 }
@@ -556,7 +569,7 @@ public struct ReviewInspectorView: View {
     @ViewBuilder
     private func quoteComparison(_ draft: ReviewComposerDraft, selection: ReviewSelectionContext?,
                                  document: ReviewDocumentContext) -> some View {
-        let changed = selection != draft.capturedSelection
+        let changed = draft.capturedSelection == nil || selection != draft.capturedSelection
         let canKeep = draft.anchor != nil && draft.capturedSelection?.revision == document.version.currentRevision
         VStack(alignment: .leading, spacing: 6) {
             excerpt(changed ? "Original" : "Selection", text: draft.capturedQuote ?? "",
@@ -781,13 +794,22 @@ public struct ReviewInspectorView: View {
         activeFilter: ReviewInspectorFilter,
         activeFailure: ReviewInspectorFailure?
     ) -> some View {
-        if partition.isEmpty, bucket.composer.isExpanded || state.activeSelectionForCurrentDocument != nil {
+        if partition.isEmpty, bucket.displacedText.isEmpty, bucket.composer.isExpanded || state.activeSelectionForCurrentDocument != nil {
             Spacer(minLength: 0)
-        } else if partition.isEmpty {
+        } else if partition.isEmpty, bucket.displacedText.isEmpty {
             annotationsEmptyState(document: document, activeFilter: activeFilter)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
+                    if !bucket.displacedText.isEmpty {
+                        DisclosureGroup("Drafts from a previous file") {
+                            Text("Copy any text you want to keep before you quit Neon Ink.").font(.caption)
+                            ForEach(bucket.displacedText.indices, id: \.self) { index in
+                                hairlineDivider
+                                Text(verbatim: bucket.displacedText[index]).textSelection(.enabled)
+                            }
+                        }.padding(10)
+                    }
                     ForEach(partition.activeItems) { item in
                         annotationRow(
                             item: item,

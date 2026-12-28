@@ -463,8 +463,72 @@ struct RevisionReviewStorageEngine: Sendable {
     }
 
     func hasRecords(forLibraryID libraryID: UUID) throws -> Bool {
-        let state = try loadState(reconcileSnapshots: false)
+        let state = try loadState(mode: .probe).state
         return state.libraries[state.libraryKey(for: libraryID)]?.documents.isEmpty == false
+    }
+
+    /// state.json is replaced atomically. Lock a stable sibling across staging, publication
+    /// and cleanup, including cleanup by another instance opening the store.
+    struct Transaction {
+        let directory: Int32
+        let lock: Int32
+
+        func finish() {
+            _ = Darwin.close(lock)
+            _ = Darwin.close(directory)
+        }
+
+        enum Version: Equatable, Sendable {
+            case missing
+            case file(device: dev_t, inode: ino_t, seconds: Int, nanoseconds: Int)
+
+            static func inspect(directory: Int32, path: String) -> Self? {
+                var info = stat()
+                guard fstatat(directory, path, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+                    return errno == ENOENT ? .missing : nil
+                }
+                guard info.st_mode & S_IFMT == S_IFREG else { return nil }
+                return .file(device: info.st_dev, inode: info.st_ino, seconds: info.st_ctimespec.tv_sec, nanoseconds: info.st_ctimespec.tv_nsec)
+            }
+        }
+
+        var version: Version? {
+            Version.inspect(directory: directory, path: RevisionReviewStorageEngine.stateFileName)
+        }
+    }
+
+    /// Only use the path as a cache hint. All content reads use pinned directories.
+    var currentVersion: Transaction.Version? {
+        Transaction.Version.inspect(directory: AT_FDCWD, path: storeFileURL.path)
+    }
+
+    enum LoadMode {
+        case open, refresh, probe
+    }
+
+    func beginTransaction() throws -> Transaction {
+        let directory = try openOrCreateStorageDirectoryFD()
+        do {
+            return try lockDirectory(directory)
+        } catch {
+            _ = Darwin.close(directory)
+            throw error
+        }
+    }
+
+    private func lockDirectory(_ directory: Int32) throws -> Transaction {
+        var fd: Int32
+        repeat {
+            fd = openat(directory, "state.lock", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK, 0o600)
+        } while fd < 0 && errno == EINTR
+        var info = stat()
+        guard fd >= 0, fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            if fd >= 0 { _ = Darwin.close(fd) }
+            throw RevisionReviewStoreError.storageIOFailure(
+                operation: "lock state", path: storageDirectoryURL.path, underlyingDescription: "Could not lock revision review state."
+            )
+        }
+        return Transaction(directory: directory, lock: fd)
     }
 
     /// Loads `RevisionReview/state.json` from its pinned storage directory.
@@ -474,9 +538,9 @@ struct RevisionReviewStorageEngine: Sendable {
     /// UTF-8 decoding, and SHA-256 hashing up to 32 MiB of snapshot files. Full cryptographic
     /// content verification runs on demand when a document's baseline metadata, snapshot text,
     /// or diff is accessed.
-    func loadState(reconcileSnapshots: Bool = true) throws -> PersistedRevisionReviewStore {
+    func loadState(mode: LoadMode = .open) throws -> (state: PersistedRevisionReviewStore, version: Transaction.Version?) {
         guard let baseFD = try openBaseDirectory(createIfMissing: false) else {
-            return PersistedRevisionReviewStore()
+            return (PersistedRevisionReviewStore(), .missing)
         }
         defer { _ = Darwin.close(baseFD) }
 
@@ -486,10 +550,23 @@ struct RevisionReviewStorageEngine: Sendable {
             fullPath: storageDirectoryURL.path,
             createIfMissing: false
         ) else {
-            return PersistedRevisionReviewStore()
+            return (PersistedRevisionReviewStore(), .missing)
         }
         defer { _ = Darwin.close(storageDirFD) }
 
+        if mode == .open {
+            let transaction = try lockDirectory(storageDirFD)
+            defer { _ = Darwin.close(transaction.lock) }
+            return (try loadState(in: storageDirFD), transaction.version)
+        }
+        // Sample before reading. If publication races the read, the next lookup
+        // will detect the replacement and refresh again.
+        let version = Transaction.Version.inspect(directory: storageDirFD, path: Self.stateFileName)
+        return (try loadState(in: storageDirFD, mode: mode), version)
+    }
+
+    func loadState(in storageDirFD: Int32, mode: LoadMode = .open) throws -> PersistedRevisionReviewStore {
+        let reconcileSnapshots = mode != .probe
         let snapshotsDirFD = reconcileSnapshots ? try openChildDirectory(
             parentFD: storageDirFD,
             name: Self.snapshotsDirectoryName,
@@ -502,7 +579,7 @@ struct RevisionReviewStorageEngine: Sendable {
             }
         }
 
-        if reconcileSnapshots { sweepStaleStateTempFiles(inStorageDirFD: storageDirFD) }
+        if mode == .open { sweepStaleStateTempFiles(inStorageDirFD: storageDirFD) }
 
         let readResult: (data: Data, stat: PinnedRegularFileStat)?
         do {
@@ -517,8 +594,8 @@ struct RevisionReviewStorageEngine: Sendable {
         }
 
         guard let data = readResult?.data else {
-            if let snapshotsDirFD {
-                sweepStaleSnapshotTempFiles(inSnapshotsDirFD: snapshotsDirFD)
+            if mode == .open, let snapshotsDirFD {
+                pruneOrphanSnapshots(inSnapshotsDirFD: snapshotsDirFD, keeping: [])
             }
             return PersistedRevisionReviewStore()
         }
@@ -611,7 +688,7 @@ struct RevisionReviewStorageEngine: Sendable {
             }
         }
 
-        if let snapshotsDirFD {
+        if mode == .open, let snapshotsDirFD {
             pruneOrphanSnapshots(inSnapshotsDirFD: snapshotsDirFD, keeping: referencedFiles)
         }
         return decoded
@@ -863,16 +940,6 @@ struct RevisionReviewStorageEngine: Sendable {
         )
         for fileName in candidates {
             AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: storageDirFD)
-        }
-    }
-
-    private func sweepStaleSnapshotTempFiles(inSnapshotsDirFD snapshotsDirFD: Int32) {
-        let candidates = AppStateFileStorage.listRegularFileCandidates(
-            inDirectoryFD: snapshotsDirFD,
-            matching: Self.isCanonicalSnapshotTempFileName
-        )
-        for fileName in candidates {
-            AppStateFileStorage.unlinkRegularFile(named: fileName, inDirectoryFD: snapshotsDirFD)
         }
     }
 

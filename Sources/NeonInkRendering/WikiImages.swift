@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import ImageIO
 import MarkdownKit
 import NeonInkCore
@@ -43,7 +44,44 @@ public actor WikiImages {
     private let watch: Bool
     private var index: WikiIndex?
     private let drive: ICloudDrive
-    private var pending = Set<String>()
+
+    private enum Target: Equatable {
+        case missing, unavailable, unique(String), ambiguous
+
+        init(_ paths: [String], complete: Bool) {
+            switch paths.count {
+            case 0: self = complete ? .missing : .unavailable
+            case 1: self = .unique(paths[0])
+            default: self = .ambiguous
+            }
+        }
+    }
+
+    private struct References {
+        var names = Set<String>()
+        var parents = Set<String>()
+        var wiki: [String: (WikiLink, Target)] = [:]
+
+        func changed(in index: WikiIndex, from source: String) -> Bool {
+            wiki.values.contains { link, previous in
+                Target(index.targets(link, from: source), complete: index.isComplete) != previous
+            }
+        }
+
+        mutating func insert(_ path: String) {
+            names.insert((path as NSString).lastPathComponent.lowercased())
+            var parent = (path as NSString).deletingLastPathComponent.lowercased()
+            while !parent.isEmpty, parents.insert(parent).inserted {
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+        }
+    }
+
+    private var displayed = References()
+    private var rendering: (id: UUID, references: References)?
+    private lazy var root = FSEventsEventClassifier.normalizeComparisonPath(
+        LibraryFileSystem.canonicalDirectoryURL(for: context.library.rootURL).path
+    )
     private let onChange: (@MainActor @Sendable (WikiImages) -> Void)?
 
     package init(_ context: WikiLibrary, watch: Bool = false, drive: ICloudDrive = .current,
@@ -54,17 +92,76 @@ public actor WikiImages {
         self.watch = watch
     }
 
-    private func changed(_ events: [RawFileSystemEvent]) async {
-        index = nil
-        guard !pending.isEmpty, events.contains(where: { event in
-            let name = (event.path as NSString).lastPathComponent
-            return pending.contains(ICloudDrive.logicalName(forPlaceholder: name) ?? name)
-        }) else { return }
-        pending.removeAll()
-        await onChange?(self)
+    /// The prior document stays visible while its replacement is being laid out.
+    func beginRender() -> UUID? {
+        guard onChange != nil, !Task.isCancelled else { return nil }
+        let id = UUID()
+        rendering = (id, References())
+        return id
     }
 
-    private func observe() {
+    func finishRender(_ id: UUID) {
+        guard let current = rendering, current.id == id else { return }
+        if !Task.isCancelled { displayed = current.references }
+        rendering = nil
+    }
+
+    private func relativeFolder(_ path: String) -> String? {
+        let prefix = root == "/" ? root : root + "/"
+        if let suffix = LibraryFileSystem.pathSuffix(path, afterFolderPrefix: prefix) { return String(suffix) }
+        // A case-insensitive volume can report a different spelling of the root.
+        // Count separators instead of bytes because case conversion can change length.
+        guard LibraryFileSystem.pathSuffix(path.lowercased(), afterFolderPrefix: prefix.lowercased()) != nil else { return nil }
+        let depth = LibraryFileSystem.pathComponents(prefix).count - 1
+        return LibraryFileSystem.pathComponents(path).dropFirst(depth).joined(separator: "/")
+    }
+
+    func changed(_ events: [RawFileSystemEvent]) async {
+        index = nil
+        guard !displayed.names.isEmpty || rendering?.references.names.isEmpty == false else { return }
+        var checkWiki = false
+        let hasWiki = !displayed.wiki.isEmpty || rendering?.references.wiki.isEmpty == false
+        let matches = events.contains { event in
+            if event.flags == UInt32(kFSEventStreamEventFlagHistoryDone) { return false }
+            if event.requiresRescan { return true }
+            if !event.isFileOnly {
+                let path = FSEventsEventClassifier.normalizeComparisonPath(event.path)
+                if path.lowercased() == root.lowercased() { return true }
+                if let relative = relativeFolder(path) {
+                    // Match known assets first. Only speculative wiki lookups
+                    // should be filtered by the library's original-case rules.
+                    let parent = relative.lowercased()
+                    if displayed.parents.contains(parent) || rendering?.references.parents.contains(parent) == true { return true }
+                    let structural = UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemRemoved)
+                    if hasWiki, !checkWiki, event.flags & structural != 0,
+                       !LibraryFileSystem.isPathExcluded(relativePath: relative, exclusions: context.library.exclusions, isDirectory: true) {
+                        checkWiki = true
+                    }
+                }
+                if event.flags & UInt32(kFSEventStreamEventFlagItemIsFile) == 0,
+                   event.flags & UInt32(kFSEventStreamEventFlagItemIsDir) != 0 { return false }
+            }
+            let name = (event.path as NSString).lastPathComponent
+            let logical = (ICloudDrive.logicalName(forPlaceholder: name) ?? name).lowercased()
+            return displayed.names.contains(logical) || rendering?.references.names.contains(logical) == true
+        }
+        if matches {
+            await onChange?(self)
+        } else if checkWiki {
+            // A moved subtree can introduce a new short-name match. Reuse one
+            // inventory for the batch and only redraw if the resolution changed.
+            let scanned = ICloudDrive.$current.withValue(drive) { context.attachmentIndex() }
+            if !watch || watcher != nil { index = scanned }
+            let source = context.source.relativePath
+            if displayed.changed(in: scanned, from: source) || rendering?.references.changed(in: scanned, from: source) == true {
+                await onChange?(self)
+            }
+        }
+    }
+
+    private func observe(_ path: String) {
+        if rendering != nil { rendering?.references.insert(path) }
+        else if onChange != nil { displayed.insert(path) }
         guard watch, watcher == nil else { return }
         watcher = FSEventsWatcher(rootPath: context.library.rootPath, libraryID: context.library.id) { [weak self] events in
             Task { await self?.changed(events) }
@@ -93,7 +190,7 @@ public actor WikiImages {
         let wiki = WikiLink.decode(href)
         if let link = wiki {
             guard link.isAttachmentEmbed else { return nil }
-            observe()
+            observe(link.path)
             if index == nil {
                 let scanned = context.attachmentIndex()
                 guard !Task.isCancelled else { return nil }
@@ -101,14 +198,20 @@ public actor WikiImages {
             }
             defer { if watch, watcher == nil { index = nil } }
             let paths = index?.targets(link, from: context.source.relativePath) ?? []
-            guard paths.count == 1 else {
-                if paths.isEmpty, index?.isComplete != true {
-                    return AttachmentDisplay(title: link.label, href: href, status: "File unavailable")
-                }
-                if paths.isEmpty, !link.isImage { return nil }
-                return AttachmentDisplay(title: link.label, href: href, status: paths.isEmpty ? "File not found" : "Choose a file")
+            let target = Target(paths, complete: index?.isComplete == true)
+            if onChange != nil {
+                let entry = (link, target)
+                if rendering != nil { rendering?.references.wiki[link.path] = entry }
+                else { displayed.wiki[link.path] = entry }
             }
-            path = paths[0]
+            switch target {
+            case .unavailable: return AttachmentDisplay(title: link.label, href: href, status: "File unavailable")
+            case .missing:
+                guard link.isImage else { return nil }
+                return AttachmentDisplay(title: link.label, href: href, status: "File not found")
+            case .ambiguous: return AttachmentDisplay(title: link.label, href: href, status: "Choose a file")
+            case .unique(let resolved): path = resolved
+            }
             preview = link.isImage
             title = link.label
         } else {
@@ -118,11 +221,8 @@ public actor WikiImages {
             title = (path as NSString).lastPathComponent
         }
         var result = AttachmentDisplay(title: title, href: wiki == nil ? MarkdownAttachment.href(for: path) : href)
-        observe()
+        observe(path)
         let availability = context.availability(path)
-        if watch, availability == .cloudOnly || availability == .downloading {
-            pending.insert((path as NSString).lastPathComponent)
-        }
         switch availability {
         case .cloudOnly:
             let action = AttachmentAction.download(path, from: context.source, inlineImage: preview)
@@ -179,9 +279,10 @@ extension MarkdownDocumentRenderer {
     }
 
     static func prepareAttachments(_ document: DocumentNode, context: WikiLibrary?, markers: inout [String: LocalImage]) -> DocumentNode {
-        /// Most notes have no images. Skip rewriting the whole tree for them.
-        func hasImage(_ node: MarkdownNode) -> Bool { node is ImageNode || node.children.contains(where: hasImage) }
-        guard hasImage(document) else { return document }
+        func needsPreparation(_ node: MarkdownNode) -> Bool {
+            node is ImageNode || (node is HeaderNode && node.children.isEmpty) || node.children.contains(where: needsPreparation)
+        }
+        guard needsPreparation(document) else { return document }
         // A unique temporary destination keeps adjacent copies separate. Preserve
         // enclosing links so a local [![map](map.png)](Trip.md) still opens Trip.
         var destinations = [UUID: URL]()
@@ -190,6 +291,12 @@ extension MarkdownDocumentRenderer {
             for child in node.children { remember(child, destination: destination) }
         }
         let children = AST.transform(document.children) { node in
+            // A childless heading would disappear in layout, losing its fold
+            // boundary. Give it the same label as the document outline.
+            if let header = node as? HeaderNode, header.children.isEmpty {
+                return .skipChildren(HeaderNode(range: header.range, level: header.level,
+                                                children: [TextNode(range: nil, text: "Untitled Heading")]))
+            }
             if let link = node as? LinkNode, let raw = link.destination, let destination = URL(string: raw) {
                 remember(link, destination: destination)
             }
@@ -219,7 +326,7 @@ extension MarkdownDocumentRenderer {
                 if markers[url.absoluteString] != nil { links.append((range, url.absoluteString)) }
                 return
             }
-            guard link.raw.hasPrefix("!") else { return }
+            guard link.isAttachmentEmbed else { return }
             let length = link.label.utf16.count
             guard length > 0, range.length % length == 0 else { return }
             for location in stride(from: range.location, to: NSMaxRange(range), by: length) {

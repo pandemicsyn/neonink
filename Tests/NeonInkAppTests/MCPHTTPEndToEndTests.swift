@@ -472,13 +472,12 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             let libEntries = try XCTUnwrap(libs.payload["libraries"]?.arrayValue)
             XCTAssertEqual(libEntries.count, 2)
-            let levelsByID = Dictionary(
-                uniqueKeysWithValues: libEntries.compactMap { entry -> (String, String)? in
-                    guard let id = entry.objectValue?["library_id"]?.stringValue,
-                          let level = entry.objectValue?["access_level"]?.stringValue else { return nil }
-                    return (id, level)
-                }
-            )
+            var levelsByID = [String: String]()
+            for entry in libEntries {
+                let id = try XCTUnwrap(entry.objectValue?["library_id"]?.stringValue)
+                let level = try XCTUnwrap(entry.objectValue?["access_level"]?.stringValue)
+                XCTAssertNil(levelsByID.updateValue(level, forKey: id), "Duplicate library ID: \(id)")
+            }
             XCTAssertEqual(levelsByID[workspace.readOnlyLibrary.id.uuidString.lowercased()], "read_only")
             XCTAssertEqual(levelsByID[workspace.readWriteLibrary.id.uuidString.lowercased()], "read_write")
             XCTAssertNil(levelsByID[workspace.privateLibrary.id.uuidString.lowercased()])
@@ -631,7 +630,7 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             XCTAssertFalse(backlinks.isError)
             let backlinkEntries = try XCTUnwrap(backlinks.payload["backlinks"]?.arrayValue)
             XCTAssertEqual(backlinkEntries.count, 1)
-            XCTAssertEqual(backlinkEntries[0].objectValue?["source_path"]?.stringValue, "index.md")
+            XCTAssertEqual(backlinkEntries.first?.objectValue?["source_path"]?.stringValue, "index.md")
 
             // 2. Outline disambiguates repeated "### Rollout" headings under Phase 1 and Phase 2
             let outline = try await client.callTool("get_outline", arguments: [
@@ -645,15 +644,17 @@ final class MCPHTTPEndToEndTests: XCTestCase {
             let rolloutSections = sections.filter { $0.objectValue?["title"]?.stringValue == "Rollout" }
             XCTAssertEqual(rolloutSections.count, 2)
 
-            let phase1RolloutID = try XCTUnwrap(rolloutSections[0].objectValue?["section_id"]?.stringValue)
-            let phase2RolloutID = try XCTUnwrap(rolloutSections[1].objectValue?["section_id"]?.stringValue)
+            let phase1Rollout = try XCTUnwrap(rolloutSections.first?.objectValue)
+            let phase2Rollout = try XCTUnwrap(rolloutSections.dropFirst().first?.objectValue)
+            let phase1RolloutID = try XCTUnwrap(phase1Rollout["section_id"]?.stringValue)
+            let phase2RolloutID = try XCTUnwrap(phase2Rollout["section_id"]?.stringValue)
             XCTAssertNotEqual(phase1RolloutID, phase2RolloutID)
             XCTAssertEqual(
-                rolloutSections[0].objectValue?["heading_path"]?.arrayValue?.compactMap(\.stringValue),
+                phase1Rollout["heading_path"]?.arrayValue?.compactMap(\.stringValue),
                 ["Migration Plan", "Phase 1", "Rollout"]
             )
             XCTAssertEqual(
-                rolloutSections[1].objectValue?["heading_path"]?.arrayValue?.compactMap(\.stringValue),
+                phase2Rollout["heading_path"]?.arrayValue?.compactMap(\.stringValue),
                 ["Migration Plan", "Phase 2", "Rollout"]
             )
 
@@ -838,8 +839,9 @@ final class MCPHTTPEndToEndTests: XCTestCase {
 
             let pendingAfterV1 = try workspace.reviewQueue.pendingRequests(forLibraryID: workspace.readWriteLibrary.id)
             XCTAssertEqual(pendingAfterV1.count, 1)
-            XCTAssertEqual(pendingAfterV1[0].path, reportPath)
-            XCTAssertEqual(pendingAfterV1[0].revision, rev1)
+            let pendingRequest = try XCTUnwrap(pendingAfterV1.first)
+            XCTAssertEqual(pendingRequest.path, reportPath)
+            XCTAssertEqual(pendingRequest.revision, rev1)
 
             // 4. replace_report previews by default, then commits complete HTML replacement with preview: false
             let replacePreview = try await client.callTool("replace_report", arguments: [

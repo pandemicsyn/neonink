@@ -14,8 +14,10 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     let folds = MarkdownFoldState()
     var document: LoadedDocument {
         didSet {
-            readerFind.clearMatches()
-            readerFind.searchableText = { nil }
+            if oldValue.contentRevision != document.contentRevision {
+                readerFind.clearMatches()
+                readerFind.searchableText = { nil }
+            }
             folds.refresh(document, editor: session)
         }
     }
@@ -173,15 +175,30 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
     }
 
     func jump(_ heading: String) {
-        let matches = document.outline.filter { $0.slug == heading }
-        guard !session.isOpen, matches.count == 1, let match = matches.first else { return }
-        destination = .headingID(match.id)
+        guard !session.isOpen else { return }
+        if heading.isEmpty {
+            destination = .characterOffset(0)
+        } else if let match = RenderedMarkdownDocument.resolveHeading(heading, in: document.outline, outline: { $0 }) {
+            destination = .headingID(match.id)
+        } else {
+            notice = AppStore.missingHeadingMessage(heading, hasOutline: !document.outline.isEmpty)
+            return
+        }
+        notice = nil
         revision += 1
     }
 
-    func handleLinkTap(_ target: String) {
-        if target.hasPrefix("#") { jump(String(target.dropFirst())) }
-        else if !store.enqueueNoteLink(target) { store.handleWhatsNewLinkTap(target) }
+    func handleLinkTap(_ target: String, openExternal: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
+        if target.hasPrefix("#") {
+            let fragment = String(target.dropFirst())
+            jump(fragment.removingPercentEncoding ?? fragment)
+        } else if store.enqueueNoteLink(target) {
+            return
+        } else if let url = AppStore.externalLinkURL(target) {
+            notice = openExternal(url) ? nil : "Your Mac couldn’t open this link. Check that you have an app that can open it."
+        } else {
+            notice = "This window can’t open that link. To follow links between notes, add their folder as a library."
+        }
     }
 
     private var returnToReaderMessage: String {
@@ -224,9 +241,15 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         let loaded = try await Task.detached(priority: .userInitiated) { [target] in try target.load() }.value
         try Task.checkCancellation()
         // Heading IDs include the index, which can shift during an edit.
-        if case .headingID(let id) = destination {
-            let slug = document.outline.first { $0.id == id }?.slug
-            destination = loaded.outline.first { $0.slug == slug }.map { .headingID($0.id) }
+        if loaded.contentRevision != document.contentRevision, case .headingID(let id) = destination {
+            destination = document.outline.first { $0.id == id }.flatMap { original in
+                let before = document.outline.filter { $0.title == original.title }
+                let after = loaded.outline.filter { $0.title == original.title }
+                if before.count == 1, after.count == 1 { return .headingID(after[0].id) }
+                let path = after.filter { $0.headingPath == original.headingPath }
+                guard path.count == 1, before.filter({ $0.headingPath == original.headingPath }).count == 1 else { return nil }
+                return .headingID(path[0].id)
+            }
         }
         document = loaded
         notice = nil
@@ -237,8 +260,10 @@ final class MarkdownWindow: NSObject, NSWindowDelegate {
         busy = true
         defer { busy = false }
         notice = nil
-        if case .rejected(let reason) = await session.open(document: document, in: target.scope) {
-            notice = reason.userFacingMessage
+        switch await session.open(document: document, in: target.scope) {
+        case .opened: readerFind.close()
+        case .rejected(let reason): notice = reason.userFacingMessage
+        case .superseded: break
         }
     }
 
@@ -345,7 +370,7 @@ struct MarkdownFileView: View {
                     passageSelectionController: nil, mermaidSnapshotService: nil,
                     onContentWidthChange: { if abs(width - $0) > 8 { width = $0 } },
                     onReadingPositionChange: { _, _ in },
-                    onLinkTap: file.handleLinkTap
+                    onLinkTap: { file.handleLinkTap($0) }
                 ).task(id: key) {
                     guard let ast = document.parsedDocument else { return }
                     let result = await Task.detached(priority: .userInitiated) {

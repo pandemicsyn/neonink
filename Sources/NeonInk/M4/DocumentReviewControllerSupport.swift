@@ -4,6 +4,10 @@ import NeonInkCore
 // MARK: - Canonical Keys & Short Formatting
 
 enum DocumentReviewFormatting {
+    static let checkingVersion = "Neon Ink is checking the latest version. Try again in a moment."
+    static let versionChanged = "This file changed. Review the latest version and try again."
+    static let reviewUnavailable = "Neon Ink can’t open your review history. Reopen the app and try again."
+
     static func documentKey(for documentID: DocumentID) -> String {
         "\(documentID.libraryID.uuidString.lowercased())::\(documentID.relativePath)"
     }
@@ -116,15 +120,15 @@ enum DocumentReviewFormatting {
             return presenceMessage(presence)
         case .staleRevision(_, _, let current):
             return "The document changed on disk (now \(ReviewInboxPresentationAdapter.shortRevisionLabel(current.revision))). Review the latest revision before continuing."
-        case .staleAuthority(_, _, let lastObserved):
-            return "A newer revision (\(ReviewInboxPresentationAdapter.shortRevisionLabel(lastObserved.revision)), gen \(lastObserved.revisionGeneration)) has already been observed."
+        case .staleAuthority:
+            return versionChanged
         }
     }
 
     static func inboxRejectionMessage(_ rejection: ReviewActionRejection) -> String {
         switch rejection {
         case .unknownDocument:
-            return "This document is not yet tracked in the review store."
+            return checkingVersion
         case .staleRevision(_, let expected, let currentRevision):
             if expected == currentRevision { return "This Inbox item changed. Check the latest submission and try again." }
             return "The document changed on disk (now \(ReviewInboxPresentationAdapter.shortRevisionLabel(currentRevision))). Wait for reload and try again."

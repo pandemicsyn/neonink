@@ -19,7 +19,7 @@ final class ReaderTextDecorationTests: XCTestCase {
         var layout: NeonInkLayoutManager { coordinator.layoutManager! }
         var string: NSString { text.string as NSString }
 
-        init(_ source: String, vault: Bool = true, width: CGFloat = 600, typeface: ReadingTypeface = .systemSans) async throws {
+        init(_ source: String, vault: Bool = true, width: CGFloat = 600, typeface: ReadingTypeface = .systemSans, appearance: ThemeAppearance = .dark) async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             try FileManager.default.createDirectory(at: vault ? root.appendingPathComponent(".obsidian") : root, withIntermediateDirectories: true)
@@ -27,7 +27,7 @@ final class ReaderTextDecorationTests: XCTestCase {
             try Data(source.utf8).write(to: file)
             let library = LibraryRecord(displayName: "Northlight", rootPath: root.path)
             let loaded = try DocumentLoader.load(documentID: DocumentID(libraryID: library.id, relativePath: "Crossing.md"), in: library)
-            let theme = AppearancePreferences(typography: ReadingTypographySettings(typeface: typeface)).snapshot(for: .dark)
+            let theme = AppearancePreferences(typography: ReadingTypographySettings(typeface: typeface)).snapshot(for: appearance)
             let rendered = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: loaded.outline, snapshot: theme, contentWidth: width - 56)
             document = rendered
             view = { matches, active, revision in
@@ -196,6 +196,21 @@ final class ReaderTextDecorationTests: XCTestCase {
         }
     }
 
+    func testCodeCardKeepsFindAndSelectionVisible() async throws {
+        for appearance in [ThemeAppearance.light, .dark] {
+            let reader = try await Reader("```\nfirst line\nunique sentinel here\nlast line\n```", appearance: appearance)
+            let match = try XCTUnwrap(reader.matches("sentinel").first)
+            XCTAssertTrue(reader.layout.codeBlockRanges.contains { NSLocationInRange(match.location, $0) })
+            reader.window.makeFirstResponder(reader.text)
+            let before = try reader.bitmap()
+            reader.find([match])
+            try assertPaint(reader, before: before, staysIn: reader.layout.matchRects(for: match))
+            reader.find([])
+            reader.text.setSelectedRange(match)
+            try assertPaint(reader, before: before, staysIn: [reader.glyphRect(match)])
+        }
+    }
+
     func testOrdinarySelectionKeepsItsNativeShape() async throws {
         let reader = try await Reader("Look for the red lantern\nnear the lighthouse.")
         let match = try XCTUnwrap(reader.matches("lantern near").first)
@@ -222,8 +237,11 @@ final class ReaderTextDecorationTests: XCTestCase {
             let rules = reader.rules()
             let starts = ["Shelter", "Wait", "Short", "Nested first", "Neighbor", "Last"]
             let ends = ["dry.", "Short", "Short", "second", "Neighbor", "Last"]
-            XCTAssertEqual(rules.count, starts.count)
-            for (i, rule) in rules.enumerated() where i < starts.count {
+            guard rules.count == starts.count else {
+                XCTFail("Expected \(starts.count) quote rules, found \(rules.count) (vault: \(vault))")
+                continue
+            }
+            for (i, rule) in rules.enumerated() {
                 let first = reader.lineRect(reader.string.range(of: starts[i]).location)
                 var end = reader.string.range(of: ends[i]).location
                 if i == 1 { end = NSMaxRange(reader.string.paragraphRange(for: reader.string.range(of: "Wait"))) - 1 }

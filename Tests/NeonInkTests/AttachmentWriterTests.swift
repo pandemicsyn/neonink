@@ -36,6 +36,31 @@ final class AttachmentWriterTests: XCTestCase {
         return try XCTUnwrap(image.representation(using: format, properties: [:]))
     }
 
+    func testContendedLibraryLockLeavesNoAttachmentFolderAndAllowsRetry() throws {
+        let f = try Fixture()
+        defer { f.remove() }
+        let image = f.base.appendingPathComponent("Photo.png")
+        let bytes = try bitmap(.png)
+        try bytes.write(to: image)
+        let identity = try XCTUnwrap(f.context.library.rootIdentity?.filesystemIdentity)
+        let state = f.base.appendingPathComponent("state.json")
+        var limits = AttachmentLimits.standard
+        limits.lockTimeout = 0
+        do {
+            let lock = try LibraryMutationLock.acquire(root: identity, stateURL: state, exclusive: false, timeout: 0)
+            defer { close(lock) }
+            XCTAssertThrowsError(try f.write([.file(image)], limits: limits)) {
+                XCTAssertEqual($0 as? DocumentWriteError, .lockTimeout(path: "library"))
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.folder.path))
+            XCTAssertEqual(try Data(contentsOf: f.note), Data())
+            XCTAssertEqual(try Data(contentsOf: image), bytes)
+        }
+        let retry = try f.write([.file(image)], limits: limits)
+        XCTAssertEqual(retry.copies, ["Notes/attachments/Photo.png"])
+        XCTAssertEqual(try Data(contentsOf: f.folder.appendingPathComponent("Photo.png")), bytes)
+    }
+
     func testSpecialCharactersThroughReaderLiveAndSTL() async throws {
         let f = try Fixture()
         defer { f.remove() }

@@ -34,6 +34,7 @@ struct SnapshotDocumentRename {
             currentRevision: comparison.currentRevision,
             priorText: comparison.priorText,
             currentText: comparison.currentText,
+            currentIsExcerpt: comparison.currentIsExcerpt,
             priorCapturedAt: comparison.priorCapturedAt,
             unavailableReason: comparison.unavailableReason,
             detectedWhileOpen: comparison.detectedWhileOpen

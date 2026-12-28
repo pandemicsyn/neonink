@@ -46,9 +46,9 @@ struct ReadingSettingsView: View {
                         }.labelsHidden().frame(maxWidth: 260)
                             .gridCellColumns(2).gridCellAnchor(.trailing)
                     }
-                    slider("Text size", key: \.fontSize, range: 13...24, step: 1,
+                    slider("Text size", key: \.fontSize, range: ReadingTypographySettings.fontSizeRange, step: 1,
                            value: "\(Int(typography.fontSize.rounded())) pt")
-                    slider("Line spacing", key: \.lineSpacingMultiple, range: 1.2...2.0, step: 0.05,
+                    slider("Line spacing", key: \.lineSpacingMultiple, range: ReadingTypographySettings.lineSpacingRange, step: 0.05,
                            value: typography.lineSpacingMultiple.formatted(.number.precision(.fractionLength(1...2))) + "×")
                     GridRow {
                         Text("Column width")
@@ -59,7 +59,7 @@ struct ReadingSettingsView: View {
                             .gridCellColumns(2).gridCellAnchor(.trailing)
                     }
                     if typography.measure == .custom {
-                        slider("Custom width", key: \.columnWidth, range: 560...960, step: 20,
+                        slider("Custom width", key: \.columnWidth, range: ReadingTypographySettings.columnWidthRange, step: 20,
                                value: "\(Int(typography.columnWidth.rounded())) pt")
                     }
                 }

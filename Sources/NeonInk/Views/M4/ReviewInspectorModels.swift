@@ -222,6 +222,7 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
     public let readingStatus: ReviewReadingStatus
     public let inboxReviewStatus: ReviewInboxStatus
     public let submittedGeneration: UInt64?
+    public let submissionID: UUID?
     public let canMarkRead: Bool
     public let canMarkInboxReviewed: Bool
     public let canReopenInboxReview: Bool
@@ -236,6 +237,7 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
         readingStatus: ReviewReadingStatus = .untracked,
         inboxReviewStatus: ReviewInboxStatus = .untracked,
         submittedGeneration: UInt64? = nil,
+        submissionID: UUID? = nil,
         canMarkRead: Bool = false,
         canMarkInboxReviewed: Bool = false,
         canReopenInboxReview: Bool = false
@@ -249,6 +251,7 @@ public struct ReviewVersionSummary: Equatable, Hashable, Sendable {
         self.readingStatus = readingStatus
         self.inboxReviewStatus = inboxReviewStatus
         self.submittedGeneration = submittedGeneration
+        self.submissionID = submissionID
         self.canMarkRead = canMarkRead
         self.canMarkInboxReviewed = canMarkInboxReviewed
         self.canReopenInboxReview = canReopenInboxReview
@@ -323,6 +326,10 @@ public enum ReviewAnchorStatus: Equatable, Hashable, Sendable {
     case ambiguous(matchCount: Int, detail: String? = nil)
     case missing(detail: String? = nil)
     case unavailable(detail: String)
+
+    var disabledNavigationHelp: String {
+        detailMessage ?? "You can’t jump to this passage right now."
+    }
 
     public var isMissing: Bool {
         if case .missing = self {
@@ -495,6 +502,14 @@ public enum ReviewAnnotationItem: Identifiable, Equatable, Hashable, Sendable {
         switch self {
         case .privateNote(let note): return note.target
         case .sharedThread(let thread): return thread.target
+        }
+    }
+
+    func hasMenuActions(in availability: ReviewDocumentAvailability) -> Bool {
+        guard availability.isAvailable else { return false }
+        switch self {
+        case .privateNote(let note): return note.canEdit || note.canReattach || note.canDelete
+        case .sharedThread(let thread): return thread.canToggleResolution || thread.canReattach || thread.canDelete
         }
     }
 
@@ -680,6 +695,8 @@ public struct ReviewInspectorState: Equatable, Hashable, Sendable {
     public internal(set) var storageWarnings: [String]
     var recoveryByWarning: [Int: ReviewStorageRecovery] = [:]
 
+    var isLoadingDocument: Bool { document == nil && isLoading }
+
     public static let empty = ReviewInspectorState()
 
     public init(
@@ -782,8 +799,8 @@ public enum ReviewInspectorAction: Equatable, Hashable, Sendable {
     case revokeApproval(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
 
     case markRevisionRead(operationID: UUID, documentID: String, revision: ReviewRevisionToken)
-    case markInboxReviewed(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?)
-    case reopenInboxReview(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?)
+    case markInboxReviewed(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?, submissionID: UUID? = nil)
+    case reopenInboxReview(operationID: UUID, documentID: String, revision: ReviewRevisionToken, submittedGeneration: UInt64?, submissionID: UUID? = nil)
 
     case createAnnotation(ReviewCreateAnnotationRequest)
     case editPrivateNote(ReviewEditPrivateNoteRequest)

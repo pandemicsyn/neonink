@@ -134,7 +134,7 @@ public enum QuickOpenEngine {
                     return 0
                 }
             }
-            return total
+            return min(total, 1199) // Reserve the highest score for exact names.
         }
 
         // Single-token scoring hierarchy

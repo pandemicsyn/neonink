@@ -19,9 +19,15 @@ struct DiagramWindowOrigin: Hashable {
 
     /// An ordinal alone must never redirect an old viewer to an unrelated diagram.
     func resolve(in rendered: RenderedMarkdownDocument, revision live: String) -> RenderedMermaidDiagram? {
-        let matches = rendered.mermaidDiagrams.filter { $0.source == source }
-        if live == revision { return matches.first { $0.id == diagramID } }
-        return matches.count == 1 ? matches.first : nil
+        if live == revision {
+            return rendered.mermaidDiagrams.first { $0.id == diagramID && $0.source == source }
+        }
+        var match: RenderedMermaidDiagram?
+        for diagram in rendered.mermaidDiagrams where diagram.source == source {
+            guard match == nil else { return nil }
+            match = diagram
+        }
+        return match
     }
 }
 
@@ -46,18 +52,34 @@ final class DiagramWindows {
 
 extension AppStore {
     func showDiagramInDocument(_ origin: DiagramWindowOrigin) async {
-        guard library(for: origin.document.libraryID) != nil else { return }
-        sourceEditor.cancelReaderJump()
-        if currentDocumentID != origin.document || sourceEditor.isEditing {
-            openDocument(origin.document, userInitiated: false)
-            await loadTask?.value
+        guard library(for: origin.document.libraryID) != nil else {
+            showBanner("Add the original library again to open this diagram.", kind: .warning)
+            return
         }
-        guard currentDocumentID == origin.document else { return }
-        if showSourceView { toggleSourceView() }
+        if currentDocumentID == origin.document, openingMode == nil, !sourceEditor.isEditing,
+           !sourceEditor.isOpening, let loaded = loadedDocument, loaded.id == origin.document,
+           let rendered = currentRenderedDocument(for: loaded) {
+            cancelPendingOpen()
+            leaveItemContext()
+            noteDrafts.park()
+            isPresentingWhatsNew = false
+            isDocumentChangesPresented = false
+            documentReview.dismissComparison()
+            if showSourceView { toggleSourceView() }
+            revealDiagram(origin, in: rendered, revision: loaded.contentRevision)
+            return
+        }
+        let navigation = NavigationEntry(documentID: origin.document, anchor: nil, mode: .read)
+        startDocumentOpen(DocumentOpenRequest(id: origin.document, navigation: navigation, diagram: origin))
+        await loadTask?.value
         await renderTask?.value
-        guard currentDocumentID == origin.document, let loaded = loadedDocument,
-              loaded.id == origin.document, let rendered = currentRenderedDocument(for: loaded) else { return }
-        guard let diagram = origin.resolve(in: rendered, revision: loaded.contentRevision) else {
+    }
+
+    func revealDiagram(_ origin: DiagramWindowOrigin, in rendered: RenderedMarkdownDocument, revision: String) {
+        guard currentDocumentID == origin.document, !sourceEditor.isEditing, !showSourceView else { return }
+        // Reveal the reader for both the jump and the changed-diagram warning.
+        if researchCoversReader { closeResearch(restore: false) }
+        guard let diagram = origin.resolve(in: rendered, revision: revision) else {
             showBanner("The original diagram has changed. Check the current document.", kind: .warning)
             return
         }

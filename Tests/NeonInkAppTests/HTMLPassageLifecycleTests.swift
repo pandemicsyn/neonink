@@ -619,7 +619,7 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         let reportPath = "reports/benchmark.html"
         let sharedQuote = "Canary rollback latency held at 11ms across every shard."
         let sharedBody = "Confirm rollback trigger threshold before sign-off."
-        let privateQuote = "Internal sanity check for reviewer eyes only."
+        let privateQuote = "Internal sanity check for reviewer eyes only." + String(repeating: "abcdefghij", count: 21)
         let privateBody = "PRIVATE_HTML_NOTE_901 Never expose over MCP."
 
         func makeReportHTML(insertedBanner: String? = nil) -> String {
@@ -722,11 +722,65 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         await loadIsolatedHTML(loadedV1)
         let docV1 = try XCTUnwrap(store.documentReview.state.document)
         XCTAssertEqual(docV1.availability, .available)
-        try await selectAndAnnotate("private-target", quote: privateQuote, audience: .privateNote, body: privateBody, in: docV1)
+        // Extend beyond the bounded preview. The composer must require an explicit recapture.
+        func selectPrivatePrefix(_ length: Int) async throws {
+            _ = try await webView.callAsyncJavaScript(
+                """
+                const node = document.getElementById("private-target").firstChild;
+                window.getSelection().setBaseAndExtent(node, 0, node, length);
+                document.dispatchEvent(new Event('selectionchange'));
+                """,
+                arguments: ["length": length], in: nil, contentWorld: htmlBridge.contentWorld
+            )
+        }
+        let review = store.documentReview
+        try await selectPrivatePrefix(privateQuote.count - 1)
+        let synced = await waitUntil { review.state.activeSelectionForCurrentDocument != nil }
+        XCTAssertTrue(synced)
+        let first = try XCTUnwrap(review.state.activeSelectionForCurrentDocument)
+        var drafts = ReviewInspectorDraftStore()
+        drafts.openComposer(for: docV1.documentID, selection: first)
+        let initialAnchor = await review.draftAnchor(for: first)
+        drafts.rememberAnchor(try XCTUnwrap(initialAnchor), for: first)
+        drafts.updateComposerBody(privateBody, for: docV1.documentID)
+        XCTAssertTrue(drafts.canSubmitComposer(state: review.state))
+        // Hold selectionchange delivery to exercise capture before the debounced
+        // summary advances, without depending on WebKit timer scheduling.
+        _ = try await webView.callAsyncJavaScript(
+            """
+            globalThis.holdSelection = event => event.stopImmediatePropagation();
+            window.addEventListener('selectionchange', globalThis.holdSelection, true);
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        try await selectPrivatePrefix(privateQuote.count)
+        let premature = await review.draftAnchor(for: first)
+        XCTAssertNil(premature)
+        XCTAssertEqual(review.state.activeSelectionForCurrentDocument?.selectionID, first.selectionID)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            window.removeEventListener('selectionchange', globalThis.holdSelection, true);
+            delete globalThis.holdSelection;
+            document.dispatchEvent(new Event('selectionchange'));
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        let extended = await waitUntil {
+            guard let current = review.state.activeSelectionForCurrentDocument else { return false }
+            return current.quote == first.quote && current.selectionID != first.selectionID
+        }
+        XCTAssertTrue(extended)
+        XCTAssertFalse(drafts.canSubmitComposer(state: review.state))
+        drafts.useCurrentSelection(state: review.state)
+        let current = try XCTUnwrap(review.state.activeSelectionForCurrentDocument)
+        let finalAnchor = await review.draftAnchor(for: current)
+        drafts.rememberAnchor(try XCTUnwrap(finalAnchor), for: current)
+        review.send(try XCTUnwrap(drafts.prepareCreateAnnotationAction(state: review.state)))
+        await review.waitForPendingTasks()
         try await selectAndAnnotate("shared-target", quote: sharedQuote, audience: .sharedComment, body: sharedBody, in: docV1)
 
         let privateNotes = try await store.privateNoteStore.notes(for: docID)
         let privateNote = try XCTUnwrap(privateNotes.first)
+        XCTAssertEqual(privateNote.anchor.quote, privateQuote)
+        XCTAssertEqual(privateNote.body, privateBody)
         let sharedThreads = try await store.sharedCommentStore.threads(for: docID)
         let createdThread = try XCTUnwrap(sharedThreads.first)
         XCTAssertEqual(sharedThreads.count, 1)
@@ -933,6 +987,40 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
         }
         XCTAssertEqual(snapD.visibleText, baselineVisible.visibleText)
         XCTAssertEqual(snapD.selectedText, "bar")
+
+        // The same selection can start at the end of the preceding text node.
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const p = document.getElementById('inline-space');
+            const range = document.createRange();
+            range.setStart(p.firstChild, 4);
+            range.setEnd(p.querySelector('b').firstChild, 3);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        let snapE = try await selectionController.capturePassageSnapshot().get()
+        XCTAssertEqual(snapE.selectedText, "bar")
+        XCTAssertEqual(snapE.selectionRange, NSRange(location: 4, length: 3))
+
+        // A trailing separator with no following content must stay discarded.
+        await selectionController.clearSelection()
+        _ = try await webView.callAsyncJavaScript(
+            """
+            const p = document.getElementById('empty-mid');
+            const tail = p.appendChild(document.createTextNode(' '));
+            const range = document.createRange();
+            range.setStart(tail, 1);
+            range.setEndAfter(tail);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        let trailing = try await selectionController.capturePassageSnapshot().get()
+        XCTAssertEqual(trailing.visibleText, baselineVisible.visibleText)
+        XCTAssertNil(trailing.selectionRange)
         XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
     }
 
@@ -954,9 +1042,12 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
           <meta charset="utf-8">
           <style id="forged-style" data-neonink-passage-style="true">\(authorStyleContent)</style>
         </head>
-        <body>
+        <body style="position:relative;margin-left:40px">
           <div id="forged-overlay" data-neonink-passage-overlay="true">Author forged overlay content stays visible.</div>
-          <p id="normal-target">Regular passage target for highlighting.</p>
+          <div id="panel" style="height:80px;overflow:auto">
+            <p id="normal-target">Regular passage target for highlighting.</p>
+            <div style="height:200px"></div>
+          </div>
           <script>document.getElementById('forged-overlay').textContent = 'SCRIPT_RAN';</script>
         </body>
         </html>
@@ -1057,6 +1148,39 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
 
         let duringOverlay = try await inspectBridgeDiagnostics(in: webView, contentWorld: htmlBridge.contentWorld)
         XCTAssertGreaterThan(duringOverlay.overlayCount, 0)
+
+        let aligned = try await webView.callAsyncJavaScript(
+            """
+            const range = document.createRange();
+            range.selectNodeContents(document.getElementById('normal-target'));
+            const target = range.getBoundingClientRect();
+            const boxes = document.querySelectorAll('body > div[aria-hidden="true"] > div');
+            return boxes.length === 2 && Array.from(boxes).some(box => {
+              const rect = box.getBoundingClientRect();
+              return Math.abs(rect.left - target.left) < 1 && Math.abs(rect.top - target.top) < 1;
+            });
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        XCTAssertEqual(aligned as? Bool, true)
+        let clipped = try await webView.callAsyncJavaScript(
+            """
+            const panel = document.getElementById('panel');
+            return await new Promise(resolve => {
+              const observer = new MutationObserver(() => {
+                const boxes = document.querySelectorAll('body > div[aria-hidden="true"] > div');
+                if (boxes.length === 1 && boxes[0].getBoundingClientRect().top < panel.getBoundingClientRect().top) {
+                  finish(true);
+                }
+              });
+              const timeout = setTimeout(() => finish(false), 5000);
+              function finish(ok) { observer.disconnect(); clearTimeout(timeout); resolve(ok); }
+              observer.observe(document.body, { childList:true });
+              panel.scrollTop = 120;
+              panel.dispatchEvent(new Event('scroll'));
+            });
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        XCTAssertEqual(clipped as? Bool, true)
 
         // Bridge overlay nodes must stay invisible to visible-text capture while forged author nodes remain visible.
         guard case .success(let visibleDuringOverlay) = await selectionController.captureVisibleDocumentText() else {
@@ -1279,6 +1403,24 @@ final class HTMLPassageLifecycleTests: XCTestCase, HTMLPassageWaitSupport {
             "Benchmark paragraph 20 verifying binary search mapping across segments."
         )
         XCTAssertEqual((selSnap.visibleText as NSString).substring(with: selRange), selSnap.selectedText)
+
+        // Reproduce the final CSS state and completion event in the isolated
+        // world without mutating DOM attributes or waiting on a rendering clock.
+        XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        let warm = try await selectionController.captureVisibleDocumentText().get()
+        let oldRange = (warm.visibleText as NSString).range(of: "Benchmark paragraph 0 verifying")
+        XCTAssertNotEqual(oldRange.location, NSNotFound)
+        _ = try await webView.callAsyncJavaScript(
+            """
+            document.styleSheets[0].insertRule('#para-0 { visibility: hidden }');
+            document.getElementById('para-0').dispatchEvent(new AnimationEvent('animationend', {bubbles:true}));
+            """, arguments: [:], in: nil, contentWorld: htmlBridge.contentWorld
+        )
+        guard case .failure(.staleTextOffsets) = await selectionController.jump(to: oldRange) else {
+            return XCTFail("Animation completion must invalidate cached offsets.")
+        }
+        let afterAnimation = try await selectionController.captureVisibleDocumentText().get()
+        XCTAssertFalse(afterAnimation.visibleText.contains("Benchmark paragraph 0 verifying"))
     }
 
     // MARK: - 8. UserScript Teardown, Shared Adapter Guards & Preview Controller Load Predicate ([43], [44], [51])

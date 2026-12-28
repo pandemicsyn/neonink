@@ -1,6 +1,7 @@
 import MarkdownKit
 
-/// Search consumes the original AST. Only the reader installs image rewriting.
+/// Callers add plugins as needed. Search handles wiki links, and only
+/// the reader installs library image rewriting.
 enum MarkdownSource {
     static func parser(maxBytes: Int = DocumentSource.defaultMaxRenderBytes) -> MarkdownParser {
         MarkdownParser(plugins: [], limits: .init(maximumInputBytes: maxBytes))

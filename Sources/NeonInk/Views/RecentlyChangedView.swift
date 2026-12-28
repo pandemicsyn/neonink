@@ -75,9 +75,14 @@ struct RecentlyChangedView: View {
         )
     }
 
+    static func visibleRows(_ items: [RecentlyChangedRowItem], emptyState: RecentlyChangedEmptyStateKind?) -> [RecentlyChangedRowItem] {
+        emptyState == nil ? items : []
+    }
+
     var body: some View {
         let currentItems = items
         let currentEmptyKind = emptyStateKind
+        let visibleRows = Self.visibleRows(currentItems, emptyState: currentEmptyKind)
         let readerExplains: Bool = switch store?.restingReader {
         case .noChanges, .noRecent: true
         default: false
@@ -120,12 +125,12 @@ struct RecentlyChangedView: View {
         }
         .background(colors.listBackground.swiftUIColor)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(currentItems.indices.contains(keyboardSelection.index)
-            ? "Changes, \(currentItems[keyboardSelection.index].summary(library: libraryLabel)), \(keyboardSelection.index + 1) of \(currentItems.count)"
+        .accessibilityLabel(visibleRows.indices.contains(keyboardSelection.index)
+            ? "Changes, \(visibleRows[keyboardSelection.index].summary(library: libraryLabel)), \(keyboardSelection.index + 1) of \(visibleRows.count)"
             : "Changes, no visible documents")
         .modifier(DocumentListKeyHandler(
             pane: .recentlyChanged,
-            rows: currentEmptyKind == nil ? currentItems : [],
+            rows: visibleRows,
             selection: keyboardSelection,
             sameIdentity: { $0.id == $1.id }
         ) { item in

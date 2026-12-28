@@ -57,27 +57,63 @@ package extension WikiLibrary {
     /// The document monitor may coalesce changes that affect only attachments.
     @concurrent
     func observeFolder(_ update: @MainActor @Sendable (FolderInventory?) -> Void) async {
-        guard let fd = withFolder({ fd, _, _ in dup(fd) }), fd >= 0 else {
-            await update(nil)
-            return
+        @MainActor func publish(_ inventory: FolderInventory?) {
+            guard !Task.isCancelled else { return }
+            update(inventory)
         }
-        let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let watcher = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .global(qos: .utility)
-        )
-        watcher.setEventHandler { continuation.yield(()) }
-        watcher.setCancelHandler { close(fd) }
-        watcher.resume()
-        defer { watcher.cancel(); continuation.finish() }
-        await update(folderInventory())
-        for await _ in events {
-            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-            await update(folderInventory())
+
+        var unavailable = false
+        while !Task.isCancelled {
+            guard let fd = withFolder({ fd, _, _ in dup(fd) }), fd >= 0 else {
+                if !unavailable { await publish(nil) }
+                unavailable = true
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                continue
+            }
+            let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let watcher = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd, eventMask: [.write, .delete, .rename, .revoke, .attrib], queue: .global(qos: .utility)
+            )
+            // Sample only after registration so a replacement can't slip between listing and watching.
+            watcher.setRegistrationHandler { continuation.yield(()) }
+            watcher.setEventHandler { continuation.yield(()) }
+            watcher.setCancelHandler { close(fd) }
+            watcher.resume()
+            defer { watcher.cancel(); continuation.finish() }
+            var initial = true
+            for await _ in events {
+                if !initial {
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                }
+                // Reopen through the pinned root. A different directory needs its own watcher.
+                guard let inventory = folderInventory(watchedFD: fd) else {
+                    // Rebind immediately on a change. Back off if even a fresh listing fails.
+                    if initial {
+                        if !unavailable { await publish(nil) }
+                        unavailable = true
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    }
+                    break
+                }
+                initial = false
+                unavailable = false
+                await publish(inventory)
+            }
         }
     }
 
     func folderInventory() -> FolderInventory? {
+        folderInventory(watchedFD: nil)
+    }
+
+    private func folderInventory(watchedFD: Int32?) -> FolderInventory? {
         withFolder { fd, _, isCaseSensitive in
+            if let watchedFD {
+                var watched = stat()
+                var current = stat()
+                guard fstat(watchedFD, &watched) == 0, fstat(fd, &current) == 0,
+                      watched.st_dev == current.st_dev, watched.st_ino == current.st_ino else { return nil }
+            }
             let copy = dup(fd)
             guard copy >= 0 else { return nil }
             guard let stream = fdopendir(copy) else { close(copy); return nil }

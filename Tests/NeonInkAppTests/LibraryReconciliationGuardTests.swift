@@ -9,6 +9,31 @@ final class LibraryReconciliationGuardTests: XCTestCase {
         case removal, replacement, shutdown, blocked, reset
     }
 
+    func testFullReviewChecksScopeAfterAuthorityLookupBeforeWriting() async throws {
+        let (store, library, _) = try makeLibraries()
+        defer { store.shutdownMonitoring() }
+        let inbox = try XCTUnwrap(store.reviewInboxStore)
+        let scanner = LibrarySnapshotScanner()
+        let initial = try await scanner.scanSnapshot(for: library).get()
+        try await inbox.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: initial))
+        let id = DocumentID(libraryID: library.id, relativePath: "New.md")
+        try Data("New".utf8).write(to: library.rootURL.appendingPathComponent(id.relativePath))
+        let snapshot = try await scanner.scanSnapshot(for: library).get()
+        let projection = await LibrarySnapshotProjection.prepare(snapshot, reconciliation: nil, includeReview: true, previousItems: nil, previousFolders: nil)
+        let publication = LibrarySnapshotPublication(snapshot: snapshot, library: library, projection: projection,
+                                                     previousTree: nil, previousFolders: nil, wasOffline: false, cleanReplacement: false, reconciliation: nil, isInitialBaseline: false)
+        for invalidate in [true, false] {
+            var checks = 0
+            let result = await store.reconcileSnapshotReview(publication, observed: nil, previous: initial.baseline, operation: nil) {
+                checks += 1
+                return invalidate && checks >= 3 ? nil : library
+            }
+            let state = await inbox.documentState(for: id)
+            XCTAssertEqual(result == nil, invalidate)
+            XCTAssertEqual(state == nil, invalidate)
+        }
+    }
+
     func testStaleAdditionCannotClearAnApproval() async throws {
         try await checkInvalidation(added: true)
     }

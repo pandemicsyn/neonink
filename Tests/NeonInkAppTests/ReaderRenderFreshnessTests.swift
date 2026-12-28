@@ -214,6 +214,50 @@ final class ReaderRenderFreshnessTests: XCTestCase, DocumentReviewStoreTestSuppo
 
     // MARK: - 1. Mid-Render Stale Selection & Annotation Guard
 
+    func testChangesJumpWaitsForMatchingRenderAndYieldsToLaterNavigation() async throws {
+        for scenario in ["first", "reload", "superseded"] {
+            let root = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let folder = root.appendingPathComponent("Docs")
+            let library = LibraryRecord(displayName: "Docs", rootPath: folder.path)
+            let id = DocumentID(libraryID: library.id, relativePath: "Notes.md")
+            try writeUTF8("# Old\n\nShort.\n", to: id.relativePath, in: folder)
+            let (store, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            store.currentDocumentID = id
+            if scenario != "first" {
+                store.loadedDocument = try DocumentLoader.load(documentID: id, in: library)
+                store.reRenderPreservingAnchor()
+                await store.renderTask?.value
+                XCTAssertNotNil(store.renderedDocument)
+            }
+            let text = "# Opening\n\n" + String(repeating: "More words. ", count: 30) + "\n\n## Next\n\nJump here.\n"
+            try writeUTF8(text, to: id.relativePath, in: folder)
+            let loaded = try DocumentLoader.load(documentID: id, in: library)
+            store.loadedDocument = loaded
+            store.currentDocumentRevision = loaded.contentRevision
+            store.reRenderPreservingAnchor()
+            XCTAssertNil(store.currentRenderedDocument(for: loaded))
+            let offset = (text as NSString).range(of: "Jump here").location
+            store.jumpFromChangesView(lineNumber: 7, utf16Offset: offset, comparedText: text)
+            if scenario == "superseded" {
+                store.pendingScrollTarget = .characterOffset(5)
+                store.scrollRequestRevision += 1
+            }
+            await store.renderTask?.value
+            let rendered = try XCTUnwrap(store.currentRenderedDocument(for: loaded))
+            if scenario == "superseded" {
+                XCTAssertEqual(store.pendingScrollTarget, .characterOffset(5))
+            } else {
+                let target = store.pendingScrollTarget
+                store.jumpFromChangesView(lineNumber: 7, utf16Offset: offset, comparedText: text)
+                XCTAssertEqual(target, store.pendingScrollTarget)
+                guard case .characterOffset(let position) = target else { return XCTFail("Missing jump") }
+                XCTAssertGreaterThan(position, try XCTUnwrap(rendered.heading(forSlug: "next")).range.location)
+            }
+        }
+    }
+
     func testMidRenderReloadRejectsStaleSelectionAndAnnotationAsNewRevision() async throws {
         let tempRoot = try makeTempDirectory(prefix: "ReaderFreshnessAnnotation")
         defer { try? FileManager.default.removeItem(at: tempRoot) }

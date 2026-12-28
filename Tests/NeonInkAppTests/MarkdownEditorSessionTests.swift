@@ -474,15 +474,16 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let original = Data(SourceTextCodec.utf8BOM) + Data("First\r\n".utf8)
         let url = try writeData(original, to: "Field.md", in: workspace.libraryURL)
         let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
-        let entered = OSAllocatedUnfairLock(initialState: 0)
+        let entered = XCTestExpectation(description: "The first autosave started")
+        let saveCount = OSAllocatedUnfairLock(initialState: 0)
         let resume = DispatchSemaphore(value: 0)
         defer { resume.signal() }
         let session = MarkdownEditorSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
             saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                let first = entered.withLock { count in count += 1; return count == 1 }
-                if first { _ = resume.wait(timeout: .now() + 10) }
+                let first = saveCount.withLock { count in count += 1; return count == 1 }
+                if first { pauseSave(entered: entered, until: resume) }
                 return try HumanMarkdownSaveService.save(
                     library: library, path: path, expectedRevision: expectedRevision, data: data,
                     stateURL: stateURL, reauthorize: reauthorize
@@ -496,14 +497,14 @@ final class MarkdownEditorSessionTests: XCTestCase {
         session.updateSelection(EditorSelection(location: 500, length: 10))
         XCTAssertEqual(session.selection.location, session.text.utf16.count)
         XCTAssertEqual(session.selection.length, 0)
-        for _ in 0..<500 where entered.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(entered.withLock { $0 }, 1)
+        guard await waitForSaveEntry(entered) else { return }
+        XCTAssertEqual(saveCount.withLock { $0 }, 1)
         XCTAssertEqual(session.saveState, .saving)
         session.updateText("First\nSecond\nThird\n")
         resume.signal()
         let closed = await session.close()
         XCTAssertTrue(closed)
-        XCTAssertEqual(entered.withLock { $0 }, 2)
+        XCTAssertEqual(saveCount.withLock { $0 }, 2)
         XCTAssertEqual(try Data(contentsOf: url), Data(SourceTextCodec.utf8BOM) + Data("First\r\nSecond\r\nThird\r\n".utf8))
         let recovery = await workspace.draftStore.loadDraft(for: loaded.id)
         XCTAssertNil(recovery)
@@ -592,7 +593,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let workspace = try makeScratchWorkspace()
         let url = try writeUTF8("Original", to: "Field.md", in: workspace)
         let loaded = try loadDocument(relativePath: "Field.md", in: workspace)
-        let entered = OSAllocatedUnfairLock(initialState: false)
+        let entered = XCTestExpectation(description: "The reviewed save started")
         let resume = DispatchSemaphore(value: 0)
         defer { resume.signal() }
         let session = MarkdownEditorSession(
@@ -600,8 +601,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
             draftStore: workspace.draftStore,
             saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
                 if data == Data("Reviewed".utf8) {
-                    entered.withLock { $0 = true }
-                    _ = resume.wait(timeout: .now() + 10)
+                    pauseSave(entered: entered, until: resume)
                 }
                 return try HumanMarkdownSaveService.save(
                     library: library, path: path, expectedRevision: expectedRevision, data: data,
@@ -617,8 +617,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
         XCTAssertTrue(session.hasActiveConflict)
         session.updateText("Reviewed")
         let approved = Task { await session.saveAfterConflictReview() }
-        for _ in 0..<500 where !entered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(entered.withLock { $0 })
+        guard await waitForSaveEntry(entered) else {
+            approved.cancel()
+            return
+        }
         session.updateText("Reviewed and amended")
         resume.signal()
         guard case .saved = await approved.value else { return XCTFail("The reviewed version was not saved") }
@@ -718,34 +720,12 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let docA = try loadDocument(relativePath: "a.md", in: workspace)
         let docB = try loadDocument(relativePath: "b.md", in: workspace)
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
-        let releaseSave = DispatchSemaphore(value: 0)
-        let saveCounter = OSAllocatedUnfairLock(initialState: 0)
-        defer { releaseSave.signal() }
-
-        let session = MarkdownEditorSession(
+        let (session, entered, releaseSave) = makeGatedSaveSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
-            draftDebounceNanoseconds: 10_000_000_000,
-            saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                let invocation = saveCounter.withLock { count -> Int in
-                    count += 1
-                    return count
-                }
-                if invocation == 1 {
-                    enteredContinuation.yield()
-                    _ = releaseSave.wait(timeout: .now() + 5)
-                }
-                return try HumanMarkdownSaveService.save(
-                    library: library,
-                    path: path,
-                    expectedRevision: expectedRevision,
-                    data: data,
-                    stateURL: stateURL,
-                    reauthorize: reauthorize
-                )
-            }
+            draftDebounceNanoseconds: 10_000_000_000
         )
+        defer { releaseSave.signal() }
 
         // Edit Doc A and trigger an in-flight save, then type extra text and switch to Doc B!
         _ = await session.open(document: docA, in: workspace.library)
@@ -755,8 +735,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
             await session.save()
         }
 
-        var iterator = enteredStream.makeAsyncIterator()
-        _ = await iterator.next()
+        guard await waitForSaveEntry(entered) else {
+            staleSaveTask.cancel()
+            return
+        }
 
         // Type more into Doc A while save is in flight, then switch to Doc B.
         session.updateText("# Doc A\n\nUnsaved A2 after click.\n")
@@ -1423,6 +1405,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
         addTeardownBlock {
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: draftsURL.path)
         }
+        try XCTSkipIf(Darwin.access(draftsURL.path, R_OK | X_OK) == 0, "The process can still read and traverse the drafts folder.")
 
         let relaunchedStore = EditorDraftStore(stateURL: workspace.stateURL)
         let session2 = MarkdownEditorSession(
@@ -1609,7 +1592,7 @@ final class MarkdownEditorSessionTests: XCTestCase {
             return XCTFail("Failed to decode base text")
         }
 
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Bool.self)
+        let entered = XCTestExpectation(description: "The disk save started")
         let releaseSave = DispatchSemaphore(value: 0)
         defer { releaseSave.signal() }
 
@@ -1627,8 +1610,8 @@ final class MarkdownEditorSessionTests: XCTestCase {
                 referenceProfile: decodedBase.profile,
                 maxBytes: MarkdownEditorSession.defaultMaxEditableBytes,
                 saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                    enteredContinuation.yield(Thread.isMainThread)
-                    _ = releaseSave.wait(timeout: .now() + 5)
+                    XCTAssertFalse(Thread.isMainThread)
+                    pauseSave(entered: entered, until: releaseSave)
                     return try HumanMarkdownSaveService.save(
                         library: library,
                         path: path,
@@ -1641,9 +1624,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
             )
         }
 
-        var enteredIterator = enteredStream.makeAsyncIterator()
-        let ranOnMainThread = await enteredIterator.next()
-        XCTAssertEqual(ranOnMainThread, false)
+        guard await waitForSaveEntry(entered) else {
+            saveTask.cancel()
+            return
+        }
 
         // While encodeAndSave is synchronously blocked on the dedicated save queue,
         // the SAME MarkdownEditorDiskIO actor must still serve concurrent reads immediately.
@@ -1751,17 +1735,16 @@ final class MarkdownEditorSessionTests: XCTestCase {
         let fileURL = try writeUTF8(initialText, to: "notes/interrupted.md", in: workspace)
         let loaded = try loadDocument(relativePath: "notes/interrupted.md", in: workspace)
 
-        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let entered = XCTestExpectation(description: "The interrupted save started")
         let releaseInterruptedSave = DispatchSemaphore(value: 0)
+        defer { releaseInterruptedSave.signal() }
 
         let session = MarkdownEditorSession(
             stateURL: workspace.stateURL,
             draftStore: workspace.draftStore,
             draftDebounceNanoseconds: 10_000_000_000,
             saveAction: { _, _, _, _, _, _ in
-                enteredContinuation.yield()
-                enteredContinuation.finish()
-                releaseInterruptedSave.wait()
+                pauseSave(entered: entered, until: releaseInterruptedSave)
                 throw MCPWriteError.ioFailure(operation: "rename", errno: EIO)
             }
         )
@@ -1773,9 +1756,10 @@ final class MarkdownEditorSessionTests: XCTestCase {
         session.updateText(firstEdit)
         let saveTask = Task { await session.save() }
 
-        var enteredIterator = enteredStream.makeAsyncIterator()
-        let didEnterSave = await enteredIterator.next() != nil
-        XCTAssertTrue(didEnterSave, "Expected interrupted save action to start.")
+        guard await waitForSaveEntry(entered) else {
+            saveTask.cancel()
+            return
+        }
 
         // Type another edit and move selection while the failing save is still in flight.
         session.updateText(inFlightEdit)

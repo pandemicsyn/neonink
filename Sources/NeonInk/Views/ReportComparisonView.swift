@@ -253,7 +253,9 @@ final class ReportPairHost: NSView {
         let destination = panes[1 - side.rawValue].webView
         let value = try? await source.callAsyncJavaScript("""
         const root = document.scrollingElement;
-        return root ? root.scrollTop / Math.max(1, root.scrollHeight - root.clientHeight) : 0;
+        if (!root) return null;
+        const range = root.scrollHeight - root.clientHeight;
+        return range > 0 ? root.scrollTop / range : null;
         """, arguments: [:], in: nil, contentWorld: world)
         guard !Task.isCancelled, preferences.linked, let fraction = value as? Double, fraction.isFinite else { return }
         _ = try? await destination.callAsyncJavaScript("""

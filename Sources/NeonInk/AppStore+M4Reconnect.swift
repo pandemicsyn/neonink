@@ -476,6 +476,11 @@ extension AppStore {
         libraryStateDidChange(libraryID)
         invalidateRecentlyChangedItems(purgeStaleCache: true)
 
+        scheduleReplacementReset(for: libraryID, restartMonitor: restartMonitor, queueAlreadyReset: queueAlreadyReset)
+    }
+
+    func scheduleReplacementReset(for libraryID: UUID, restartMonitor: Bool, queueAlreadyReset: Bool) {
+        guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
         // One reset per replacement. A snapshot arriving during the reset joins it.
         cleanReplacementResetTasks.removeValue(forKey: libraryID)?.cancel()
         let generation = monitoringGeneration
@@ -518,6 +523,8 @@ extension AppStore {
             } catch {
                 guard !Task.isCancelled, self.monitoringGeneration == generation,
                       let live = self.library(for: libraryID), live.rootIdentity == identity else { return }
+                // Each newer reconnect cancels the preceding reset before taking ownership.
+                self.scanningLibraryIDs.remove(libraryID)
                 CrashReporting.record(error, operation: "review_store.reset_clean_replacement")
                 let message = "Could not reset review state after folder replacement. Reconnect the folder to try again."
                 self.reviewStoreErrorMessage = message

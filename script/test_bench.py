@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import importlib.util
 import io
@@ -125,12 +126,32 @@ class BenchTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_table_sweep_locks_checkout_for_build_and_samples(self):
+    def load_tables(self):
         path = BENCH_PATH.parents[1] / "experiments/live-preview/bench_tables.py"
         spec = importlib.util.spec_from_file_location("bench_tables", path)
         tables = importlib.util.module_from_spec(spec)
         with mock.patch.object(sys, "path", sys.path.copy()):
             spec.loader.exec_module(tables)
+        return tables
+
+    def test_table_sweep_rejects_overflow_and_mislabeled_samples(self):
+        tables = self.load_tables()
+        for size in (f"{sys.maxsize + 1}x3", f"4x{sys.maxsize + 1}"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                tables.shape(size)
+        output = """Open 2048 KiB to first Live draw 1 ms
+Table 2048 KiB 4 rows entry p95 1 ms · changed exit p95 2 ms · cached exit p95 3 ms (40 transitions, 1601 columns)
+Editor 2048 KiB live p50 1 ms p95 2 ms
+Editor 2048 KiB source p50 1 ms p95 2 ms
+Executed 1 test, with 0 failures"""
+        with mock.patch.object(subprocess, "run", return_value=cp(out=output)):
+            self.assertEqual(tables.sample(*tables.shape("4x1601"), "scale")["unchanged_ms"], 3)
+            for rows, columns in ((5, 1601), (4, 3)):
+                with self.assertRaisesRegex(SystemExit, "Expected"):
+                    tables.sample(rows, columns, "scale")
+
+    def test_table_sweep_locks_checkout_for_build_and_samples(self):
+        tables = self.load_tables()
         with tempfile.TemporaryDirectory() as tmp:
             tables.ROOT = Path(tmp)
             lock = tables.ROOT / ".build/neonink.lock"

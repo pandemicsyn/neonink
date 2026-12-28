@@ -648,7 +648,7 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let restored = await restore(sample)
         defer { restored.shutdownMonitoring() }
         let notes = try await restored.privateNoteStore.allNotes(in: id)
-        XCTAssertEqual(Dictionary(uniqueKeysWithValues: notes.map { ($0.body, $0.documentID) }), ["Between": sample.first, "After": b])
+        XCTAssertEqual(Dictionary(grouping: notes, by: \.body).mapValues { $0.map(\.documentID) }, ["Between": [sample.first], "After": [b]])
         let draft = await restored.editorDraftStore.loadDraft(for: sample.first)
         XCTAssertEqual(draft?.editedText, "# First\nAAA!")
         let stale = await restored.editorDraftStore.loadDraft(for: b)
@@ -1002,17 +1002,27 @@ final class WorkspaceCheckpointRecoveryTests: XCTestCase, BoolWaitUntilTestSuppo
         let barrier = ScanBarrier()
         barrier.arm()
         store.checkpoints = LibraryCheckpointStore(persistence: fixture.persistence, beforeCommit: { barrier.onBeforeOpenRoot() })
+        let finished = XCTestExpectation(description: "Checkpoint writer finished")
         let write = Task {
+            defer { finished.fulfill() }
             await store.commitCheckpoint(for: library, previous: nil, replacements: nil) {
                 store.library(for: library.id)?.rootPath == library.rootPath ? library : nil
             }
         }
-        await barrier.waitUntilEntered()
-        let moved = library.rootURL.deletingLastPathComponent().appending(path: "Moved")
-        try FileManager.default.moveItem(at: library.rootURL, to: moved)
-        store.libraries[0].rootPath = moved.path
-        barrier.releasePausedScan()
+        guard await waitUntil(condition: { barrier.scansSinceArm > 0 }) else {
+            write.cancel()
+            barrier.releasePausedScan()
+            let cleanup = await XCTWaiter.fulfillment(of: [finished], timeout: 5)
+            return XCTFail("Checkpoint writer never reached commit (cleanup: \(cleanup))")
+        }
+        let move = Result {
+            defer { barrier.releasePausedScan() }
+            let moved = library.rootURL.deletingLastPathComponent().appending(path: "Moved")
+            try FileManager.default.moveItem(at: library.rootURL, to: moved)
+            store.libraries[0].rootPath = moved.path
+        }
         await write.value
+        try move.get()
         let current = store.libraries[0]
         let checkpoint = try await store.checkpoints.load(for: current)
         let committed = try XCTUnwrap(checkpoint?.generation)

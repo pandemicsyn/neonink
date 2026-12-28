@@ -195,7 +195,6 @@ struct NeonInkApp: App {
     @NSApplicationDelegateAdaptor(NeonInkAppDelegate.self) private var appDelegate
     @State private var store: AppStore
     @State private var coordinator: AppSceneCoordinator
-    @State private var reviewDraftSession: ReviewInspectorDraftSession
     private let quitCoordinator: ReaderWorkspaceQuitCoordinator
     private let initialSettingsTab: NeonInkSettingsTab?
 
@@ -239,12 +238,10 @@ struct NeonInkApp: App {
         let createdCoordinator = AppSceneCoordinator(
             selectedSettingsTab: parsedInitialSettingsTab ?? .reading
         )
-        let createdReviewDraftSession = ReviewInspectorDraftSession()
         let createdQuitCoordinator = ReaderWorkspaceQuitCoordinator()
 
         _store = State(initialValue: createdStore)
         _coordinator = State(initialValue: createdCoordinator)
-        _reviewDraftSession = State(initialValue: createdReviewDraftSession)
         quitCoordinator = createdQuitCoordinator
         initialSettingsTab = parsedInitialSettingsTab
 
@@ -264,7 +261,7 @@ struct NeonInkApp: App {
                 store: store,
                 coordinator: coordinator,
                 initialSettingsTab: initialSettingsTab,
-                reviewDraftSession: reviewDraftSession,
+                reviewDraftSession: store.reviewDraftSession,
                 onEnsureDelegateConfigured: {
                     Self.configureDelegate(
                         appDelegate,
@@ -559,7 +556,7 @@ struct NeonInkCommands: Commands {
                 Button("Find Next") { file.find(.nextMatch) }.keyboardShortcut("g")
                 Button("Find Previous") { file.find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
             } else if store.noteDrafts.active == nil {
-                Button("Find in Document…") {
+                Button(store.findActionTitle + "…") {
                     openMainReaderWindow()
                     store.openFind()
                 }

@@ -32,8 +32,9 @@ final class ReadingAnchorRemapperTests: XCTestCase {
             XCTAssertEqual(offset, 0, file: file, line: line)
             return
         }
-        XCTAssertGreaterThanOrEqual(offset, 0, file: file, line: line)
-        XCTAssertLessThan(offset, ns.length, file: file, line: line)
+        guard (0..<ns.length).contains(offset) else {
+            return XCTFail("UTF-16 offset \(offset) outside 0..<\(ns.length)", file: file, line: line)
+        }
         let composed = ns.rangeOfComposedCharacterSequence(at: offset)
         XCTAssertEqual(
             composed.location,
@@ -574,7 +575,9 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         var anchor = snapshot.makeReadingAnchor(atUTF16Offset: offset, scrollFraction: 0)
         XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, offset)
         anchor.snippet = ""
-        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, snapshot.headings[1].utf16Range.location)
+        XCTAssertEqual(snapshot.headings.count, 2)
+        let secondHeading = (text as NSString).range(of: "## Survey", options: .backwards).location
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, secondHeading)
     }
 
     func testSavedAnchorRecoversEditedLineInRepeatedOrRenamedSection() {
@@ -597,6 +600,142 @@ final class ReadingAnchorRemapperTests: XCTestCase {
         let offset = (text as NSString).range(of: "Low tide", options: .backwards).location
         let anchor = snapshot.makeReadingAnchor(atUTF16Offset: offset, scrollFraction: 0.99)
         XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, offset)
+
+        let prior = AnchorDocumentSnapshot.markdownSource("!" + text)
+        let shifted = prior.makeReadingAnchor(atUTF16Offset: offset + 1, scrollFraction: 0.99)
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: shifted, to: snapshot).utf16Offset, offset)
+    }
+
+    func testContextCanBeatAnExactHitAtTheLateSearchPivot() {
+        let repeats = String(repeating: "Low tide\n", count: 900)
+        let current = repeats + "Low tide\nLow tide elsewhere\nEnd"
+        let prior = AnchorDocumentSnapshot.markdownSource("Low tide\n" + current)
+        let anchor = ReadingAnchor(snippet: "Low tide", characterOffset: repeats.utf16.count + 9)
+        let context = ReadingAnchorRemapper.captureContext(for: anchor, in: prior)
+        // A saved context without a line projection still has the distinctive suffix.
+        let result = ReadingAnchorRemapper.remap(context: context, from: nil, to: .markdownSource(current))
+        XCTAssertEqual(result.utf16Offset, repeats.utf16.count)
+    }
+
+    func testNormalizedMatchOffsetsAfterACombiningMarkAtLineStart() {
+        let text = "a\n\u{0301} 🚀\n" + String(repeating: "a-b\n", count: 100)
+        let snapshot = AnchorDocumentSnapshot.markdownSource(text)
+        for options: NSString.CompareOptions in [[], .backwards] {
+            let expected = (text as NSString).range(of: "a-b", options: options)
+            let anchor = ReadingAnchor(snippet: "a–b", characterOffset: expected.location)
+            let result = ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot)
+            XCTAssertEqual(result.strategy, .normalizedMatch)
+            XCTAssertEqual(result.matchedRange, expected)
+        }
+    }
+
+    func testSavedPositionDistinguishesCloseScoresInLongNote() {
+        let snapshot = AnchorDocumentSnapshot.markdownSource("X\n\nX\n\n" + String(repeating: "a", count: 200_000))
+        let result = ReadingAnchorRemapper.remap(anchor: ReadingAnchor(snippet: "X", characterOffset: 3), to: snapshot)
+        XCTAssertEqual(result.utf16Offset, 3)
+        XCTAssertTrue(result.wasAmbiguous)
+    }
+
+    func testLateNormalizedRepeatKeepsItsPosition() {
+        let text = "# Plan\n" + String(repeating: "a–b\n", count: 100)
+        let offset = (text as NSString).range(of: "a–b", options: .backwards).location
+        let anchor = AnchorDocumentSnapshot.markdownSource(text).makeReadingAnchor(atUTF16Offset: offset, scrollFraction: 0)
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, to: .markdownSource(text.replacingOccurrences(of: "–", with: "-")))
+        XCTAssertEqual(result.strategy, .normalizedMatch)
+        XCTAssertEqual(result.utf16Offset, offset)
+    }
+
+    func testShortRepeatUsesExactOrdinalBeforeNearbyMatch() {
+        let snapshot = AnchorDocumentSnapshot.markdownSource("a a a")
+        let context = ReadingAnchorRemapper.captureContext(atUTF16Offset: 4, scrollFraction: 1, in: snapshot)
+        XCTAssertEqual(context.snippetOccurrenceInDocument, 2)
+        XCTAssertEqual(ReadingAnchorRemapper.remap(context: context, from: snapshot, to: snapshot).utf16Offset, 4)
+    }
+
+    func testOverlappingRepeatKeepsExactStart() {
+        let snapshot = AnchorDocumentSnapshot.markdownSource(String(repeating: "a", count: 320))
+        let anchor = snapshot.makeReadingAnchor(atUTF16Offset: 100, scrollFraction: 0)
+        XCTAssertEqual(ReadingAnchorRemapper.captureContext(for: anchor, in: snapshot).anchor.characterOffset, 100)
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: snapshot).utf16Offset, 100)
+    }
+
+    func testRemovedPassageUsesRepeatedNeighborClosestToProjection() {
+        let prefix = "# Plan\n\nSee summary here\n\nMore details\n\n"
+        let prior = AnchorDocumentSnapshot.markdownSource(prefix + "Gone\nSee summary here")
+        let anchor = prior.makeReadingAnchor(atUTF16Offset: prefix.utf16.count, scrollFraction: 0)
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: prior, to: .markdownSource(prefix + "See summary here"))
+        XCTAssertEqual(result.strategy, .removedPassageNeighbor)
+        XCTAssertTrue(result.wasPassageRemoved)
+        XCTAssertEqual(result.utf16Offset, prefix.utf16.count)
+    }
+
+    func testMultipleSurvivingLinesAloneDoNotCountAsAnEditedPassage() {
+        let prefix = "# Plan\n\n"
+        let neighbors = "See summary here\nMore details"
+        let prior = AnchorDocumentSnapshot.markdownSource(prefix + "Gone\n" + neighbors)
+        let anchor = prior.makeReadingAnchor(atUTF16Offset: prefix.utf16.count, scrollFraction: 0)
+        let removed = ReadingAnchorRemapper.remap(anchor: anchor, from: prior, to: .markdownSource(prefix + neighbors))
+        XCTAssertEqual(removed.strategy, .removedPassageNeighbor)
+        XCTAssertTrue(removed.wasPassageRemoved)
+        XCTAssertEqual(removed.utf16Offset, prefix.utf16.count)
+
+        let revised = ReadingAnchorRemapper.remap(anchor: anchor, from: prior, to: .markdownSource(prefix + "Revised\n" + neighbors))
+        XCTAssertEqual(revised.strategy, .fuzzyParagraphMatch)
+        XCTAssertFalse(revised.wasPassageRemoved)
+    }
+
+    func testSurvivingSuffixInOriginalSectionBeatsPrefixElsewhere() {
+        let prefix = String(repeating: "p", count: 20)
+        let suffix = String(repeating: "s", count: 20)
+        let start = "# A\n" + prefix + String(repeating: "a", count: 20) + "\n\n# B\n"
+        let prior = AnchorDocumentSnapshot.markdownSource(start + prefix + suffix)
+        let anchor = prior.makeReadingAnchor(atUTF16Offset: start.utf16.count, scrollFraction: 0)
+        let current = AnchorDocumentSnapshot.markdownSource(start + String(repeating: "b", count: 20) + suffix)
+        let result = ReadingAnchorRemapper.remap(anchor: anchor, from: prior, to: current)
+        XCTAssertEqual(result.strategy, .fuzzyParagraphMatch)
+        XCTAssertEqual(result.utf16Offset, start.utf16.count + 20)
+    }
+
+    func testReadingPositionDecodingAndProjectionRespectBounds() throws {
+        for (fraction, expected) in [(0.0, 0), (1.0, 2), (1e30, 2), (-1e30, 0)] {
+            let json = #"{"characterOffset":-1,"scrollFraction":\#(fraction),"snippet":"","headingPath":[],"coordinateSpace":"editor"}"#
+            let anchor = try JSONDecoder().decode(ReadingAnchor.self, from: Data(json.utf8))
+            XCTAssertEqual(anchor.characterOffset, 0)
+            XCTAssertEqual(anchor.coordinateSpace, .editor)
+            XCTAssertEqual(anchor.scrollFraction, Double(expected) / 2)
+            XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: anchor, to: .markdownSource("abc")).utf16Offset, expected)
+        }
+        var changed = ReadingAnchor()
+        changed.snippet = "X"
+        changed.scrollFraction = .nan
+        let repeated = ReadingAnchorRemapper.remap(anchor: changed, to: .markdownSource("X X"))
+        XCTAssertTrue(repeated.wasAmbiguous)
+        XCTAssertEqual(repeated.utf16Offset, 0)
+        changed.snippet = ""
+        changed.scrollFraction = 1e30
+        XCTAssertEqual(ReadingAnchorRemapper.remap(anchor: changed, to: .markdownSource("abc")).utf16Offset, 2)
+    }
+
+    func testExtremeUTF16RangesClampBeforeSnapping() {
+        let huge = NSRange(location: 1, length: Int.max)
+        XCTAssertEqual(UTF16TextUtilities.safeRange(huge, in: "ab"), NSRange(location: 1, length: 1))
+        XCTAssertEqual(UTF16TextUtilities.safeSubstring(in: "ab", range: huge), "b")
+        XCTAssertEqual(UTF16TextUtilities.safeSubstring(in: "ab", range: NSRange(location: -1, length: 2)), "a")
+        XCTAssertEqual(UTF16TextUtilities.safeSubstring(in: "🚀b", range: huge), "🚀b")
+    }
+
+    func testIgnoredHTMLCannotConsumeHeadingsOrShiftTheirRanges() {
+        let first = "<h2>Visible</h2>"
+        let second = "<h3>Neon<strong>Ink</strong><br>Guide</h3>"
+        let source = "<!-- 🚀 <h2> -->" + first + "<script>'<h3>'</script><style><h3></style>" + second
+        let headings = SourceHeadingExtractor.extractHTMLHeadings(from: source)
+        XCTAssertEqual(headings.map(\.utf16Range), [first, second].map { (source as NSString).range(of: $0) })
+        XCTAssertEqual(headings.last?.headingPath, ["Visible", "NeonInk Guide"])
+    }
+
+    func testHTMLEntitiesDecodeOnlyOnce() {
+        let headings = SourceHeadingExtractor.extractHTMLHeadings(from: "<h2>Write &amp;lt; and &amp;#65; then &#65; &#x1F680;</h2>")
+        XCTAssertEqual(headings.map(\.title), ["Write &lt; and &#65; then A 🚀"])
     }
 
     func testLargeDocumentAnchorRelocationRemainsFastAndAccurate() {

@@ -21,11 +21,12 @@ struct AttachmentReceipt: Identifiable, Equatable {
     }
 
     var detail: String {
-        let one = copies.count == 1
+        let oneLink = copies.count + reused == 1
         guard linked else {
-            return "The note changed before we could add the \(one ? "link. The file is" : "links. The files are") still in the folder."
+            let retained = copies.count == 1 ? "The file is" : "The files are"
+            return "The note changed before we could add the \(oneLink ? "link" : "links"). \(retained) still in the folder."
         }
-        let undo = copies.count + reused == 1 ? "Undo removes the link and keeps the file." : "Undo removes the links and keeps the files."
+        let undo = oneLink ? "Undo removes the link and keeps the file." : "Undo removes the links and keeps the files."
         guard reused > 0 else { return undo }
         return undo + (reused == 1 ? " 1 file was already in this library." : " \(reused) files were already in this library.")
     }
@@ -40,19 +41,20 @@ final class AttachmentReceipts {
     private(set) var latest: AttachmentReceipt?
     private(set) var isExpanded = false
     @ObservationIgnored private var closesItself = true
-    @ObservationIgnored private var dismissal: Task<Void, Never>?
+    @ObservationIgnored private var pointerInside = false
+    @ObservationIgnored private(set) var dismissal: Task<Void, Never>?
     private let delay: Duration
 
     init(delay: Duration = .seconds(12)) { self.delay = delay }
 
     isolated deinit { dismissal?.cancel() }
 
-    func record(_ receipt: AttachmentReceipt) {
+    func record(_ receipt: AttachmentReceipt, voiceOverEnabled: Bool = NSWorkspace.shared.isVoiceOverEnabled) {
         guard !receipt.copies.isEmpty else { return }
         latest = receipt
         isExpanded = true
         // Leave it open for VoiceOver. Moving to a control that disappears is disorienting.
-        closesItself = !NSWorkspace.shared.isVoiceOverEnabled
+        closesItself = !voiceOverEnabled
         scheduleDismissal()
     }
 
@@ -69,14 +71,17 @@ final class AttachmentReceipts {
 
     /// Give someone reaching for a button all the time they need.
     func pointer(inside: Bool) {
-        if inside { dismissal?.cancel() } else { scheduleDismissal() }
+        pointerInside = inside
+        scheduleDismissal()
     }
 
     private func scheduleDismissal() {
         dismissal?.cancel()
-        guard isExpanded, closesItself else { return }
+        dismissal = nil
+        guard isExpanded, closesItself, !pointerInside else { return }
         dismissal = Task { [weak self, delay] in
             do { try await Task.sleep(for: delay) } catch { return }
+            guard !Task.isCancelled else { return }
             self?.isExpanded = false
         }
     }
@@ -164,6 +169,7 @@ struct AttachmentReceiptCard: View {
         .padding(.vertical, 8)
         .background(colors.windowBackground.swiftUIColor)
         .onHover { receipts.pointer(inside: $0) }
+        .onDisappear { receipts.pointer(inside: false) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(receipt.recallLabel)
         .accessibilityIdentifier("editor.attachments.receipt")

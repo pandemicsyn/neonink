@@ -126,6 +126,14 @@ extension AppStore {
         OfflineLibraries(libraries.compactMap { scope == nil || scope == $0.id ? offlineLibrary($0.id) : nil })
     }
 
+    /// An empty result cannot establish that nothing matched if no folder was searchable.
+    var offlineSearchLibraries: OfflineLibraries? {
+        guard case .results(let rows) = searchState, rows.isEmpty, !offlineLibraryIDs.isEmpty else { return nil }
+        let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
+        if scope == .allLibraries, libraries.contains(where: { !offlineLibraryIDs.contains($0.id) }) { return nil }
+        return offlineLibraries(in: scope.libraryID)
+    }
+
     func unloadedNote(_ id: DocumentID) -> UnloadedNote {
         if let library = offlineLibrary(id.libraryID) {
             return .offline(library, listOffersRecovery: listOffersRecovery(for: id.libraryID))
@@ -187,6 +195,8 @@ extension AppStore {
         for id in ids where offlineLibraryIDs.contains(id) && !scanningLibraryIDs.contains(id) {
             scanLibrary(id: id, onFinish: { [weak self] found in
                 guard let self, let library = offlineLibrary(id) else { return }
+                // A failed replacement reset already explains how to retry.
+                guard cleanReplacementResetState[id] != .needsReviewResetAndBaseline else { return }
                 // The monitor rejects an unrelated directory before reading its files.
                 // Repeat why it stays offline even when the scan itself failed.
                 if let blocked = blockedMismatchedRootByLibrary[id], let record = self.library(for: id) {

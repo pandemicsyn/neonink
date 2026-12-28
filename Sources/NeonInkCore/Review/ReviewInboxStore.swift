@@ -375,6 +375,7 @@ public actor ReviewInboxStore {
         if operation == nil, let current, current.record.isBaselined, current.record.needsAuthorityRecovery != true, surviving == nil,
            current.record.connectionState.isConnected, current.pendingRenames.isEmpty,
            current.present == snapshot.documents.count, snapshot.renames.isEmpty, snapshot.pendingDocumentIDs.isEmpty,
+           !snapshot.needsExclusionReconciliation(current.excludedPaths),
            snapshot.documents.allSatisfy({ incoming in
                guard let record = current.documents[incoming.id.relativePath] else { return false }
                return record.presence == .present && record.format == incoming.format && record.filesystemIdentity == incoming.filesystemIdentity
@@ -560,8 +561,7 @@ public actor ReviewInboxStore {
         let renameResolution = resolveRenames(
             previousDocs: previousDocs,
             incomingByPath: incomingByPath,
-            explicitRenames: snapshot.renames,
-            excludedDocumentIDs: snapshot.excludedDocumentIDs.union(snapshot.pendingDocumentIDs)
+            snapshot: snapshot
         )
         let resolvedRenamesByTarget = renameResolution.byTargetPath
         let consumedSourcePaths = renameResolution.consumedSourcePaths
@@ -695,7 +695,8 @@ public actor ReviewInboxStore {
         presence: inout PresenceChanges, updates: inout ReviewChanges
     ) {
         guard original.presence != .deleted,
-              original.presence != .excluded || snapshot.pendingDocumentIDs.contains(original.id) else { return }
+              original.presence != .excluded || snapshot.pendingDocumentIDs.contains(original.id) ||
+              (snapshot.activeExclusions != nil && !snapshot.hasUnverifiedAbsence(original.id)) else { return }
         var record = original
         let isExcluded = snapshot.excludedDocumentIDs.contains(record.id)
             || (snapshot.activeExclusions.map { LibraryFileSystem.isPathExcluded(relativePath: record.id.relativePath, exclusions: $0) } ?? false)
@@ -709,8 +710,8 @@ public actor ReviewInboxStore {
             if record != original { updates.documents[record.id] = record }
             return
         }
-        guard record.presence == .present || record.presence == .disconnected else { return }
         if isExcluded {
+            guard record.presence != .excluded else { return }
             record.presence = .excluded
             record.excludedAt = snapshot.capturedAt
             updates.documents[record.id] = record
@@ -1001,7 +1002,8 @@ public actor ReviewInboxStore {
         let target = revisionTarget(id, expectedRevision: expected.revision)
         guard case .present(let record) = target else { return target }
         guard record.revisionGeneration == expected.revisionGeneration,
-              record.submission?.generation == expected.submittedGeneration else {
+              record.submission?.generation == expected.submittedGeneration,
+              record.submission?.id == expected.submissionID else {
             return .rejected(.staleRevision(documentID: id, expectedRevision: expected.revision, currentRevision: record.currentRevision))
         }
         return target
@@ -1193,6 +1195,7 @@ public actor ReviewInboxStore {
         // New submission for this revision/generation: latest submission wins.
         let isNewDocument = record.origin == .addedAfterBaseline && record.previousRevision == nil
         record.submission = PersistedSubmission(
+            id: UUID(),
             revision: expectedRevision,
             generation: record.revisionGeneration,
             date: date,
@@ -1363,6 +1366,8 @@ public actor ReviewInboxStore {
             return true
         }
 
+        // Stable sorting keeps reverse commit order for equal timestamps.
+        filtered.sort { $0.timestamp > $1.timestamp }
         if let limit {
             if limit <= 0 {
                 return []
@@ -1434,15 +1439,15 @@ public actor ReviewInboxStore {
     private func resolveRenames(
         previousDocs: [String: PersistedDocumentRecord],
         incomingByPath: [String: ReviewSnapshotDocument],
-        explicitRenames: [DocumentID: DocumentID],
-        excludedDocumentIDs: Set<DocumentID>
+        snapshot: ReviewLibrarySnapshot
     ) -> RenameResolution {
+        let rules = LibraryFileSystem.ExclusionRules(snapshot.activeExclusions ?? [])
         var byTargetPath: [String: ResolvedRenameInfo] = [:]
         var consumedSourcePaths = Set<String>()
 
         // 1. Explicit rename mappings (supporting swaps and transitive chains).
         var rawRenamePaths: [String: String] = [:]
-        for (oldID, newID) in explicitRenames where oldID.relativePath != newID.relativePath {
+        for (oldID, newID) in snapshot.renames where oldID.relativePath != newID.relativePath {
             rawRenamePaths[oldID.relativePath] = newID.relativePath
         }
 
@@ -1452,7 +1457,8 @@ public actor ReviewInboxStore {
         var candidateTargets: [String: [String]] = [:]
         for oldPath in rawRenamePaths.keys.sorted() {
             guard let oldRecord = previousDocs[oldPath],
-                  oldRecord.presence == .present || oldRecord.presence == .disconnected else {
+                  oldRecord.presence == .present || oldRecord.presence == .disconnected,
+                  !snapshot.excludedDocumentIDs.contains(oldRecord.id), !rules.excludes(oldPath) else {
                 continue
             }
 
@@ -1463,6 +1469,10 @@ public actor ReviewInboxStore {
                 incomingByPath: incomingByPath
             ) else {
                 continue
+            }
+            if snapshot.hasUnverifiedAbsence(oldRecord.id) {
+                guard let identity = oldRecord.filesystemIdentity,
+                      identity == incomingByPath[finalTarget]?.filesystemIdentity else { continue }
             }
             // A stale monitor can report A → C after the Inbox already saw A → B.
             // Let the identity pass below resolve B → C instead of consuming a reused A.
@@ -1482,67 +1492,38 @@ public actor ReviewInboxStore {
         }
 
         // 2. Offline rename detection via unique FilesystemIdentity matching.
-        var oldCandidatesByIdentity: [FilesystemIdentity: [String]] = [:]
-        for (oldPath, oldRecord) in previousDocs {
-            guard oldRecord.presence == .present || oldRecord.presence == .disconnected,
-                  !consumedSourcePaths.contains(oldPath),
-                  !excludedDocumentIDs.contains(oldRecord.id),
-                  let oldIdentity = oldRecord.filesystemIdentity else {
-                continue
+        // Index only potential moves. Check every name on both sides for
+        // ambiguity, including surviving hard links and explicit move targets.
+        var oldPaths: [FilesystemIdentity: String] = [:]
+        for (path, record) in previousDocs {
+            guard record.presence == .present || record.presence == .disconnected,
+                  let identity = record.filesystemIdentity, !consumedSourcePaths.contains(path) else { continue }
+            if let replacement = incomingByPath[path] {
+                guard let next = replacement.filesystemIdentity, next != identity else { continue }
             }
-
-            let disappeared = incomingByPath[oldPath] == nil
-            let replacedByDifferentFile: Bool = {
-                guard let incomingAtSamePath = incomingByPath[oldPath],
-                      let incomingIdentity = incomingAtSamePath.filesystemIdentity else {
-                    return false
-                }
-                return incomingIdentity != oldIdentity
-            }()
-
-            if disappeared || replacedByDifferentFile {
-                oldCandidatesByIdentity[oldIdentity, default: []].append(oldPath)
+            guard !snapshot.excludedDocumentIDs.contains(record.id), !rules.excludes(path),
+                  !snapshot.pendingDocumentIDs.contains(record.id) else { continue }
+            oldPaths[identity] = path
+        }
+        guard !oldPaths.isEmpty else {
+            return RenameResolution(byTargetPath: byTargetPath, consumedSourcePaths: consumedSourcePaths)
+        }
+        for (path, record) in previousDocs where record.presence != .deleted {
+            if let identity = record.filesystemIdentity, let candidate = oldPaths[identity], candidate != path {
+                oldPaths[identity] = nil
             }
         }
-
-        var newCandidatesByIdentity: [FilesystemIdentity: [String]] = [:]
-        for (newPath, incomingDoc) in incomingByPath {
-            guard byTargetPath[newPath] == nil,
-                  let newIdentity = incomingDoc.filesystemIdentity else {
-                continue
-            }
-
-            let isNewPathOrNonActive: Bool = {
-                guard let prev = previousDocs[newPath] else { return true }
-                return prev.presence == .deleted || prev.presence == .excluded
-            }()
-
-            let replacedPreviousIdentity: Bool = {
-                guard let prev = previousDocs[newPath],
-                      prev.presence == .present || prev.presence == .disconnected,
-                      let prevIdentity = prev.filesystemIdentity else {
-                    return false
-                }
-                return prevIdentity != newIdentity
-            }()
-
-            if isNewPathOrNonActive || replacedPreviousIdentity {
-                newCandidatesByIdentity[newIdentity, default: []].append(newPath)
-            }
+        var newPaths: [FilesystemIdentity: String] = [:]
+        for (path, document) in incomingByPath {
+            guard let identity = document.filesystemIdentity, oldPaths[identity] != nil else { continue }
+            if newPaths.updateValue(path, forKey: identity) != nil { oldPaths[identity] = nil }
         }
-
-        for (identity, oldPaths) in oldCandidatesByIdentity where oldPaths.count == 1 {
-            guard let newPaths = newCandidatesByIdentity[identity], newPaths.count == 1 else {
-                continue
-            }
-            let oldPath = oldPaths[0]
-            let newPath = newPaths[0]
-            guard oldPath != newPath,
-                  let oldRecord = previousDocs[oldPath],
-                  let incomingDoc = incomingByPath[newPath],
-                  oldRecord.format == incomingDoc.format else {
-                continue
-            }
+        for (identity, newPath) in newPaths {
+            guard let oldPath = oldPaths[identity], byTargetPath[newPath] == nil,
+                  let oldRecord = previousDocs[oldPath], let incomingDoc = incomingByPath[newPath],
+                  oldRecord.format == incomingDoc.format else { continue }
+            if let prior = previousDocs[newPath], prior.presence == .present || prior.presence == .disconnected,
+               prior.filesystemIdentity == nil { continue }
             byTargetPath[newPath] = ResolvedRenameInfo(fromPath: oldPath, matchedByIdentity: true)
             consumedSourcePaths.insert(oldPath)
         }

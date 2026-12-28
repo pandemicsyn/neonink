@@ -246,7 +246,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertEqual(try activity.records().map(\.previousRevision), [revisions[0], revisions[1]])
         XCTAssertEqual(try activity.records().map(\.resultingRevision), [revisions[1], revisions[2]])
         let saved = try XCTUnwrap(activity.records().last?.savedFile)
-        XCTAssertEqual(saved.version, DocumentFileStat.verifiable(at: file)?.version)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let current = try XCTUnwrap(DocumentFileStat.read(handle.fileDescriptor))
+        XCTAssertEqual(saved.fileNumber, current.identity.fileNumber)
+        XCTAssertEqual(saved.version, current.version)
     }
 
     func testConcurrentActivityWritersRecoverFromCorruptSnapshot() async throws {
@@ -311,15 +315,16 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pendingAfterCreate = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingAfterCreate.count, 1)
-        XCTAssertEqual(pendingAfterCreate[0].path, "Plans/Migration.md")
-        XCTAssertEqual(pendingAfterCreate[0].revision, planRev1)
-        XCTAssertTrue(pendingAfterCreate[0].isAutomatic)
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.title, "Draft migration plan")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.message, "Initial draft ready for review.")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.agent, "Codex")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.provider, "codex")
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.id, codexUUID)
-        XCTAssertEqual(pendingAfterCreate[0].metadata?.session?.codexURL?.absoluteString, codexURL)
+        let createdRequest = try XCTUnwrap(pendingAfterCreate.first)
+        XCTAssertEqual(createdRequest.path, "Plans/Migration.md")
+        XCTAssertEqual(createdRequest.revision, planRev1)
+        XCTAssertTrue(createdRequest.isAutomatic)
+        XCTAssertEqual(createdRequest.metadata?.title, "Draft migration plan")
+        XCTAssertEqual(createdRequest.metadata?.message, "Initial draft ready for review.")
+        XCTAssertEqual(createdRequest.metadata?.agent, "Codex")
+        XCTAssertEqual(createdRequest.metadata?.session?.provider, "codex")
+        XCTAssertEqual(createdRequest.metadata?.session?.id, codexUUID)
+        XCTAssertEqual(createdRequest.metadata?.session?.codexURL?.absoluteString, codexURL)
 
         // 2. Committed create_document for an empty file also enqueues (created bytes on disk).
         let createEmpty = try await client.callTool(name: "create_document", arguments: [
@@ -661,10 +666,11 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pendingBeforeExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingBeforeExplicit.count, 1)
-        XCTAssertEqual(pendingBeforeExplicit[0].path, "Plans/Rollout.md")
-        XCTAssertEqual(pendingBeforeExplicit[0].revision, rev1)
-        XCTAssertTrue(pendingBeforeExplicit[0].isAutomatic)
-        XCTAssertNil(pendingBeforeExplicit[0].metadata)
+        let automaticRequest = try XCTUnwrap(pendingBeforeExplicit.first)
+        XCTAssertEqual(automaticRequest.path, "Plans/Rollout.md")
+        XCTAssertEqual(automaticRequest.revision, rev1)
+        XCTAssertTrue(automaticRequest.isAutomatic)
+        XCTAssertNil(automaticRequest.metadata)
 
         // 2. Explicit request_review on the same revision (with case variant on case-insensitive APFS)
         // enriches metadata and promotes automatic -> explicit without creating a duplicate pending request.
@@ -695,13 +701,14 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pendingAfterExplicit = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pendingAfterExplicit.count, 1, "Explicit review on same revision must not duplicate pending queue entry.")
-        XCTAssertEqual(pendingAfterExplicit[0].path, "Plans/Rollout.md")
-        XCTAssertEqual(pendingAfterExplicit[0].revision, rev1)
-        XCTAssertFalse(pendingAfterExplicit[0].isAutomatic)
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.title, "Explicit Rollout Review")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.message, "Please confirm rollback timing window.")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.agent, "Codex")
-        XCTAssertEqual(pendingAfterExplicit[0].metadata?.session?.codexURL?.absoluteString, codexURL)
+        let explicitRequest = try XCTUnwrap(pendingAfterExplicit.first)
+        XCTAssertEqual(explicitRequest.path, "Plans/Rollout.md")
+        XCTAssertEqual(explicitRequest.revision, rev1)
+        XCTAssertFalse(explicitRequest.isAutomatic)
+        XCTAssertEqual(explicitRequest.metadata?.title, "Explicit Rollout Review")
+        XCTAssertEqual(explicitRequest.metadata?.message, "Please confirm rollback timing window.")
+        XCTAssertEqual(explicitRequest.metadata?.agent, "Codex")
+        XCTAssertEqual(explicitRequest.metadata?.session?.codexURL?.absoluteString, codexURL)
 
         // Repeated identical explicit request_review deduplicates with created: false.
         let duplicateExplicit = try await client.callTool(name: "request_review", arguments: explicitArgs)
@@ -1035,8 +1042,9 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let pending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(pending.count, 1)
-        XCTAssertEqual(pending[0].path, "Plans/Recovery.md")
-        XCTAssertEqual(pending[0].revision, resultingRevision)
+        let pendingRequest = try XCTUnwrap(pending.first)
+        XCTAssertEqual(pendingRequest.path, "Plans/Recovery.md")
+        XCTAssertEqual(pendingRequest.revision, resultingRevision)
     }
 
     // MARK: - HTTP Router Event Hygiene
@@ -1181,22 +1189,18 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
 
         let deliveredPending = try fixture.reviewQueue.pendingRequests(forLibraryID: fixture.readWriteLibrary.id)
         XCTAssertEqual(deliveredPending.count, 1)
-        XCTAssertEqual(deliveredPending[0].path, "plans/http-plan.md")
-        XCTAssertEqual(deliveredPending[0].revision, rev)
-        XCTAssertFalse(deliveredPending[0].isAutomatic)
-        XCTAssertEqual(deliveredPending[0].metadata?.title, secretMetaTitle)
-        XCTAssertEqual(deliveredPending[0].metadata?.message, secretMetaMessage)
-        XCTAssertEqual(deliveredPending[0].metadata?.agent, "Codex")
-        XCTAssertEqual(deliveredPending[0].metadata?.session?.codexURL?.absoluteString, codexURL)
+        let deliveredRequest = try XCTUnwrap(deliveredPending.first)
+        XCTAssertEqual(deliveredRequest.path, "plans/http-plan.md")
+        XCTAssertEqual(deliveredRequest.revision, rev)
+        XCTAssertFalse(deliveredRequest.isAutomatic)
+        XCTAssertEqual(deliveredRequest.metadata?.title, secretMetaTitle)
+        XCTAssertEqual(deliveredRequest.metadata?.message, secretMetaMessage)
+        XCTAssertEqual(deliveredRequest.metadata?.agent, "Codex")
+        XCTAssertEqual(deliveredRequest.metadata?.session?.codexURL?.absoluteString, codexURL)
 
-        XCTAssertEqual(recorder.recorded.count, 2)
-        XCTAssertEqual(
-            recorder.recorded[0],
-            .request(method: CallTool.name, tool: "create_document", client: "codex", status: 200, outcome: .saved)
-        )
-        XCTAssertEqual(
-            recorder.recorded[1],
+        XCTAssertEqual(recorder.recorded, [
+            .request(method: CallTool.name, tool: "create_document", client: "codex", status: 200, outcome: .saved),
             .request(method: CallTool.name, tool: "request_review", client: "codex", status: 200, outcome: .requested)
-        )
+        ])
     }
 }

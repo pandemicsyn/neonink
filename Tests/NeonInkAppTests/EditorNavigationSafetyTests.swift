@@ -114,8 +114,7 @@ final class EditorNavigationSafetyTests: XCTestCase, AppStoreFactoryTestSupport,
         await store.applySuccessfulSnapshot(baseline, reconciliation: nil, isInitialBaseline: true)
         await openAndLoad(docA, in: store)
         editor.beginEditing()
-        let opened = await waitUntil { editor.isEditing }
-        XCTAssertTrue(opened)
+        guard await waitUntil(condition: { editor.isEditing }) else { return XCTFail("Expected the editor to open before saving") }
 
         let savedText = "# Alpha\n\nCommitted while save was gated.\n"
         editor.text = savedText

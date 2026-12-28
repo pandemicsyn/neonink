@@ -38,7 +38,7 @@ package enum MCPMarkdownSectionParser {
         }
         let revision = DocumentRevisionHasher.sha256Hex(data: data)
         let lines = splitUTF8Lines(data: data)
-        let rawHeadings = extractHeadings(from: lines)
+        let rawHeadings = extractHeadings(from: lines, source: fullText)
         let sections = buildOutlineSections(
             rawHeadings: rawHeadings,
             lines: lines,
@@ -60,7 +60,7 @@ package enum MCPMarkdownSectionParser {
 
     /// A metadata request already has a revision and needs no byte ranges or section identifiers.
     static func firstTitle(in data: Data) -> String? {
-        extractHeadings(from: splitUTF8Lines(data: data)).first { $0.level == 1 }?.title
+        extractHeadings(from: splitUTF8Lines(data: data), source: String(decoding: data, as: UTF8.self)).first { $0.level == 1 }?.title
     }
 
     /// Resolves an opaque, revision-bound `sectionID` to its exact UTF-8 byte range in `data`.
@@ -304,10 +304,17 @@ package enum MCPMarkdownSectionParser {
         let headingEndLine: Int
     }
 
-    private static func extractHeadings(from lines: [UTF8Line]) -> [RawHeading] {
+    private static func extractHeadings(from lines: [UTF8Line], source: String) -> [RawHeading] {
         guard !lines.isEmpty else { return [] }
 
-        let startIndex = yamlFrontmatterEndIndex(in: lines).map { $0 + 1 } ?? 0
+        let startIndex: Int
+        if let header = MarkdownMetadata.frontmatterRange(in: source) {
+            let end = source[header].utf8.count
+            startIndex = lines.prefix { $0.startByte < end }.count
+        } else {
+            // MCP also accepts legacy headers with unquoted @context keys.
+            startIndex = yamlFrontmatterEndIndex(in: lines).map { $0 + 1 } ?? 0
+        }
         guard startIndex < lines.count else { return [] }
 
         // Join normalized LF lines from after any YAML frontmatter so 1-based line numbers

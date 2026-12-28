@@ -317,7 +317,10 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         // Late global subscriber must receive all three latest events in deterministic chronological order.
         let globalStream = await monitor.events()
         let replayedAll = await collectEvents(count: 3, from: globalStream, timeout: .seconds(2))
-        XCTAssertEqual(replayedAll.count, 3)
+        guard replayedAll.count == 3 else {
+            await monitor.shutdown()
+            return XCTFail("Expected three replayed events, got \(replayedAll.count)")
+        }
         XCTAssertEqual(replayedAll[0], .baseline(emptyOutcome.snapshot))
         XCTAssertEqual(
             replayedAll[1],

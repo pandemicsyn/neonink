@@ -180,11 +180,10 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 )
             }
         } else if colorsChanged, let controller, controller.isReady, !controller.activeHighlights.isEmpty {
-            let highlights = controller.activeHighlights
             let generation = activeGeneration
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                _ = await self.applyHighlights(highlights, expectedGeneration: generation)
+            Task { @MainActor [weak self, weak controller] in
+                guard let self, let controller, self.selectionController === controller, controller.isReady else { return }
+                _ = await self.applyHighlights(controller.activeHighlights, expectedGeneration: generation)
             }
         }
     }
@@ -349,7 +348,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
             visibleText: visibleText,
             selectionRange: resolvedRange,
             selectedText: resolvedSelectedText,
-            selectionSource: effectiveSource
+            selectionSource: effectiveSource,
+            htmlRangeVersion: Self.strictInt(dict["rangeVersion"])
         )
         return .success(snapshot)
     }
@@ -499,7 +499,8 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 documentGeneration: expectedGeneration,
                 appliedCount: appliedCount,
                 skippedOutOfBoundsCount: skippedCount,
-                mode: mode
+                mode: mode,
+                lastHighlightApplied: dict["lastHighlightApplied"] as? Bool ?? false
             )
         )
     }
@@ -637,6 +638,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 generation: generation,
                 utf16Range: nil,
                 previewText: preview,
+                htmlRangeVersion: Self.strictInt(body["rangeVersion"]),
                 source: .live
             )
 
@@ -647,6 +649,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
                 generation: generation,
                 utf16Range: nil,
                 previewText: preview,
+                htmlRangeVersion: Self.strictInt(body["rangeVersion"]),
                 source: .preservedAcrossFocusLoss
             )
 
@@ -795,10 +798,15 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         return activeHighlightRevision
     }
 
+    /// WebKit boxes numeric 0 and 1 as NSNumber, which also cast to Swift Bool.
+    private static func number(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number
+    }
+
     private static func strictInt(_ value: Any?) -> Int? {
-        guard let value, !(value is Bool) else { return nil }
+        guard let num = number(value) else { return nil }
         if let exact = value as? Int { return exact }
-        guard let num = value as? NSNumber else { return nil }
         let d = num.doubleValue
         guard d.isFinite, d.rounded(.towardZero) == d,
               d >= Double(Int.min), d < Double(Int.max) else {
@@ -808,10 +816,9 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     }
 
     private static func strictUInt64(_ value: Any?) -> UInt64? {
-        guard let value, !(value is Bool) else { return nil }
+        guard let num = number(value) else { return nil }
         if let exact = value as? UInt64 { return exact }
         if let signed = value as? Int { return signed >= 0 ? UInt64(signed) : nil }
-        guard let num = value as? NSNumber else { return nil }
         let d = num.doubleValue
         guard d.isFinite, d >= 0, d.rounded(.towardZero) == d,
               d < Double(UInt64.max) else {
@@ -821,7 +828,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
     }
 
     private static func finiteDouble(_ value: Any?) -> Double? {
-        guard let value, !(value is Bool), let num = value as? NSNumber else { return nil }
+        guard let num = number(value) else { return nil }
         let d = num.doubleValue
         return d.isFinite ? d : nil
     }
@@ -985,7 +992,7 @@ final class PassageHTMLWebViewBridge: NSObject, PassageSurfaceAdapter {
         if let highlightID,
            let existing = appliedHighlightExpectations[highlightID],
            existing.utf16Range == range {
-            if let sel = lastSelectionCapture,
+            if highlightID == "draft-original", let sel = lastSelectionCapture,
                sel.utf16Range == range,
                sel.expectedText != existing.expectedText {
                 return RangeExpectation(

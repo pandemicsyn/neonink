@@ -334,10 +334,11 @@ final class MCPServerProtocolTests: XCTestCase {
 
         // Verify strict bounded schemas and hints for get_comments and reply_to_comment.
         let toolsByName = Dictionary(
-            uniqueKeysWithValues: try toolsJSON.map { value -> (String, [String: MCP.Value]) in
+            try toolsJSON.map { value -> (String, [String: MCP.Value]) in
                 let obj = try XCTUnwrap(value.objectValue)
                 return (try XCTUnwrap(obj["name"]?.stringValue), obj)
-            }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
 
         let getCommentsTool = try XCTUnwrap(toolsByName["get_comments"])

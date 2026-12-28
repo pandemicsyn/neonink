@@ -249,6 +249,7 @@ public enum DocumentLoader {
         in library: LibraryRecord,
         maxRenderBytes: Int = defaultMaxRenderBytes
     ) throws -> LoadedDocument {
+        let maxRenderBytes = max(0, maxRenderBytes)
         let source = try ICloudDrive.withoutMaterializing {
             guard let url = LibraryFileSystem.resolveDocumentURL(for: documentID, in: library) else {
                 throw CocoaError(.fileReadNoSuchFile)
@@ -341,7 +342,7 @@ public enum DocumentLoader {
         let original = MarkdownMetadata.body(from: source.sourceText)
         let projection = dialect.projection(of: original)
         onlyHiddenComments = projection.text.utf8.count < original.utf8.count && projection.text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ">"))).isEmpty
-        let body = ReadingBreaks.separateBlocks(projection.text)
+        let body = ReadingBreaks.separateBlocks(projection.readerMarkdown)
         var parser = MarkdownSource.parser(maxBytes: maxRenderBytes)
         if MarkdownPrefilter.hasBreak(body) || (dialect.hidesComments && body.utf8.contains(where: { $0 == 10 || $0 == 13 })) {
             parser.plugins.append(ReadingBreaks(body, dialect: dialect))

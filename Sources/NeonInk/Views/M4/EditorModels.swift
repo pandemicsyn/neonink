@@ -69,6 +69,32 @@ public struct EditorPaneState: Equatable, Sendable {
         self.undoResetRevision = undoResetRevision
     }
 
+    var statusBannerMessage: String? {
+        guard let statusMessage, !statusMessage.isEmpty,
+              statusMessage != conflict?.reason, statusMessage != draftRecovery?.summary else { return nil }
+        return statusMessage
+    }
+
+    var autosaveStatus: (label: String, spoken: String, help: String) {
+        if let failure = saveState.failureMessage {
+            return (saveState.statusLabel, "Save failed", failure)
+        }
+        let saving = saveState.isSaving || saveState == .dirty
+        return (saving ? "Saving…" : "Saved", saving ? "Saving changes" : "Changes saved",
+                "Changes save automatically. Press ⌘S to save now.")
+    }
+
+    var visibleLineEnding: String? {
+        guard let lineEndingDisplayLabel, !lineEndingDisplayLabel.isEmpty, lineEndingDisplayLabel != "LF" else { return nil }
+        return lineEndingDisplayLabel
+    }
+
+    func spokenPosition(_ metrics: EditorCursorMetrics) -> String {
+        "Line \(metrics.line), Column \(metrics.column)"
+            + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
+            + (visibleLineEnding.map { ", \($0)" } ?? "")
+    }
+
     /// True only when ordinary `Cmd+S` / toolbar Save is allowed (never unconditionally overwrites a conflict).
     public var isStandardSaveEnabled: Bool {
         canSave && !saveState.isSaving && conflict == nil

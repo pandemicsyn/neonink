@@ -1,6 +1,14 @@
+import Combine
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
+
+extension NotificationCenter {
+    /// Foundation posts power changes on a global queue. Deliver them on the UI queue.
+    var landscapePowerChanges: some Combine.Publisher<Notification, Never> {
+        publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)
+    }
+}
 
 /// These preferences belong to this Mac. Opening a theme never opts into motion.
 struct LandscapePreferences: DynamicProperty {
@@ -113,7 +121,7 @@ struct ReaderLandscapeSettings: View {
                 Text(caption).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+        .onReceive(NotificationCenter.default.landscapePowerChanges) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
     }

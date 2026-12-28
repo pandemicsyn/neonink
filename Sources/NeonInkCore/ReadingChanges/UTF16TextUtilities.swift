@@ -64,7 +64,8 @@ public enum UTF16TextUtilities {
             return NSRange(location: 0, length: 0)
         }
         let rawStart = min(max(0, range.location), length)
-        let rawEnd = min(max(rawStart, range.location + max(0, range.length)), length)
+        let (end, overflow) = range.location.addingReportingOverflow(max(0, range.length))
+        let rawEnd = overflow ? length : min(max(rawStart, end), length)
         let safeStart = snapToInsertionBoundary(rawStart, in: nsString)
         let safeEnd: Int
         if rawEnd >= length {
@@ -548,70 +549,85 @@ public enum SourceHeadingExtractor {
         try! NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
     }()
 
+    /// Setext preflight and heading extraction must agree on where a list fence ends.
+    struct HeadingLineScanner {
+        private(set) var activeFence: MarkdownContainerFence?
+        private var lists = MarkdownContainerFence.ListContext()
+
+        mutating func scan(_ text: String) -> (column: Int, content: Substring)? {
+            if let fence = activeFence {
+                let state = fence.classify(text)
+                if state != .body { activeFence = nil }
+                if state != .outside { return nil }
+            }
+
+            guard let (content, column, indent) = lists.consume(text) else { return nil }
+            // An indented continuation can precede a Setext underline, but cannot open a fence.
+            guard column - indent <= 3 else { return (column, content) }
+            if text.contains("```") || text.contains("~~~"),
+               let fence = MarkdownContainerFence(text, continuationIndent: indent) {
+                activeFence = fence
+                return nil
+            }
+
+            return (column, content)
+        }
+    }
+
     /// Extracts Markdown ATX headings (`#`–`######`) while ignoring fenced code blocks.
     public static func extractMarkdownHeadings(from text: String) -> [AnchorHeadingEntry] {
         extractMarkdownHeadings(from: text, title: { $0 })
     }
 
     /// `title` can change a heading's Markdown before its markers are removed.
-    static func extractMarkdownHeadings(from text: String, title: (String) -> String) -> [AnchorHeadingEntry] {
+    static func extractMarkdownHeadings(from text: String, title: (String) -> String, includeSetext: Bool = false) -> [AnchorHeadingEntry] {
+        markdownPrefixContext(text, title: title, includeSetext: includeSetext).headings
+    }
+
+    /// Keep post-edit jumps in sync with heading extraction without another scan of the prefix.
+    package static func markdownPrefixContext(
+        _ text: String, title: (String) -> String = { $0 }, includeSetext: Bool = false,
+        throughLineAt lineStart: Int = .max, literalHashEnds: Set<Int> = []
+    ) -> (headings: [AnchorHeadingEntry], fence: MarkdownContainerFence?, isHeadingLine: Bool) {
         let (lines, _) = UTF16TextUtilities.splitLines(text)
-        guard !lines.isEmpty else { return [] }
+        guard !lines.isEmpty else { return ([], nil, false) }
 
         var results: [AnchorHeadingEntry] = []
         var stack: [(level: Int, title: String)] = []
         var pathCounts: [[String]: Int] = [:]
 
-        var activeFence: MarkdownContainerFence?
-        var listIndents: [Int] = []
-
+        var scanner = HeadingLineScanner()
         let bodyStart = MarkdownMetadata.frontmatterRange(in: text)?.upperBound.utf16Offset(in: text) ?? 0
+        let setext = includeSetext ? setextHeadings(in: text, lines: lines, bodyStart: bodyStart) : [:]
+        // CommonMark needs the underline to recognize a title, but lines after
+        // the caret must not change its enclosing fence or active heading.
         for line in lines where line.contentRange.location >= bodyStart {
-            if let fence = activeFence {
-                let state = fence.classify(line.text)
-                if state != .body { activeFence = nil }
-                if state != .outside { continue }
-            }
-
-            // Blank lines preserve the list item's content column. A dedent ends it.
-            var content = line.text[...]
-            let column = MarkdownContainerFence.skipIndent(&content)
-            guard !content.isEmpty else { continue }
-            while let indent = listIndents.last, column < indent { listIndents.removeLast() }
-            let indent = listIndents.last ?? 0
-            guard column - indent <= 3 else { continue }
-            if let item = MarkdownContainerFence.listContent(content, at: column),
-               !MarkdownContainerFence.isThematicBreak(content) {
-                listIndents.append(item.column)
-            }
-            if line.text.contains("```") || line.text.contains("~~~"),
-               let fence = MarkdownContainerFence(line.text, continuationIndent: indent) {
-                activeFence = fence
-                continue
-            }
-
+            guard line.contentRange.location <= lineStart else { break }
+            guard let (column, content) = scanner.scan(line.text) else { continue }
             // CommonMark ATX heading: up to 3 leading spaces, 1..6 '#', followed by space/tab/end
             guard column <= 3 else { continue }
-            let hashCount = content.prefix(while: { $0 == "#" }).count
-            guard (1...6).contains(hashCount) else { continue }
-
-            let afterHashes = content.dropFirst(hashCount)
-            guard afterHashes.isEmpty || afterHashes.first == " " || afterHashes.first == "\t" else {
-                continue
-            }
-
-            var rawTitle = afterHashes.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Strip optional closing ATX hashes preceded by whitespace
-            if let stripped = stripClosingATXHashes(rawTitle) {
-                rawTitle = stripped
+            let level: Int
+            var rawTitle: String
+            if let heading = setext[line.contentRange.location] {
+                level = heading.level
+                rawTitle = heading.title
+            } else {
+                level = content.prefix(while: { $0 == "#" }).count
+                guard (1...6).contains(level) else { continue }
+                let afterHashes = content.dropFirst(level)
+                guard afterHashes.isEmpty || afterHashes.first == " " || afterHashes.first == "\t" else { continue }
+                rawTitle = afterHashes.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !literalHashEnds.contains(NSMaxRange(line.contentRange)) {
+                    rawTitle = stripClosingATXHashes(rawTitle) ?? rawTitle
+                }
             }
             let cleanedTitle = stripBasicMarkdownInlineSyntax(title(rawTitle))
             let displayTitle = cleanedTitle.isEmpty ? "Untitled Heading" : cleanedTitle
 
-            while let last = stack.last, last.level >= hashCount {
+            while let last = stack.last, last.level >= level {
                 stack.removeLast()
             }
-            stack.append((level: hashCount, title: displayTitle))
+            stack.append((level: level, title: displayTitle))
             let path = stack.map(\.title)
             let key = path.map { UTF16TextUtilities.normalizeForMatching($0) }
             let occurrence = pathCounts[key, default: 0]
@@ -620,7 +636,7 @@ public enum SourceHeadingExtractor {
             results.append(
                 AnchorHeadingEntry(
                     index: results.count,
-                    level: hashCount,
+                    level: level,
                     title: displayTitle,
                     headingPath: path,
                     utf16Range: line.contentRange,
@@ -629,7 +645,11 @@ public enum SourceHeadingExtractor {
             )
         }
 
-        return results
+        let isHeadingLine = results.last.map { heading in
+            let start = heading.utf16Range.location
+            return lineStart <= (setext[start]?.underlineStart ?? start)
+        } ?? false
+        return (results, scanner.activeFence, isHeadingLine)
     }
 
     /// Extracts HTML `<h1>`–`<h6>` headings while skipping comments, `<script>`, and `<style>` blocks.
@@ -639,30 +659,25 @@ public enum SourceHeadingExtractor {
         guard totalLength > 0 else { return [] }
 
         let fullRange = NSRange(location: 0, length: totalLength)
-        let ignoredRanges = htmlIgnoredBlockRegex.matches(in: text, options: [], range: fullRange).map(\.range)
-        let headingMatches = htmlHeadingRegex.matches(in: text, options: [], range: fullRange)
+        // Mask before matching so a stray opening tag cannot consume a later heading.
+        let masked = NSMutableString(string: text)
+        for match in htmlIgnoredBlockRegex.matches(in: text, range: fullRange) {
+            masked.replaceCharacters(in: match.range, with: String(repeating: " ", count: match.range.length))
+        }
+        let headingMatches = htmlHeadingRegex.matches(in: masked as String, range: fullRange)
+        guard !headingMatches.isEmpty else { return [] }
 
         var results: [AnchorHeadingEntry] = []
         var stack: [(level: Int, title: String)] = []
         var pathCounts: [[String]: Int] = [:]
 
-        var ignoredCursor = 0
         for match in headingMatches {
             let matchRange = match.range
-            while ignoredCursor < ignoredRanges.count && NSMaxRange(ignoredRanges[ignoredCursor]) <= matchRange.location {
-                ignoredCursor += 1
-            }
-            if ignoredCursor < ignoredRanges.count {
-                let ignored = ignoredRanges[ignoredCursor]
-                if matchRange.location >= ignored.location && matchRange.location < NSMaxRange(ignored) {
-                    continue
-                }
-            }
-
+            guard match.numberOfRanges >= 3 else { continue }
             let levelStr = nsString.substring(with: match.range(at: 1))
             let level = Int(levelStr) ?? 1
             let innerHTML = nsString.substring(with: match.range(at: 2))
-            let plain = decodeBasicHTMLEntities(stripHTMLTags(innerHTML))
+            let plain = HTMLEntityDecoder.decode(stripHTMLTags(innerHTML))
                 .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
                 .joined(separator: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -730,7 +745,9 @@ public enum SourceHeadingExtractor {
         return blocks
     }
 
-    private static func stripClosingATXHashes(_ text: String) -> String? {
+    package static func stripClosingATXHashes(_ title: String) -> String? {
+        guard let last = title.lastIndex(where: { $0 != " " && $0 != "\t" }) else { return nil }
+        let text = title[...last]
         guard text.hasSuffix("#") else { return nil }
         var end = text.endIndex
         while end > text.startIndex {
@@ -746,61 +763,32 @@ public enum SourceHeadingExtractor {
         }
         let beforeHashes = text[text.index(before: end)]
         if beforeHashes == " " || beforeHashes == "\t" {
-            return String(text[..<end]).trimmingCharacters(in: .whitespaces)
+            while end > text.startIndex, text[text.index(before: end)] == " " || text[text.index(before: end)] == "\t" {
+                end = text.index(before: end)
+            }
+            return String(text[..<end])
         }
         return nil
     }
 
+    private static let codeSpan = #"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)"#
+    private static let inlineLinks = try! NSRegularExpression(pattern: codeSpan + #"|!?\[([^\]]+)\]\([^)]*\)"#)
+    private static let inlineMarkers = try! NSRegularExpression(pattern: codeSpan + #"|\*\*|__|`+"#)
+
     private static func stripBasicMarkdownInlineSyntax(_ text: String) -> String {
-        var result = text
-        // Convert inline links [label](url) -> label
-        if let linkRegex = try? NSRegularExpression(pattern: #"!?\[([^\]]+)\]\([^)]*\)"#) {
-            let range = NSRange(location: 0, length: (result as NSString).length)
-            result = linkRegex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "$1")
-        }
-        // Strip backticks and emphasis markers lightly
-        result = result.replacingOccurrences(of: "`", with: "")
-        result = result.replacingOccurrences(of: "**", with: "")
-        result = result.replacingOccurrences(of: "__", with: "")
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Preserve the delimiters through link stripping so the second pass
+        // also leaves emphasis markers inside code alone.
+        let labels = inlineLinks.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: "$1$2$1$3")
+        return inlineMarkers.stringByReplacingMatches(in: labels, range: NSRange(location: 0, length: labels.utf16.count), withTemplate: "$2")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func stripHTMLTags(_ html: String) -> String {
-        let range = NSRange(location: 0, length: (html as NSString).length)
-        return htmlTagStripRegex.stringByReplacingMatches(in: html, options: [], range: range, withTemplate: " ")
+        let visible = htmlIgnoredBlockRegex.stringByReplacingMatches(in: html, range: NSRange(location: 0, length: html.utf16.count), withTemplate: "")
+        let range = NSRange(location: 0, length: visible.utf16.count)
+        let spaced = htmlBreakRegex.stringByReplacingMatches(in: visible, range: range, withTemplate: " ")
+        return htmlTagStripRegex.stringByReplacingMatches(in: spaced, range: NSRange(location: 0, length: spaced.utf16.count), withTemplate: "")
     }
 
-    private static func decodeBasicHTMLEntities(_ text: String) -> String {
-        var result = text
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: "&mdash;", with: "—")
-            .replacingOccurrences(of: "&ndash;", with: "–")
-
-        // Decode numeric decimal/hex character references (&#123; or &#x1F680;)
-        if result.contains("&#"),
-           let numRegex = try? NSRegularExpression(pattern: #"&#(?:x([0-9A-Fa-f]+)|([0-9]+));"#) {
-            let ns = result as NSString
-            let matches = numRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
-            for match in matches.reversed() {
-                let codePoint: UInt32?
-                if match.range(at: 1).location != NSNotFound {
-                    codePoint = UInt32(ns.substring(with: match.range(at: 1)), radix: 16)
-                } else if match.range(at: 2).location != NSNotFound {
-                    codePoint = UInt32(ns.substring(with: match.range(at: 2)), radix: 10)
-                } else {
-                    codePoint = nil
-                }
-                if let cp = codePoint, let scalar = UnicodeScalar(cp) {
-                    result = (result as NSString).replacingCharacters(in: match.range, with: String(scalar))
-                }
-            }
-        }
-        return result
-    }
+    private static let htmlBreakRegex = try! NSRegularExpression(pattern: #"<br\b[^>]*>"#, options: [.caseInsensitive])
 }

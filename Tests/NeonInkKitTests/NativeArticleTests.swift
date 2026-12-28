@@ -1,5 +1,6 @@
 import Foundation
 import Markdown
+import NeonInkCore
 @testable import NeonInkKit
 import XCTest
 
@@ -67,6 +68,71 @@ final class NativeArticleTests: XCTestCase {
         XCTAssertTrue(body.hasPrefix("plain private"))
         XCTAssertTrue(body.hasSuffix("[link](<https://news.example.com/path>)"))
         XCTAssertNil(try parse("<title>Only</title><script>nothing</script>").markdown)
+    }
+
+    func testImageOnlyHeadingDoesNotClaimArticle() throws {
+        let page = try parse("<main><article><h2><img src='photo.png'></h2></article><p>Story</p></main>")
+        XCTAssertEqual(page.markdown, "Story")
+        XCTAssertEqual(page.excerpts, ["Story"])
+        let titled = try parse("<main><article><h2>Title</h2></article><p>Other</p></main>")
+        XCTAssertEqual(titled.markdown, "## Title")
+        XCTAssertEqual(titled.excerpts, ["Title"])
+    }
+
+    func testPreviewSeparatesBlocksButNotSourceWrapping() throws {
+        let page = try parse("<article><section>One</section><section>Two</section><figure>Three</figure><p>one\n<em>two</em><br>three</p><pre>a\nb</pre></article>")
+        XCTAssertEqual(page.excerpts, ["One\n\nTwo\n\nThree\n\none two\n\nthree\n\na\n\nb"])
+    }
+
+    func testAnchorWhitespaceStaysBetweenWords() throws {
+        XCTAssertEqual(try parse("<p>Read<a href='/p'> more </a>now</p>").markdown, "Read [more](<https://news.example.com/p>) now")
+        XCTAssertEqual(try parse("<p>Read<a href='file:///p'> more </a>now</p>").markdown, "Read more now")
+        XCTAssertEqual(try parse("<p>Read<a> </a>now</p>").markdown, "Read now")
+    }
+
+    func testCodePaddingAndListMarkersRoundTrip() throws {
+        for value in [" x ", "\nx\n", "   ", " x"] {
+            let body = try XCTUnwrap(parse("<p><code>\(value)</code></p>").markdown)
+            let code = try XCTUnwrap(Document(parsing: body).child(at: 0)?.child(at: 0) as? InlineCode)
+            XCTAssertEqual(code.code, value.replacingOccurrences(of: "\n", with: " "))
+        }
+        let body = try XCTUnwrap(parse("<ol start='999999999'><li>A</li><li>B</li></ol>").markdown)
+        let list = try XCTUnwrap(Document(parsing: body).child(at: 0) as? OrderedList)
+        XCTAssertEqual(list.startIndex, 999999999)
+        XCTAssertEqual(list.childCount, 2)
+    }
+
+    func testQuotedMarkersRemainProse() throws {
+        for text in ["1986. A good year", "1) item", "- text", "+ text", "Cost\n---", "Cost\n==="] {
+            let document = Document(parsing: CollectedMarkdown.quotedExcerpt(text), options: [.disableSmartOpts])
+            let quote = try XCTUnwrap(document.child(at: 0) as? BlockQuote)
+            XCTAssertEqual(quote.childCount, 1)
+            let paragraph = try XCTUnwrap(quote.child(at: 0) as? Paragraph)
+            XCTAssertEqual(paragraph.children.compactMap { ($0 as? Markdown.Text)?.string }.joined(separator: "\n"), text)
+        }
+    }
+
+    func testCollectedPercentPairsRemainVisibleInVaults() throws {
+        let dialect = MarkdownDialect(hidesComments: true)
+        let text = "Keep %%important%% visible"
+        let body = try XCTUnwrap(parse("<p>Keep %<em>%important%</em>% visible</p>").markdown)
+        for source in [body, CollectedMarkdown.quotedExcerpt(text)] {
+            let projected = dialect.projection(of: source).text
+            let document = Document(parsing: projected)
+            let block = try XCTUnwrap(document.child(at: 0))
+            let paragraph = try XCTUnwrap((block as? Paragraph) ?? (block.child(at: 0) as? Paragraph))
+            XCTAssertEqual((paragraph.child(at: 0) as? Markdown.Text)?.string, text)
+        }
+        XCTAssertEqual(try parse("<code>%%x%%</code> <a href='/a%20b'>50%</a>").markdown, "`%%x%%` [50%](<https://news.example.com/a%20b>)")
+    }
+
+    func testExpansionLimitIncludesLastNode() {
+        let paragraph = "<p>" + String(repeating: ">", count: 1_600_000) + "</p>"
+        for suffix in ["", "<p>x</p>"] {
+            XCTAssertThrowsError(try parse(paragraph + suffix)) { error in
+                XCTAssertEqual((error as? URLError)?.code, .dataLengthExceedsMaximum)
+            }
+        }
     }
 
     func testBounds() {

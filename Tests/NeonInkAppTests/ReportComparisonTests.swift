@@ -8,6 +8,57 @@ import XCTest
 
 @MainActor
 final class ReportComparisonTests: XCTestCase {
+    func testComparisonIdentitySeparatesEqualLengthCanonicalEditsEvenWithMatchingHashes() {
+        let a = "a\u{301}\u{323}"
+        let b = "a\u{323}\u{301}"
+        func key(_ prior: String, _ current: String) -> DiffInputKey {
+            DiffInputKey(prior: prior, current: current, format: .html, limits: .default)
+        }
+        let original = key(a, a)
+        XCTAssertEqual(original, key(a, a))
+        XCTAssertEqual(original.hashValue, key(a, b).hashValue)
+        XCTAssertEqual(Set([original, key(a, b), key(b, a)]).count, 3)
+    }
+
+    func testChangeNavigationNamesDestinationAndLineOnce() {
+        XCTAssertEqual(DocumentFormat.html.changeJumpDestination, "Source")
+        XCTAssertEqual(DocumentFormat.markdown.changeJumpDestination, "Reader")
+        let body = "\n" + String(repeating: "same\n", count: 8) + "# Rollout\n"
+        let result = DocumentDiffEngine.diff(prior: "old" + body + "before", current: "new" + body + "after")
+        XCTAssertEqual(result.hunks.map(\.changeTitle), ["Line 1", "Rollout"])
+        XCTAssertEqual(result.hunks.first?.changeMenuTitle(number: 1), "1. Line 1")
+        XCTAssertEqual(result.hunks.last?.changeMenuTitle(number: 2), "2. Rollout · line 11")
+    }
+
+    func testOnlyRenderedReportsNeedBannerWhenSourceAlreadyExplainsEmptyDiff() {
+        let tail = String(repeating: "x", count: 2_000)
+        let limits = DocumentDiffLimits(maxInputBytes: 1_024, fallbackPreviewBytes: 1_024)
+        for format in [DocumentFormat.markdown, .html] {
+            for (before, after) in [("a\n", "a\r\n"), (tail + "a", tail + "b")] {
+                let result = DocumentDiffEngine.diff(prior: before, current: after, format: format, limits: limits)
+                XCTAssertTrue(result.hunks.isEmpty)
+                XCTAssertNotNil(result.fallbackMessage)
+                XCTAssertNil(result.comparisonBanner(showReportSource: true))
+                XCTAssertEqual(result.comparisonBanner(showReportSource: false), format == .html ? result.fallbackMessage : nil)
+            }
+            let preview = DocumentDiffEngine.diff(prior: "a\n" + tail, current: "b\n" + tail, format: format, limits: limits)
+            XCTAssertNotNil(preview.comparisonBanner(showReportSource: true))
+            XCTAssertNotNil(preview.comparisonBanner(showReportSource: false))
+        }
+    }
+
+    func testCancelledComparisonTaskThrowsInsideBackgroundDiff() async throws {
+        let body = String(repeating: "a", count: 150_000)
+        let task = Task { @MainActor in
+            try await DocumentDiffResult.computeDiff(prior: body, current: body + "b", format: .markdown, limits: .default)
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("The worker lost the comparison task’s cancellation")
+        } catch is CancellationError {}
+    }
+
     func testLinkedRevisionsUseIndependentIsolatedPagesWithoutWritingFiles() async throws {
         try await checkRevisions(scripts: false)
         try await checkRevisions(scripts: true)
@@ -58,7 +109,7 @@ final class ReportComparisonTests: XCTestCase {
         try await settle(1040)
         let pair = try XCTUnwrap(descendants(host).compactMap { $0 as? ReportPairHost }.first)
         let pages = pair.subviews.compactMap { $0 as? WKWebView }
-        XCTAssertEqual(pages.count, 2)
+        guard pages.count == 2 else { return XCTFail("Expected two comparison panes, found \(pages.count)") }
         for page in pages {
             XCTAssertEqual(page.frame.width, 520, accuracy: 1)
             XCTAssertFalse(page.isHidden)
@@ -186,6 +237,22 @@ final class ReportComparisonTests: XCTestCase {
         await host.synchronize(from: .prior)
         let linked = try await offset(current)
         XCTAssertEqual(linked, 640, accuracy: 2)
+        let fits = try await prior.webView.callAsyncJavaScript("""
+        document.body.style.height = "auto";
+        return document.scrollingElement.scrollHeight <= document.scrollingElement.clientHeight;
+        """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        XCTAssertEqual(fits as? Bool, true)
+        await host.synchronize(from: .prior)
+        let preserved = try await offset(current)
+        XCTAssertEqual(preserved, linked, accuracy: 2)
+        _ = try await prior.webView.callAsyncJavaScript("""
+        document.body.style.height = "4000px";
+        window.scrollTo(0, 0);
+        """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        await host.synchronize(from: .prior)
+        let reset = try await offset(current)
+        XCTAssertEqual(reset, 0)
+        _ = try await prior.webView.callAsyncJavaScript("window.scrollTo(0, 640)", arguments: [:], in: nil, contentWorld: .defaultClient)
         host.preferences.linked = false
         host.update(singleSide: .current, linked: false)
         host.layoutSubtreeIfNeeded()

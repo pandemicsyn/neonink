@@ -248,6 +248,11 @@ struct WhatsNewTests {
         let stable = try #require(ReleaseVersion(parsing: "1.0.0"))
         let patch = try #require(ReleaseVersion(parsing: "1.0.1-beta.1"))
 
+        let beta0 = try #require(ReleaseVersion(parsing: "1.0.0-beta.0"))
+        #expect(beta0 < stable)
+        #expect(ReleaseVersion(parsing: "1.0") == stable)
+        #expect(ReleaseVersion(parsing: "1.0.999999999999999999999999") == nil)
+        #expect(ReleaseVersion(parsing: "1.0.0-beta.999999999999999999999999") == nil)
         #expect(beta1 < beta2)
         #expect(beta2 < rc1)
         #expect(rc1 < stable)
@@ -255,6 +260,24 @@ struct WhatsNewTests {
         #expect(beta1.displayLabel == "1.0 beta 1")
         #expect(stable.displayLabel == "1.0")
         #expect(patch.displayLabel == "1.0.1 beta 1")
+    }
+
+    @Test
+    func `Oversized release notes retain the source and parser limit`() {
+        let limit = DocumentLoader.defaultMaxRenderBytes
+        let source = String(repeating: "a", count: limit + 1)
+        let loaded = WhatsNewReleaseNotes.parseDocument(markdown: source, sourceURL: URL(fileURLWithPath: "/releases.md"))
+        #expect(loaded.sourceText == source)
+        #expect(loaded.fallbackReason == .parserRejected(actualBytes: limit + 1, limitBytes: limit))
+        #expect(loaded.parseDiagnostics == ["Input exceeded parser limit (\(limit + 1) > \(limit) bytes)."])
+    }
+
+    @Test
+    func `Only prose links change in release note examples`() {
+        let link = "[guide](install.md)"
+        let examples = "``\(link) with ` inside`` and `\(link)`\n\n~~~~markdown\n\(link)\n~~~~\n\n```\n\(link)\n```"
+        let source = "Café \(link) and \(examples)"
+        #expect(WhatsNewReleaseNotes.rewriteDocLinks(in: source) == "Café [guide](https://neonink.app/install/) and \(examples)")
     }
 
     @Test

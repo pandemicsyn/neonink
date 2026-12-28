@@ -20,6 +20,29 @@ final class LibraryReconciliationTests: XCTestCase {
         )
     }
 
+    func testExcludedOriginalAndNewHardLinkDoNotPublishARename() async throws {
+        let root = try makeTempDirectory(prefix: "ExcludedLink")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let source = try writeUTF8("Private", to: "Private/A.md", in: root)
+        let visible = try writeUTF8("Visible", to: "Visible.md", in: root)
+        let scanner = LibrarySnapshotScanner()
+        let before = try await scanner.scanSnapshot(for: library).get()
+        try FileManager.default.linkItem(at: source, to: root.appendingPathComponent("B.md"))
+        try FileManager.default.moveItem(at: visible, to: root.appendingPathComponent("Moved.md"))
+        library.exclusions = ["Private"]
+
+        let after = try await scanner.scanAndReconcile(library, against: before).get()
+        let changes = try XCTUnwrap(after.reconciliation)
+        func id(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+        let identity = try XCTUnwrap(before.documents[id("Private/A.md")]?.filesystemIdentity)
+        XCTAssertEqual(after.snapshot.documents[id("B.md")]?.filesystemIdentity, identity)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(changes.renamed, [id("Visible.md"): id("Moved.md")])
+        XCTAssertEqual(changes.added, [id("B.md")])
+        XCTAssertEqual(changes.removed, [id("Private/A.md")])
+    }
+
     // MARK: - Streaming SHA-256 Hasher
 
     func testStreamingSHA256MatchesCryptoKitAcrossEmptySmallAndMultiChunkFiles() throws {

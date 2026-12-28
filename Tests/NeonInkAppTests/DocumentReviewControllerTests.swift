@@ -156,12 +156,13 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let persistedNotesAfterShare = try await store.privateNoteStore.notes(for: docID)
         XCTAssertEqual(persistedThreads.count, 1)
         XCTAssertEqual(persistedNotesAfterShare.count, 0)
+        let persistedThread = try XCTUnwrap(persistedThreads.first)
         XCTAssertEqual(
-            persistedThreads[0].anchor.quote,
+            persistedThread.anchor.quote,
             longRolloutParagraph,
             "Stored anchor quote must be the full real selection, not the truncated 240-char preview."
         )
-        XCTAssertEqual(persistedThreads[0].anchor.surface, .renderedMarkdown)
+        XCTAssertEqual(persistedThread.anchor.surface, .renderedMarkdown)
 
         // 2. Select another phrase and create a private highlight + edit it -> must stay strictly in PrivateNoteStore.
         let privatePhrase = "Keep private reminder text strictly separate from shared comments."
@@ -188,10 +189,11 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         XCTAssertTrue(controller.state.operations.isCompleted(createPrivateOp))
         let notesAfterCreate = try await store.privateNoteStore.notes(for: docID)
         XCTAssertEqual(notesAfterCreate.count, 1)
-        XCTAssertTrue(notesAfterCreate[0].isHighlightOnly)
+        let createdNote = try XCTUnwrap(notesAfterCreate.first)
+        XCTAssertTrue(createdNote.isHighlightOnly)
         let threadsAfterPrivateCreate = try await store.sharedCommentStore.threads(for: docID)
         let sharedQuestion = "How do we roll back if the migration fails?"
-        XCTAssertEqual(persistedThreads[0].messages.map(\.body), [sharedQuestion])
+        XCTAssertEqual(persistedThread.messages.map(\.body), [sharedQuestion])
         XCTAssertEqual(threadsAfterPrivateCreate.map(\.id), persistedThreads.map(\.id))
         XCTAssertEqual(threadsAfterPrivateCreate.map(\.messages), persistedThreads.map(\.messages))
         let sharedBytes = try Data(contentsOf: store.sharedCommentStore.storageFileURL)
@@ -225,7 +227,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
                 ReviewEditPrivateNoteRequest(
                     operationID: editPrivateOp,
                     documentID: docContext.documentID,
-                    noteID: notesAfterCreate[0].id,
+                    noteID: createdNote.id,
                     body: "Double-check prod metrics personally"
                 )
             )
@@ -240,7 +242,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         )
 
         // 3. Human reply + Agent reply + Resolve thread (must NOT approve revision).
-        let threadID = persistedThreads[0].id
+        let threadID = persistedThread.id
         let replyOp = UUID()
         controller.send(
             .replyToThread(
@@ -280,7 +282,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             .threads(for: docID)
         XCTAssertEqual(savedThreads.map(\.id), [threadID])
         XCTAssertEqual(savedThreads.first?.messages.map(\.body), conversation)
-        XCTAssertEqual(savedThreads.first?.messages.first?.id, persistedThreads[0].messages.first?.id)
+        XCTAssertEqual(savedThreads.first?.messages.first?.id, persistedThread.messages.first?.id)
         XCTAssertEqual(savedThreads.first?.messages.map(\.id), threadItem?.messages.map(\.id))
 
         let resolveOp = UUID()
@@ -306,7 +308,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             .deleteAnnotation(
                 operationID: deleteNoteOp,
                 documentID: docContext.documentID,
-                target: ReviewAnnotationTarget(id: notesAfterCreate[0].id, kind: .privateNote)
+                target: ReviewAnnotationTarget(id: createdNote.id, kind: .privateNote)
             )
         )
         let deleteThreadOp = UUID()
@@ -471,6 +473,74 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
 
     // MARK: - 3. Approval Distinctness, Revert Invalidation (A -> B -> A) & Stale Disk Guard
 
+    func testReviewMessagesExplainPendingAndChangedVersions() async throws {
+        let root = try makeTempDirectory(prefix: "ReviewMessages")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let libraryDir = root.appendingPathComponent("Lib")
+        try FileManager.default.createDirectory(at: libraryDir, withIntermediateDirectories: true)
+        _ = try writeUTF8("First version", to: "Review.md", in: libraryDir)
+        let library = LibraryRecord(displayName: "Lib", rootPath: libraryDir.path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Review.md")
+        let (store, inbox) = try makeStore(appSupportDir: root.appendingPathComponent("Support"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        _ = try await reconcileLibrary(library, into: store)
+        store.openDocument(id, recordHistory: false, userInitiated: false)
+        await flushDocumentWork(store)
+        let loaded = try XCTUnwrap(store.loadedDocument)
+        let pending = ReviewPresentationMapper.evaluateDocumentAvailability(
+            diskVerification: .matches(revision: loaded.contentRevision), loadedRevision: loaded.contentRevision, reviewState: nil
+        )
+        let context = ReviewPresentationMapper.buildDocumentContext(
+            store: store, loaded: loaded, verification: pending, reviewState: nil, revisionSnapshot: nil,
+            privateNotes: [], sharedThreads: [], resolutions: [:], isSurfacePending: false, anchorSurface: .markdownSource
+        )
+        let checking = "Neon Ink is checking the latest version. Try again in a moment."
+        XCTAssertEqual(context.version.approval, .unavailable(reason: checking))
+        XCTAssertEqual(DocumentReviewFormatting.inboxRejectionMessage(.unknownDocument(id)), checking)
+        let saved = await inbox.documentState(for: id)
+        let state = try XCTUnwrap(saved)
+        let verified = ReviewPresentationMapper.evaluateDocumentAvailability(
+            diskVerification: .matches(revision: loaded.contentRevision), loadedRevision: loaded.contentRevision, reviewState: state
+        )
+        func presentation(_ history: DocumentRevisionReviewSnapshot?) -> ReviewDocumentContext {
+            ReviewPresentationMapper.buildDocumentContext(
+                store: store, loaded: loaded, verification: verified, reviewState: state, revisionSnapshot: history,
+                privateNotes: [], sharedThreads: [], resolutions: [:], isSurfacePending: false, anchorSurface: .markdownSource
+            )
+        }
+        let missingHistory = presentation(nil)
+        XCTAssertEqual(missingHistory.availability, .available)
+        XCTAssertEqual(missingHistory.version.approval, .unavailable(reason: checking))
+        XCTAssertFalse(missingHistory.version.canApproveCurrentRevision)
+        XCTAssertFalse(missingHistory.version.canAdvanceBaselineToCurrent)
+
+        // The Inbox can still report a present file at the deleted generation.
+        let history = try XCTUnwrap(store.revisionReviewStore)
+        let authority = DocumentRevisionAuthority(reviewState: state)
+        try await history.observeRevision(documentID: id, current: authority)
+        try await history.clearBaseline(for: id)
+        let present = await presentation(history.reviewSnapshot(for: state))
+        XCTAssertTrue(present.version.canAdvanceBaselineToCurrent)
+        try await history.handleDocumentDeleted(id)
+        let deleted = await presentation(history.reviewSnapshot(for: state))
+        XCTAssertEqual(deleted.availability, .available)
+        XCTAssertEqual(deleted.version.approval, .unavailable(reason: DocumentReviewFormatting.presenceMessage(.deleted)))
+        XCTAssertFalse(deleted.version.canApproveCurrentRevision)
+        XCTAssertFalse(deleted.version.canAdvanceBaselineToCurrent)
+        let advance = try await history.advanceBaseline(for: state, expected: authority, sourceText: loaded.sourceText)
+        XCTAssertEqual(advance, .rejected(.documentUnavailable(documentID: id, presence: .deleted)))
+
+        let changed = ReviewPresentationMapper.evaluateDocumentAvailability(
+            diskVerification: .matches(revision: "new"), loadedRevision: "new", reviewState: state
+        )
+        XCTAssertEqual(changed.availability, .staleOnDisk(detail: checking))
+        let stale = RevisionReviewRejection.staleAuthority(
+            documentID: id, provided: .init(reviewState: state),
+            lastObserved: .init(revision: state.currentRevision, revisionGeneration: state.revisionGeneration + 1)
+        )
+        XCTAssertEqual(DocumentReviewFormatting.rejectionMessage(stale), "This file changed. Review the latest version and try again.")
+    }
+
     func testApprovalStaysDistinctFromReadAndInboxInvalidatesOnRevertAndRejectsStaleDisk() async throws {
         let tempRoot = try makeTempDirectory(prefix: "DocReviewApproval")
         defer { try? FileManager.default.removeItem(at: tempRoot) }
@@ -514,7 +584,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
                 operationID: inboxReviewedOp,
                 documentID: docA1.documentID,
                 revision: docA1.version.currentRevision,
-                submittedGeneration: docA1.version.submittedGeneration
+                submittedGeneration: docA1.version.submittedGeneration, submissionID: docA1.version.submissionID
             )
         )
         await controller.waitForPendingTasks()
@@ -560,7 +630,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         let staleReopen = UUID()
         controller.send(.reopenInboxReview(
             operationID: staleReopen, documentID: docAReverted.documentID,
-            revision: docAReverted.version.currentRevision, submittedGeneration: docAReverted.version.submittedGeneration
+            revision: docAReverted.version.currentRevision, submittedGeneration: docAReverted.version.submittedGeneration, submissionID: docAReverted.version.submissionID
         ))
         await controller.waitForPendingTasks()
         XCTAssertEqual(controller.state.operations.failure?.operationID, staleReopen)
@@ -866,6 +936,19 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         XCTAssertEqual(controller.state.document?.canCreatePrivateNote, false)
         XCTAssertEqual(controller.state.document?.canCreateSharedComment, false)
         XCTAssertNil(controller.state.currentSelection)
+        let source = try XCTUnwrap(controller.state.document)
+        XCTAssertEqual(source.needsReattachmentCount, 0)
+        guard case .unavailable(let detail) = source.items.first?.anchorStatus else {
+            return XCTFail("HTML source should leave the passage unavailable")
+        }
+        XCTAssertEqual(controller.state.storageWarnings.filter { $0 == detail }.count, 1)
+        _ = store.setShowSourceView(false)
+        await controller.refresh()
+        guard case .sharedThread(let restored) = controller.state.document?.items.first else {
+            return XCTFail("Expected the shared thread in Preview")
+        }
+        XCTAssertTrue(restored.canNavigate)
+        XCTAssertFalse(controller.state.storageWarnings.contains(detail))
     }
 
     // MARK: - 6. Reset Clears Stale State & Failed Operations Preserve Drafts
@@ -1246,7 +1329,7 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.refresh()
         await controller.waitForPendingTasks()
 
-        let threadID = persistedA[0].id
+        let threadID = try XCTUnwrap(persistedA.first).id
         let docAReloaded = try XCTUnwrap(controller.state.document)
         let threadItemForReply = try XCTUnwrap(
             docAReloaded.items.compactMap { item -> ReviewSharedThreadItem? in
@@ -1261,6 +1344,9 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         controller.afterCommitBeforeSessionCheckForTesting = { [weak controller] opID in
             guard opID == replyOp else { return }
             controller?.reset()
+            guard let controller else { return }
+            draftStore.reconcile(with: controller.state)
+            XCTAssertEqual(draftStore.bucket(for: docAReloaded.documentID).replies[threadID]?.pendingOperationID, replyOp)
         }
 
         let replyAction = try XCTUnwrap(
@@ -1280,5 +1366,17 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         }.first
         XCTAssertEqual(refreshedThread?.messages.count, 2)
         XCTAssertEqual(refreshedThread?.messages.last?.body, "Reply committed during same-doc reset")
+
+        let target = try XCTUnwrap(refreshedThread).target
+        draftStore.requestDeleteConfirmation(target: target, documentID: docAReloaded.documentID)
+        let delete = try XCTUnwrap(draftStore.prepareConfirmDeleteAction(target: target, state: controller.state))
+        controller.send(delete)
+        controller.reset() // Cancel before the queued action can reach the write.
+        draftStore.handleDocumentChange(from: docAReloaded.documentID, to: nil)
+        await controller.waitForPendingTasks()
+        draftStore.reconcile(with: controller.state)
+        XCTAssertNil(draftStore.bucket(for: docAReloaded.documentID).pendingDelete)
+        let remaining = try await store.sharedCommentStore.threads(for: docA)
+        XCTAssertEqual(remaining.first?.id, threadID)
     }
 }

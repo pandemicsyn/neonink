@@ -52,7 +52,7 @@ package struct AttachmentWriter: Sendable {
                 return plan
             }
             // Serialize publication and rollback with library moves and other attachment batches.
-            let lock = try LibraryMutationLock.acquire(root: root.identity, stateURL: stateURL, exclusive: true, timeout: 3)
+            let lock = try LibraryMutationLock.acquire(root: root.identity, stateURL: stateURL, exclusive: true, timeout: limits.lockTimeout)
             defer { close(lock) }
             func check() throws {
                 let current = try reauthorize()

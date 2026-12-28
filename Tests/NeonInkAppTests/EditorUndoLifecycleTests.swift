@@ -3,6 +3,7 @@ import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
 import NeonInkKit
+import NeonInkRendering
 import SwiftUI
 import XCTest
 
@@ -56,6 +57,45 @@ final class EditorUndoLifecycleTests: XCTestCase {
             themeSnapshot: lightTheme
         )
         return (scrollView, coordinator, textView)
+    }
+
+    func testBridgeUpdatesHelpAndLinkActionsWithoutRestyling() throws {
+        let source = "![[photo.png]]"
+        let undo = EditorUndoController()
+        let selection = EditorSelection(location: source.utf16.count, length: 0)
+        let mounted = mountBridge(text: .constant(source), selection: .constant(selection), documentID: "A.md", undoController: undo)
+        let view = mounted.textView
+        let coordinator = mounted.coordinator
+        defer { coordinator.dismantle(from: mounted.scrollView) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let document = LivePreviewDocument(fileURL: root.appendingPathComponent("A.md"), libraryRoot: root)
+        func update(_ help: String?, preview: LivePreviewDocument? = nil, open: ((String) -> Void)? = nil) {
+            coordinator.parent = EditorTextViewBridge(text: .constant(source), selection: .constant(selection), documentID: "A.md",
+                                                      themeSnapshot: lightTheme, previewDocument: preview, onOpenLink: open,
+                                                      accessibilityHelp: help, undoController: undo)
+            coordinator.syncPresentation(lightTheme)
+        }
+        XCTAssertEqual(view.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
+        update(MarkdownSourceTextView.conflictAccessibilityHelp)
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Review") == true)
+        XCTAssertFalse(view.accessibilityHelp()?.contains("Command-S") == true)
+        update(nil)
+        XCTAssertEqual(view.accessibilityHelp(), MarkdownSourceTextView.sourceAccessibilityHelp)
+
+        update(MarkdownSourceTextView.draftAccessibilityHelp, preview: document)
+        XCTAssertTrue(view.accessibilityHelp()?.contains("Command-S") == true)
+        XCTAssertFalse(view.accessibilityHelp()?.contains("automatically") == true)
+        XCTAssertNotNil(view.livePreview?.selectedAttachment)
+        XCTAssertNil(view.onOpenLink)
+        XCTAssertFalse(view.accessibilityCustomActions()?.contains { $0.name.hasPrefix("Show attachment") } == true)
+        var opened: String?
+        update(nil, preview: document) { opened = $0 }
+        let action = try XCTUnwrap(view.accessibilityCustomActions()?.first { $0.name.hasPrefix("Show attachment") })
+        XCTAssertTrue(action.handler?() == true)
+        XCTAssertEqual(opened.flatMap(WikiLink.decode)?.path, "photo.png")
+        update(MarkdownSourceTextView.draftAccessibilityHelp, preview: document)
+        XCTAssertNil(view.onOpenLink)
+        XCTAssertFalse(action.handler?() == true)
     }
 
     // MARK: - [21] Formatting Command Replay Prevention & Acknowledgment
@@ -366,11 +406,11 @@ final class EditorUndoLifecycleTests: XCTestCase {
             EditorConflictMerger.applyDiskHunk(hunk1, from: snapshot1, toDraft: draft, diskText: diskText)
         )
 
-        XCTAssertTrue(
+        XCTAssertNotNil(
             undoController.mergeDiskChange(
                 currentText: draft,
                 to: merged1,
-                selection: selection.clamped(to: merged1),
+                selection: selection,
                 documentID: "migration.md",
                 undoResetRevision: 0
             )
@@ -396,7 +436,7 @@ final class EditorUndoLifecycleTests: XCTestCase {
         XCTAssertNil(EditorConflictMerger.applyDiskHunk(
             hunk1, from: snapshot1, toDraft: draft, diskText: diskText
         ))
-        XCTAssertFalse(undoController.mergeDiskChange(
+        XCTAssertNil(undoController.mergeDiskChange(
             currentText: initialDraft, to: diskText, selection: selection,
             documentID: "migration.md", undoResetRevision: 0
         ))
@@ -410,11 +450,11 @@ final class EditorUndoLifecycleTests: XCTestCase {
             EditorConflictMerger.applyDiskHunk(hunk2, from: snapshot2, toDraft: draft, diskText: diskText)
         )
 
-        XCTAssertTrue(
+        XCTAssertNotNil(
             undoController.mergeDiskChange(
                 currentText: draft,
                 to: merged2,
-                selection: selection.clamped(to: merged2),
+                selection: selection,
                 documentID: "migration.md",
                 undoResetRevision: 0
             )
@@ -459,6 +499,43 @@ final class EditorUndoLifecycleTests: XCTestCase {
     }
 
     // MARK: - [24] & [25] Coalesced Nonblocking Diff, Cancellation, Stable Snapshot & Stale Guards
+
+    func testSavedChangeRemapsSelectionBeforeAndAfterShorteningTitle() throws {
+        for (before, after, start, end) in [("A", "Long title", 2, 11), ("Long title", "A", 11, 2)] {
+            let draft = before + "\nkeep"
+            let merged = after + "\nkeep"
+            let selection = EditorSelection(location: start, length: 4)
+            let undo = EditorUndoController()
+            let mounted = mountBridge(text: .constant(draft), selection: .constant(selection), documentID: "A.md", undoController: undo)
+            mounted.coordinator.dismantle(from: mounted.scrollView)
+            let result = try XCTUnwrap(undo.mergeDiskChange(currentText: draft, to: merged, selection: selection,
+                                                            documentID: "A.md", undoResetRevision: 0))
+            XCTAssertEqual(result, EditorSelection(location: end, length: 4))
+            XCTAssertEqual(mounted.textView.selectedRange(), result.nsRange)
+            finishEventTurn()
+            undo.undoManager.undo()
+            XCTAssertEqual(mounted.textView.string, draft)
+            undo.undoManager.redo()
+            XCTAssertEqual(mounted.textView.string, merged)
+        }
+    }
+
+    func testReviewAndMergeRequireCurrentComparisonInDiff() async {
+        let scheduler = EditorConflictDiffScheduler(debounceDuration: .zero)
+        let diff = EditorConflictDisplayMode.sideBySideDiff
+        for disk in ["first", "second"] {
+            let pending = scheduler.schedule(documentID: "A.md", draftText: "draft", diskText: disk)
+            let stale = scheduler.isSnapshotFresh(draftText: "draft", diskText: disk)
+            XCTAssertFalse(diff.canConfirmReview(isFresh: stale))
+            XCTAssertTrue(EditorConflictDisplayMode.sideBySideMerge.canConfirmReview(isFresh: stale))
+            XCTAssertFalse(EditorConflictView.canApplySavedChange(isFresh: stale, isSaving: false))
+            await pending.value
+            let fresh = scheduler.isSnapshotFresh(draftText: "draft", diskText: disk)
+            XCTAssertTrue(diff.canConfirmReview(isFresh: fresh))
+            XCTAssertFalse(EditorConflictView.canApplySavedChange(isFresh: fresh, isSaving: true))
+            XCTAssertTrue(EditorConflictView.canApplySavedChange(isFresh: fresh, isSaving: false))
+        }
+    }
 
     func testConflictDiffSchedulerCoalescesRapidEditsAndKeepsPreviousSnapshotStable() async throws {
         let scheduler = EditorConflictDiffScheduler(debounceDuration: .milliseconds(80))
@@ -529,7 +606,11 @@ final class EditorUndoLifecycleTests: XCTestCase {
         let nfdTask = scheduler.schedule(documentID: "unicode.md", draftText: nfd, diskText: nfc)
         await nfdTask.value
         XCTAssertTrue(scheduler.isSnapshotFresh(draftText: nfd, diskText: nfc))
-        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(try XCTUnwrap(scheduler.snapshot).inputPair.draftText, nfd))
+        let snapshot = try XCTUnwrap(scheduler.snapshot)
+        XCTAssertTrue(SourceTextCodec.utf8BytesEqual(snapshot.inputPair.draftText, nfd))
+        XCTAssertTrue(snapshot.result.summary.hasChanges)
+        XCTAssertFalse(snapshot.result.summary.hasLineEndingOnlyChanges)
+        XCTAssertEqual(snapshot.result.hunks.first?.lines.map(\.kind), [.removed, .added])
     }
 
     // MARK: - [26] Bridge Echo Optimization Without Losing External / Unicode Fidelity

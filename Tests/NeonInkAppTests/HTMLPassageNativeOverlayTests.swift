@@ -125,6 +125,23 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         XCTAssertEqual(capped.count, PassageHTMLWebViewBridge.maxNativeHighlightRects)
     }
 
+    func testWebKitNumericSlotsAndCoordinatesRemainDistinctFromBooleans() async throws {
+        let webView = WKWebView()
+        let raw = try await webView.callAsyncJavaScript(
+            """
+            return [0, 1, true, false].flatMap(value => [
+              {slot:value, x:0, y:1, w:1, h:10},
+              {slot:1, x:value, y:0, w:10, h:1}
+            ]);
+            """, arguments: [:], in: nil, contentWorld: .defaultClient
+        )
+        let rects = PassageHTMLWebViewBridge.decodeNativeHighlightRects(
+            raw, bounds: CGRect(x: 0, y: 0, width: 100, height: 100), pageZoom: 1, validSlots: [0, 1]
+        )
+        XCTAssertEqual(rects.map(\.slot), [0, 1, 1, 1])
+        XCTAssertEqual(rects.map { $0.rect.minX }, [0, 0, 0, 1])
+    }
+
     // MARK: - [25.4] Legibility & Per-Slot CAShapeLayer Tests
 
     func testOverlaySlotStylesPreserveLegibilityAndUsePerSlotShapeLayers() {
@@ -199,6 +216,7 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         @MainActor final class RaceProbe {
             weak var bridge: PassageHTMLWebViewBridge?
             var revision: UInt64 = 0
+            var payloadCounts: [Int] = []
         }
         let probe = RaceProbe()
         let newerScrollRect = CGRect(x: 24, y: 88, width: 140, height: 18)
@@ -210,6 +228,9 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
             if script == PassageHTMLBridgeScripts.applyHighlightsScript {
                 let rev = (arguments["highlightRevision"] as? NSNumber)?.uint64Value ?? 0
                 probe.revision = rev
+                let count = (arguments["highlights"] as? [Any])?.count ?? -1
+                probe.payloadCounts.append(count)
+                if count == 0 { return ["mode": "overlay", "appliedCount": 0] }
                 // Simulate a scroll-driven highlightRects message arriving before the reply resumes.
                 let appliedNewer = probe.bridge?.applyNativeHighlightUpdate(
                     revision: rev,
@@ -280,6 +301,15 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
             )
         )
         XCTAssertEqual(overlay.highlightRects.map(\.rect), [nextRect])
+
+        // The palette task runs after the queued clear, in the same generation.
+        let clear = Task { @MainActor in await selection.clearHighlights() }
+        bridge.syncSelectionController(selection, themeColors: AppearancePreferences.default.snapshot(for: .dark).colors)
+        _ = try await clear.value.get()
+        let refreshed = await waitUntil { probe.payloadCounts.count >= 3 }
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(probe.payloadCounts.suffix(2), [0, 0])
+        XCTAssertTrue(overlay.highlightRects.isEmpty)
     }
 
     // MARK: - [25.0] Text-Only Rects for Inline Markup & Multi-Paragraph Charts
@@ -353,6 +383,130 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         }
     }
 
+    func testNativeOverlayReachesLastTokenOfLongInlineQuote() async throws {
+        let dirs = try makeWorkspace("HTMLLongInline")
+        defer { try? FileManager.default.removeItem(at: dirs.workspace) }
+        let html = """
+        <!doctype html><style>
+        body { margin:0; width:120px; font:16px/20px monospace }
+        span { display:inline-block; width:20px }
+        #tail { position:relative; left:250px }
+        </style><body>\(String(repeating: "<span>a</span>", count: 2099))<span id="tail">z</span></body>
+        """
+        let url = try writeUTF8(html, to: "tokens.html", in: dirs.root)
+        let (host, webView, preview, bridge, selection) = try makePreview(ruleDir: dirs.ruleDir)
+        defer { bridge.invalidate(); preview.invalidate() }
+        await load(url, root: dirs.root, revision: "tokens", preview: preview, bridge: bridge, selection: selection)
+        let text = try await selection.captureVisibleDocumentText().get().visibleText
+        XCTAssertEqual(text.utf16.count, 2100)
+        _ = try await selection.setHighlights([
+            PassageHighlight(id: "tokens", utf16Range: NSRange(location: 0, length: 2100), role: .sharedComment)
+        ]).get()
+        let overlay = try XCTUnwrap(nativeOverlay(in: host))
+        XCTAssertFalse(overlay.highlightRects.isEmpty)
+        XCTAssertFalse(overlay.highlightRects.contains { $0.rect.minX >= 250 })
+        _ = try await webView.callAsyncJavaScript(
+            "document.getElementById('tail').scrollIntoView();", arguments: [:], in: nil, contentWorld: bridge.contentWorld
+        )
+        let painted = await waitUntil { overlay.highlightRects.contains { $0.rect.minX >= 250 } }
+        XCTAssertTrue(painted)
+    }
+
+    func testJumpSkipsEmptyRectsAndLocatesCollapsedEndOfDocument() async throws {
+        let dirs = try makeWorkspace("HTMLJumpEnd")
+        defer { try? FileManager.default.removeItem(at: dirs.workspace) }
+        let html = """
+        <!doctype html><div style="height:1200px"></div>
+        <p><span style="font-size:0">x</span><span id="end">Final text</span></p>
+        """
+        let url = try writeUTF8(html, to: "end.html", in: dirs.root)
+        let (_, webView, preview, bridge, selection) = try makePreview(ruleDir: dirs.ruleDir)
+        defer { bridge.invalidate(); preview.invalidate() }
+        await load(url, root: dirs.root, revision: "end", preview: preview, bridge: bridge, selection: selection)
+        let text = try await selection.captureVisibleDocumentText().get().visibleText
+        XCTAssertEqual(text, "xFinal text")
+        let length = text.utf16.count
+        for target in [NSRange(location: 0, length: length), NSRange(location: length, length: 0)] {
+            _ = try await webView.callAsyncJavaScript("window.scrollTo(0, 0);", arguments: [:], in: nil, contentWorld: .page)
+            let jump = try await selection.jump(to: target).get()
+            XCTAssertTrue(jump.didScroll)
+            XCTAssertEqual(jump.resolvedRange, target)
+            let visible = try await webView.callAsyncJavaScript(
+                """
+                const r = document.getElementById('end').getBoundingClientRect();
+                return r.top >= 0 && r.bottom <= innerHeight;
+                """, arguments: [:], in: nil, contentWorld: .page
+            )
+            XCTAssertEqual(visible as? Bool, true)
+        }
+    }
+
+    func testJumpPastHiddenHorizontalOverflowAndUnpaintedBoundaries() async throws {
+        let dirs = try makeWorkspace("HTMLJumpBoundaries")
+        defer { try? FileManager.default.removeItem(at: dirs.workspace) }
+        let html = """
+        <!doctype html><style>
+        #panel { overflow-x: hidden; width: 300px; padding-left: 16px }
+        #wide, #indent { white-space: nowrap; font: 16px monospace }
+        #indent { padding-left: 160px }
+        .gap { height: 1200px }
+        </style>
+        <div id="panel"><div class="gap"></div>
+          <p id="wide">This single line of code is wider than the padded panel.</p>
+          <p id="indent">Indented code example</p>
+        </div>
+        <div class="gap"></div><p>Alpha</p><p id="next">Beta</p>
+        <div class="gap"></div><p id="space">Before&#8203;After</p>
+        <div class="gap"></div><p id="last">Final text<span style="font-size:0">x</span></p>
+        """
+        let url = try writeUTF8(html, to: "boundaries.html", in: dirs.root)
+        let (_, webView, preview, bridge, selection) = try makePreview(policy: .disabled, ruleDir: dirs.ruleDir)
+        defer { bridge.invalidate(); preview.invalidate() }
+        await load(url, root: dirs.root, revision: "boundaries", preview: preview, bridge: bridge, selection: selection)
+        let text = try await selection.captureVisibleDocumentText().get().visibleText as NSString
+        let wide = text.range(of: "This single line of code is wider than the padded panel.")
+        let indent = text.range(of: "Indented code example")
+        let space = text.range(of: "\u{200B}")
+        let boundary = text.range(of: "\nBeta")
+        XCTAssertNotEqual(wide.location, NSNotFound)
+        XCTAssertNotEqual(indent.location, NSNotFound)
+        XCTAssertNotEqual(space.location, NSNotFound)
+        XCTAssertNotEqual(boundary.location, NSNotFound)
+        XCTAssertTrue(text.hasSuffix("Final textx"))
+        let targets: [(String, NSRange)] = [
+            ("wide", wide),
+            ("indent", indent),
+            ("space", NSRange(location: space.location, length: 0)),
+            ("last", NSRange(location: text.length - 1, length: 0)),
+            ("next", NSRange(location: boundary.location, length: 0)),
+            ("next", NSRange(location: boundary.location, length: 1)),
+            ("last", NSRange(location: text.length, length: 0))
+        ]
+        for (id, target) in targets {
+            _ = try await webView.callAsyncJavaScript("window.scrollTo(0, 0);", arguments: [:], in: nil, contentWorld: bridge.contentWorld)
+            let jump = try await selection.jump(to: target).get()
+            XCTAssertTrue(jump.didScroll, id)
+            XCTAssertEqual(jump.resolvedRange, target)
+            let visible = try await webView.callAsyncJavaScript(
+                """
+                const panel = document.getElementById('panel');
+                const target = document.getElementById(id);
+                const r = target.getBoundingClientRect();
+                if (id === 'indent') {
+                  const range = document.createRange();
+                  range.selectNodeContents(target);
+                  const line = range.getBoundingClientRect();
+                  const edge = panel.getBoundingClientRect().right;
+                  if (!(line.width < panel.clientWidth && line.left < edge && line.right > edge + 1)) return false;
+                }
+                return panel.scrollWidth > panel.clientWidth && panel.scrollLeft === 0 &&
+                  r.top >= 0 && r.bottom <= innerHeight;
+                """, arguments: ["id": id], in: nil, contentWorld: bridge.contentWorld
+            )
+            XCTAssertEqual(visible as? Bool, true, id)
+        }
+    }
+
     // MARK: - [25.1, 25.2] Overflow Container Clipping, Sticky Header Occlusion & Viewport Client Bounds
 
     func testNativeOverlayClipsToOverflowContainerAndStickyHeader() async throws {
@@ -390,12 +544,20 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
         ]).get()
         XCTAssertTrue(nativeOverlay(in: container)?.highlightRects.isEmpty ?? true)
 
-        _ = try await webView.callAsyncJavaScript(
-            "document.getElementById('box').scrollTop = 175;",
-            arguments: [:],
-            in: nil,
-            contentWorld: .page
+        let jump = try await selection.jump(to: clippedRange).get()
+        XCTAssertTrue(jump.didScroll)
+        let inside = try await webView.callAsyncJavaScript(
+            """
+            const panel = document.getElementById('box');
+            const top = panel.getBoundingClientRect().top + panel.clientTop;
+            const range = document.createRange();
+            range.selectNodeContents(document.getElementById('clipped'));
+            const r = range.getBoundingClientRect();
+            return panel.scrollTop > 0 && r.top >= Math.max(top, 0) &&
+              r.bottom <= Math.min(top + panel.clientHeight, innerHeight);
+            """, arguments: [:], in: nil, contentWorld: bridge.contentWorld
         )
+        XCTAssertEqual(inside as? Bool, true)
         let revealed = await waitUntil { !(self.nativeOverlay(in: container)?.highlightRects.isEmpty ?? true) }
         XCTAssertTrue(revealed)
         let overlay = try XCTUnwrap(nativeOverlay(in: container))
@@ -427,6 +589,24 @@ final class HTMLPassageNativeOverlayTests: XCTestCase, HTMLPassageHarnessSupport
             XCTAssertLessThanOrEqual(item.rect.maxX, clientW + 0.5)
             XCTAssertLessThanOrEqual(item.rect.maxY, clientH + 0.5)
         }
+
+        // Script can scroll hidden overflow, but readers cannot scroll it back.
+        for overflow in ["clip", "hidden"] {
+            _ = try await webView.callAsyncJavaScript(
+                """
+                const box = document.getElementById('box');
+                box.scrollTop = 0;
+                box.style.overflow = overflow;
+                """, arguments: ["overflow": overflow], in: nil, contentWorld: .page
+            )
+            let blocked = try await selection.jump(to: clippedRange).get()
+            XCTAssertFalse(blocked.didScroll, overflow)
+            let offset = try await webView.callAsyncJavaScript(
+                "return document.getElementById('box').scrollTop;", arguments: [:], in: nil, contentWorld: .page
+            )
+            XCTAssertEqual(offset as? Int, 0, overflow)
+        }
+        _ = try await webView.callAsyncJavaScript("window.scrollTo(0, 0);", arguments: [:], in: nil, contentWorld: .page)
 
         // 2. Highlight scrolled completely behind the sticky header is occluded and hidden.
         let underRange = visible.range(of: "Passage that scrolls beneath sticky header.")

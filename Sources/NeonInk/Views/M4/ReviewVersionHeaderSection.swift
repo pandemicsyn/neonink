@@ -275,14 +275,9 @@ struct ReviewVersionHeaderSection: View {
 
     @ViewBuilder
     private var baselinePickerMenu: some View {
-        let labelTitle: String = {
-            if let baseline = document.version.baseline, baseline.revision.revision != document.version.currentRevision.revision {
-                return "\(baseline.label) · \(baseline.revision.displayLabel)"
-            }
-            return "Comparison options"
-        }()
-
-        if hasBaselineMenuChoices {
+        let hasMenu = hasBaselineMenuChoices
+        let label = ReviewInspectorPresentation.comparisonLabel(for: document.version, hasMenu: hasMenu)
+        if let labelTitle = label, hasMenu {
             Menu {
                 if let compareLastRead { Button("Compare with Last Read Version", action: compareLastRead) }
                 ForEach(document.version.baselineOptions) { option in
@@ -346,7 +341,7 @@ struct ReviewVersionHeaderSection: View {
             .help("Comparison options")
             .accessibilityLabel("Comparison version: \(labelTitle)")
             .accessibilityHint("Show comparison options")
-        } else {
+        } else if let labelTitle = label {
             HStack(spacing: 4) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.caption2)

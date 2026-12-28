@@ -511,6 +511,18 @@ final class MCPMarkdownSectionsTests: XCTestCase {
         XCTAssertFalse(orderedContent.contains("## Lazy Continuation"))
     }
 
+    func testOutlineUsesMetadataBoundaryForPunctuatedKeys() throws {
+        for key in ["cost", "cost (usd)"] {
+            let header = "---\r\n\(key): 12\r\n---\r\n"
+            let text = header + "# Rollout\n"
+            XCTAssertEqual(MarkdownMetadata.body(from: text), "# Rollout\n")
+            let outline = try MCPReadService.outline(in: Data(text.utf8), libraryID: UUID(), path: "plan.md")
+            XCTAssertEqual(outline.sections.map(\.title), ["Rollout"])
+            XCTAssertEqual(outline.sections.first?.byteStart, header.utf8.count)
+            XCTAssertEqual(outline.sections.first?.line, 4)
+        }
+    }
+
     func testYAMLFrontmatterWithDottedQuotedSlashedAndSpacedKeysIsSkippedCleanly() throws {
         let source = """
         ---

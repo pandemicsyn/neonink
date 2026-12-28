@@ -158,6 +158,18 @@ extension AppStore {
 
     func followHeading(_ heading: String) {
         guard let id = currentDocumentID else { return }
+        if heading.isEmpty {
+            history.record(navigationEntry(id))
+            readingPositionUnresolved = false
+            if sourceEditor.isEditing {
+                sourceEditor.selection = EditorSelection(location: 0)
+                sourceEditor.readingPosition.reveal(sourceEditor.selection)
+            } else {
+                pendingScrollTarget = .characterOffset(0)
+                scrollRequestRevision += 1
+            }
+            return
+        }
         if sourceEditor.isEditing {
             let headings = SourceHeadingExtractor.readerHeadings(in: sourceEditor.text, dialect: loadedDocument?.dialect ?? MarkdownDialect())
             let saved = renderedDocument?.heading(forSlug: heading)?.outline

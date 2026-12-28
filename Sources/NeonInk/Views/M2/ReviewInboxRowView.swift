@@ -5,6 +5,15 @@ import SwiftUI
 
 @MainActor
 extension ReviewInboxRowItem {
+    var reviewReason: String? {
+        if let submissionMessage { return submissionMessage }
+        if case .renamed(let previousPath) = changeKind, let previousPath, !previousPath.isEmpty {
+            return "Renamed from \(previousPath)"
+        }
+        if changeKind == .deleted { return "Removed from disk" }
+        return needsReview ? changeSummary : nil
+    }
+
     func libraryLabel(in store: AppStore?) -> String {
         store?.libraryLabel(for: documentID.libraryID) ?? libraryName
     }
@@ -100,7 +109,7 @@ struct ReviewInboxRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 titleLine
                 pathLine
-                if let reason = entry.submissionMessage ?? structuralDetailText ?? (entry.needsReview ? entry.changeSummary : nil) {
+                if let reason = entry.reviewReason {
                     Text(verbatim: reason).font(.callout)
                         .lineLimit(2).multilineTextAlignment(.leading).padding(.leading, contentIndent)
                 }
@@ -197,16 +206,6 @@ struct ReviewInboxRowView: View {
         .font(.caption)
         .foregroundStyle(isOpenInReader ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
         .padding(.leading, contentIndent)
-    }
-
-    private var structuralDetailText: String? {
-        if case .renamed(let previousPath) = entry.changeKind, let previousPath, !previousPath.isEmpty {
-            return "Renamed from \(previousPath)"
-        }
-        if entry.changeKind == .deleted {
-            return "Removed from disk"
-        }
-        return nil
     }
 
     private var modifiedSinceSubmissionNotice: some View {
@@ -536,11 +535,7 @@ struct ReviewInboxRowView: View {
         }
         parts.append("in \(entry.libraryLabel(in: store))")
         parts.append("path \(entry.relativePath)")
-        if let message = entry.submissionMessage {
-            parts.append(message)
-        } else if let detail = structuralDetailText {
-            parts.append(detail)
-        }
+        if let reason = entry.reviewReason { parts.append(reason) }
         return parts.joined(separator: ", ")
     }
 }

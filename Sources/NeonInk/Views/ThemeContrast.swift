@@ -6,6 +6,12 @@ extension ResolvedThemeSnapshot {
     }
 }
 
+extension ThemePaletteColors {
+    func readerAccentInk(opacity: Double = 1) -> HexColor {
+        accent.rendered(over: readerSurface, opacity: opacity).contrastingText
+    }
+}
+
 extension HexColor {
     /// Choose the stronger contrast on this fill, including mid-tone custom accents.
     var contrastingText: HexColor {

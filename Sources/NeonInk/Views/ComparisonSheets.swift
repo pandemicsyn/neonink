@@ -88,7 +88,7 @@ struct ComparisonSheets: ViewModifier {
             }) {
                 if let snapshot = store.documentReview.comparison {
                     sheet(snapshot)
-                } else if let last = store.currentDocumentComparison, let priorText = last.priorText {
+                } else if let last = store.currentDocumentComparison, last.canDisplayDiff, let priorText = last.priorText {
                     sheet(ReviewBaselineSheet(pair: .lastRead, title: last.title, relativePath: last.relativePath,
                                               format: last.format, priorText: priorText, currentText: last.currentText,
                                               priorRevisionID: last.priorRevision, currentRevisionID: last.currentRevision,

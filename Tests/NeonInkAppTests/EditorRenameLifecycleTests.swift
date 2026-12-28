@@ -658,8 +658,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
 
         await openAndLoad(docA, in: store)
         editor.beginEditing()
-        let opened = await waitUntil { editor.isEditing }
-        XCTAssertTrue(opened)
+        guard await waitUntil(condition: { editor.isEditing }) else { return XCTFail("Expected the editor to open before saving") }
 
         let editedText = "# Alpha\n\nEdited while save races external rename.\n"
         editor.text = editedText

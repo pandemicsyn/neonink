@@ -5,6 +5,22 @@ import Synchronization
 import XCTest
 
 final class LibraryChangeMonitorTests: XCTestCase {
+    func testContinuousEventsKeepTheCappedTimerAndShortBurstsDebounce() {
+        var burst = LibraryChangeMonitor.EventBurst()
+        let start = ContinuousClock.now
+        let interval = Duration.milliseconds(120)
+        for step in 0...32 {
+            let now = start + .milliseconds(30 * step)
+            let scheduled = burst.schedule(at: now, interval: interval)
+            if step <= 12 {
+                XCTAssertEqual(scheduled, now + interval)
+            } else {
+                XCTAssertNil(scheduled, "Replacing even an overdue timer can starve the scan.")
+                XCTAssertEqual(burst.deadline, start + .milliseconds(480))
+            }
+        }
+    }
+
     func testPlaceholderCreationUsesLogicalPathForExclusionsAndRescan() {
         let flags = UInt32(kFSEventStreamEventFlagItemIsFile | kFSEventStreamEventFlagItemCreated)
         func classify(_ path: String) -> LibraryInvalidation {

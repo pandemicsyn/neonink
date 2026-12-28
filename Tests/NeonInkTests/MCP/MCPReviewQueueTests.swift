@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 @testable import NeonInkCore
 @testable import NeonInkMCP
+import Synchronization
 import XCTest
 
 final class MCPReviewQueueTests: XCTestCase {
@@ -79,9 +80,10 @@ final class MCPReviewQueueTests: XCTestCase {
         let reloadedQueue = MCPReviewQueue(stateURL: persistence.fileURL)
         let pending = try reloadedQueue.pendingRequests()
         XCTAssertEqual(pending.count, 1)
-        XCTAssertEqual(pending[0].libraryID, library.id)
-        XCTAssertEqual(pending[0].path, "reports/bench.html")
-        XCTAssertEqual(pending[0].revision, rev)
+        let pendingRequest = try XCTUnwrap(pending.first)
+        XCTAssertEqual(pendingRequest.libraryID, library.id)
+        XCTAssertEqual(pendingRequest.path, "reports/bench.html")
+        XCTAssertEqual(pendingRequest.revision, rev)
     }
 
     // MARK: - Input Validation & No Private Root Leakage
@@ -175,9 +177,10 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let pending = try queueB.pendingRequests()
         XCTAssertEqual(pending.count, 1)
+        let pendingRequest = try XCTUnwrap(pending.first)
 
         // Complete as applied -> durable dedup persists across fresh queue instances.
-        try queueB.complete(pending[0], resolution: .applied)
+        try queueB.complete(pendingRequest, resolution: .applied)
         XCTAssertTrue(try queueB.pendingRequests().isEmpty)
         XCTAssertTrue(queueB.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: rev1))
 
@@ -188,10 +191,11 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertTrue(try queueAfterRestart.submit(library: library, path: "plan.md", revision: rev2))
         let pending2 = try queueAfterRestart.pendingRequests()
         XCTAssertEqual(pending2.count, 1)
-        XCTAssertEqual(pending2[0].revision, rev2)
+        let secondRequest = try XCTUnwrap(pending2.first)
+        XCTAssertEqual(secondRequest.revision, rev2)
 
         // Complete as alreadyReviewed -> also durably deduplicated.
-        try queueAfterRestart.complete(pending2[0], resolution: .alreadyReviewed)
+        try queueAfterRestart.complete(secondRequest, resolution: .alreadyReviewed)
         XCTAssertFalse(try queueAfterRestart.submit(library: library, path: "plan.md", revision: rev2))
 
         // Stale resolution removes pending without poisoning acknowledged ledger.
@@ -199,7 +203,8 @@ final class MCPReviewQueueTests: XCTestCase {
         XCTAssertTrue(try queueAfterRestart.submit(library: library, path: "plan.md", revision: rev3))
         let pending3 = try queueAfterRestart.pendingRequests()
         XCTAssertEqual(pending3.count, 1)
-        try queueAfterRestart.complete(pending3[0], resolution: .stale)
+        let thirdRequest = try XCTUnwrap(pending3.first)
+        try queueAfterRestart.complete(thirdRequest, resolution: .stale)
         XCTAssertTrue(try queueAfterRestart.pendingRequests().isEmpty)
         XCTAssertFalse(queueAfterRestart.hasAcknowledged(libraryID: library.id, path: "plan.md", revision: rev3))
         XCTAssertTrue(try queueAfterRestart.submit(library: library, path: "plan.md", revision: rev3))
@@ -236,7 +241,8 @@ final class MCPReviewQueueTests: XCTestCase {
         let queue = MCPReviewQueue(stateURL: stateURL)
         let pending = try queue.pendingRequests()
         XCTAssertEqual(pending.count, 1)
-        XCTAssertEqual(pending[0].revision, rev)
+        let pendingRequest = try XCTUnwrap(pending.first)
+        XCTAssertEqual(pendingRequest.revision, rev)
     }
 
     // MARK: - On-Disk Validation & Symlink Escape Defense
@@ -615,7 +621,9 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         XCTAssertTrue(isNew)
 
-        await fulfillment(of: [wakeA, wakeB], timeout: 3.0)
+        guard await XCTWaiter().fulfillment(of: [wakeA, wakeB], timeout: 3) == .completed else {
+            return XCTFail("Timed out waiting for both wake streams to receive the submission")
+        }
         await taskA.value
         taskB.cancel()
         await taskB.value
@@ -623,13 +631,15 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let pending = try sharedQueue.pendingRequests()
         XCTAssertEqual(pending.count, 1)
-        XCTAssertEqual(pending[0].path, "unchanged.md")
+        let pendingRequest = try XCTUnwrap(pending.first)
+        XCTAssertEqual(pendingRequest.path, "unchanged.md")
 
         // Separate queue instances still share durable storage on disk (crash/restart recovery).
         let reloadedQueue = MCPReviewQueue(stateURL: stateURL)
         let reloadedPending = try reloadedQueue.pendingRequests()
         XCTAssertEqual(reloadedPending.count, 1)
-        XCTAssertEqual(reloadedPending[0].id, pending[0].id)
+        let reloadedRequest = try XCTUnwrap(reloadedPending.first)
+        XCTAssertEqual(reloadedRequest.id, pendingRequest.id)
     }
 
     func testWakeStreamBuffersWakeArrivingDuringActiveDrain() async throws {
@@ -668,7 +678,9 @@ final class MCPReviewQueueTests: XCTestCase {
         defer { consumer.cancel() }
 
         XCTAssertTrue(try queue.submit(library: library, path: "first.md", revision: sha256("# First\n")))
-        await fulfillment(of: [enteredFirstDrain], timeout: 3.0)
+        guard await XCTWaiter().fulfillment(of: [enteredFirstDrain], timeout: 3) == .completed else {
+            return XCTFail("Timed out waiting for the first drain to start")
+        }
 
         // Burst submissions during an active drain coalesce into one buffered follow-up wake.
         XCTAssertTrue(try queue.submit(library: library, path: "second.md", revision: sha256("# Second\n")))
@@ -676,7 +688,9 @@ final class MCPReviewQueueTests: XCTestCase {
         gate.continuation.yield(())
         gate.continuation.finish()
 
-        await fulfillment(of: [sawFollowUpWake], timeout: 3.0)
+        guard await XCTWaiter().fulfillment(of: [sawFollowUpWake], timeout: 3) == .completed else {
+            return XCTFail("Timed out waiting for the buffered follow-up wake")
+        }
         await consumer.value
         XCTAssertEqual(queue.wakeSubscriberCountForTesting, 0)
         XCTAssertEqual(try queue.pendingRequests(forLibraryID: library.id).count, 3)
@@ -700,13 +714,15 @@ final class MCPReviewQueueTests: XCTestCase {
             for await _ in heldStream {
                 count += 1
             }
-            XCTAssertEqual(count, 0)
-            finished.fulfill()
+            if !Task.isCancelled { finished.fulfill() }
+            return count
         }
-        defer { consumer.cancel() }
 
-        await fulfillment(of: [finished], timeout: 2.0)
-        await consumer.value
+        let result = await XCTWaiter().fulfillment(of: [finished], timeout: 2)
+        if result != .completed { consumer.cancel() }
+        let count = await consumer.value
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(result, .completed, "Expected the wake stream to finish after queue release")
     }
 
     func testRemoveLibraryPurgesOnlyTargetLibraryEntries() throws {
@@ -728,7 +744,8 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let pendingA = try queue.pendingRequests(forLibraryID: libA.id)
         XCTAssertEqual(pendingA.count, 2)
-        try queue.complete(pendingA[0], resolution: .applied)
+        let firstInA = try XCTUnwrap(pendingA.first)
+        try queue.complete(firstInA, resolution: .applied)
 
         try queue.removeLibrary(libA.id)
 
@@ -1062,8 +1079,9 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let initialPending = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(initialPending.count, 1)
-        XCTAssertTrue(initialPending[0].isAutomatic)
-        XCTAssertNil(initialPending[0].metadata)
+        let initialRequest = try XCTUnwrap(initialPending.first)
+        XCTAssertTrue(initialRequest.isAutomatic)
+        XCTAssertNil(initialRequest.metadata)
 
         XCTAssertTrue(
             try queue.submit(
@@ -1077,9 +1095,10 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let enrichedPending = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(enrichedPending.count, 1, "Enrichment must never duplicate the pending request.")
-        XCTAssertEqual(enrichedPending[0].id, initialPending[0].id)
-        XCTAssertFalse(enrichedPending[0].isAutomatic)
-        XCTAssertEqual(enrichedPending[0].metadata, meta)
+        let enrichedRequest = try XCTUnwrap(enrichedPending.first)
+        XCTAssertEqual(enrichedRequest.id, initialRequest.id)
+        XCTAssertFalse(enrichedRequest.isAutomatic)
+        XCTAssertEqual(enrichedRequest.metadata, meta)
 
         // Duplicate explicit retry, nil-metadata retry, or automatic write must NOT downgrade or clobber metadata.
         XCTAssertFalse(
@@ -1114,9 +1133,10 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let unchangedPending = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(unchangedPending.count, 1)
-        XCTAssertFalse(unchangedPending[0].isAutomatic)
-        XCTAssertEqual(unchangedPending[0].metadata, meta)
-        try queue.complete(unchangedPending[0], resolution: .applied, completedAt: t0.addingTimeInterval(6))
+        let unchangedRequest = try XCTUnwrap(unchangedPending.first)
+        XCTAssertFalse(unchangedRequest.isAutomatic)
+        XCTAssertEqual(unchangedRequest.metadata, meta)
+        try queue.complete(unchangedRequest, resolution: .applied, completedAt: t0.addingTimeInterval(6))
 
         // 2. Before receipt: automatic write -> explicit request_review WITHOUT metadata still upgrades isAutomatic.
         XCTAssertTrue(
@@ -1181,11 +1201,12 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let postReceiptPending = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(postReceiptPending.count, 1)
-        XCTAssertEqual(postReceiptPending[0].id, autoBeforeAck.id)
-        XCTAssertFalse(postReceiptPending[0].isAutomatic)
-        XCTAssertEqual(postReceiptPending[0].metadata, meta)
+        let postReceiptRequest = try XCTUnwrap(postReceiptPending.first)
+        XCTAssertEqual(postReceiptRequest.id, autoBeforeAck.id)
+        XCTAssertFalse(postReceiptRequest.isAutomatic)
+        XCTAssertEqual(postReceiptRequest.metadata, meta)
 
-        try queue.complete(postReceiptPending[0], resolution: .applied, completedAt: t0.addingTimeInterval(3))
+        try queue.complete(postReceiptRequest, resolution: .applied, completedAt: t0.addingTimeInterval(3))
 
         // Receipt footprint stays small and never duplicates raw metadata prose on disk.
         let receiptURL = queue.acknowledgedDirectoryURL.appendingPathComponent("\(autoBeforeAck.id).json")
@@ -1392,11 +1413,12 @@ final class MCPReviewQueueTests: XCTestCase {
 
         let remainingAfterAutoComplete = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(remainingAfterAutoComplete.count, 1, "Enriched pending entry must survive racing complete().")
-        XCTAssertFalse(remainingAfterAutoComplete[0].isAutomatic)
-        XCTAssertEqual(remainingAfterAutoComplete[0].metadata, enrichedMeta)
+        let remainingRequest = try XCTUnwrap(remainingAfterAutoComplete.first)
+        XCTAssertFalse(remainingRequest.isAutomatic)
+        XCTAssertEqual(remainingRequest.metadata, enrichedMeta)
 
         try queue.complete(
-            remainingAfterAutoComplete[0],
+            remainingRequest,
             resolution: .applied,
             completedAt: t0.addingTimeInterval(2)
         )
@@ -1440,10 +1462,11 @@ final class MCPReviewQueueTests: XCTestCase {
         try queue.complete(capturedStale, resolution: .stale, completedAt: t0.addingTimeInterval(1))
         let survivingStaleRace = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(survivingStaleRace.count, 1)
-        XCTAssertEqual(survivingStaleRace[0].metadata, enrichedMeta)
+        let survivingRequest = try XCTUnwrap(survivingStaleRace.first)
+        XCTAssertEqual(survivingRequest.metadata, enrichedMeta)
 
         // Completing the current snapshot as stale cleans pending without poisoning acknowledged.
-        try queue.complete(survivingStaleRace[0], resolution: .stale, completedAt: t0.addingTimeInterval(2))
+        try queue.complete(survivingRequest, resolution: .stale, completedAt: t0.addingTimeInterval(2))
         XCTAssertTrue(try queue.pendingRequests(forLibraryID: library.id).isEmpty)
         XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: "race-stale.md", revision: revStale))
     }
@@ -1534,10 +1557,11 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let revertedPending = try queue.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(revertedPending.count, 1)
-        XCTAssertTrue(revertedPending[0].isAutomatic)
-        XCTAssertNil(revertedPending[0].metadata)
+        let revertedRequest = try XCTUnwrap(revertedPending.first)
+        XCTAssertTrue(revertedRequest.isAutomatic)
+        XCTAssertNil(revertedRequest.metadata)
 
-        try queue.complete(revertedPending[0], resolution: .applied, completedAt: t0.addingTimeInterval(11))
+        try queue.complete(revertedRequest, resolution: .applied, completedAt: t0.addingTimeInterval(11))
 
         // Follow-up explicit request_review for the newly-reverted write enriches cleanly too.
         XCTAssertTrue(
@@ -1677,8 +1701,9 @@ final class MCPReviewQueueTests: XCTestCase {
 
             let matching = try queue.pendingRequests(forLibraryID: library.id).filter { $0.path == path }
             XCTAssertEqual(matching.count, 1)
-            XCTAssertFalse(matching[0].isAutomatic)
-            XCTAssertEqual(matching[0].metadata, meta)
+            let matchingRequest = try XCTUnwrap(matching.first)
+            XCTAssertFalse(matchingRequest.isAutomatic)
+            XCTAssertEqual(matchingRequest.metadata, meta)
         }
     }
 
@@ -1708,7 +1733,7 @@ final class MCPReviewQueueTests: XCTestCase {
         func drainToStore(at time: Date) async throws -> ReviewRequestApplicationOutcome {
             let pending = try queue.pendingRequests(forLibraryID: library.id)
             XCTAssertEqual(pending.count, 1)
-            let req = pending[0]
+            let req = try XCTUnwrap(pending.first)
             XCTAssertEqual(MCPReviewQueue.validateOnDisk(req, in: library), .matchesCurrentDisk)
             let outcome = try await store.applyReviewRequest(
                 documentID: req.documentID,
@@ -1824,7 +1849,8 @@ final class MCPReviewQueueTests: XCTestCase {
         )
         let gen2Pending = try restartedQueue1.pendingRequests(forLibraryID: library.id)
         XCTAssertEqual(gen2Pending.count, 1)
-        XCTAssertNil(gen2Pending[0].metadata, "New generation must not mix old-generation metadata.")
+        let gen2Request = try XCTUnwrap(gen2Pending.first)
+        XCTAssertNil(gen2Request.metadata, "New generation must not mix old-generation metadata.")
         // True retry on Gen 2 while pending returns false.
         XCTAssertFalse(
             try restartedQueue1.submit(
@@ -1853,7 +1879,7 @@ final class MCPReviewQueueTests: XCTestCase {
             )
         )
 
-        // 2. A -> B -> A via in-place overwrite (preserving inode via O_TRUNC) still changes generation.
+        // 2. A -> B -> A via in-place overwrite (truncating the open handle preserves the inode) still changes generation.
         try overwriteInPlace(textB, at: docURL)
         _ = try await store.reconcile(
             ReviewLibrarySnapshot(
@@ -2065,7 +2091,8 @@ final class MCPReviewQueueTests: XCTestCase {
         let survivingAfterStale = try queue.pendingRequests(forLibraryID: library.id)
             .filter { $0.path == "same-second.md" }
         XCTAssertEqual(survivingAfterStale.count, 1)
-        XCTAssertEqual(survivingAfterStale[0].attemptID, freshSecond.attemptID)
+        let afterStaleRequest = try XCTUnwrap(survivingAfterStale.first)
+        XCTAssertEqual(afterStaleRequest.attemptID, freshSecond.attemptID)
 
         // Completing the current attempt removes it cleanly.
         try queue.complete(freshSecond, resolution: .applied, completedAt: t0SameSecond)
@@ -2118,7 +2145,8 @@ final class MCPReviewQueueTests: XCTestCase {
         let survivingGen2 = try queue.pendingRequests(forLibraryID: library.id)
             .filter { $0.path == "gen-race.md" }
         XCTAssertEqual(survivingGen2.count, 1)
-        XCTAssertEqual(survivingGen2[0].attemptID, gen2Pending.attemptID)
+        let survivingGen2Request = try XCTUnwrap(survivingGen2.first)
+        XCTAssertEqual(survivingGen2Request.attemptID, gen2Pending.attemptID)
         XCTAssertFalse(
             queue.hasAcknowledged(libraryID: library.id, path: "gen-race.md", revision: revA),
             "Obsolete-generation late completion must not pollute acknowledged receipts."
@@ -2586,6 +2614,153 @@ final class MCPReviewQueueTests: XCTestCase {
             pendingRace.isEmpty,
             "Stale post-write auto submit must not enqueue A stamped with B's file generation."
         )
+    }
+
+    func testMappedGenerationDefersPendingReviewWithoutLosingItsProof() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPMappedReview")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Lib")
+        let path = "plan.md"
+        let text = "# Plan A\n"
+        let revision = sha256(text)
+        let url = try writeUTF8(text, to: path, in: root)
+        let library = LibraryRecord(displayName: "Project", rootPath: root.path)
+        let queue = MCPReviewQueue(stateURL: workspace.appendingPathComponent("AppSupport/state.json"))
+
+        let original = try FileHandle(forReadingFrom: url)
+        defer { try? original.close() }
+        guard let initialCount = PinnedFileAccess.dataWriteGenerationCount(forFD: original.fileDescriptor) else {
+            throw XCTSkip("This volume has no observable write generation count.")
+        }
+
+        func withMapping(_ body: () throws -> Void) throws {
+            let fd = Darwin.open(url.path, O_RDWR)
+            guard fd >= 0 else { return XCTFail("Could not open fixture") }
+            defer { _ = Darwin.close(fd) }
+            XCTAssertNotNil(PinnedFileAccess.dataWriteGenerationCount(forFD: fd))
+            let length = text.utf8.count
+            let address = Darwin.mmap(nil, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+            guard address != MAP_FAILED else { return XCTFail("Could not map fixture") }
+            defer { _ = Darwin.munmap(address, length) }
+            XCTAssertNil(PinnedFileAccess.dataWriteGenerationCount(forFD: fd))
+            try body()
+        }
+
+        try queue.submitVerified(library: library, path: path, expectedRevision: revision,
+                                 metadata: .init(title: "Original")) { library }
+        let request = try XCTUnwrap(queue.pendingRequests().first)
+        XCTAssertNotNil(request.fileIdentity)
+        XCTAssertNotEqual(request.fileIdentity, request.fileGeneration)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .matchesCurrentDisk)
+        try withMapping {
+            XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .libraryUnavailable)
+            let legacy = MCPReviewRequest(libraryID: library.id, path: path, revision: revision,
+                                          attemptID: nil, fileGeneration: request.fileGeneration)
+            XCTAssertEqual(MCPReviewQueue.validateOnDisk(legacy, in: library), .libraryUnavailable)
+            XCTAssertThrowsError(try queue.submitVerified(library: library, path: path, expectedRevision: revision,
+                                                          metadata: .init(title: "New")) { library }) {
+                XCTAssertEqual($0 as? DocumentReadError, .unreadableDocument(path: path))
+            }
+            XCTAssertEqual(try queue.pendingRequests(), [request])
+        }
+        XCTAssertEqual(try Data(contentsOf: url), Data(text.utf8))
+        let restored = try XCTUnwrap(PinnedFileAccess.dataWriteGenerationCount(forFD: original.fileDescriptor))
+        // A filesystem that advanced its counter must retain write-revert protection.
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library),
+                       restored == initialCount ? .matchesCurrentDisk : .stale(currentDiskRevision: revision))
+
+        let changed = "# Plan B\n"
+        try overwriteInPlace(changed, at: url)
+        try withMapping {
+            XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .stale(currentDiskRevision: sha256(changed)))
+        }
+        try overwriteInPlace(text, at: url)
+        XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .stale(currentDiskRevision: revision))
+
+        // The same bytes on a different inode are stale even while its counter is hidden.
+        try Data(text.utf8).write(to: url, options: .atomic)
+        try withMapping {
+            XCTAssertEqual(MCPReviewQueue.validateOnDisk(request, in: library), .stale(currentDiskRevision: revision))
+        }
+    }
+
+    func testWriteCounterReadFailuresPreservePendingRequestsAndReceipts() throws {
+        let workspace = try makeTempDirectory(prefix: "MCPGenerationErrors")
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Lib")
+        let path = "plan.md"
+        let url = try writeUTF8("A", to: path, in: root)
+        let library = LibraryRecord(displayName: "Project", rootPath: root.path)
+        let queue = MCPReviewQueue(stateURL: workspace.appendingPathComponent("AppSupport/state.json"))
+        let pinned = try PinnedFileAccess.openPinnedRoot(for: library)
+        defer { pinned.close() }
+        typealias Hooks = PinnedFileAccess.TestHooks
+        func inspect(_ hooks: Hooks) throws -> PinnedFileAccess.FileRevisionIdentity {
+            try PinnedFileAccess.inspectFileUnderPinnedRoot(pinnedRoot: pinned, library: library, path: path, hooks: hooks)
+        }
+        func submit(_ hooks: Hooks, automatic: Bool = false) throws -> Bool {
+            let result = try queue.submitVerified(
+                library: library, path: path, expectedRevision: sha256("A"),
+                metadata: .init(title: automatic ? "Automatic" : "Explicit"),
+                isAutomatic: automatic, hooks: hooks, reauthorize: { library }
+            )
+            return result.created
+        }
+        func failure(_ code: POSIXErrorCode) -> Hooks {
+            Hooks(readGeneration: { () throws(POSIXError) -> UInt32? in throw POSIXError(code) })
+        }
+        let transient = failure(.EIO)
+        let strong = Hooks(readGeneration: { 5 })
+        let unsupported = [Hooks(readGeneration: { nil }), failure(.ENOTSUP), failure(.EOPNOTSUPP), failure(.EINVAL)]
+
+        // No failed first read may publish a fallback generation.
+        XCTAssertThrowsError(try submit(transient)) {
+            XCTAssertEqual($0 as? DocumentReadError, .unreadableDocument(path: path))
+        }
+        XCTAssertTrue(try queue.pendingRequests().isEmpty)
+        let reads = Mutex(0)
+        let interrupted = Hooks(readGeneration: { () throws(POSIXError) -> UInt32? in
+            let attempt = reads.withLock { count in count += 1; return count }
+            if attempt == 1 { throw POSIXError(.EINTR) }
+            return 5
+        })
+        XCTAssertTrue(try submit(interrupted))
+        XCTAssertEqual(reads.withLock { $0 }, 3)
+        let request = try XCTUnwrap(queue.pendingRequests().first)
+        XCTAssertEqual(MCPReviewQueue.validateGeneration(request, inspected: try inspect(strong)), .matchesCurrentDisk)
+        let legacy = MCPReviewRequest(libraryID: library.id, path: path, revision: request.revision,
+                                      attemptID: nil, fileGeneration: request.fileGeneration)
+        XCTAssertEqual(MCPReviewQueue.validateGeneration(legacy, inspected: try inspect(transient)), .libraryUnavailable)
+        for hooks in [transient] + unsupported {
+            XCTAssertEqual(MCPReviewQueue.validateGeneration(request, inspected: try inspect(hooks)), .libraryUnavailable)
+            XCTAssertThrowsError(try submit(hooks, automatic: true))
+            XCTAssertEqual(try queue.pendingRequests(), [request])
+        }
+
+        try queue.complete(request, resolution: .applied)
+        let receipt = queue.acknowledgedDirectoryURL.appendingPathComponent(request.id + ".json")
+        let original = try Data(contentsOf: receipt)
+        for hooks in [transient] + unsupported {
+            XCTAssertThrowsError(try submit(hooks, automatic: true))
+            XCTAssertTrue(try queue.pendingRequests().isEmpty)
+            XCTAssertEqual(try Data(contentsOf: receipt), original)
+        }
+        XCTAssertFalse(try submit(strong))
+
+        // A different inode can legitimately have no counter. Absence of
+        // the attribute and unsupported syscalls must all use its identity.
+        try Data("A".utf8).write(to: url, options: .atomic)
+        XCTAssertTrue(try submit(unsupported[0]))
+        let replacement = try XCTUnwrap(queue.pendingRequests().first)
+        for hooks in unsupported {
+            let inspected = try inspect(hooks)
+            XCTAssertEqual(MCPReviewQueue.validateGeneration(replacement, inspected: inspected), .matchesCurrentDisk)
+            XCTAssertEqual(MCPReviewQueue.validateGeneration(request, inspected: inspected), .stale(currentDiskRevision: request.revision))
+            XCTAssertFalse(try submit(hooks))
+        }
+        try Data("A".utf8).write(to: url, options: .atomic)
+        XCTAssertEqual(MCPReviewQueue.validateGeneration(replacement, inspected: try inspect(unsupported[0])),
+                       .stale(currentDiskRevision: replacement.revision))
     }
 
     func testValidateOnDiskRejectsStalePreDeleteAndPreRevertGenerationsWhenBytesMatch() throws {

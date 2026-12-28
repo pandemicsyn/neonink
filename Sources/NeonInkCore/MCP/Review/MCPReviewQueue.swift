@@ -16,6 +16,10 @@ public struct MCPReviewQueue: Sendable {
     /// Maximum number of durable deduplication receipts retained in `acknowledged/`.
     public static let defaultMaxAcknowledgedReceipts = 10_000
 
+    /// MCP paths default to 1 KiB and submission fields total under 2 KiB.
+    /// Leave ample room for JSON escaping, longer paths and legacy records.
+    static let maxRecordBytes = 1024 * 1024
+
     private final class WakeStreams: Sendable {
         private let continuations = OSAllocatedUnfairLock<[UUID: AsyncStream<Void>.Continuation]>(initialState: [:])
 
@@ -57,12 +61,18 @@ public struct MCPReviewQueue: Sendable {
     let lockFileURL: URL
     let maxAcknowledgedReceipts: Int
     private let wakeStreams: WakeStreams
+    private let syncFile: @Sendable (Int32) -> Int32?
 
     public init(stateURL: URL) {
         self.init(stateURL: stateURL, maxAcknowledgedReceipts: Self.defaultMaxAcknowledgedReceipts)
     }
 
-    init(stateURL: URL, maxAcknowledgedReceipts: Int) {
+    init(
+        stateURL: URL,
+        maxAcknowledgedReceipts: Int,
+        syncFile: @escaping @Sendable (Int32) -> Int32? = { AppStateFileStorage.syncDescriptor($0, fullSync: false) }
+    ) {
+        self.syncFile = syncFile
         let standardizedStateURL = stateURL.standardizedFileURL
         let queueDir = standardizedStateURL
             .deletingLastPathComponent()
@@ -188,7 +198,7 @@ public struct MCPReviewQueue: Sendable {
                 requestedAt: requestedAt,
                 normalizedMetadata: normalizedMetadata,
                 isAutomatic: isAutomatic,
-                fileGeneration: inspected.fileGeneration
+                inspected: inspected
             )
             return VerifiedSubmissionResult(
                 created: inserted,
@@ -232,7 +242,7 @@ public struct MCPReviewQueue: Sendable {
 
         let inserted = try withExclusiveLock {
             try reauthorize()
-            let fileGeneration = Self.readVerifiedFileGenerationIfMatching(
+            let inspected = Self.inspectIfMatching(
                 for: validatedPath,
                 expectedRevision: validatedRevision,
                 in: library
@@ -244,7 +254,7 @@ public struct MCPReviewQueue: Sendable {
                 requestedAt: requestedAt,
                 normalizedMetadata: normalizedMetadata,
                 isAutomatic: isAutomatic,
-                fileGeneration: fileGeneration
+                inspected: inspected
             )
         }
 
@@ -261,23 +271,26 @@ public struct MCPReviewQueue: Sendable {
         requestedAt: Date,
         normalizedMetadata: ReviewSubmissionMetadata?,
         isAutomatic: Bool,
-        fileGeneration: String?
+        inspected: PinnedFileAccess.FileRevisionIdentity?
     ) throws -> Bool {
+        // Never replace a verified request or receipt when the counter is temporarily unavailable.
+        guard inspected?.counterUnavailable != true else {
+            throw DocumentReadError.unreadableDocument(path: validatedPath)
+        }
+        let fileGeneration = inspected?.fileGeneration
         let requestID = MCPReviewRequest.makeRequestID(
             libraryID: libraryID,
             path: validatedPath,
             revision: validatedRevision
         )
         let pendingURL = requestFileURL(in: pendingDirectoryURL, requestID: requestID)
-        let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: requestID)
-        let fm = FileManager.default
-        let decoder = makeDecoder()
 
         func makeAttempt(
             requestedAt attemptRequestedAt: Date = requestedAt,
             metadata attemptMetadata: ReviewSubmissionMetadata? = normalizedMetadata,
             isAutomatic attemptIsAutomatic: Bool = isAutomatic,
-            fileGeneration attemptFileGeneration: String? = fileGeneration
+            fileGeneration attemptFileGeneration: String? = fileGeneration,
+            fileIdentity: String? = inspected?.fileIdentity
         ) -> MCPReviewRequest {
             MCPReviewRequest(
                 id: requestID,
@@ -288,29 +301,20 @@ public struct MCPReviewQueue: Sendable {
                 metadata: attemptMetadata,
                 isAutomatic: attemptIsAutomatic,
                 attemptID: UUID().uuidString.lowercased(),
-                fileGeneration: attemptFileGeneration
+                fileGeneration: attemptFileGeneration,
+                fileIdentity: fileIdentity
             )
         }
 
-        let existingReceipt: PersistedMCPReviewReceipt?
-        if fm.fileExists(atPath: acknowledgedURL.path),
-           let receiptData = try? Data(contentsOf: acknowledgedURL) {
-            existingReceipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: receiptData)
-        } else {
-            existingReceipt = nil
-        }
-
-        if fm.fileExists(atPath: pendingURL.path) {
-            guard let pendingData = try? Data(contentsOf: pendingURL),
-                  let existingPending = try? decoder.decode(MCPReviewRequest.self, from: pendingData) else {
-                try writeJSONAtomically(makeAttempt(), to: pendingURL)
-                return true
-            }
-
+        let existingReceipt = try readReceipt(requestID: requestID)
+        if let existingPending = try readPending(at: pendingURL) {
             if Self.isDifferentPendingGeneration(
                 existing: existingPending.fileGeneration,
                 incoming: fileGeneration
             ) {
+                if let inspected, Self.validateGeneration(existingPending, inspected: inspected) == .libraryUnavailable {
+                    throw DocumentReadError.unreadableDocument(path: validatedPath)
+                }
                 // A proven new on-disk file generation replaces the stale pending entry cleanly
                 // without mixing metadata or automatic/explicit state across generations.
                 try writeJSONAtomically(makeAttempt(), to: pendingURL)
@@ -343,13 +347,18 @@ public struct MCPReviewQueue: Sendable {
                 requestedAt: max(existingPending.requestedAt, requestedAt),
                 metadata: mergedMetadata,
                 isAutomatic: mergedIsAutomatic,
-                fileGeneration: effectiveFileGeneration
+                fileGeneration: effectiveFileGeneration,
+                fileIdentity: inspected?.fileIdentity ?? existingPending.fileIdentity
             )
             try writeJSONAtomically(updatedRequest, to: pendingURL)
             return true
         }
 
         if let existingReceipt {
+            if let inspected, Self.lostWriteCount(identity: existingReceipt.fileIdentity,
+                                                  generation: existingReceipt.fileGeneration, inspected: inspected) {
+                throw DocumentReadError.unreadableDocument(path: validatedPath)
+            }
             if Self.isDifferentReceiptGeneration(
                 existing: existingReceipt.fileGeneration,
                 incoming: fileGeneration
@@ -414,24 +423,34 @@ public struct MCPReviewQueue: Sendable {
         }
     }
 
-    /// Returns all currently pending durable review requests, optionally scoped to `libraryID`.
+    /// Return readable requests even when another entry needs recovery. If nothing can
+    /// be delivered, surface the failure so a blocked queue doesn't appear empty.
     public func pendingRequests(forLibraryID libraryID: UUID? = nil) throws -> [MCPReviewRequest] {
-        guard FileManager.default.fileExists(atPath: pendingDirectoryURL.path) else {
-            return []
-        }
+        try pendingBatch(forLibraryID: libraryID).requests
+    }
+
+    package func pendingBatch(forLibraryID libraryID: UUID?) throws -> (requests: [MCPReviewRequest], incomplete: Bool) {
+        var info = stat()
+        if Darwin.lstat(pendingDirectoryURL.path, &info) != 0, errno == ENOENT { return ([], false) }
 
         return try withExclusiveLock {
-            let fm = FileManager.default
-            guard let names = try? fm.contentsOfDirectory(atPath: pendingDirectoryURL.path) else {
-                return []
+            let names: [String]
+            do {
+                names = try FileManager.default.contentsOfDirectory(atPath: pendingDirectoryURL.path)
+            } catch {
+                throw MCPReviewQueueError.storageFailure(operation: "list pending requests")
             }
 
-            let decoder = makeDecoder()
             var requests: [MCPReviewRequest] = []
+            var readFailure: Error?
             for name in names where name.hasSuffix(".json") {
                 let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
-                guard let data = try? Data(contentsOf: fileURL),
-                      let request = try? decoder.decode(MCPReviewRequest.self, from: data) else {
+                let request: MCPReviewRequest
+                do {
+                    guard let pending = try readPending(at: fileURL) else { continue }
+                    request = pending
+                } catch {
+                    readFailure = error
                     continue
                 }
                 if let libraryID, request.libraryID != libraryID {
@@ -440,6 +459,7 @@ public struct MCPReviewQueue: Sendable {
                 requests.append(request)
             }
 
+            if requests.isEmpty, let readFailure { throw readFailure }
             requests.sort { lhs, rhs in
                 if lhs.requestedAt != rhs.requestedAt {
                     return lhs.requestedAt < rhs.requestedAt
@@ -452,7 +472,7 @@ public struct MCPReviewQueue: Sendable {
                 }
                 return lhs.revision < rhs.revision
             }
-            return requests
+            return (requests, readFailure != nil)
         }
     }
 
@@ -476,27 +496,18 @@ public struct MCPReviewQueue: Sendable {
     ) throws {
         let shouldWake = try withExclusiveLock { () throws -> Bool in
             let fm = FileManager.default
+            guard request.id == MCPReviewRequest.makeRequestID(
+                libraryID: request.libraryID, path: request.path, revision: request.revision
+            ) else { throw MCPReviewQueueError.storageFailure(operation: "validate request") }
             let pendingURL = requestFileURL(in: pendingDirectoryURL, requestID: request.id)
 
-            // Only complete requests that are still pending. If a concurrent library removal
-            // already purged `pending/` and `acknowledged/`, never recreate an acknowledged entry.
-            guard fm.fileExists(atPath: pendingURL.path) else {
-                return false
-            }
-
-            let decoder = makeDecoder()
-            let pendingOnDisk: MCPReviewRequest?
-            if let pendingData = try? Data(contentsOf: pendingURL) {
-                pendingOnDisk = try? decoder.decode(MCPReviewRequest.self, from: pendingData)
-            } else {
-                pendingOnDisk = nil
-            }
-
-            let pendingWasUpdated = pendingOnDisk.map {
-                Self.hasPendingChangedSinceCapture(pendingOnDisk: $0, completedRequest: request)
-            } ?? false
-
-            let isObsoleteGenerationRelativeToPending = pendingOnDisk?.fileGeneration.map {
+            // A library purge can remove the slot during delivery. Only a confirmed
+            // absence permits a no-op. An unreadable slot may hold a newer attempt.
+            guard let pendingOnDisk = try readPending(at: pendingURL) else { return false }
+            let pendingWasUpdated = Self.hasPendingChangedSinceCapture(
+                pendingOnDisk: pendingOnDisk, completedRequest: request
+            )
+            let isObsoleteGenerationRelativeToPending = pendingOnDisk.fileGeneration.map {
                 $0 != request.fileGeneration
             } ?? false
             if isObsoleteGenerationRelativeToPending {
@@ -508,13 +519,7 @@ public struct MCPReviewQueue: Sendable {
             switch resolution {
             case .applied, .alreadyReviewed:
                 let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: request.id)
-                let existingReceipt: PersistedMCPReviewReceipt?
-                if fm.fileExists(atPath: acknowledgedURL.path),
-                   let receiptData = try? Data(contentsOf: acknowledgedURL) {
-                    existingReceipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: receiptData)
-                } else {
-                    existingReceipt = nil
-                }
+                let existingReceipt = try readReceipt(requestID: request.id)
 
                 let updatedReceipt: PersistedMCPReviewReceipt
                 if let existingReceipt,
@@ -538,7 +543,8 @@ public struct MCPReviewQueue: Sendable {
                         completedAt: completedAt,
                         isAutomatic: request.isAutomatic,
                         metadataHashes: PersistedMCPReviewMetadataHashes.from(appliedMetadata ?? request.metadata),
-                        fileGeneration: request.fileGeneration
+                        fileGeneration: request.fileGeneration,
+                        fileIdentity: request.fileIdentity
                     )
                 }
 
@@ -593,7 +599,7 @@ public struct MCPReviewQueue: Sendable {
                 for name in names where name.hasSuffix(".json") {
                     let url = directory.appendingPathComponent(name, isDirectory: false)
                     do {
-                        let data = try Data(contentsOf: url)
+                        guard let data = try readRecord(at: url) else { continue }
                         // Never infer ownership of an undecodable entry.
                         let id = directory == pendingDirectoryURL
                             ? try? decoder.decode(MCPReviewRequest.self, from: data).libraryID
@@ -613,8 +619,7 @@ public struct MCPReviewQueue: Sendable {
     /// Returns `true` when `(libraryID, path, revision)` has already been durably acknowledged.
     public func hasAcknowledged(libraryID: UUID, path: String, revision: String) -> Bool {
         let requestID = MCPReviewRequest.makeRequestID(libraryID: libraryID, path: path, revision: revision)
-        let acknowledgedURL = requestFileURL(in: acknowledgedDirectoryURL, requestID: requestID)
-        return FileManager.default.fileExists(atPath: acknowledgedURL.path)
+        return (try? readReceipt(requestID: requestID)) != nil
     }
 
     // MARK: - On-Disk Validation (No Symlink Escapes)
@@ -656,19 +661,49 @@ public struct MCPReviewQueue: Sendable {
             guard inspected.revision == request.revision else {
                 return .stale(currentDiskRevision: inspected.revision)
             }
-            if let expectedGeneration = request.fileGeneration,
-               inspected.fileGeneration != expectedGeneration {
-                return .stale(currentDiskRevision: inspected.revision)
-            }
-            return .matchesCurrentDisk
+            return validateGeneration(request, inspected: inspected)
         } catch let readError as MCPReadError {
-            if case .libraryUnavailable = readError {
+            switch readError {
+            case .libraryUnavailable, .unreadableDocument:
                 return .libraryUnavailable
+            case .documentNotFound:
+                // A legacy iCloud placeholder can occupy the logical path.
+                if MCPReadService.offloadedDocument(in: library, path: request.path)?.path == request.path {
+                    return .libraryUnavailable
+                }
+                return .stale(currentDiskRevision: nil)
+            default:
+                return .stale(currentDiskRevision: nil)
             }
-            return .stale(currentDiskRevision: nil)
         } catch {
             return .stale(currentDiskRevision: nil)
         }
+    }
+
+    static func validateGeneration(
+        _ request: MCPReviewRequest, inspected: PinnedFileAccess.FileRevisionIdentity
+    ) -> MCPReviewDiskValidation {
+        guard let expected = request.fileGeneration else { return .matchesCurrentDisk }
+        if let identity = request.fileIdentity, identity != inspected.fileIdentity {
+            return .stale(currentDiskRevision: inspected.revision)
+        }
+        // A legacy combined fingerprint cannot distinguish a replacement
+        // from an unreadable counter until the next successful read.
+        if inspected.counterUnavailable { return .libraryUnavailable }
+        if expected == inspected.fileGeneration { return .matchesCurrentDisk }
+        if lostWriteCount(identity: request.fileIdentity, generation: expected, inspected: inspected) {
+            return .libraryUnavailable
+        }
+        return .stale(currentDiskRevision: inspected.revision)
+    }
+
+    /// A previous count on this inode outweighs a later unsupported result.
+    /// Different inodes and consistently counterless volumes need no retry.
+    private static func lostWriteCount(
+        identity: String?, generation: String?, inspected: PinnedFileAccess.FileRevisionIdentity
+    ) -> Bool {
+        guard let generation, identity == inspected.fileIdentity else { return false }
+        return generation != identity && inspected.fileGeneration == inspected.fileIdentity
     }
 
     // MARK: - Input Validation
@@ -682,7 +717,7 @@ public struct MCPReviewQueue: Sendable {
             throw MCPReviewQueueError.invalidRelativePath
         }
 
-        let rawComponents = rawPath.split(separator: "/", omittingEmptySubsequences: false)
+        let rawComponents = LibraryFileSystem.pathComponents(rawPath)
         guard !rawComponents.isEmpty else {
             throw MCPReviewQueueError.invalidRelativePath
         }
@@ -718,6 +753,43 @@ public struct MCPReviewQueue: Sendable {
         directory.appendingPathComponent("\(requestID).json", isDirectory: false)
     }
 
+    /// Only ENOENT means the slot is free. Never follow a link or replace an
+    /// occupied slot after a permissions or I/O failure.
+    private func readRecord(at url: URL) throws -> Data? {
+        do {
+            return try AppStateFileStorage.readBoundedRegularFile(
+                inDirectoryFD: AT_FDCWD, name: url.path, fullPath: url.path, maxBytes: Self.maxRecordBytes
+            )?.data
+        } catch {
+            throw MCPReviewQueueError.storageFailure(operation: "read record")
+        }
+    }
+
+    private func readPending(at url: URL) throws -> MCPReviewRequest? {
+        guard let data = try readRecord(at: url) else { return nil }
+        guard let request = try? makeDecoder().decode(MCPReviewRequest.self, from: data),
+              url.lastPathComponent == "\(request.id).json",
+              request.id == MCPReviewRequest.makeRequestID(
+                  libraryID: request.libraryID, path: request.path, revision: request.revision
+              ) else {
+            throw MCPReviewQueueError.storageFailure(operation: "validate pending request")
+        }
+        return request
+    }
+
+    private func readReceipt(requestID: String) throws -> PersistedMCPReviewReceipt? {
+        let url = requestFileURL(in: acknowledgedDirectoryURL, requestID: requestID)
+        // Invalid receipts cannot suppress delivery. An unreadable receipt may
+        // still be valid, so propagate storage errors before any mutation.
+        guard let data = try readRecord(at: url),
+              let receipt = try? makeDecoder().decode(PersistedMCPReviewReceipt.self, from: data),
+              receipt.resolution != .stale, receipt.requestID == requestID,
+              requestID == MCPReviewRequest.makeRequestID(
+                  libraryID: receipt.libraryID, path: receipt.path, revision: receipt.revision
+              ) else { return nil }
+        return receipt
+    }
+
     private func withExclusiveLock<T>(_ body: () throws -> T) throws -> T {
         try ensureQueueDirectoriesExist()
 
@@ -750,6 +822,10 @@ public struct MCPReviewQueue: Sendable {
             data = try encoder.encode(value)
         } catch {
             throw MCPReviewQueueError.storageFailure(operation: "encode")
+        }
+
+        guard data.count <= Self.maxRecordBytes else {
+            throw MCPReviewQueueError.storageFailure(operation: "record size")
         }
 
         let tempURL = queueDirectoryURL.appendingPathComponent(".tmp-\(UUID().uuidString)", isDirectory: false)
@@ -790,7 +866,9 @@ public struct MCPReviewQueue: Sendable {
             throw MCPReviewQueueError.storageFailure(operation: "write")
         }
 
-        _ = Darwin.fsync(fd)
+        guard syncFile(fd) == nil else {
+            throw MCPReviewQueueError.storageFailure(operation: "sync")
+        }
 
         guard Darwin.rename(tempURL.path, destinationURL.path) == 0 else {
             throw MCPReviewQueueError.storageFailure(operation: "commit")
@@ -813,8 +891,8 @@ public struct MCPReviewQueue: Sendable {
         entries.reserveCapacity(jsonNames.count)
         for name in jsonNames {
             let fileURL = acknowledgedDirectoryURL.appendingPathComponent(name, isDirectory: false)
-            if let data = try? Data(contentsOf: fileURL),
-               let receipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: data) {
+            guard let data = try? readRecord(at: fileURL) else { continue }
+            if let receipt = try? decoder.decode(PersistedMCPReviewReceipt.self, from: data) {
                 entries.append((fileURL: fileURL, completedAt: receipt.completedAt))
             } else {
                 entries.append((fileURL: fileURL, completedAt: .distantPast))
@@ -828,17 +906,17 @@ public struct MCPReviewQueue: Sendable {
             return lhs.fileURL.lastPathComponent < rhs.fileURL.lastPathComponent
         }
 
-        let overflow = entries.count - maxAcknowledgedReceipts
+        let overflow = max(0, entries.count - maxAcknowledgedReceipts)
         for entry in entries.prefix(overflow) {
             try? fm.removeItem(at: entry.fileURL)
         }
     }
 
-    private static func readVerifiedFileGenerationIfMatching(
+    private static func inspectIfMatching(
         for validatedPath: String,
         expectedRevision: String,
         in library: LibraryRecord
-    ) -> String? {
+    ) -> PinnedFileAccess.FileRevisionIdentity? {
         let pinnedRoot: PinnedFileAccess.PinnedRoot
         do {
             pinnedRoot = try PinnedFileAccess.openPinnedRoot(for: library, expectedRootIdentity: library.rootIdentity)
@@ -856,7 +934,7 @@ public struct MCPReviewQueue: Sendable {
               inspected.revision == expectedRevision else {
             return nil
         }
-        return inspected.fileGeneration
+        return inspected
     }
 
     private static func isDifferentPendingGeneration(existing: String?, incoming: String?) -> Bool {

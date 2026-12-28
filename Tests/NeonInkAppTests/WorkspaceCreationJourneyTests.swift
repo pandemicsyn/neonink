@@ -323,8 +323,66 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertEqual(store.libraryLabel(for: alias.id), "/x/Work")
         XCTAssertEqual(store.libraryLabel(for: work.id), "X/work")
         XCTAssertEqual(receipt.qualifiedPath(in: store), "/x/Work › Route.md")
+        let absolute = LibraryRecord(displayName: "/x/Work", rootPath: "/w/Other")
+        store.libraries.append(absolute)
+        let other = ReviewInboxRowItem(
+            documentID: DocumentID(libraryID: absolute.id, relativePath: "Route.md"), title: "Route", libraryName: absolute.displayName,
+            target: .init(revision: "current", revisionGeneration: 1, submittedGeneration: 1),
+            readState: .unread, reviewState: .reviewed, isReviewRequested: true
+        )
+        let path = receipt.qualifiedPath(in: store)
+        for _ in 0..<2 {
+            XCTAssertEqual(Set(store.searchLibraryOptions.map(\.displayName)).count, 4)
+            XCTAssertEqual(receipt.qualifiedPath(in: store), path)
+            XCTAssertNotEqual(path, other.qualifiedPath(in: store))
+            store.libraries.reverse()
+        }
         store.libraries.removeAll { $0.id == notes.id }
         XCTAssertEqual(receipt.qualifiedPath(in: store), "Notes › Route.md")
+    }
+
+    func testQuickOpenScopeAndExactNamePriority() async throws {
+        let (store, library) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        let search = QuickOpenStore()
+        XCTAssertEqual(search.scope.symbol(isCloud: true), "icloud")
+        search.scope = .all
+        XCTAssertEqual(search.scope.symbol(isCloud: true), "books.vertical")
+        search.scope = .local
+        XCTAssertEqual(search.scope.symbol(isCloud: true), "icloud")
+        XCTAssertEqual(search.scope.symbol(isCloud: false), "folder")
+        let query = Array(repeating: "a", count: 31).joined(separator: " ")
+        for name in ["a.md", query + ".md"] {
+            try Data("Note".utf8).write(to: root.appendingPathComponent(name))
+        }
+        let items = try LibraryFileSystem.scanLibrary(library).get()
+        let matches = QuickOpenMatches(query: query, scope: search.scope, library: library.id,
+                                       libraries: [library], catalog: [library.id: items])
+        XCTAssertEqual(matches.rows.count, 2)
+        XCTAssertEqual(matches.selectedRow(preferred: nil)?.id.fileName, query + ".md")
+    }
+
+    func testLibraryRootFolderCannotMasqueradeAsRoot() async throws {
+        let (store, library) = try await fixture()
+        defer { store.shutdownMonitoring() }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Library root"), withIntermediateDirectories: true)
+        for path in ["Cove.md", "Library root/Cove.md", "Bay.md", "Library root/Bay.md"] {
+            try Data("Note".utf8).write(to: root.appendingPathComponent(path))
+        }
+        let items = try LibraryFileSystem.scanLibrary(library).get()
+        let locations = DocumentLocations([library.id: items])
+        let filtered = items.filter { $0.fileName == "Cove.md" }
+        XCTAssertEqual(filtered.count, 2)
+        XCTAssertEqual(Set(filtered.map { locations.subtitle($0.id) }), ["Cove.md", "Library root/Cove.md"])
+        let ordinary = DocumentID(libraryID: library.id, relativePath: "Other/Bay.md")
+        let rootID = DocumentID(libraryID: library.id, relativePath: "Bay.md")
+        XCTAssertEqual(DocumentLocations(groups: [[rootID, ordinary]]).subtitle(rootID), "Library root")
+        for folder in ["Library Root", "library root"] {
+            let nested = DocumentID(libraryID: library.id, relativePath: folder + "/Bay.md")
+            let labels = DocumentLocations(groups: [[nested, rootID]])
+            XCTAssertEqual(labels.subtitle(rootID), rootID.relativePath)
+            XCTAssertEqual(labels.subtitle(nested), nested.relativePath)
+        }
     }
 
     func testQuickOpenReturnLoadsTheHighlightedFileAcrossLibraries() async throws {

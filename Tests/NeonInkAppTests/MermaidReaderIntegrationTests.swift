@@ -436,6 +436,25 @@ final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport,
         XCTAssertEqual(attachment?.bounds, .zero)
     }
 
+    func testOversizedDiagramKeepsSourceWithoutRetry() async throws {
+        let service = MermaidSnapshotService(renderer: FakeRenderer(immediate: .failure(.timedOut)),
+                                             configuration: .init(maxSourceBytes: 8, maxDiskEntries: 0))
+        let (_, _, _, coordinator, scroll) = try await openReader(markdown: "```mermaid\ngraph TD\nA --> B\n```", service: service)
+        defer { SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator) }
+        let controller = try XCTUnwrap(coordinator.mermaidController)
+        let id = "mermaid-0"
+        try await waitFor { controller.slot(for: id)?.state.isFailed == true }
+        let text = try XCTUnwrap(coordinator.textView)
+        XCTAssertTrue(text.isSelectable && text.string.contains("A --> B"))
+        let actions = try XCTUnwrap(text.accessibleOverlayActions?()).map(\.name)
+        XCTAssertTrue(actions.contains { $0.hasPrefix("Copy") })
+        XCTAssertFalse(actions.contains { $0.hasPrefix("Retry") })
+        XCTAssertFalse(controller.performOverlayAccessibilityAction(.retry, for: id, expectedGeneration: controller.generation))
+        controller.retryDiagram(for: id)
+        guard case .sourceTooLarge = controller.slot(for: id)?.state.failureReason else { return XCTFail("Unexpected retry") }
+        XCTAssertTrue(MermaidDiagramRenderState.failed(.timedOut).canRetry)
+    }
+
     func testEmptyAndInvalidFallbackWithoutExtraBlankSpaceAndRetry() async throws {
         let renderer = FakeRenderer(immediate: .failure(.renderFailed("Syntax error")))
         let service = makeService(renderer: renderer)
@@ -506,6 +525,47 @@ final class MermaidReaderIntegrationTests: XCTestCase, BoolWaitUntilTestSupport,
         XCTAssertEqual(attachment?.bounds, .zero)
         let calls = await renderer.requests
         XCTAssertEqual(calls.count, 1)
+    }
+
+    func testShowInDocumentBringsDistantDiagramIntoTheReaderViewport() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let library = LibraryRecord(displayName: "Notes", rootPath: workspace.appendingPathComponent("Notes").path)
+        let id = DocumentID(libraryID: library.id, relativePath: "Plan.md")
+        let prose = String(repeating: "Check the exposure.\n\n", count: 100)
+        _ = try writeUTF8(prose + "```mermaid\ngraph LR\nA --> B\n```\n\n" + prose, to: id.relativePath, in: library.rootURL)
+        let (store, _, _) = try makeStore(appSupportDir: workspace, libraries: [library])
+        defer { store.shutdownMonitoring() }
+        store.openDocument(id)
+        await flushDocumentWork(store)
+        let first = try XCTUnwrap(store.renderedDocument?.mermaidDiagrams.first)
+        let origin = DiagramWindowOrigin(document: id, revision: store.currentDocumentRevision, diagramID: first.id,
+                                         ordinal: 1, source: first.source, section: nil)
+        // Return while the workspace still has an unconsumed default Live intent.
+        await store.showDiagramInDocument(origin)
+        await store.presentDefaultMarkdownMode()
+        await store.sourceEditor.waitForEditorOpen()
+        XCTAssertEqual(store.sourceEditor.mode, .read)
+        XCTAssertFalse(store.showSourceView)
+        let reader = makeView(loaded: try XCTUnwrap(store.loadedDocument), rendered: store.renderedDocument,
+                              passage: store.passageSelection, service: makeService(renderer: FakeRenderer()))
+        let coordinator = reader.makeCoordinator()
+        let scroll = coordinator.makeScrollView()
+        defer { SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator) }
+        scroll.frame = NSRect(x: 0, y: 0, width: 760, height: 480)
+        coordinator.applyViewUpdate(reader)
+        let text = try XCTUnwrap(coordinator.textView)
+        let layout = try XCTUnwrap(coordinator.layoutManager)
+        let container = try XCTUnwrap(text.textContainer)
+        func diagramIsVisible() -> Bool {
+            let rect = scroll.contentView.bounds.offsetBy(dx: -text.textContainerOrigin.x, dy: -text.textContainerOrigin.y)
+            let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+            let visible = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            return NSIntersectionRange(visible, first.attachmentRange).length > 0
+        }
+        XCTAssertFalse(diagramIsVisible())
+        coordinator.applyScrollTarget(try XCTUnwrap(store.pendingScrollTarget))
+        XCTAssertTrue(diagramIsVisible())
     }
 
     func testLargeDocumentJumpIntoLowerHalfOfLongDiagramMountsIt() async throws {

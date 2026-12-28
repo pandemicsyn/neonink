@@ -141,6 +141,43 @@ final class LinkImpactTests: XCTestCase {
         return store
     }
 
+    func testConfirmInvalidatesRenameAfterSourceReplacementWithoutRepairs() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let store = try await makeBaselinedStore(for: f)
+        defer { store.shutdownMonitoring() }
+        let source = DocumentID(libraryID: f.library.id, relativePath: "West/Brief.md")
+        let model = MoveReview(store: store, library: f.library, source: source, directory: "West", rename: true)
+        model.stem = "Ridge"
+        model.review()
+        await model.task?.value
+        let preview = try XCTUnwrap(model.impact)
+        XCTAssertTrue(model.repairs.isEmpty)
+        try Data("Replacement".utf8).write(to: f.file(source.relativePath), options: .atomic)
+        let snapshot = try await LibrarySnapshotScanner().scanSnapshot(for: f.library).get()
+        XCTAssertFalse(preview.plan.matchesSnapshot(snapshot))
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: false)
+        model.confirm { XCTFail("Stale preview confirmed") }
+        await model.task?.value
+        XCTAssertNil(model.impact)
+        XCTAssertEqual(model.destination, "West/Ridge.md")
+        XCTAssertEqual(model.error, "The library changed. Nothing was renamed. Check the links again.")
+    }
+
+    func testDeepMarkdownDisablesRepairsButStillChecksRevision() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("Nested.md", String(repeating: "> ", count: 60) + "[plan](West/Brief.md)")
+        let impact = try LinkImpact(plan: f.plan())
+        XCTAssertEqual(impact.skippedItems, [.init(path: "Nested.md", reason: .incompleteMarkdown)])
+        XCTAssertEqual(impact.checkedDocumentCount, 4)
+        XCTAssertFalse(impact.rows.isEmpty)
+        XCTAssertTrue(impact.rows.allSatisfy { $0.replacement == nil })
+        XCTAssertNoThrow(try impact.validate())
+        try f.write("Nested.md", "Edited")
+        XCTAssertThrowsError(try impact.validate())
+    }
+
     func testLockedConflictReopensReviewWithNameAndNoStaleChoices() async throws {
         let f = try Fixture()
         defer { f.cleanup() }

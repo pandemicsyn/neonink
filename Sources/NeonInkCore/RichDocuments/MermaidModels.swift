@@ -57,7 +57,11 @@ public struct MermaidThemeStyle: Equatable, Hashable, Sendable {
         let light = HexColor(red: 0.96, green: 0.96, blue: 0.98)
         let ink: (HexColor) -> HexColor = { bg in
             if colors.text.contrastRatio(with: bg) >= 4.5 { return colors.text }
-            return dark.contrastRatio(with: bg) >= light.contrastRatio(with: bg) ? dark : light
+            let tinted = dark.contrastRatio(with: bg) >= light.contrastRatio(with: bg) ? dark : light
+            if tinted.contrastRatio(with: bg) >= 4.5 { return tinted }
+            let black = HexColor(red: 0, green: 0, blue: 0)
+            let white = HexColor(red: 1, green: 1, blue: 1)
+            return black.contrastRatio(with: bg) >= white.contrastRatio(with: bg) ? black : white
         }
         let bgInk = ink(colors.readerBackground)
         let line = colors.mutedText.contrastRatio(with: colors.readerBackground) >= 3.0 ? colors.mutedText

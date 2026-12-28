@@ -13,6 +13,7 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
     public let isAutomatic: Bool
     let attemptID: String?
     let fileGeneration: String?
+    let fileIdentity: String?
 
     public var documentID: DocumentID {
         DocumentID(libraryID: libraryID, relativePath: path)
@@ -49,7 +50,8 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
         metadata: ReviewSubmissionMetadata? = nil,
         isAutomatic: Bool = false,
         attemptID: String?,
-        fileGeneration: String?
+        fileGeneration: String?,
+        fileIdentity: String? = nil
     ) {
         self.id = id ?? Self.makeRequestID(libraryID: libraryID, path: path, revision: revision)
         self.libraryID = libraryID
@@ -60,6 +62,7 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
         self.isAutomatic = isAutomatic
         self.attemptID = attemptID
         self.fileGeneration = fileGeneration
+        self.fileIdentity = fileIdentity
     }
 
     public init(from decoder: any Decoder) throws {
@@ -74,6 +77,7 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
         self.isAutomatic = try container.decodeIfPresent(Bool.self, forKey: .isAutomatic) ?? false
         self.attemptID = try container.decodeIfPresent(String.self, forKey: .attemptID)
         self.fileGeneration = try container.decodeIfPresent(String.self, forKey: .fileGeneration)
+        self.fileIdentity = try container.decodeIfPresent(String.self, forKey: .fileIdentity)
     }
 
     /// Deterministic deduplication identifier bound to `(libraryID, path, revision)`.
@@ -93,6 +97,7 @@ public struct MCPReviewRequest: Codable, Equatable, Hashable, Identifiable, Send
         case isAutomatic = "is_automatic"
         case attemptID = "attempt_id"
         case fileGeneration = "file_generation"
+        case fileIdentity = "file_identity"
     }
 }
 
@@ -113,7 +118,7 @@ public enum MCPReviewDiskValidation: Equatable, Hashable, Sendable {
     case matchesCurrentDisk
     /// The file is missing, excluded, non-regular/symlink, unsupported, or has moved to another revision.
     case stale(currentDiskRevision: String?)
-    /// The library root directory itself is currently unavailable or unreadable.
+    /// The library or document is temporarily unreadable, including during an iCloud download.
     case libraryUnavailable
 }
 
@@ -292,6 +297,7 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
     let isAutomatic: Bool
     let metadataHashes: PersistedMCPReviewMetadataHashes?
     let fileGeneration: String?
+    let fileIdentity: String?
 
     init(
         requestID: String,
@@ -302,7 +308,8 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
         completedAt: Date,
         isAutomatic: Bool = false,
         metadataHashes: PersistedMCPReviewMetadataHashes? = nil,
-        fileGeneration: String? = nil
+        fileGeneration: String? = nil,
+        fileIdentity: String? = nil
     ) {
         self.requestID = requestID
         self.libraryID = libraryID
@@ -313,6 +320,7 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
         self.isAutomatic = isAutomatic
         self.metadataHashes = metadataHashes.flatMap { $0.isEmpty ? nil : $0 }
         self.fileGeneration = fileGeneration
+        self.fileIdentity = fileIdentity
     }
 
     init(from decoder: any Decoder) throws {
@@ -330,6 +338,7 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
         )
         self.metadataHashes = decodedHashes.flatMap { $0.isEmpty ? nil : $0 }
         self.fileGeneration = try container.decodeIfPresent(String.self, forKey: .fileGeneration)
+        self.fileIdentity = try container.decodeIfPresent(String.self, forKey: .fileIdentity)
     }
 
     func isEnrichedBy(_ metadata: ReviewSubmissionMetadata?) -> Bool {
@@ -368,7 +377,8 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
                 incoming: PersistedMCPReviewMetadataHashes.from(appliedMetadata ?? request.metadata),
                 preserveExisting: preserveExistingExplicit
             ),
-            fileGeneration: request.fileGeneration ?? self.fileGeneration
+            fileGeneration: request.fileGeneration ?? self.fileGeneration,
+            fileIdentity: request.fileIdentity ?? self.fileIdentity
         )
     }
 
@@ -382,5 +392,6 @@ struct PersistedMCPReviewReceipt: Codable, Equatable, Sendable {
         case isAutomatic = "is_automatic"
         case metadataHashes = "metadata_hashes"
         case fileGeneration = "file_generation"
+        case fileIdentity = "file_identity"
     }
 }

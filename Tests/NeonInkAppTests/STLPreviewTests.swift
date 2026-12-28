@@ -5,30 +5,27 @@ import simd
 import XCTest
 
 @MainActor
-final class STLPreviewTests: XCTestCase {
+final class STLPreviewTests: XCTestCase, BoolWaitUntilTestSupport {
     private static let testWatcherTimings = STLAssetWatcher.Timings(
         parentQuietPeriod: .milliseconds(15),
         fileWriteQuietPeriod: .milliseconds(35),
         settleDelay: .milliseconds(10)
     )
 
-    private actor Gate<T: Sendable> {
+    private actor Gate<T: Sendable>: TestRequestGate {
         private var continuations: [CheckedContinuation<T, any Error>?] = []
-        private var startedWaiters: [CheckedContinuation<Void, Never>] = []
-        private var startedCount = 0
+        private var closed = false
+        func requestCount() -> Int { continuations.count }
 
         func wait() async throws -> T {
-            startedCount += 1
-            let waiters = startedWaiters
-            startedWaiters.removeAll()
-            waiters.forEach { $0.resume() }
+            guard !closed else { throw CancellationError() }
             return try await withCheckedThrowingContinuation { continuations.append($0) }
         }
 
-        func waitUntilStarted(_ target: Int) async {
-            while startedCount < target {
-                await withCheckedContinuation { startedWaiters.append($0) }
-            }
+        func close() {
+            closed = true
+            for continuation in continuations { continuation?.resume(throwing: CancellationError()) }
+            continuations.removeAll()
         }
 
         func resolve(at index: Int, with result: Result<T, any Error>) {
@@ -39,6 +36,12 @@ final class STLPreviewTests: XCTestCase {
             case .failure(let error): cont.resume(throwing: error)
             }
         }
+    }
+
+    private func makeGate<T: Sendable>(_: T.Type) -> Gate<T> {
+        let gate = Gate<T>()
+        addTeardownBlock { await gate.close() }
+        return gate
     }
 
     private actor Counter {
@@ -178,9 +181,38 @@ final class STLPreviewTests: XCTestCase {
         XCTAssertEqual(STLDisplayUnit.formatDimensions(bounds: extremeDimensions, unit: .unspecified), "0.00025 × 1E+08 × 0 model units")
     }
 
-    func testStaleLoadAndThumbnailResultsAreIgnored() async {
-        let loadGate = Gate<LoadedSTLMesh>()
-        let thumbGate = Gate<Data>()
+    func testReloadRetriesFailedThumbnailAndKeepsReadyImageAndCamera() async throws {
+        let url = try makeTempDir().appendingPathComponent("part.stl")
+        let loaded = makeLoaded(revision: "unverified", url: url)
+        let attempts = Counter()
+        let png = try makeSnapshot().pngData
+        let controller = STLPreviewController(meshLoader: { _, _ in loaded }, thumbnailRenderer: { _, _ in
+            if await attempts.increment() == 1 { throw STLMeshError.ioFailure("Transient failure") }
+            return png
+        })
+        defer { controller.release() }
+        controller.start(request: .standalone(url: url), libraryLookup: { _ in nil }, appearance: .light)
+        await controller.loadTask?.value
+        await controller.thumbnailTask?.value
+        XCTAssertFalse(controller.isWatchingFile)
+        guard case .failed = controller.thumbnailState else { return XCTFail("Expected first render to fail") }
+        let camera = STLMetalCamera(zoom: 2)
+        controller.camera = camera
+        for _ in 0..<2 {
+            controller.reload()
+            await controller.loadTask?.value
+            await controller.thumbnailTask?.value
+            XCTAssertEqual(controller.thumbnailState, .ready(png))
+            XCTAssertNotNil(controller.thumbnailImage)
+            XCTAssertEqual(controller.camera, camera)
+        }
+        let count = await attempts.value
+        XCTAssertEqual(count, 2)
+    }
+
+    func testStaleLoadAndThumbnailResultsAreIgnored() async throws {
+        let loadGate = makeGate(LoadedSTLMesh.self)
+        let thumbGate = makeGate(Data.self)
         let urlA = URL(fileURLWithPath: "/tmp/a.stl")
         let urlB = URL(fileURLWithPath: "/tmp/b.stl")
         let loadedA = makeLoaded(revision: "rev-a", url: urlA)
@@ -190,35 +222,36 @@ final class STLPreviewTests: XCTestCase {
             meshLoader: { _, _ in try await loadGate.wait() },
             thumbnailRenderer: { _, _ in try await thumbGate.wait() }
         )
+        defer { controller.release() }
 
         controller.start(request: .standalone(url: urlA), libraryLookup: { _ in nil }, appearance: .light)
-        await loadGate.waitUntilStarted(1)
+        try await waitForRequest(1, on: loadGate)
+        let staleLoad = try XCTUnwrap(controller.loadTask)
         controller.start(request: .standalone(url: urlB), libraryLookup: { _ in nil }, appearance: .light)
-        await loadGate.waitUntilStarted(2)
+        try await waitForRequest(2, on: loadGate)
 
         await loadGate.resolve(at: 1, with: .success(loadedB))
         await controller.loadTask?.value
         await loadGate.resolve(at: 0, with: .success(loadedA))
-        await Task.yield()
+        await staleLoad.value
         XCTAssertEqual(controller.state, .loaded(loadedB))
 
-        await thumbGate.waitUntilStarted(1)
+        try await waitForRequest(1, on: thumbGate)
+        let staleThumbnail = try XCTUnwrap(controller.thumbnailTask)
         controller.updateAppearance(.dark)
-        await thumbGate.waitUntilStarted(2)
+        try await waitForRequest(2, on: thumbGate)
         let darkThumb = Data("dark".utf8)
         await thumbGate.resolve(at: 1, with: .success(darkThumb))
         await controller.thumbnailTask?.value
         await thumbGate.resolve(at: 0, with: .success(Data("light".utf8)))
-        await Task.yield()
+        await staleThumbnail.value
         XCTAssertEqual(controller.thumbnailState, .ready(darkThumb))
-
-        controller.release()
     }
 
-    func testLiveLibraryValidationAndIgnoreFailuresAfterDismissOrSwitch() async {
+    func testLiveLibraryValidationAndIgnoreFailuresAfterDismissOrSwitch() async throws {
         let libID = UUID()
         var currentLibrary: LibraryRecord? = LibraryRecord(id: libID, displayName: "Lab", rootPath: "/tmp/lab", exclusions: [".git"])
-        let gate = Gate<LoadedSTLMesh>()
+        let gate = makeGate(LoadedSTLMesh.self)
         let url = URL(fileURLWithPath: "/tmp/lab/part.stl")
         let req = STLPreviewRequest.libraryAsset(libraryID: libID, relativePath: "part.stl", sourceDocumentID: DocumentID(libraryID: libID, relativePath: "doc.md"))
 
@@ -226,15 +259,16 @@ final class STLPreviewTests: XCTestCase {
             meshLoader: { _, _ in try await gate.wait() },
             thumbnailRenderer: { _, _ in Data("ok".utf8) }
         )
+        defer { controller.release() }
 
         @MainActor final class PreviewContext { var valid = true }
         let context = PreviewContext()
         controller.start(request: req, libraryLookup: { _ in currentLibrary }, appearance: .light, isContextValid: { context.valid })
-        await gate.waitUntilStarted(1)
+        try await waitForRequest(1, on: gate)
         // Mutate live library exclusions mid-load: stale result must trigger fresh reload against live library.
         currentLibrary = LibraryRecord(id: libID, displayName: "Lab", rootPath: "/tmp/lab", exclusions: [".git", "part.stl"])
         await gate.resolve(at: 0, with: .success(makeLoaded(revision: "stale", url: url)))
-        await gate.waitUntilStarted(2)
+        try await waitForRequest(2, on: gate)
         XCTAssertEqual(controller.state, .loading)
         await gate.resolve(at: 1, with: .failure(STLMeshError.excludedPath("part.stl")))
         await controller.loadTask?.value
@@ -242,7 +276,7 @@ final class STLPreviewTests: XCTestCase {
 
         // Failure after switched document is ignored.
         controller.reload()
-        await gate.waitUntilStarted(3)
+        try await waitForRequest(3, on: gate)
         context.valid = false
         await gate.resolve(at: 2, with: .failure(STLMeshError.ioFailure("late error")))
         await controller.loadTask?.value
@@ -251,10 +285,11 @@ final class STLPreviewTests: XCTestCase {
         // Failure after dismissal is ignored and watcher/state released.
         context.valid = true
         controller.reload()
-        await gate.waitUntilStarted(4)
+        try await waitForRequest(4, on: gate)
+        let dismissedLoad = try XCTUnwrap(controller.loadTask)
         controller.release()
         await gate.resolve(at: 3, with: .failure(STLMeshError.ioFailure("after dismiss")))
-        await Task.yield()
+        await dismissedLoad.value
         XCTAssertEqual(controller.state, .loading)
         XCTAssertFalse(controller.isWatchingFile)
     }
@@ -265,7 +300,7 @@ final class STLPreviewTests: XCTestCase {
         try asciiSTL(scale: 2).write(to: file)
         var library = LibraryRecord(id: UUID(), displayName: "Lab", rootPath: directory.path, exclusions: [])
         let source = DocumentID(libraryID: library.id, relativePath: "doc.md")
-        let image = Gate<Data>()
+        let image = makeGate(Data.self)
         let controller = STLPreviewController(thumbnailRenderer: { _, _ in try await image.wait() })
         defer { controller.release() }
         controller.start(
@@ -274,7 +309,7 @@ final class STLPreviewTests: XCTestCase {
         )
         await controller.loadTask?.value
         guard controller.isWatchingFile else { return XCTFail("Expected a verified watch") }
-        await image.waitUntilStarted(1)
+        try await waitForRequest(1, on: image)
         library.exclusions = ["part.stl"]
         let pending = controller.thumbnailTask
         await image.resolve(at: 0, with: .success(Data("stale".utf8)))
@@ -311,7 +346,7 @@ final class STLPreviewTests: XCTestCase {
 
         try asciiSTL(scale: 4).write(to: stlURL, options: .atomic)
 
-        try await waitUntil {
+        try await waitForState {
             if case .loaded(let updated) = controller.state { updated.contentRevision != first.contentRevision } else { false }
         }
         await controller.thumbnailTask?.value
@@ -331,14 +366,10 @@ final class STLPreviewTests: XCTestCase {
         XCTAssertNil(controller.thumbnailImage)
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(4)
-        while !condition() {
-            guard ContinuousClock.now < deadline else {
-                XCTFail("The model did not reach its expected state", line: line)
-                return
-            }
-            try await Task.sleep(for: .milliseconds(10))
+    private func waitForState(_ condition: @MainActor () -> Bool, line: UInt = #line) async throws {
+        guard await waitUntil(timeout: 4, condition: { condition() }) else {
+            XCTFail("The model did not reach its expected state", line: line)
+            throw CancellationError()
         }
     }
 
@@ -381,13 +412,13 @@ final class STLPreviewTests: XCTestCase {
 
         // In-place edit (same inode) and atomic replace (new inode) both refresh
         try asciiSTL(scale: 2).write(to: stlURL)
-        try await waitUntil { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 2 } else { false } }
+        try await waitForState { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 2 } else { false } }
         await controller.thumbnailTask?.value
         let inPlaceLoads = await loads.value
         XCTAssertEqual(inPlaceLoads, 2)
 
         try asciiSTL(scale: 4).write(to: stlURL, options: .atomic)
-        try await waitUntil { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 4 } else { false } }
+        try await waitForState { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 4 } else { false } }
         await controller.thumbnailTask?.value
         let atomicLoads = await loads.value
         XCTAssertEqual(atomicLoads, 3)
@@ -397,7 +428,7 @@ final class STLPreviewTests: XCTestCase {
         try asciiSTL(scale: 9).write(to: outside)
         try FileManager.default.removeItem(at: stlURL)
         try FileManager.default.createSymbolicLink(at: stlURL, withDestinationURL: outside)
-        try await waitUntil { if case .failed = controller.state { true } else { false } }
+        try await waitForState { if case .failed = controller.state { true } else { false } }
         XCTAssertEqual(controller.state, .failed(STLMeshError.symlinkNotAllowed("models/part.stl").localizedDescription))
         XCTAssertFalse(controller.isWatchingFile)
         controller.release()
@@ -419,17 +450,17 @@ final class STLPreviewTests: XCTestCase {
         controller.selectedUnit = .millimeters
 
         try Data().write(to: url)
-        try await waitUntil { if case .failed = controller.state { true } else { false } }
+        try await waitForState { if case .failed = controller.state { true } else { false } }
         XCTAssertTrue(controller.isWatchingFile)
         XCTAssertNil(controller.thumbnailImage)
         try asciiSTL(scale: 2).write(to: url)
-        try await waitUntil { if case .loaded(let part) = controller.state { part.mesh.bounds.maxExtent == 2 } else { false } }
+        try await waitForState { if case .loaded(let part) = controller.state { part.mesh.bounds.maxExtent == 2 } else { false } }
 
         try FileManager.default.removeItem(at: url)
-        try await waitUntil { if case .failed = controller.state { true } else { false } }
+        try await waitForState { if case .failed = controller.state { true } else { false } }
         XCTAssertTrue(controller.isWatchingFile)
         try asciiSTL(scale: 3).write(to: url, options: .atomic)
-        try await waitUntil { if case .loaded(let part) = controller.state { part.mesh.bounds.maxExtent == 3 } else { false } }
+        try await waitForState { if case .loaded(let part) = controller.state { part.mesh.bounds.maxExtent == 3 } else { false } }
         XCTAssertEqual(controller.camera.zoom, 2)
         XCTAssertEqual(controller.viewMode, .interactive)
         XCTAssertEqual(controller.selectedUnit, .millimeters)
@@ -441,7 +472,7 @@ final class STLPreviewTests: XCTestCase {
         try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
         let stlURL = realDir.appendingPathComponent("box.stl")
         try asciiSTL(scale: 1).write(to: stlURL, options: .atomic)
-        let pauseGate = Gate<Void>(), loads = Counter()
+        let pauseGate = makeGate(Void.self), loads = Counter()
         let controller = STLPreviewController(
             meshLoader: { req, _ in
                 let call = await loads.increment()
@@ -453,14 +484,15 @@ final class STLPreviewTests: XCTestCase {
             thumbnailRenderer: { m, _ in Data("t-\(m.bounds.maxExtent)".utf8) },
             watcherTimings: Self.testWatcherTimings
         )
+        defer { controller.release() }
 
         controller.start(request: .standalone(url: stlURL), libraryLookup: { _ in nil }, appearance: .light)
-        await pauseGate.waitUntilStarted(1)
+        try await waitForRequest(1, on: pauseGate)
         XCTAssertFalse(controller.isWatchingFile)
         try asciiSTL(scale: 5).write(to: stlURL, options: .atomic)
         await pauseGate.resolve(at: 0, with: .success(()))
 
-        try await waitUntil { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 5 } else { false } }
+        try await waitForState { if case .loaded(let m) = controller.state { m.mesh.bounds.maxExtent == 5 } else { false } }
         let loadCount = await loads.value
         XCTAssertEqual(loadCount, 2)
         XCTAssertTrue(controller.isWatchingFile)
@@ -471,6 +503,5 @@ final class STLPreviewTests: XCTestCase {
         await controller.loadTask?.value
         XCTAssertEqual(controller.state, .failed(STLMeshError.symlinkNotAllowed("box.stl").localizedDescription))
         XCTAssertFalse(controller.isWatchingFile)
-        controller.release()
     }
 }

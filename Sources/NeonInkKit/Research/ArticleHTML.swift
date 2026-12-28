@@ -21,6 +21,7 @@ extension NativeArticleExtractor {
         for content in [article.article, article.main, article.body ?? root].compactMap({ $0 }) {
             var candidate = article
             try candidate.write(content)
+            try candidate.checkSize()
             if !candidate.output.isEmpty {
                 selectionText = candidate.selectionText(content)
                 article = candidate
@@ -108,15 +109,21 @@ private struct ArticleHTML {
         return node.children.map { plain($0) }.joined()
     }
 
+    private static let paragraphs: Set<String> = ["p", "div", "section", "article", "tr", "figure"]
+
     /// Selections need the original prose, without Markdown escapes or link destinations.
     func selectionText(_ root: xmlNodePtr) -> String {
         var text = ""
         func visit(_ node: xmlNodePtr) {
-            if let value = node.text { text += value; return }
+            if let value = node.text {
+                text += value.components(separatedBy: .newlines).joined(separator: " ")
+                return
+            }
             guard node.pointee.type == XML_ELEMENT_NODE, !ignored(node), node.tag != "head" else { return }
-            let block = ["br", "li", "p", "div", "pre", "tr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"].contains(node.tag)
+            let block = Self.paragraphs.contains(node.tag) || ["br", "li", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"].contains(node.tag)
             if block { text += "\n" }
-            for child in node.children { visit(child) }
+            if node.tag == "pre" { text += plain(node) }
+            else { for child in node.children { visit(child) } }
             if block { text += "\n" }
             if node.tag == "td" || node.tag == "th" { text += " " }
         }
@@ -132,8 +139,12 @@ private struct ArticleHTML {
         if paragraph && !output.hasSuffix("\n\n") { output += "\n" }
     }
 
-    mutating func write(_ node: xmlNodePtr) throws {
+    func checkSize() throws {
         guard output.utf8.count <= NativeArticleExtractor.byteLimit * 3 else { throw URLError(.dataLengthExceedsMaximum) }
+    }
+
+    mutating func write(_ node: xmlNodePtr) throws {
+        try checkSize()
         if let text = node.text {
             if text.first?.isWhitespace == true { space() }
             appendText(CollectedMarkdown.singleLine(text))
@@ -164,22 +175,27 @@ private struct ArticleHTML {
                 line()
             } else {
                 if output.utf8.last == 96 { output += " " }
-                let pad = value.utf8.first == 96 || value.utf8.last == 96 ? " " : ""
                 let inline = value.components(separatedBy: .newlines).joined(separator: " ")
+                let spaced = inline.utf8.first == 32 && inline.utf8.last == 32 && inline.utf8.contains { $0 != 32 }
+                let pad = inline.utf8.first == 96 || inline.utf8.last == 96 || spaced ? " " : ""
                 output += fence + pad + inline + pad + fence
             }
             return
         case "a":
-            let label = CollectedMarkdown.escape(CollectedMarkdown.singleLine(plain(node)))
+            let raw = plain(node)
+            if raw.first?.isWhitespace == true { space() }
+            let label = CollectedMarkdown.singleLine(raw)
             guard !label.isEmpty else { return }
             if let href = node.attribute("href"), let link = URL(string: href, relativeTo: base ?? url)?.absoluteURL,
                NativeArticleExtractor.isEligiblePublicURL(link) {
                 if output.last == "!" { output += " " }
-                output += "[\(label)](<\(link.absoluteString)>)"
-            } else { appendText(CollectedMarkdown.singleLine(plain(node))) }
+                output += "[\(CollectedMarkdown.escape(label))](<\(link.absoluteString)>)"
+            } else { appendText(label) }
+            if raw.last?.isWhitespace == true { space() }
             return
         case "h1", "h2", "h3", "h4", "h5", "h6":
             line()
+            guard !plain(node).allSatisfy(\.isWhitespace) else { return }
             output += String(repeating: "#", count: Int(tag.dropFirst()) ?? 1) + " "
             for child in node.children { try writeHeading(child) }
             line()
@@ -205,11 +221,11 @@ private struct ArticleHTML {
                 indent = String(repeating: " ", count: marker.count)
                 try prefixedBlock(item, first: marker, continuation: indent)
                 line(false)
-                number += 1
+                number = min(number + 1, 999999999)
             }
             line()
             return
-        case "p", "div", "section", "article", "tr", "figure": line()
+        case _ where Self.paragraphs.contains(tag): line()
         case "td", "th":
             space()
             for child in node.children { try write(child) }
@@ -242,22 +258,12 @@ private struct ArticleHTML {
         if !outer.isEmpty {
             output += first + outer.replacingOccurrences(of: "\n", with: "\n" + continuation)
         }
-        guard output.utf8.count <= NativeArticleExtractor.byteLimit * 3 else { throw URLError(.dataLengthExceedsMaximum) }
+        try checkSize()
     }
 
     mutating func appendText(_ text: String) {
-        var escaped = CollectedMarkdown.escape(text)
         let prefix = Array(output.utf8.reversed().prefix(10).prefix(while: { $0 != 10 }))
-        if prefix.isEmpty, let first = escaped.first, "-+=".contains(first) {
-            escaped = "\\" + escaped
-        } else if prefix.allSatisfy({ (48...57).contains($0) }) {
-            let digits = escaped.prefix(while: { $0.isNumber })
-            let rest = escaped.dropFirst(digits.count)
-            if (1...9).contains(prefix.count + digits.count), let delimiter = rest.first, ".)".contains(delimiter) {
-                escaped = digits + "\\" + rest
-            }
-        }
-        output += escaped
+        output += CollectedMarkdown.escapeProse(text, reversedPrefix: prefix)
     }
 
     mutating func space() {

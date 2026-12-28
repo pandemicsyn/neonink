@@ -69,9 +69,10 @@ public actor MermaidSnapshotDiskCache {
 
         var items: [(name: String, bytes: Int, sec: Int, nsec: Int)] = []
         var total = 0
-        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: Self.isCacheEntry) {
+        for file in Self.cacheFiles(in: dirFD) {
             var st = stat()
             guard Darwin.fstatat(dirFD, file, &st, AT_SYMLINK_NOFOLLOW) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            if file.hasSuffix(".tmp"), AppStateFileStorage.unlinkRegularFile(named: file, inDirectoryFD: dirFD) { continue }
             let sz = max(0, Int(st.st_size))
             total += min(sz, Int.max - total)
             items.append((file, sz, st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec))
@@ -80,7 +81,7 @@ public actor MermaidSnapshotDiskCache {
         guard count > maxEntries || total > maxTotalBytes else { return }
         for item in items.filter({ $0.name != name }).sorted(by: { ($0.sec, $0.nsec, $0.name) < ($1.sec, $1.nsec, $1.name) })
             where count > maxEntries || total > maxTotalBytes {
-            AppStateFileStorage.unlinkRegularFile(named: item.name, inDirectoryFD: dirFD)
+            guard AppStateFileStorage.unlinkRegularFile(named: item.name, inDirectoryFD: dirFD) else { continue }
             count -= 1
             total = max(0, total - item.bytes)
         }
@@ -89,13 +90,24 @@ public actor MermaidSnapshotDiskCache {
     public func clear() {
         guard case .opened(let dirFD) = AppStateFileStorage.openExistingDirectoryChain(baseURL: cacheDirectoryURL, childNames: []) else { return }
         defer { _ = Darwin.close(dirFD) }
-        for file in AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD, matching: Self.isCacheEntry) {
+        for file in Self.cacheFiles(in: dirFD) {
             AppStateFileStorage.unlinkRegularFile(named: file, inDirectoryFD: dirFD)
         }
     }
 
-    private static func isCacheEntry(_ name: String) -> Bool {
-        name.hasSuffix(ext) && DocumentRevisionHasher.isValidRevision(name.dropLast(ext.count))
+    private static func cacheFiles(in dirFD: Int32) -> [String] {
+        // A killed writer cannot clean up its staging file. Allow a day for other
+        // processes to finish writes and match only the atomic writer's exact names.
+        let cutoff = time(nil) - 86_400
+        return AppStateFileStorage.listRegularFileCandidates(inDirectoryFD: dirFD) { name in
+            if name.hasSuffix(ext) { return DocumentRevisionHasher.isValidRevision(name.dropLast(ext.count)) }
+            guard name.hasPrefix("."), name.hasSuffix(".tmp") else { return false }
+            let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count == 5, DocumentRevisionHasher.isValidRevision(parts[1]), parts[2] == "mermaid",
+                  let uuid = UUID(uuidString: String(parts[3])), uuid.uuidString == parts[3] else { return false }
+            var st = stat()
+            return Darwin.fstatat(dirFD, name, &st, AT_SYMLINK_NOFOLLOW) == 0 && st.st_mtimespec.tv_sec < cutoff
+        }
     }
 
     private static func encode(_ snap: MermaidSnapshot, for key: MermaidCacheKey) -> Data? {

@@ -204,15 +204,6 @@ final class ReaderDisplayProbe: NSObject {
             return XCTFail("Scrolls and both jumps must move forward.")
         }
         let budget = 1000.0 / Double(hz)
-        func summary(_ values: [Double]) -> [String: Double] {
-            let sorted = values.sorted()
-            return [
-                "median_ms": sorted[hz / 2],
-                "p95_ms": sorted[Int(ceil(Double(hz) * 0.95)) - 1],
-                "max_ms": sorted[hz - 1],
-                "over_1_5_frames": Double(sorted.count { $0 > budget * 1.5 })
-            ]
-        }
         for (index, phase) in ["idle", "scroll", "fast_scroll", "cold_jumps"].enumerated() {
             let slice = intervals[(index * hz)..<((index + 1) * hz)]
             let result: [String: Any] = [
@@ -223,11 +214,23 @@ final class ReaderDisplayProbe: NSObject {
                 "viewport_points": [Double(settledViewport.width), Double(settledViewport.height)],
                 "document_revision": documentRevision,
                 "intervals": hz,
-                "display": summary(slice.map(\.display)),
-                "host": summary(slice.map(\.host))
+                "display": Self.summary(slice.map(\.display), budget: budget),
+                "host": Self.summary(slice.map(\.host), budget: budget)
             ]
             let json = try JSONSerialization.data(withJSONObject: result, options: .sortedKeys)
             print("[NeonInkDisplay] " + String(decoding: json, as: UTF8.self))
         }
+    }
+
+    static func summary(_ values: [Double], budget: Double) -> [String: Double] {
+        let sorted = values.sorted()
+        let count = sorted.count
+        precondition(count > 0)
+        return [
+            "median_ms": (sorted[(count - 1) / 2] + sorted[count / 2]) / 2,
+            "p95_ms": sorted[Int(ceil(Double(count) * 0.95)) - 1],
+            "max_ms": sorted[count - 1],
+            "over_1_5_frames": Double(sorted.count { $0 > budget * 1.5 })
+        ]
     }
 }

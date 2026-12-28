@@ -20,6 +20,7 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
     /// Relaunches with the note and its collection selected while the note’s library is away.
     private func relaunchOffline(note text: String = "# Fresh Snow\n#travel\n") async throws -> (AppStore, Trip) {
         let workspace = try makeTempDirectory(prefix: "OfflineRecovery")
+        addTeardownBlock { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Northlight", isDirectory: true)
         let otherRoot = workspace.appendingPathComponent("Studio", isDirectory: true)
         _ = try writeUTF8(text, to: "Trips/Fresh Snow.md", in: root)
@@ -49,7 +50,6 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
             store.banners.dismissBanner()
             store.shutdownMonitoring()
             await store.changeMonitor.shutdown()
-            try? FileManager.default.removeItem(at: workspace)
         }
         await store.restoreOnLaunchTask?.value
         let settled = await waitUntil { store.offlineLibraryIDs == [library.id] && store.scanningLibraryIDs.isEmpty }

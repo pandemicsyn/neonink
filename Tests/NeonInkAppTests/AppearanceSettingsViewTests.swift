@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 import NeonInkCore
@@ -6,6 +7,73 @@ import XCTest
 
 @MainActor
 final class AppearanceSettingsViewTests: XCTestCase {
+    func testWorkspaceShowsAccentIndependentlyOfExtendedLinksAndSelection() throws {
+        var colors = ThemeCatalog.resolveColors(for: try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper")))
+        colors.accent = try XCTUnwrap(HexColor("#00FF00"))
+        colors.selection = colors.accent
+        let preview = ThemeWorkspacePreview(colors: colors, extended: true, role: .accent)
+            .frame(width: 540).accentColor(.blue)
+        let renderer = ImageRenderer(content: preview)
+        renderer.scale = 2
+        let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        // The selected background and the completed row mark must occupy separate bands.
+        var bands = 0
+        var previous = false
+        for y in 0..<image.pixelsHigh {
+            let green = (0..<image.pixelsWide).contains { x in
+                guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return c.greenComponent > 0.9 && c.redComponent < 0.25 && c.blueComponent < 0.25
+            }
+            if green && !previous { bands += 1 }
+            previous = green
+        }
+        XCTAssertGreaterThanOrEqual(bands, 2)
+    }
+
+    func testReaderAccentInkAccountsForTransparencyAndCapsuleOpacity() throws {
+        var colors = ThemeCatalog.resolveColors(for: try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper")))
+        let white = try XCTUnwrap(HexColor("#FFFFFF"))
+        let black = try XCTUnwrap(HexColor("#000000"))
+        colors.readerBackground = black
+        colors.accent = try XCTUnwrap(HexColor("#FFFFFF00"))
+        XCTAssertEqual(colors.readerAccentInk(), white)
+        colors.readerBackground = white
+        colors.accent = try XCTUnwrap(HexColor("#00000000"))
+        XCTAssertEqual(colors.readerAccentInk(), black)
+        colors.accent = try XCTUnwrap(HexColor("#727272"))
+        XCTAssertEqual(colors.readerAccentInk(), white)
+        XCTAssertEqual(colors.readerAccentInk(opacity: 0.95), black)
+    }
+
+    func testContrastWarningDistinguishesRoundedFailureFromThreshold() throws {
+        var colors = ThemeCatalog.resolveColors(for: try XCTUnwrap(ThemeCatalog.builtInTheme(id: "paper")))
+        colors.readerBackground = try XCTUnwrap(HexColor("#FFFFFF"))
+        colors.link = try XCTUnwrap(HexColor("#777777"))
+        let borderline = try XCTUnwrap(colors.contrastReport().issues.first { $0.id == "link" })
+        XCTAssertEqual(ThemeLowContrastWarningCard.ratioDescription(borderline), "< 4.5:1 (recommend ≥ 4.5:1)")
+        colors.link = colors.readerBackground
+        let invisible = try XCTUnwrap(colors.contrastReport().issues.first { $0.id == "link" })
+        XCTAssertEqual(ThemeLowContrastWarningCard.ratioDescription(invisible), "1.0:1 (recommend ≥ 4.5:1)")
+    }
+
+    func testWidthChangeReachesRendererDuringColorPreview() throws {
+        let store = AppearanceStore()
+        let theme = try XCTUnwrap(ThemeCatalog.builtInTheme(id: "midnight"))
+        store.beginLivePreview(theme: theme, useExtendedPalette: false)
+        var rendered: ResolvedThemeSnapshot?
+        store.reRenderPreservingAnchor = { [weak store] in rendered = store?.activeThemeSnapshot }
+        store.updateTypography {
+            $0.measure = .custom
+            $0.columnWidth = 900
+        }
+        let expected = ResolvedThemeSnapshot(theme: theme, colors: ThemeCatalog.resolveColors(for: theme),
+                                             useExtendedPalette: false, typography: ReadingTypographySettings(columnWidth: 900))
+        XCTAssertEqual(rendered, expected)
+        XCTAssertEqual(store.livePreviewOverride, expected)
+        store.endLivePreview()
+        XCTAssertEqual(store.activeThemeSnapshot.typography, expected.typography)
+    }
+
     func testLiveCollisionOverridesOriginalDuplicateNotice() {
         let existing = ["Night", "Day"]
         XCTAssertEqual(ThemeImportNameNotice.notice(name: "Night 2", existing: existing, wasDuplicate: true), .renamed)

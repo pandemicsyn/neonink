@@ -11,7 +11,7 @@ actor ControllableMermaidRenderer: MermaidSnapshotRendering {
     private var failNext = false
     private var paused = false
     private var pauseGates: [CheckedContinuation<Void, Never>] = []
-    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    nonisolated let firstStart = OneShotTestSignal()
 
     init(version: String = "fake-v1") {
         self.rendererVersion = version
@@ -21,19 +21,13 @@ actor ControllableMermaidRenderer: MermaidSnapshotRendering {
     func setFailNext(_ value: Bool) { failNext = value }
     func recordedStarts() -> [String] { startedSources }
 
-    func waitForStartCount(_ target: Int) async {
-        while startedSources.count < target {
-            await withCheckedContinuation { startWaiters.append($0) }
-        }
-    }
-
     func releaseAll() {
         while !pauseGates.isEmpty { pauseGates.removeFirst().resume() }
     }
 
     func render(source: String, theme: MermaidThemeStyle, targetWidth: CGFloat, scale: CGFloat) async -> Result<MermaidSnapshot, MermaidFailureReason> {
         startedSources.append(source)
-        while !startWaiters.isEmpty { startWaiters.removeFirst().resume() }
+        if startedSources.count == 1 { firstStart.signal() }
 
         if paused {
             await withTaskCancellationHandler {
@@ -60,21 +54,40 @@ actor ControllableMermaidRenderer: MermaidSnapshotRendering {
     static func makeSnapshot(width: Int, height: Int, scale: CGFloat, rgb: (UInt8, UInt8, UInt8)) -> MermaidSnapshot? {
         let pxW = max(1, Int((CGFloat(width) * scale).rounded()))
         let pxH = max(1, Int((CGFloat(height) * scale).rounded()))
-        var bytes = [UInt8](repeating: 255, count: pxW * pxH * 4)
-        for i in stride(from: 0, to: bytes.count, by: 4) {
-            bytes[i] = rgb.0
-            bytes[i + 1] = rgb.1
-            bytes[i + 2] = rgb.2
-        }
-        guard let ctx = CGContext(
-            data: &bytes, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: pxW * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let cg = ctx.makeImage() else { return nil }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: pxW * 4,
+                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.setFillColor(red: CGFloat(rgb.0) / 255, green: CGFloat(rgb.1) / 255, blue: CGFloat(rgb.2) / 255, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: pxW, height: pxH))
+        guard let cg = ctx.makeImage() else { return nil }
         return MermaidSnapshot(cgImage: cg, intrinsicSize: CGSize(width: width, height: height), scale: scale)
     }
 }
 
 final class MermaidSnapshotServiceTests: XCTestCase {
+    func testFakeSnapshotPreservesOpaquePixelsAcrossPNGRoundTrip() throws {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        for scale in [CGFloat(1), CGFloat(2)] {
+            let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 4, height: 3, scale: scale, rgb: (30, 34, 42)))
+            let decoded = try XCTUnwrap(MermaidSnapshot(pngData: snapshot.pngData, intrinsicSize: snapshot.intrinsicSize, scale: scale))
+            for image in [snapshot.cgImage, decoded.cgImage] {
+                XCTAssertEqual(image.width, 4 * Int(scale))
+                XCTAssertEqual(image.height, 3 * Int(scale))
+                let context = try XCTUnwrap(CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    space: space, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let pixel = try withExtendedLifetime(context) {
+                    Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: 4))
+                }
+                XCTAssertEqual(pixel, [30, 34, 42, 255])
+            }
+        }
+    }
+
     func testCacheKeyVariesAcrossSourceVersionThemeScaleAndWidth() {
         let base = MermaidCacheKey(source: "graph TD\nA-->B", rendererVersion: "v1", theme: .lightDefault, scale: 2.0, width: 720)
         XCTAssertNotEqual(base, MermaidCacheKey(source: "graph TD\nA-->B ", rendererVersion: "v1", theme: .lightDefault, scale: 2.0, width: 720))
@@ -135,7 +148,12 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let visReq = MermaidSnapshotRequest(source: "graph TD\nVis-->3", theme: .lightDefault, targetWidth: 600, priority: .visible)
 
         let activeTask = Task { await service.snapshot(for: activeReq) }
-        await renderer.waitForStartCount(1)
+        guard await renderer.firstStart.wait() else {
+            activeTask.cancel()
+            await renderer.setPaused(false)
+            await renderer.releaseAll()
+            return XCTFail("The first Mermaid render never started")
+        }
 
         let bgTask = Task { await service.snapshot(for: bgReq) }
         let visTask1 = Task { await service.snapshot(for: visReq) }
@@ -176,6 +194,8 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         }
         let startsBefore = await renderer.recordedStarts()
         XCTAssertTrue(startsBefore.isEmpty)
+        let started = await renderer.firstStart.wait(timeout: .zero)
+        XCTAssertFalse(started, "Invalid requests must leave the render start signal unset")
 
         let validReq = MermaidSnapshotRequest(source: "graph TD\nA-->B", theme: .lightDefault, targetWidth: 600)
         await renderer.setFailNext(true)
@@ -203,7 +223,12 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let queuedReq = MermaidSnapshotRequest(source: "graph TD\nC-->D", theme: .lightDefault, targetWidth: 600, scopeID: scopeID, generation: 0)
 
         let activeTask1 = Task { await service.snapshot(for: activeReq) }
-        await renderer.waitForStartCount(1)
+        guard await renderer.firstStart.wait() else {
+            activeTask1.cancel()
+            await renderer.setPaused(false)
+            await renderer.releaseAll()
+            return XCTFail("The first Mermaid render never started")
+        }
         let activeTask2 = Task { await service.snapshot(for: activeReq) }
         let queuedTask = Task { await service.snapshot(for: queuedReq) }
         await Task.yield()
@@ -277,6 +302,23 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertNil(loadedViaLink)
     }
 
+    func testEvictionContinuesAfterImmutableOldestEntry() async throws {
+        let root = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid")
+        let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: root, configuration: .init(maxDiskEntries: 2))
+        let snapshot = try XCTUnwrap(ControllableMermaidRenderer.makeSnapshot(width: 100, height: 60, scale: 1, rgb: (40, 80, 120)))
+        let keys = ["old", "middle", "new"].map { MermaidCacheKey(source: $0, rendererVersion: "1", theme: .lightDefault, scale: 1, width: 400) }
+        let paths = keys.map { root.appendingPathComponent($0.digest + ".mermaid").path }
+        await cache.store(snapshot, for: keys[0])
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: paths[0])
+        XCTAssertEqual(chflags(paths[0], UInt32(UF_IMMUTABLE)), 0)
+        defer { chflags(paths[0], 0) }
+        await cache.store(snapshot, for: keys[1])
+        await cache.store(snapshot, for: keys[2])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths[0]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: paths[1]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: paths[2]))
+    }
+
     func testCacheValidatesDimensionsAndEntryOwnership() async throws {
         let root = try makeAutoCleaningTempDirectory(prefix: "NeonInkMermaid")
         let cache = MermaidSnapshotDiskCache(cacheDirectoryURL: root, configuration: .init(maxDiskEntries: 1))
@@ -287,9 +329,18 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         XCTAssertNotEqual(key(.greatestFiniteMagnitude), key(400))
         XCTAssertNotEqual(key(400.1), key(400.2))
         XCTAssertNil(MermaidSnapshot(pngData: snapshot.pngData, intrinsicSize: CGSize(width: 9_999, height: 60), scale: 1))
-        let keep = ["keep.tmp", "keep.mermaid"].map { root.appendingPathComponent($0) }
-        for file in keep { try Data([1]).write(to: file) }
+        let prefix = "." + key(400).digest + ".mermaid."
+        let abandoned = root.appendingPathComponent(prefix + UUID().uuidString + ".tmp")
+        let recent = root.appendingPathComponent(prefix + UUID().uuidString + ".tmp")
+        let keep = ["keep.tmp", "keep.mermaid", prefix + "invalid.tmp", ".invalid.mermaid." + UUID().uuidString + ".tmp"].map { root.appendingPathComponent($0) }
+        func writeOldFile(_ file: URL) throws {
+            try Data([1]).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: file.path)
+        }
+        for file in keep + [abandoned] { try writeOldFile(file) }
+        try Data([1]).write(to: recent)
         await cache.store(snapshot, for: key(400))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
         let file = root.appendingPathComponent(key(400).digest + ".mermaid")
         let renamed = root.appendingPathComponent(key(500).digest + ".mermaid")
         var data = try Data(contentsOf: file)
@@ -301,9 +352,23 @@ final class MermaidSnapshotServiceTests: XCTestCase {
         let wrongWidth = await cache.load(for: key(400))
         XCTAssertNil(wrongWidth)
         await cache.store(snapshot, for: key(400))
+        try writeOldFile(abandoned)
         await cache.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recent.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
         for file in keep { XCTAssertEqual(try Data(contentsOf: file), Data([1])) }
+    }
+
+    func testMidtonePaletteUsesReadableInkOnNodesAndBackground() throws {
+        var colors = AppearancePreferences.default.resolvedColors(for: .light)
+        colors.readerBackground = try XCTUnwrap(HexColor("#777777"))
+        colors.codeBackground = colors.readerBackground
+        colors.text = try XCTUnwrap(HexColor("#FFFFFF"))
+        let theme = MermaidThemeStyle(appearance: .light, colors: colors)
+        XCTAssertTrue(theme.isReadable)
+        XCTAssertEqual(theme.themeVariables()["primaryTextColor"], "#000000")
+        XCTAssertEqual(theme.themeVariables()["textColor"], "#000000")
     }
 
     func testThemeStyleLightAndDarkReadability() {

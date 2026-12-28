@@ -7,6 +7,57 @@ import XCTest
 
 @MainActor
 final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
+    func testDrainWarnsOncePerStorageFailureAndDeliversAfterDownload() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let path = "Plan.md"
+        _ = try writeUTF8("# Plan", to: path, in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
+        let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent("Support"), libraries: [library])
+        defer { store.shutdownMonitoring() }
+        let snapshot = try await scanSnapshot(for: library)
+        await store.applySuccessfulSnapshot(snapshot, reconciliation: nil, isInitialBaseline: true)
+
+        let queue = store.mcpReviewQueue
+        try queue.submit(library: library, path: path, revision: sha256("# Plan"))
+        let request = try XCTUnwrap(queue.pendingRequests().first)
+        let directory = queue.pendingDirectoryURL.path
+        defer { _ = chmod(directory, 0o700) }
+        XCTAssertEqual(chmod(directory, 0o300), 0)
+        await store.drainMCPReviewQueue()
+        let warning = try XCTUnwrap(store.statusBanner)
+        XCTAssertEqual(warning.kind, .warning)
+        XCTAssertTrue(warning.message.contains("review requests"))
+        XCTAssertFalse(warning.message.contains(workspace.path))
+        store.banners.dismissBanner()
+        await store.drainMCPReviewQueue()
+        XCTAssertNil(store.statusBanner)
+
+        XCTAssertEqual(chmod(directory, 0o700), 0)
+        for availability in [ICloudAvailability.cloudOnly, .downloading] {
+            let drive = ICloudDrive(metadata: { url in
+                let isNote = url.lastPathComponent == path
+                return ICloudMetadata(isUbiquitous: isNote, availability: isNote ? availability : .local)
+            })
+            await ICloudDrive.$current.withValue(drive) { await store.drainMCPReviewQueue() }
+            XCTAssertEqual(try queue.pendingRequests(), [request])
+            XCTAssertTrue(store.reviewInboxEntries.isEmpty)
+            XCTAssertFalse(queue.hasAcknowledged(libraryID: library.id, path: path, revision: request.revision))
+        }
+
+        XCTAssertEqual(chmod(directory, 0o300), 0)
+        await store.drainMCPReviewQueue()
+        XCTAssertNotEqual(try XCTUnwrap(store.statusBanner).id, warning.id)
+        XCTAssertEqual(chmod(directory, 0o700), 0)
+        await store.drainMCPReviewQueue()
+        XCTAssertNil(store.statusBanner)
+        XCTAssertTrue(try queue.pendingRequests().isEmpty)
+        XCTAssertTrue(queue.hasAcknowledged(libraryID: library.id, path: path, revision: request.revision))
+        XCTAssertEqual(store.reviewInboxEntries.map(\.documentID), [request.documentID])
+    }
+
     func testSupersededRescanCannotClearReplacementTracking() async throws {
         try await checkRescanReplacement { store, _ in store.stopMCPReviewQueueMonitoring() }
     }
@@ -1505,6 +1556,7 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let enrichedState = try XCTUnwrap(rawEnrichedState)
         XCTAssertFalse(enrichedState.isAutomaticSubmission)
         XCTAssertTrue(enrichedState.isCurrentRevisionReviewRequested)
+        XCTAssertEqual(ReaderContainerView.reviewActionLabel(for: enrichedState), "Mark the current revision reviewed in Inbox.")
         XCTAssertEqual(enrichedState.submissionMetadata?.title, "Migration Plan")
         XCTAssertEqual(enrichedState.submissionMetadata?.message, "Please verify rollback steps.")
         XCTAssertEqual(enrichedState.submissionMetadata?.agent, "Codex")
@@ -1530,6 +1582,9 @@ final class AppStoreMCPReviewTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         let modifiedRow = try XCTUnwrap(store.reviewInboxEntries.first { $0.documentID == planID })
         XCTAssertTrue(modifiedRow.isModifiedSinceSubmission)
         XCTAssertTrue(modifiedRow.needsReview)
+        let pending = await reviewStore.documentState(for: planID)
+        let label = ReaderContainerView.reviewActionLabel(for: try XCTUnwrap(pending))
+        XCTAssertEqual(label, "Mark the submitted revision reviewed in Inbox. Later edits will stay unreviewed.")
         XCTAssertEqual(modifiedRow.submittedTitle, "Migration Plan")
         XCTAssertEqual(modifiedRow.agentName, "Codex")
 

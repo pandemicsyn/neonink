@@ -214,7 +214,10 @@ public final class MarkdownSourceTextView: NSTextView {
                 } else {
                     foldFilter.reveal(NSRange(location: range.location, length: 0))
                 }
-                if range.length > 0 { foldFilter.reveal(NSRange(location: NSMaxRange(range), length: 0)) }
+                // The exclusive end of a visible heading can be the first hidden offset.
+                if range.length > 0, foldFilter.map.contains(NSMaxRange(range) - 1) {
+                    foldFilter.reveal(NSRange(location: NSMaxRange(range), length: 0))
+                }
             }
         }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
@@ -494,6 +497,9 @@ public final class MarkdownSourceTextView: NSTextView {
     var pendingHistoryRestore: (() -> Void)?
     private(set) var linkPoint = NSPoint.zero
 
+    static let conflictAccessibilityHelp = "Edit your changes. Review them against the saved file before saving."
+    static let draftAccessibilityHelp = "Edit Markdown in Live Preview. This note stays in Neon Ink until you save it. Command-S saves the note."
+
     public nonisolated static let sourceAccessibilityHelp =
         "Edit Markdown source. Changes save automatically. Command-S saves now. Command-Return returns to the rendered paragraph."
 
@@ -661,7 +667,8 @@ public final class MarkdownSourceTextView: NSTextView {
         typingAttributes = attributes
     }
 
-    /// Replaces the entire document without touching undo history (used on document load or explicit reset).
+    /// Replaces the document without registering an undo action. Clears existing history
+    /// unless the caller passes clearUndoStack: false.
     public func replaceDocumentTextWithoutUndo(
         _ rawText: String,
         selection: EditorSelection,
@@ -1197,24 +1204,25 @@ public final class EditorUndoController {
         selection: EditorSelection,
         documentID: String,
         undoResetRevision: Int
-    ) -> Bool {
+    ) -> EditorSelection? {
         guard lastDocumentID == documentID,
               lastUndoResetRevision == undoResetRevision,
               let view = textView, view.isEditable, !view.hasMarkedText(),
               undoManager.isUndoRegistrationEnabled, !undoManager.isUndoing, !undoManager.isRedoing,
               EditorTextComparison.isExactUTF8Equal(view.string, EditorSourceNormalizer.normalizeToLF(currentText))
-        else { return false }
+        else { return nil }
 
         let coordinator = activeCoordinator
         let previousFlag = coordinator?.isApplyingProgrammaticUpdate ?? false
         coordinator?.isApplyingProgrammaticUpdate = true
         defer { coordinator?.isApplyingProgrammaticUpdate = previousFlag }
 
+        let remapped = EditorSourceChange(from: currentText, to: merged).remap(selection)
         guard view.applyExternalTextChangeUndoably(
-            to: merged, selection: selection, actionName: "Merge Disk Change"
-        ) else { return false }
+            to: merged, selection: remapped, actionName: "Merge Disk Change"
+        ) else { return nil }
         recordSynchronizedText(merged)
-        return true
+        return remapped
     }
 
     /// Resets the undo stack and backing text view if `documentID` or `undoResetRevision` changed,
@@ -1274,6 +1282,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
     public let onOpenLink: ((String) -> Void)?
     public let centerColumnWidth: Bool
     public let accessibilityLabel: String
+    private let accessibilityHelp: String?
     public let pendingCommand: EditorCommandRequest?
     private let initialFocus: ((MarkdownSourceTextView) -> Void)?
     public let undoController: EditorUndoController?
@@ -1292,6 +1301,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         onOpenLink: ((String) -> Void)? = nil,
         centerColumnWidth: Bool = true,
         accessibilityLabel: String = "Markdown source editor",
+        accessibilityHelp: String? = nil,
         pendingCommand: EditorCommandRequest? = nil,
         initialFocus: ((MarkdownSourceTextView) -> Void)? = nil,
         undoController: EditorUndoController? = nil,
@@ -1309,6 +1319,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         self.onOpenLink = onOpenLink
         self.centerColumnWidth = centerColumnWidth
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityHelp = accessibilityHelp
         self.pendingCommand = pendingCommand
         self.initialFocus = initialFocus
         self.undoController = undoController
@@ -1342,7 +1353,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         )
         textView.appearance = appearance
 
-        textView.onOpenLink = { [weak coordinator] href in coordinator?.parent.onOpenLink?(href) }
         textView.onSaveShortcut = { [weak coordinator] in
             coordinator?.syncTextAndSelectionToParentIfNeeded()
             coordinator?.parent.onSaveShortcut()
@@ -1485,11 +1495,21 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func syncPresentation(_ theme: ResolvedThemeSnapshot) {
-            guard let textView, !textView.hasMarkedText() else { return }
+            guard let textView else { return }
             let signature = StyleSignature(theme: theme, preview: parent.previewDocument)
-            guard undoController.lastStyleSignature != signature else { return }
-            undoController.lastStyleSignature = signature
-            textView.setPresentation(parent.previewDocument, theme: theme)
+            if !textView.hasMarkedText(), undoController.lastStyleSignature != signature {
+                undoController.lastStyleSignature = signature
+                textView.setPresentation(parent.previewDocument, theme: theme)
+            }
+            // The same view and theme can move between Source and conflict review.
+            let help = parent.accessibilityHelp ?? (parent.previewDocument == nil
+                ? MarkdownSourceTextView.sourceAccessibilityHelp : MarkdownSourceTextView.livePreviewAccessibilityHelp)
+            if textView.accessibilityHelp() != help { textView.setAccessibilityHelp(help) }
+            if parent.onOpenLink == nil {
+                textView.onOpenLink = nil
+            } else {
+                textView.onOpenLink = { [weak self] href in self?.parent.onOpenLink?(href) }
+            }
         }
 
         func syncInitialContent(

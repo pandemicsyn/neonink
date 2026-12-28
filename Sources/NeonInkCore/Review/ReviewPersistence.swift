@@ -15,6 +15,8 @@ struct PersistedRetainedSource: Equatable, Hashable, Sendable {
 }
 
 struct PersistedSubmission: Codable, Equatable, Sendable {
+    // Older submission blobs have no ID. Every new submission receives one.
+    var id: UUID?
     let revision: String
     var generation: UInt64
     var date: Date
@@ -183,6 +185,7 @@ struct PersistedDocumentRecord: Equatable, Sendable {
             lastReviewRequestedRevision: submission?.revision,
             lastReviewRequestedAt: submission?.date,
             submittedGeneration: submission?.generation,
+            submissionID: submission?.id,
             firstSeenAt: firstSeenAt,
             lastSeenAt: lastSeenAt,
             lastChangedAt: lastChangedAt,
@@ -229,6 +232,7 @@ final class ReviewLibrary {
     private(set) var candidates: Set<String> = []
     private(set) var retained: Set<String> = []
     private(set) var retainedBytes = 0
+    private(set) var excludedPaths = Set<String>()
     private(set) var present = 0
     private(set) var disconnected = 0
     private(set) var unread = 0
@@ -271,7 +275,9 @@ final class ReviewLibrary {
             case .baseline: break
             }
         case .disconnected: disconnected += delta
-        case .deleted, .excluded: break
+        case .excluded:
+            if delta > 0 { excludedPaths.insert(path) } else { excludedPaths.remove(path) }
+        case .deleted: break
         }
     }
 

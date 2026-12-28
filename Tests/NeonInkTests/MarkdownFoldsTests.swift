@@ -4,6 +4,11 @@ import XCTest
 @MainActor
 final class MarkdownFoldsTests: XCTestCase {
     private func slice(_ source: String, _ span: MarkdownFolds.Span) -> String {
+        guard span.utf8.lowerBound >= 0, span.utf8.upperBound <= source.utf8.count,
+              span.utf16.lowerBound >= 0, span.utf16.upperBound <= source.utf16.count else {
+            XCTFail("Out-of-bounds fold \(span) in \(source.debugDescription)")
+            return ""
+        }
         let string = String(decoding: Array(source.utf8)[span.utf8], as: UTF8.self)
         XCTAssertEqual(string, (source as NSString).substring(with: NSRange(span.utf16)))
         return string

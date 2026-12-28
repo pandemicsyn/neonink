@@ -27,6 +27,8 @@ final class ResearchExcerptTests: XCTestCase {
     }
 
     func testKeepsLineBreaksBetweenBlocks() {
+        XCTAssertEqual(ResearchExcerpt.plainText("<p>One</p> <p>Two</p>"), "One\nTwo")
+        XCTAssertEqual(ResearchExcerpt.plainText("<p>One </p>\t<p> Two</p>"), "One\nTwo")
         let excerpt = "<p>One<BR />Two</p><p>Three</p>\nFour"
         XCTAssertEqual(ResearchExcerpt.plainText(excerpt), "One\nTwo\nThree\nFour")
     }

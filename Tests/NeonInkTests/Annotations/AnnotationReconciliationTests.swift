@@ -351,7 +351,7 @@ final class AnnotationReconciliationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: privateStore.storageFileURL.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: sharedStore.storageFileURL.path))
 
-        // Seed docA, then run empty, self-rename, and unrelated delete batches -> file inode stays unchanged.
+        // Self-renames and unrelated deletes should leave both store inodes unchanged.
         let anchor = try captureAnchor(in: "No-op test passage.", substring: "No-op test", revision: "rev-1")
         _ = try await privateStore.createNote(documentID: docA, anchor: anchor, body: "Keep")
         _ = try await sharedStore.startThread(documentID: docA, anchor: anchor, body: "Keep")

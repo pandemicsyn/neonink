@@ -1268,12 +1268,12 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), initial)
 
         // 2. Schedule child process to release lock after 120ms; writer waits and then commits cleanly!
+        let start = ContinuousClock.now
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.12) {
             try? releasePipe.fileHandleForWriting.write(contentsOf: Data("x".utf8))
             try? releasePipe.fileHandleForWriting.close()
         }
 
-        let start = Date()
         let committed = try MCPWriteService.apply(
             library: lib,
             path: "cross-proc.html",
@@ -1286,10 +1286,10 @@ final class MCPWriteConcurrencyAndFailureTests: XCTestCase {
             resolveSection: { _, _ in 0..<0 },
             reauthorize: { lib }
         )
-        let elapsed = Date().timeIntervalSince(start)
+        let elapsed = start.duration(to: .now)
 
         XCTAssertTrue(committed.applied)
-        XCTAssertGreaterThanOrEqual(elapsed, 0.08, "Writer must wait until cooperating process releases flock")
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(80), "Writer must wait until cooperating process releases flock")
         XCTAssertEqual(
             try String(contentsOf: fileURL, encoding: .utf8),
             "<html><body>Committed After Unlock</body></html>\n"

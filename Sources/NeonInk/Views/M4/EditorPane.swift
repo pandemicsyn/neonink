@@ -142,7 +142,7 @@ public struct EditorPane: View {
                     .frame(height: 1)
             }
 
-            if let statusMessage = state.statusMessage, !statusMessage.isEmpty {
+            if let statusMessage = state.statusBannerMessage {
                 statusBanner(message: statusMessage)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -316,10 +316,11 @@ public struct EditorPane: View {
     /// whether or not text is selected. Selecting text must not rearrange the row or push out Save.
     func toolbarRow(width: CGFloat, showsResearch: Bool, undoController: EditorUndoController) -> some View {
         let controlsWidth = width - (standalone ? 80 : 0)
+        let compact = controlsWidth < 220
         let formattingWidth = state.savesAutomatically || controlsWidth >= 480 ? controlsWidth : min(controlsWidth, 444)
         // The progress label takes Research’s place during a manual save.
         let showsResearch = showsResearch && (state.savesAutomatically || !state.saveState.isSaving)
-        return HStack(spacing: 8) {
+        return HStack(spacing: compact ? 4 : 8) {
             if standalone {
                 Button("Read", systemImage: "book") { triggerReturnToReader() }
                     .labelStyle(.titleAndIcon)
@@ -337,12 +338,12 @@ public struct EditorPane: View {
                     .labelStyle(ResearchSelectionButton.style(width: controlsWidth, savesAutomatically: state.savesAutomatically))
             }
             if state.savesAutomatically {
-                let saving = state.saveState.isSaving || state.saveState == .dirty
-                Text(saving ? "Saving…" : "Saved")
+                let status = state.autosaveStatus
+                Text(status.label)
                     .font(.caption).foregroundStyle(colors.mutedText.swiftUIColor)
                     .lineLimit(1).fixedSize()
-                    .help("Changes save automatically. Press ⌘S to save now.")
-                    .accessibilityLabel(saving ? "Saving changes" : "Changes saved")
+                    .help(status.help)
+                    .accessibilityLabel(status.spoken)
             } else {
                 if controlsWidth >= 425 { saveStatePill }
                 primaryActionButtons.labelStyle(.titleAndIcon)
@@ -350,7 +351,7 @@ public struct EditorPane: View {
         }
         .controlSize(.small)
         .labelStyle(.iconOnly)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, compact ? 4 : 12)
     }
 
     private var primaryActionButtons: some View {
@@ -450,7 +451,7 @@ struct ResearchSelectionButton: View {
 
     /// Keep the save status visible. The Save button and its label need more room than “Saved”.
     static func style(width: CGFloat, savesAutomatically: Bool) -> Style {
-        Style(showsTitle: width >= (savesAutomatically ? 340 : 600))
+        Style(showsTitle: width >= (savesAutomatically ? 350 : 600))
     }
 
     var body: some View {
@@ -848,10 +849,7 @@ extension EditorPane {
         return EditorStatusRow {
             statusBarMetrics(metrics: metrics)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(
-                    "Line \(metrics.line), Column \(metrics.column)"
-                        + (metrics.selectedCharacterCount > 0 ? ", \(metrics.selectedCharacterCount) characters selected" : "")
-                )
+                .accessibilityLabel(state.spokenPosition(metrics))
         } accessories: {
             EditorStatusAccessories(hint: modelHint, receipt: receipt, receipts: receipts, colors: colors)
         }
@@ -874,7 +872,7 @@ extension EditorPane {
                     .lineLimit(1)
             }
 
-            if let lineEnding = state.lineEndingDisplayLabel, !lineEnding.isEmpty, lineEnding != "LF" {
+            if let lineEnding = state.visibleLineEnding {
                 Text("·")
                     .foregroundStyle(colors.mutedText.swiftUIColor.opacity(0.6))
                     .accessibilityHidden(true)

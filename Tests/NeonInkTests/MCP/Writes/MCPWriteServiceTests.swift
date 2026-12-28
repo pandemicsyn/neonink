@@ -451,6 +451,22 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: lockDir.path))
     }
 
+    func testPreviewSerializesFullChangedLinesWithinByteBudget() {
+        let prefix = String(repeating: "x", count: 4_100)
+        func preview(_ budget: Int) -> DocumentWriteDiff {
+            DocumentWriteDiffBuilder.buildDiff(
+                priorData: Data((prefix + "OLD").utf8), newData: Data((prefix + "NEW").utf8),
+                relativePath: "plan.md", format: .markdown, isCreate: false, maxDiffBytes: budget
+            )
+        }
+        let full = preview(256 * 1024)
+        XCTAssertFalse(full.truncated)
+        XCTAssertTrue(full.unifiedDiff.contains("-" + prefix + "OLD\n+" + prefix + "NEW\n"))
+        let limited = preview(full.unifiedDiff.utf8.count - 1)
+        XCTAssertTrue(limited.truncated)
+        XCTAssertLessThan(limited.unifiedDiff.utf8.count, full.unifiedDiff.utf8.count)
+    }
+
     func testPreviewDiffRespectsMaxDiffBytesTruncation() throws {
         let lib = library!
         let longBody = (1...200).map { "Line \($0): synthetic benchmark payload for diff truncation." }.joined(separator: "\n") + "\n"
@@ -523,9 +539,8 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertEqual(written.suffix(suffixBytes.count), suffixBytes)
 
         // Replaced middle must use CRLF and end with CRLF so "## Final Section" stays on a fresh line!
-        let middleOut = written[prefixBytes.count..<(written.count - suffixBytes.count)]
         let expectedMiddle = Data("## Target Section\r\nNew line 1.\r\n### Nested Sub\r\nUpdated nested.\r\n".utf8)
-        XCTAssertEqual(Data(middleOut), expectedMiddle)
+        XCTAssertEqual(written, prefixBytes + expectedMiddle + suffixBytes)
     }
 
     func testMarkdownSectionReplacementNormalizesCRLFInputIntoLFDocument() throws {
@@ -1117,7 +1132,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let outline = try MCPReadService.outline(library: lib, path: "reports/metrics.md")
         XCTAssertEqual(outline.sections.map(\.title), ["Benchmark Report", "Metrics", "Notes"])
-        let metricsSection = outline.sections[1]
+        let metricsSection = try XCTUnwrap(outline.sections.dropFirst().first)
 
         let replacement = """
         ## Metrics
@@ -1163,7 +1178,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let reread = try MCPReadService.readSection(
             library: lib,
             path: "reports/metrics.md",
-            sectionID: updatedOutline.sections[1].sectionID
+            sectionID: XCTUnwrap(updatedOutline.sections.dropFirst().first).sectionID
         )
         XCTAssertEqual(reread.content, replacement)
     }
@@ -1186,7 +1201,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let outline = try MCPReadService.outline(library: lib, path: "plans/rollout.md")
         XCTAssertEqual(outline.sections.map(\.title), ["Rollout", "Checklist", "Sign-off"])
-        let checklistSection = outline.sections[1]
+        let checklistSection = try XCTUnwrap(outline.sections.dropFirst().first)
 
         let replacement = """
         ## Checklist
@@ -1257,7 +1272,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let outline = try MCPReadService.outline(library: lib, path: "ops/diagnostics.md")
         XCTAssertEqual(outline.sections.map(\.title), ["Diagnostics", "Snippets", "Appendix"])
-        let snippetsSection = outline.sections[1]
+        let snippetsSection = try XCTUnwrap(outline.sections.dropFirst().first)
 
         let replacement = """
         ## Snippets
@@ -1317,7 +1332,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let reread = try MCPReadService.readSection(
             library: lib,
             path: "ops/diagnostics.md",
-            sectionID: updatedOutline.sections[1].sectionID
+            sectionID: XCTUnwrap(updatedOutline.sections.dropFirst().first).sectionID
         )
         XCTAssertEqual(reread.content, replacement)
     }
@@ -1343,7 +1358,7 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let outline = try MCPReadService.outline(library: lib, path: "plans/frontmatter.md")
         XCTAssertEqual(outline.sections.map(\.title), ["Overview", "Risks"])
-        let overviewSection = outline.sections[0]
+        let overviewSection = try XCTUnwrap(outline.sections.first)
         XCTAssertEqual(overviewSection.byteStart, bom.count + frontmatter.utf8.count)
 
         // Supply LF replacement; MCPWriteService must normalize to CRLF and preserve BOM + frontmatter + suffix verbatim.
@@ -1372,7 +1387,7 @@ final class MCPWriteServiceTests: XCTestCase {
         let reread = try MCPReadService.readSection(
             library: lib,
             path: "plans/frontmatter.md",
-            sectionID: updatedOutline.sections[0].sectionID
+            sectionID: XCTUnwrap(updatedOutline.sections.first).sectionID
         )
         XCTAssertEqual(reread.content, "## Overview\r\nRevised overview.\r\n\r\n")
     }
@@ -1398,14 +1413,15 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let flowOutline = try MCPReadService.outline(library: lib, path: "plans/flow-frontmatter.md")
         XCTAssertEqual(flowOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Real Heading"])
-        XCTAssertEqual(flowOutline.sections[0].byteStart, flowFrontmatter.utf8.count)
+        let flowSection = try XCTUnwrap(flowOutline.sections.first)
+        XCTAssertEqual(flowSection.byteStart, flowFrontmatter.utf8.count)
 
         let flowWrite = try MCPWriteService.apply(
             library: lib,
             path: "plans/flow-frontmatter.md",
             expectedRevision: flowOutline.revision,
             content: "# Real Heading\n\nUpdated body.\n",
-            sectionID: flowOutline.sections[0].sectionID,
+            sectionID: flowSection.sectionID,
             preview: false,
             stateURL: stateURL,
             resolveSection: MCPReadService.sectionRange(in:sectionID:),
@@ -1433,14 +1449,15 @@ final class MCPWriteServiceTests: XCTestCase {
 
         let schemaOutline = try MCPReadService.outline(library: lib, path: "plans/schema-frontmatter.md")
         XCTAssertEqual(schemaOutline.sections.map { "\($0.level):\($0.title)" }, ["1:Real Heading"])
-        XCTAssertEqual(schemaOutline.sections[0].byteStart, bom.count + schemaFrontmatter.utf8.count)
+        let schemaSection = try XCTUnwrap(schemaOutline.sections.first)
+        XCTAssertEqual(schemaSection.byteStart, bom.count + schemaFrontmatter.utf8.count)
 
         let schemaWrite = try MCPWriteService.apply(
             library: lib,
             path: "plans/schema-frontmatter.md",
             expectedRevision: schemaOutline.revision,
             content: "# Real Heading\n\nRevised body.\n",
-            sectionID: schemaOutline.sections[0].sectionID,
+            sectionID: schemaSection.sectionID,
             preview: false,
             stateURL: stateURL,
             resolveSection: MCPReadService.sectionRange(in:sectionID:),

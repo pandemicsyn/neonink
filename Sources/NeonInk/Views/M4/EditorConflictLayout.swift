@@ -9,6 +9,10 @@ public enum EditorConflictDisplayMode: String, CaseIterable, Identifiable, Senda
 
     public var id: String { rawValue }
 
+    func canConfirmReview(isFresh: Bool) -> Bool {
+        self == .sideBySideMerge || isFresh
+    }
+
     public var title: String {
         switch self {
         case .sideBySideMerge:

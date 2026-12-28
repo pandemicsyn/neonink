@@ -11,6 +11,17 @@ import XCTest
 
 // MARK: - Free Shared Helpers
 
+nonisolated func pauseSave(
+    entered: XCTestExpectation,
+    until release: DispatchSemaphore,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    entered.fulfill()
+    // Outlast the callers' bounded waits so an expired gate is a test failure.
+    XCTAssertEqual(release.wait(timeout: .now() + 60), .success, "The test never released the save.", file: file, line: line)
+}
+
 nonisolated func captureAnchor(
     in text: String,
     quote: String,
@@ -202,9 +213,8 @@ extension XCTestCase {
     nonisolated func makeSnapshot(width: Int = 360, height: Int = 180, scale: CGFloat = 2.0) throws -> MermaidSnapshot {
         let pxW = max(1, Int((CGFloat(width) * scale).rounded()))
         let pxH = max(1, Int((CGFloat(height) * scale).rounded()))
-        var bytes = [UInt8](repeating: 220, count: pxW * pxH * 4)
         let ctx = try XCTUnwrap(CGContext(
-            data: &bytes,
+            data: nil,
             width: pxW,
             height: pxH,
             bitsPerComponent: 8,
@@ -212,6 +222,8 @@ extension XCTestCase {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
+        let pixels = try XCTUnwrap(ctx.data)
+        memset(pixels, 220, ctx.bytesPerRow * pxH)
         let cgImage = try XCTUnwrap(ctx.makeImage())
         return try XCTUnwrap(
             MermaidSnapshot(cgImage: cgImage, intrinsicSize: CGSize(width: width, height: height), scale: scale)
@@ -267,9 +279,7 @@ extension XCTestCase {
             draftStore: draftStore,
             draftDebounceNanoseconds: draftDebounceNanoseconds,
             saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                entered.fulfill()
-                // Outlasts the callers' bounded waits, so an expired gate is a failure.
-                XCTAssertEqual(releaseSave.wait(timeout: .now() + 60), .success, "The test never released the save.")
+                pauseSave(entered: entered, until: releaseSave)
                 return try HumanMarkdownSaveService.save(
                     library: library,
                     path: path,
@@ -355,10 +365,22 @@ extension DocumentReviewStoreTestSupport {
     }
 }
 
+protocol TestRequestGate: Actor {
+    func requestCount() -> Int
+}
+
 @MainActor
 protocol BoolWaitUntilTestSupport: XCTestCase {}
 
 extension BoolWaitUntilTestSupport {
+    func waitForRequest(_ count: Int, on gate: some TestRequestGate, file: StaticString = #filePath, line: UInt = #line) async throws {
+        guard await waitUntil(condition: { await gate.requestCount() >= count }) else {
+            let actual = await gate.requestCount()
+            XCTFail("Timed out waiting for \(type(of: gate)) request \(count), received \(actual)", file: file, line: line)
+            throw CancellationError()
+        }
+    }
+
     func waitUntil(
         timeout: TimeInterval = 5.0,
         condition: @MainActor () async -> Bool

@@ -30,7 +30,15 @@ enum ResearchExcerpt {
         var separator = ""
         func append(_ piece: Substring) {
             guard !piece.isEmpty else { return }
-            if !stripped.isEmpty, stripped.last?.isWhitespace == false, piece.first?.isWhitespace == false {
+            var piece = piece
+            if separator == "\n", !stripped.isEmpty {
+                piece = piece.drop { $0 == " " || $0 == "\t" }
+                guard !piece.isEmpty else { return }
+                while stripped.last == " " || stripped.last == "\t" { stripped.removeLast() }
+                if !stripped.isEmpty, stripped.last?.isNewline == false, piece.first?.isNewline == false {
+                    stripped += separator
+                }
+            } else if !stripped.isEmpty, stripped.last?.isWhitespace == false, piece.first?.isWhitespace == false {
                 stripped += separator
             }
             stripped += piece

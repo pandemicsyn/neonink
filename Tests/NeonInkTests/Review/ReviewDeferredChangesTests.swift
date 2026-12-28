@@ -10,7 +10,7 @@ final class ReviewDeferredChangesTests: XCTestCase {
         DocumentID(libraryID: library, relativePath: path)
     }
 
-    private func snapshot(_ revisions: [String: String]) -> LibrarySnapshot {
+    private func snapshot(_ revisions: [String: String], inode: UInt64? = nil) -> LibrarySnapshot {
         var documents: [DocumentID: DocumentSnapshot] = [:]
         for (path, revision) in revisions {
             let key = id(path)
@@ -18,9 +18,33 @@ final class ReviewDeferredChangesTests: XCTestCase {
                 id: key, title: (key.fileName as NSString).deletingPathExtension, fileName: key.fileName, relativePath: path,
                 directoryPath: "", format: key.format, fileSize: 0, modifiedAt: nil
             )
-            documents[key] = DocumentSnapshot(item: item, revision: revision, filesystemIdentity: nil)
+            documents[key] = DocumentSnapshot(item: item, revision: revision, filesystemIdentity: inode.map { FilesystemIdentity(systemNumber: 1, fileNumber: $0) })
         }
         return LibrarySnapshot(libraryID: library, rootPath: "/Synthetic", capturedAt: start, documents: documents)
+    }
+
+    func testDeferredRenameReportsOnlyVerifiedIdentityMatches() async throws {
+        for inode: UInt64 in [1, 2] {
+            let root = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = try ReviewInboxStore(storageDirectoryURL: root)
+            let a = id("A.md"), b = id("B.md")
+            let initial = snapshot(["A.md": "same"], inode: 1)
+            let moved = snapshot(["B.md": "same"], inode: inode)
+            try await store.reconcile(ReviewSnapshotAdapter.makeReviewLibrarySnapshot(from: initial))
+            _ = try await store.applyReviewRequest(documentID: a, expectedRevision: "same", at: start)
+            let delta = LibraryReconciler.reconcile(baseline: initial.baseline, current: moved)
+            XCTAssertEqual(delta.renamed, [a: b])
+            var receipt = WorkspaceMoveReceipt(generation: nil)
+            receipt.deferChanges(delta, in: moved, previous: initial.baseline, operation: UUID(), at: start)
+            let restored = try JSONDecoder().decode(WorkspaceMoveReceipt.self, from: JSONEncoder().encode(receipt))
+            let reopened = try ReviewInboxStore(storageDirectoryURL: root)
+            try await reopened.stageDeferredChanges(restored.deferred, in: library)
+            let pending = await reopened.pendingRename(for: library)
+            XCTAssertEqual(pending?.renamedDocuments.first?.matchedByFilesystemIdentity, inode == 1)
+            let history = await reopened.history(documentID: b)
+            XCTAssertTrue(history.contains { $0.kind == .documentRenamed(from: a, to: b, matchedByFilesystemIdentity: inode == 1, contentChanged: false) })
+        }
     }
 
     func testDeleteThenRecreateMovedNoteClearsSubmissionReadAndReviewEvenForIdenticalBytes() async throws {
@@ -148,7 +172,7 @@ final class ReviewDeferredChangesTests: XCTestCase {
         let history = await verified.history(documentID: b)
         XCTAssertEqual(history.map(\.kind), [
             .documentDeleted(lastRevision: "old"),
-            .documentRenamed(from: a, to: b, matchedByFilesystemIdentity: true, contentChanged: false)
+            .documentRenamed(from: a, to: b, matchedByFilesystemIdentity: false, contentChanged: false)
         ])
         let bRecord = await verified.documentState(for: b)
         let cRecord = await verified.documentState(for: c)
@@ -325,7 +349,7 @@ final class ReviewDeferredChangesTests: XCTestCase {
         XCTAssertEqual(state?.lastReadRevision, "keep")
 
         try await store.finishRename(XCTUnwrap(queued?.renameOperationID), for: library)
-        try await store.reconcile(.init(libraryID: library, documents: [], activeExclusions: ["A.md"]))
+        try await store.reconcile(.init(libraryID: library, documents: [], activeExclusions: ["A.md"], capturedAt: start))
         receipt.didStageDeferredMoves()
         receipt.deferChanges(.init(libraryID: library, added: [key]), in: snapshot(["A.md": "changed"]), operation: nil, at: start)
         try await store.stageDeferredChanges(receipt.deferred, in: library)

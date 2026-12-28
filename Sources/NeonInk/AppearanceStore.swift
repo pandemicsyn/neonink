@@ -105,6 +105,7 @@ import SwiftUI
         update(&next)
         guard next != appearance.typography else { return }
         appearance.typography = next
+        livePreviewOverride?.typography = next
         saveImmediately()
         reRenderPreservingAnchor()
     }

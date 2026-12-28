@@ -110,7 +110,7 @@ enum DocumentWriteDiffBuilder {
                     case .removed: prefix = "-"
                     case .added: prefix = "+"
                     }
-                    let rendered = "\(prefix)\(line.displayText)\n"
+                    let rendered = "\(prefix)\(line.text)\n"
                     guard appendLine(rendered) else { break hunkLoop }
                 }
             }

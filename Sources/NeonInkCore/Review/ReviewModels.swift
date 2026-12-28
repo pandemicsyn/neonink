@@ -75,6 +75,16 @@ public struct ReviewLibrarySnapshot: Equatable, Sendable {
         self.capturedAt = capturedAt
     }
 
+    /// A full scan can widen scope without changing any visible document.
+    func needsExclusionReconciliation(_ paths: Set<String>) -> Bool {
+        guard !paths.isEmpty, let activeExclusions else { return false }
+        let rules = LibraryFileSystem.ExclusionRules(activeExclusions)
+        return paths.contains { path in
+            let id = DocumentID(libraryID: libraryID, relativePath: path)
+            return !excludedDocumentIDs.contains(id) && !rules.excludes(path) && !hasUnverifiedAbsence(id)
+        }
+    }
+
     func hasUnverifiedAbsence(_ id: DocumentID) -> Bool {
         pendingDocumentIDs.contains(id) || unlistedFolders.contains {
             $0.isEmpty || LibraryFileSystem.pathSuffix(id.relativePath, afterFolderPrefix: $0 + "/") != nil
@@ -121,8 +131,8 @@ public enum ReviewInboxReason: String, Codable, Equatable, Hashable, Sendable {
 ///   review state: the submitted revision has been reviewed or deliberately cleared.
 /// - `isCurrentRevisionReviewed` is strictly **per-current-revision**: it is `true` only when
 ///   `currentRevision` at `revisionGeneration` itself was marked reviewed.
-/// - When `isModifiedSinceSubmission == true`, local/manual bytes on disk differ from the
-///   submitted revision:
+/// - When `isModifiedSinceSubmission == true`, the revision or generation differs from the submission,
+///   even if an intervening edit was reverted to identical bytes:
 ///   - A pending submission stays `.unread` or `.readPendingReview` (based on `isCurrentRevisionRead`)
 ///     with `isModifiedSinceSubmission == true` and `isCurrentRevisionReviewRequested == false`.
 ///   - Deliberately clearing it via `markReviewed(documentID:expected:)` marks the
@@ -220,6 +230,17 @@ public struct ReviewRetentionPolicy: Codable, Equatable, Hashable, Sendable {
         maxSnapshotAge: nil
     )
 
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            maxBytesPerDocument: values.decode(Int.self, forKey: .maxBytesPerDocument),
+            maxTotalBytes: values.decode(Int.self, forKey: .maxTotalBytes),
+            maxSnapshotCount: values.decode(Int.self, forKey: .maxSnapshotCount),
+            maxHistoryEvents: values.decode(Int.self, forKey: .maxHistoryEvents),
+            maxSnapshotAge: values.decodeIfPresent(TimeInterval.self, forKey: .maxSnapshotAge)
+        )
+    }
+
     public init(
         maxBytesPerDocument: Int = 512 * 1024,
         maxTotalBytes: Int = 32 * 1024 * 1024,
@@ -288,16 +309,18 @@ public struct RetainedReadSource: Equatable, Hashable, Sendable {
 // MARK: - Document State & Queries
 
 /// Identity of the file and submission displayed when an Inbox decision was made.
-/// Metadata enrichment preserves the submitted generation.
+/// Capture this from ReviewDocumentState.inboxTarget. Moves and metadata enrichment preserve submission identity.
 public struct ReviewInboxTarget: Hashable, Sendable {
     public let revision: String
     public let revisionGeneration: UInt64
     public let submittedGeneration: UInt64?
+    public let submissionID: UUID?
 
-    public init(revision: String, revisionGeneration: UInt64, submittedGeneration: UInt64?) {
+    public init(revision: String, revisionGeneration: UInt64, submittedGeneration: UInt64?, submissionID: UUID? = nil) {
         self.revision = revision
         self.revisionGeneration = revisionGeneration
         self.submittedGeneration = submittedGeneration
+        self.submissionID = submissionID
     }
 }
 
@@ -318,8 +341,9 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
     public let revisionGeneration: UInt64
 
     public let submittedGeneration: UInt64?
+    public let submissionID: UUID?
     public var inboxTarget: ReviewInboxTarget {
-        .init(revision: currentRevision, revisionGeneration: revisionGeneration, submittedGeneration: submittedGeneration)
+        .init(revision: currentRevision, revisionGeneration: revisionGeneration, submittedGeneration: submittedGeneration, submissionID: submissionID)
     }
 
     public let lastReadRevision: String?
@@ -409,6 +433,7 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         lastReviewRequestedRevision: String? = nil,
         lastReviewRequestedAt: Date? = nil,
         submittedGeneration: UInt64? = nil,
+        submissionID: UUID? = nil,
         firstSeenAt: Date,
         lastSeenAt: Date,
         lastChangedAt: Date?,
@@ -446,6 +471,7 @@ public struct ReviewDocumentState: Identifiable, Equatable, Hashable, Sendable {
         self.lastReviewRequestedRevision = lastReviewRequestedRevision
         self.lastReviewRequestedAt = lastReviewRequestedAt
         self.submittedGeneration = submittedGeneration
+        self.submissionID = submissionID
         self.firstSeenAt = firstSeenAt
         self.lastSeenAt = lastSeenAt
         self.lastChangedAt = lastChangedAt

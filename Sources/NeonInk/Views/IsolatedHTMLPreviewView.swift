@@ -163,7 +163,7 @@ struct IsolatedHTMLPreviewView: View {
         } label: {
             Label("View Source", systemImage: "chevron.left.forwardslash.chevron.right")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
+                .foregroundStyle(colors.readerAccentInk().swiftUIColor)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(
@@ -210,7 +210,7 @@ struct IsolatedHTMLPreviewView: View {
             title: "Retry",
             systemImage: "arrow.clockwise",
             accessibilityLabel: "Retry Isolated Preview",
-            accessibilityHint: "Attempt to compile WebKit remote-blocking rules again"
+            accessibilityHint: "Try loading this preview again"
         ) {
             retryNonce &+= 1
         }

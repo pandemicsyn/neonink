@@ -277,7 +277,7 @@ public final class IsolatedHTMLPreviewController: NSObject, WKNavigationDelegate
         // under the same root. All on-disk pages share the guarded loader.
         let guarded = navigationLoadHandler == nil
         if guarded {
-            guard let page = LocalHTMLPage(target: target, library: library, drive: .current) else {
+            guard let page = LocalHTMLPage(target: target, library: library, drive: .current, contentRevision: contentRevision) else {
                 unloadActivePageIfNeeded(in: webView)
                 transition(to: .failed(.documentOutsideAllowedRoot))
                 return true

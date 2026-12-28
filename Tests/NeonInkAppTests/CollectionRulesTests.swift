@@ -177,23 +177,52 @@ final class CollectionRulesTests: XCTestCase {
         let search = SavedSearch(name: "", query: "tag:sky", scope: .library(library.id))
         let coordinator = store.searchCoordinator
         let library = library!
-        let (started, start) = AsyncStream.makeStream(of: Void.self)
+        let started = XCTestExpectation(description: "Rebuild scanned the library")
         let (released, release) = AsyncStream.makeStream(of: Void.self)
         await coordinator.setHooks(onRebuildDidScanDisk: {
-            start.yield()
-            for await _ in released { break }
+            started.fulfill()
+            for await _ in released {}
         })
-        let rebuild = Task { try await coordinator.rebuild(libraries: [library]) }
-        for await _ in started { break }
-        try write(unfinished + "\n#sky", to: "Route Cards.md")
-        try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true)
-        store.indexingStatus.receive(nil)
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
-        XCTAssertNil(store.countObstacle(for: search))
-        let waiting = await store.countMatches(search)
-        XCTAssertEqual(waiting, .preparing)
-        release.yield()
-        _ = try await rebuild.value
+        let finished = XCTestExpectation(description: "Rebuild finished")
+        let rebuild = Task {
+            defer { finished.fulfill() }
+            try await coordinator.rebuild(libraries: [library])
+        }
+        defer {
+            rebuild.cancel()
+            release.finish()
+        }
+        let scanned = await XCTWaiter.fulfillment(of: [started], timeout: 5) == .completed
+        var workError: Error?
+        if scanned {
+            do {
+                try write(unfinished + "\n#sky", to: "Route Cards.md")
+                try await coordinator.enqueueSync(for: library, reconciliation: nil, forceFullSync: true)
+                store.indexingStatus.receive(nil)
+                await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+                XCTAssertNil(store.countObstacle(for: search))
+                let waiting = await store.countMatches(search)
+                XCTAssertEqual(waiting, .preparing)
+            } catch {
+                // Drain the rebuild before teardown removes the index, even if editing failed.
+                workError = error
+                rebuild.cancel()
+            }
+        } else {
+            // A coalesced rebuild can be waiting for another pass. Cancel before draining it.
+            rebuild.cancel()
+        }
+        release.finish()
+        let completed = await XCTWaiter.fulfillment(of: [finished], timeout: 5) == .completed
+        XCTAssertTrue(completed, "The rebuild did not finish after release or cancellation.")
+        if let workError { throw workError }
+        guard completed else { return }
+        do {
+            try await rebuild.value
+        } catch is CancellationError where !scanned {
+            // Report the missing hook below. Other errors identify failures before the scan.
+        }
+        guard scanned else { return XCTFail("The rebuild did not reach the scan hook in time.") }
         store.indexingStatus.receive(nil)
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
         let ready = await store.countMatches(search)

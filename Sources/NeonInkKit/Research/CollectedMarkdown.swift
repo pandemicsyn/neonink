@@ -33,23 +33,44 @@ public enum CollectedMarkdown {
 
     /// A selection can start inside a code fence and lose the surrounding Markdown protection.
     public static func quotedExcerpt(_ selection: String) -> String {
-        selection.components(separatedBy: .newlines).map { "> " + escape($0) }.joined(separator: "\n")
+        selection.components(separatedBy: .newlines).map { line in
+            let indent = line.prefix { $0 == " " || $0 == "\t" }
+            return "> " + indent + escapeProse(String(line.dropFirst(indent.count)))
+        }.joined(separator: "\n")
     }
 
     static func singleLine(_ text: String) -> String {
         text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
     }
 
-    static func escape(_ text: String) -> String {
+    /// A list marker or vault comment can span adjacent HTML text nodes.
+    static func escapeProse(_ text: String, reversedPrefix prefix: [UInt8] = []) -> String {
+        var escaped = escape(text, afterPercent: prefix.first == 37)
+        if prefix.isEmpty, let first = escaped.first, "-+=".contains(first) {
+            escaped = "\\" + escaped
+        } else if prefix.allSatisfy({ (48...57).contains($0) }) {
+            let digits = escaped.prefix(while: { $0.isNumber })
+            let rest = escaped.dropFirst(digits.count)
+            if (1...9).contains(prefix.count + digits.count), let delimiter = rest.first, ".)".contains(delimiter) {
+                escaped = digits + "\\" + rest
+            }
+        }
+        return escaped
+    }
+
+    static func escape(_ text: String, afterPercent: Bool = false) -> String {
+        var previousPercent = afterPercent
         var result = ""
         for scalar in text.unicodeScalars {
             switch scalar {
+            case "%" where previousPercent: result += "\\%"
             case "&": result += "&amp;"
             case "<": result += "&lt;"
             case ">": result += "&gt;"
             case "\\", "[", "]", "*", "_", "`", "~", "#", "|", "$": result += "\\" + String(scalar)
             default: result.unicodeScalars.append(scalar)
             }
+            previousPercent = scalar == "%"
         }
         return result
     }

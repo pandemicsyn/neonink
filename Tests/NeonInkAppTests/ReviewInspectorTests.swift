@@ -19,6 +19,7 @@ final class ReviewInspectorTests: XCTestCase {
         availability: ReviewDocumentAvailability = .available,
         version: ReviewVersionSummary? = nil,
         items: [ReviewAnnotationItem] = [],
+        canCreatePrivateNote: Bool = true,
         canCreateSharedComment: Bool = true
     ) -> ReviewDocumentContext {
         ReviewDocumentContext(
@@ -28,6 +29,7 @@ final class ReviewInspectorTests: XCTestCase {
             availability: availability,
             version: version ?? ReviewVersionSummary(currentRevision: Self.rev1),
             items: items,
+            canCreatePrivateNote: canCreatePrivateNote,
             canCreateSharedComment: canCreateSharedComment
         )
     }
@@ -275,7 +277,42 @@ final class ReviewInspectorTests: XCTestCase {
         XCTAssertFalse(store.bucket(for: doc.documentID).composer.hasUnsentText)
     }
 
+    func testReviewLoadingAndUnavailableActions() {
+        XCTAssertTrue(ReviewInspectorState(isLoading: true).isLoadingDocument)
+        XCTAssertFalse(ReviewInspectorState.empty.isLoadingDocument)
+        XCTAssertFalse(ReviewInspectorState(document: makeDocument(), isLoading: true).isLoadingDocument)
+        let items: [ReviewAnnotationItem] = [
+            .privateNote(.init(id: UUID(), quote: "A", timestampLabel: "Now")),
+            .sharedThread(.init(id: UUID(), quote: "B", messages: [], updatedAtLabel: "Now"))
+        ]
+        for item in items {
+            XCTAssertTrue(item.hasMenuActions(in: .available))
+            XCTAssertFalse(item.hasMenuActions(in: .unavailable(reason: "Offline")))
+            XCTAssertFalse(item.hasMenuActions(in: .staleOnDisk(detail: "Changed")))
+        }
+        let statuses: [ReviewAnchorStatus] = [.attached(locationLabel: "Locating…"), .ambiguous(matchCount: 2),
+                                              .missing(), .unavailable(detail: "Too long")]
+        for status in statuses {
+            XCTAssertEqual(status.disabledNavigationHelp, status.detailMessage)
+        }
+        XCTAssertFalse(ReviewAnchorStatus.attached().disabledNavigationHelp.contains("missing"))
+    }
+
     func testLastReadAloneProvidesComparisonMenu() {
+        let pinned = makeDocument(version: .init(
+            currentRevision: Self.rev1,
+            baseline: .init(id: "pinned", label: "Pinned", revision: Self.rev1, hasChangesSinceBaseline: false, canCompare: false),
+            baselineOptions: [.init(id: "pinned", title: "Pinned", revision: Self.rev1, isSelected: true)]
+        ))
+        XCTAssertEqual(ReviewInspectorPresentation.comparisonLabel(for: pinned.version, hasMenu: false), "Pinned · \(Self.rev1.displayLabel)")
+        XCTAssertEqual(ReviewInspectorPresentation.comparisonLabel(for: pinned.version, hasMenu: true), "Comparison options")
+        XCTAssertNil(ReviewInspectorPresentation.comparisonLabel(for: .init(currentRevision: Self.rev1), hasMenu: false))
+        XCTAssertFalse(ReviewInspectorPresentation.hasBaselineMenuChoices(
+            document: pinned, canAdvanceBaseline: false, canCompareLastRead: false
+        ))
+        XCTAssertTrue(ReviewInspectorPresentation.hasBaselineMenuChoices(
+            document: pinned, canAdvanceBaseline: false, canCompareLastRead: true
+        ))
         let doc = makeDocument()
         XCTAssertFalse(ReviewInspectorPresentation.hasBaselineMenuChoices(
             document: doc, canAdvanceBaseline: false, canCompareLastRead: false
@@ -433,6 +470,28 @@ final class ReviewInspectorTests: XCTestCase {
     }
 
     // MARK: - Cross-Document Isolation & Exact Revision Selection Guard
+
+    func testRenameStagesChainedMovesAndKeepsDisplacedTextReadOnly() {
+        let library = UUID()
+        let ids = ["A", "B", "C"].map { DocumentID(libraryID: library, relativePath: $0 + ".md") }
+        let keys = ids.map { DocumentReviewFormatting.documentKey(for: $0) }
+        var drafts = ReviewInspectorDraftStore()
+        for key in keys {
+            drafts.openComposer(for: key, selection: makeSelection(documentID: key))
+            drafts.updateComposerBody(key, for: key)
+        }
+        drafts.remap([ids[0]: ids[1], ids[1]: ids[2]])
+        XCTAssertTrue(drafts.bucket(for: keys[0]).isEmpty)
+        XCTAssertEqual(drafts.bucket(for: keys[1]).composer.body, keys[0])
+        XCTAssertEqual(drafts.bucket(for: keys[2]).composer.body, keys[1])
+        XCTAssertEqual(drafts.bucket(for: keys[2]).displacedText, [keys[2]])
+        let state = ReviewInspectorState(document: makeDocument(id: keys[2]), currentSelection: makeSelection(documentID: keys[2]))
+        XCTAssertFalse(drafts.canSubmitComposer(state: state))
+        XCTAssertFalse(drafts.setComposerAudience(.sharedComment, for: keys[2]))
+        drafts.useCurrentSelection(state: state)
+        XCTAssertTrue(drafts.canSubmitComposer(state: state))
+        XCTAssertEqual(drafts.bucket(for: keys[2]).composer.body, keys[1])
+    }
 
     func testDraftsAndSelectionsNeverLeakAcrossDocumentsOrRevisions() {
         let docA = makeDocument(id: "doc-a")
@@ -602,6 +661,24 @@ final class ReviewInspectorTests: XCTestCase {
         store.reconcile(with: completedRetryState)
         XCTAssertFalse(store.isReattaching(target: thread.target, documentID: doc.documentID))
         XCTAssertNil(store.bucket(for: doc.documentID).activeReattach)
+    }
+
+    func testCancelledOperationsReleaseLocksAndDismissConfirmationsWithoutLosingText() {
+        let id = UUID()
+        let bucket = ReviewDocumentDraftBucket(
+            noteEdits: [id: .init(body: "Edit", originalBody: "Original", pendingOperationID: UUID())],
+            replies: [id: .init(body: "Reply", pendingOperationID: UUID())],
+            activeReattach: .init(target: .init(id: id, kind: .privateNote), pendingOperationID: UUID()),
+            pendingResolutionOperationIDs: [id: UUID()], pendingVersionOperationID: UUID()
+        )
+        var drafts = ReviewInspectorDraftStore(buckets: ["A": bucket])
+        drafts.reconcile(with: .empty)
+        let released = drafts.bucket(for: "A")
+        XCTAssertEqual(released.noteEdits[id], .init(body: "Edit", originalBody: "Original"))
+        XCTAssertEqual(released.replies[id], .init(body: "Reply"))
+        XCTAssertNil(released.activeReattach)
+        XCTAssertTrue(released.pendingResolutionOperationIDs.isEmpty)
+        XCTAssertNil(released.pendingVersionOperationID)
     }
 
     func testDeleteRequiresConfirmationAndCancelsConflictingReattach() {
@@ -928,7 +1005,19 @@ final class ReviewInspectorTests: XCTestCase {
             ReviewInspectorPresentation.boundedQuote("🔥🚀✨🎉👍", maxCharacters: 4),
             "🔥🚀✨…"
         )
-        // Empty / whitespace-only returns empty string.
+        // Normalizing a newline can join the inserted space and the following mark.
+        for limit in [64, 160, 180] {
+            let raw = String(repeating: "a\n\u{301}b", count: limit / 4)
+            // Foundation's nonliteral replacement can leave a newline before a combining mark.
+            let normalized = String(repeating: "a \u{301}b", count: limit / 4)
+            XCTAssertEqual(normalized.count, 3 * (limit / 4))
+            let exact = normalized + String(repeating: "x", count: limit - normalized.count)
+            let input = raw + String(repeating: "x", count: limit - normalized.count)
+            XCTAssertEqual(exact.count, limit)
+            XCTAssertGreaterThan(input.count, limit)
+            XCTAssertEqual(ReviewInspectorPresentation.boundedQuote(input, maxCharacters: limit), exact)
+            XCTAssertEqual(ReviewInspectorPresentation.boundedQuote(input + "y", maxCharacters: limit), String(exact.dropLast()) + "…")
+        }
         XCTAssertEqual(ReviewInspectorPresentation.boundedQuote("  \r\n\t "), "")
     }
 
@@ -1112,6 +1201,43 @@ final class ReviewInspectorTests: XCTestCase {
         try await waitForFocus(false)
         XCTAssertFalse(requested)
         XCTAssertEqual(draft, "x")
+    }
+
+    func testSelectionActionsRespectPermissionsAndResearchDoesNotStartAComment() {
+        let document = makeDocument(canCreateSharedComment: false)
+        let selection = makeSelection()
+        let session = ReviewInspectorDraftSession()
+        var researched = false
+        let inspector = ReviewInspectorView(
+            colors: AppearancePreferences.default.resolvedColors(for: .light),
+            state: ReviewInspectorState(document: document, currentSelection: selection),
+            draftSession: session, researchSelection: { researched = true }
+        ) { _ in XCTFail("Research must not create an annotation") }
+        let actions = inspector.selectionActions(document: document, selection: selection)
+        XCTAssertTrue(actions.canNote)
+        XCTAssertFalse(actions.canComment)
+        XCTAssertTrue(actions.canResearch)
+        XCTAssertEqual(actions.commentHelp, "Shared comments aren’t available in this view.")
+        actions.onAction(.research)
+        XCTAssertTrue(researched)
+        XCTAssertFalse(session.draftStore.bucket(for: document.documentID).composer.isExpanded)
+
+        let withoutResearch = ReviewInspectorView(
+            colors: AppearancePreferences.default.resolvedColors(for: .light),
+            state: ReviewInspectorState(document: document, currentSelection: selection), draftSession: session
+        ) { _ in XCTFail("Unexpected annotation") }
+        XCTAssertFalse(withoutResearch.selectionActions(document: document, selection: selection).canResearch)
+        let unavailable = PassageActions(document: nil, canResearch: true) { _ in }
+        XCTAssertTrue(unavailable.canResearch)
+        XCTAssertFalse(unavailable.canNote)
+        XCTAssertFalse(unavailable.canComment)
+        let offline = makeDocument(availability: .unavailable(reason: "Reconnect the drive."), canCreatePrivateNote: false, canCreateSharedComment: false)
+        let disabled = PassageActions(document: offline, canResearch: false) { _ in }
+        XCTAssertEqual(disabled.noteHelp, "Reconnect the drive.")
+        XCTAssertEqual(disabled.commentHelp, "Reconnect the drive.")
+        let ordinary = PassageActions(document: makeDocument(), canResearch: true) { _ in }
+        XCTAssertTrue(ordinary.canNote)
+        XCTAssertTrue(ordinary.canComment)
     }
 
     func testReviewInspectorViewHostsHTMLReportWithBoundedRailLayout() {

@@ -95,7 +95,7 @@ struct ReaderSky: View {
         .clipped()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+        .onReceive(NotificationCenter.default.landscapePowerChanges) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
         .onChange(of: stationary) { _, stopped in if stopped { hasFrame = false } }

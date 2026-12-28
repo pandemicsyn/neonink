@@ -22,7 +22,12 @@ BUNDLE = ".build/release/NeonInkAppTests.xctest"
 def shape(text: str) -> tuple[int, int]:
     match = re.fullmatch(r"(\d+)(?:[xX](\d+))?", text)
     if match:
-        rows, columns = int(match[1]), int(match[2] or 3)
+        try:
+            rows, columns = int(match[1]), int(match[2] or 3)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError("Table dimensions are too large.") from error
+        if max(rows, columns) > sys.maxsize:
+            raise argparse.ArgumentTypeError("Table dimensions are too large.")
         if rows >= 4 and columns >= 3:
             return rows, columns
     raise argparse.ArgumentTypeError("Use rows or rowsxcolumns, with at least 4 rows and 3 columns.")
@@ -40,6 +45,9 @@ def sample(rows: int, columns: int, mode: str) -> dict[str, float]:
         if line.startswith("Open "):
             result["first_draw_ms"] = float(line.split("draw ")[-1].split()[0])
         elif line.startswith("Table "):
+            measured = re.search(r" (\d+) rows .*?, (\d+) columns\)", line)
+            if not measured or (int(measured[1]), int(measured[2])) != (rows, columns):
+                sys.exit(f"Expected {rows}x{columns}, got {line}")
             result["enter_ms"], result["exit_above_ms"], result["unchanged_ms"] = p95
         elif line.startswith("Editor "):
             result[f"typing_{line.split()[3]}_ms"] = p95[0]

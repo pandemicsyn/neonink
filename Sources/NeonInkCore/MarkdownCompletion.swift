@@ -60,10 +60,13 @@ package struct MarkdownCompletion: Equatable, Sendable {
         let closing = rest.dropFirst(body.count).prefix(2).prefix { $0 == "]" }
         // Only replace a contiguous word before a real closing pair. An
         // unfinished reference in a table must never absorb the next cell.
-        let marker = body.firstIndex { $0 == "|" || (!heading && $0 == "#") } ?? body.endIndex
-        let closed = closing.count == 2 && body[..<marker].allSatisfy { $0.isLetter || $0.isNumber || "_-/".contains($0) }
+        var marker = body.firstIndex { $0 == "|" || (!heading && $0 == "#") } ?? body.endIndex
+        if body[marker...].first == "|", body[..<marker].last == "\\" {
+            marker = body.index(before: marker)
+        }
+        let closed = closing.count == 2 && body[..<marker].allSatisfy { $0.isLetter || $0.isNumber || "_-./".contains($0) }
         let suffix = closed ? String(body[marker...]) : ""
-        guard suffix != "|", body.utf16.count < 1024 else { return nil }
+        guard suffix != "|", suffix != "\\|", body.utf16.count < 1024 else { return nil }
         // Leave outer Markdown links intact so the parser can reject their labels.
         let loneBracket = after.hasPrefix("]") && !after.hasPrefix("](") && !after.hasPrefix("][")
         let consumed = closed ? body.utf16.count + 2 : (loneBracket ? 1 : 0)
@@ -88,11 +91,11 @@ package struct CompletionContext: Sendable {
         allowed = false
         guard !source.contains(marker) else { return false }
         let prefix = source[..<range.lowerBound]
-        let header = prefix.utf8.dropFirst(prefix.utf8.starts(with: "\u{FEFF}".utf8) ? 3 : 0)
-        if header.starts(with: "---\n".utf8) || header.starts(with: "---\r".utf8) {
-            guard prefix.dropFirst(3).range(of: #"(?m)^(---|\.\.\.)[ \t]*\r?$"#, options: .regularExpression) != nil else { return false }
+        if let header = MarkdownMetadata.frontmatterRange(in: source) {
+            guard range.lowerBound >= header.upperBound else { return false }
+        } else if MarkdownMetadata.hasUnfinishedHeader(prefix) {
+            return false
         }
-        if let header = MarkdownMetadata.frontmatterRange(in: source), range.lowerBound < header.upperBound { return false }
         let body = MarkdownMetadata.body(from: probe)
         func prose(_ node: any Markup, depth: Int, paragraph: Int?) -> Bool {
             guard depth < 128, !(node is Link), !(node is Image) else { return false }

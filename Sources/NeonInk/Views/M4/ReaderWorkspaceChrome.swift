@@ -60,7 +60,7 @@ struct ReaderRecoverableDraftBanner: View {
             .fixedSize()
             .help("Open the Markdown editor to review or restore your unsaved changes (⌥⌘E)")
             .accessibilityLabel("Review unsaved changes in Markdown editor")
-            .accessibilityHint("Opens the source editor where you can choose to restore or discard the changes")
+            .accessibilityHint("Opens the editor where you can restore or discard the changes")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -73,6 +73,8 @@ struct ReaderRecoverableDraftBanner: View {
 /// Quiet bottom strip inside the reader column for capturing the active passage selection
 /// into the Review inspector without shifting the document viewport or auto-sharing feedback.
 struct ReaderPassageCaptureBar: View {
+    let document: ReviewDocumentContext?
+    let canResearch: Bool
     let previewText: String
     let isCompact: Bool
     let colors: ThemePaletteColors
@@ -101,12 +103,8 @@ struct ReaderPassageCaptureBar: View {
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Selected passage: \(boundedPreview)")
 
-            // Research keeps its name in a narrow window. The quote and the other labels give way.
-            ViewThatFits(in: .horizontal) {
-                actions(PassageActions(onAction: onAction).labelStyle(.titleAndIcon))
-                actions(PassageActions(onAction: onAction).labelStyle(.iconOnly))
-            }
-            .layoutPriority(1)
+            PassageActions(document: document, canResearch: canResearch, onAction: onAction)
+                .layoutPriority(1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
@@ -114,30 +112,52 @@ struct ReaderPassageCaptureBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reader.passageCapture.bar")
     }
-
-    private func actions(_ passageActions: some View) -> some View {
-        HStack(spacing: 6) {
-            Button("Research", systemImage: PassageResearch.symbol) { onAction(.research) }
-                .labelStyle(.titleAndIcon)
-                .help("Research Selection (⌃⌘R)").accessibilityLabel("Research Selection")
-            passageActions
-        }.controlSize(.small).fixedSize()
-    }
 }
 
 struct PassageActions: View {
-    var canNote = true
-    var canComment = true
+    let document: ReviewDocumentContext?
+    let canResearch: Bool
     let onAction: (PassageActionIntent) -> Void
 
     var body: some View {
+        // Keep Research named even in the narrow Review rail.
+        ViewThatFits(in: .horizontal) {
+            actions(annotations.labelStyle(.titleAndIcon))
+            actions(annotations.labelStyle(.iconOnly))
+        }
+    }
+
+    private func actions(_ passageActions: some View) -> some View {
+        HStack(spacing: 6) {
+            if canResearch {
+                Button("Research", systemImage: PassageResearch.symbol) { onAction(.research) }
+                    .labelStyle(.titleAndIcon)
+                    .help("Research Selection (⌃⌘R)").accessibilityLabel("Research Selection")
+            }
+            passageActions
+        }.controlSize(.small).fixedSize()
+    }
+
+    var canNote: Bool { document?.canCreatePrivateNote == true }
+    var canComment: Bool { document?.canCreateSharedComment == true }
+
+    var noteHelp: String {
+        document?.availability.bannerMessage ?? "Private notes and highlights aren’t available in this view."
+    }
+
+    var commentHelp: String {
+        if canComment { return "Write a comment for agents" }
+        return document?.availability.bannerMessage ?? "Shared comments aren’t available in this view."
+    }
+
+    private var annotations: some View {
         HStack(spacing: 6) {
             Button("Highlight", systemImage: "highlighter") { onAction(.highlight) }
-                .disabled(!canNote).help("Save a private highlight (⇧⌘H)").accessibilityLabel("Private Highlight")
+                .disabled(!canNote).help(canNote ? "Save a private highlight (⇧⌘H)" : noteHelp).accessibilityLabel("Private Highlight")
             Button("Note", systemImage: "lock") { onAction(.privateNote) }
-                .disabled(!canNote).help("Add a private note (⌥⌘N)").accessibilityLabel("Private Note")
+                .disabled(!canNote).help(canNote ? "Add a private note (⌥⌘N)" : noteHelp).accessibilityLabel("Private Note")
             Button("Comment", systemImage: "bubble.left") { onAction(.sharedComment) }
-                .disabled(!canComment).help("Write a comment for agents").accessibilityLabel("Shared Comment")
+                .disabled(!canComment).help(commentHelp).accessibilityLabel("Shared Comment")
         }.controlSize(.small).fixedSize()
     }
 }

@@ -30,6 +30,10 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
             let fm = FileManager.default
             try fm.createDirectory(at: rawDir, withIntermediateDirectories: true)
+            var ready = false
+            defer {
+                if !ready { try? fm.removeItem(at: rawDir) }
+            }
 
             let workspaceDir = LibraryFileSystem.canonicalDirectoryURL(for: rawDir)
             let appSupportDir = workspaceDir.appendingPathComponent("AppSupport", isDirectory: true)
@@ -82,6 +86,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
                 )
             )
 
+            ready = true
             return M4Harness(
                 workspaceDir: workspaceDir,
                 libraryRoot: canonicalLibraryRoot,
@@ -536,8 +541,9 @@ final class M4ReviewAcceptanceTests: XCTestCase {
 
         let rowsAfterReentry = await harness.inboxRows()
         XCTAssertEqual(rowsAfterReentry.map(\.documentID), [docID], file: file, line: line)
-        XCTAssertTrue(rowsAfterReentry[0].isUnread, file: file, line: line)
-        XCTAssertTrue(rowsAfterReentry[0].needsReview, file: file, line: line)
+        let reenteredRow = try XCTUnwrap(rowsAfterReentry.first, file: file, line: line)
+        XCTAssertTrue(reenteredRow.isUnread, file: file, line: line)
+        XCTAssertTrue(reenteredRow.needsReview, file: file, line: line)
 
         let statusAtV4 = await harness.revisionReviewStore.currentApprovalStatus(for: stateV4)
         XCTAssertEqual(statusAtV4, .invalidatedByChange(previousApproval: approvalRecord, current: authV4), file: file, line: line)
@@ -976,7 +982,7 @@ final class M4ReviewAcceptanceTests: XCTestCase {
         let unmutatedThread = try await harness.commentStore.thread(documentID: mdID, threadID: mdThread.id)
         XCTAssertEqual(unmutatedThread?.anchor, mdAnchorV1)
 
-        let chosenRange = candidates[1]
+        let chosenRange = try XCTUnwrap(candidates.dropFirst().first)
         let reattachedMDAnchor = try XCTUnwrap(
             mdAnchorV1.reattaching(in: mdSurfaceV2.visibleText, range: chosenRange, revision: mdRev2)
         )

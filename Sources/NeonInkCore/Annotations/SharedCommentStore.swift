@@ -344,7 +344,7 @@ public actor SharedCommentStore {
     /// exact-revision tombstone restorations, and within-library renames (including swaps,
     /// chains, and overwritten destinations) under a single write lock and atomic write.
     ///
-    /// Tombstoned threads remain durably stored for exact-revision restoration while stay hidden
+    /// Tombstoned threads remain durably stored for exact-revision restoration while staying hidden
     /// from active reads and MCP queries (`threads(for:)` / `reply(...)`).
     ///
     /// Unsupported filesystem paths (such as valid POSIX paths with backslashes, CR/LF, or
@@ -382,12 +382,9 @@ public actor SharedCommentStore {
 
         return try storage.withWriteLock {
             var payload = try loadPayload()
-            if let operationID, let key = renames.keys.first?.libraryID.uuidString {
-                guard payload.completedRenames?[key] != operationID else { return .empty }
-                if payload.completedRenames == nil { payload.completedRenames = [:] }
-                payload.completedRenames?[key] = operationID
-            }
-            let (updatedThreads, updatedTombstones, result) = try plan.apply(
+            let pending = plan.pendingReconciliation(operationID: operationID, receipts: &payload.completedRenames)
+            guard !pending.isEmpty else { return .empty }
+            let (updatedThreads, updatedTombstones, result) = try pending.apply(
                 activeRecords: payload.threads,
                 existingTombstones: payload.tombstones,
                 documentID: \.documentID,
@@ -498,7 +495,6 @@ public actor SharedCommentStore {
         var seenThreadIDs = Set<UUID>()
         seenThreadIDs.reserveCapacity(decoded.threads.count + tombstones.count)
         var seenMessageIDs = Set<UUID>()
-        var countsByDocument: [DocumentID: Int] = [:]
 
         for thread in decoded.threads {
             try validatePersistedThread(
@@ -507,18 +503,16 @@ public actor SharedCommentStore {
                 seenThreadIDs: &seenThreadIDs,
                 seenMessageIDs: &seenMessageIDs
             )
-
-            let nextCount = (countsByDocument[thread.documentID] ?? 0) + 1
-            guard nextCount <= maxThreadsPerDocument else {
-                throw AnnotationStoreError.corruptedStorage
-            }
-            countsByDocument[thread.documentID] = nextCount
         }
+        try AnnotationValidation.validatePersistedCounts(decoded.threads, maxPerDocument: maxThreadsPerDocument)
 
         var tombstoneCounts: [AnnotationTombstoneBucketKey: Int] = [:]
         for tombstone in tombstones {
             do {
-                try AnnotationValidation.validateRevision(tombstone.deletedRevision)
+                try AnnotationValidation.validateRevision(
+                    tombstone.deletedRevision,
+                    allowLegacyPadding: tombstone.deletedRevision == tombstone.record.anchor.anchoredRevision
+                )
             } catch {
                 throw AnnotationStoreError.corruptedStorage
             }
@@ -554,7 +548,7 @@ public actor SharedCommentStore {
         }
         do {
             try AnnotationValidation.validateDocumentID(thread.documentID)
-            try AnnotationValidation.validateAnchor(thread.anchor)
+            try AnnotationValidation.validateAnchor(thread.anchor, persisted: true)
         } catch {
             throw AnnotationStoreError.corruptedStorage
         }

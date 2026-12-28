@@ -54,7 +54,7 @@ struct ReviewPrivateNoteRow: View {
                     .font(.caption2)
                     .foregroundStyle(colors.mutedText.swiftUIColor)
 
-                overflowMenu
+                if ReviewAnnotationItem.privateNote(note).hasMenuActions(in: document.availability) { overflowMenu }
             }
 
             ReviewQuoteLinkRow(
@@ -284,7 +284,7 @@ struct ReviewSharedThreadRow: View {
                     .font(.caption2)
                     .foregroundStyle(colors.mutedText.swiftUIColor)
 
-                overflowMenu
+                if ReviewAnnotationItem.sharedThread(thread).hasMenuActions(in: document.availability) { overflowMenu }
             }
 
             ReviewQuoteLinkRow(

@@ -49,8 +49,11 @@ public final class AppStore {
     weak var standaloneWindows: MarkdownWindows?
     @ObservationIgnored weak var incomingFiles: FileOpenQueue?
     var passageResearch: PassageResearch?
+    var readerContainerWidth: CGFloat = 720
+    var researchCoversReader: Bool { passageResearch != nil && readerContainerWidth < 760 }
     public let passageSelection = PassageSelectionController()
 
+    let reviewDraftSession = ReviewInspectorDraftSession()
     @ObservationIgnored lazy var documentReview = DocumentReviewController(store: self)
     @ObservationIgnored lazy var sourceEditor = AppEditorController(store: self)
 
@@ -545,7 +548,9 @@ public final class AppStore {
     }
 
     var activeLoadToken: UInt64 { pipeline.token }
+    private var pendingDiagram: (token: UInt64, origin: DiagramWindowOrigin)?
     private var pendingLinkHeading: (token: UInt64, heading: NoteLink.Heading)?
+    private var pendingChangeJump: (token: UInt64, revision: String, scroll: Int, offset: Int)?
     private var pendingHeadingCheck: (loadToken: UInt64, slug: String)?
     var inboxReads: InboxReadState { pipeline.inboxReads }
     private var deferredReadReceipt: DeferredReadReceipt? {
@@ -573,6 +578,7 @@ public final class AppStore {
     private var monitoringReadyTask: Task<Void, Never>?
     static let maxMCPCatchUpRescanAttemptsPerRequest = 1
 
+    @ObservationIgnored var mcpQueueWarningID: UUID?
     var mcpReviewQueueMonitorTask: Task<Void, Never>?
     var mcpRescanScheduledLibraryIDs: Set<UUID> = []
     var mcpRescanTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -655,7 +661,7 @@ public final class AppStore {
             } catch {
                 self.reviewInboxStore = nil
                 CrashReporting.record(error, operation: "review_store.open")
-                self.reviewStoreErrorMessage = "Could not open durable review store: \(error.localizedDescription)"
+                self.reviewStoreErrorMessage = "Neon Ink couldn’t open your Inbox. Quit and reopen Neon Ink to try again."
             }
         }
 
@@ -779,7 +785,7 @@ public final class AppStore {
 
     private func recordRevisionOpenFailure(_ error: Error) {
         CrashReporting.record(error, operation: "revision_review_store.open")
-        revisionReviewStoreErrorMessage = "Could not open durable revision review store: \(error.localizedDescription)"
+        revisionReviewStoreErrorMessage = "Neon Ink couldn’t open your review history and approvals. Quit and reopen Neon Ink to try again."
     }
 
     /// Share one open across replacement restore tasks, early scans and removal cleanup.
@@ -1324,7 +1330,7 @@ public final class AppStore {
         return favoritesChanged
     }
 
-    private func reconcileSnapshotReview(
+    func reconcileSnapshotReview(
         _ publication: LibrarySnapshotPublication, observed: LibraryReconciliation?, previous: LibraryBaseline?, operation: UUID?,
         currentRoot: @MainActor () -> LibraryRecord?
     ) async -> (summary: ReviewReconcileSummary, incremental: Bool)? {
@@ -1373,8 +1379,8 @@ public final class AppStore {
             var surviving: [DocumentID: RevisionReviewStore.ReconciliationMetadata]?
             if !blockedRename, await reviewInboxStore.needsAuthorityRecovery(for: libraryID) {
                 surviving = await revisionReviewStore?.reconciliationMetadata(in: libraryID)
-                guard currentRoot() != nil else { return nil }
             }
+            guard currentRoot() != nil else { return nil }
             let summary = try await reviewInboxStore.reconcile(complete, stageRenames: true, initialChanges: observed,
                                                                previous: previous, operation: operation, surviving: surviving)
             if currentRoot() != nil, reviewStoreErrorMessage != nil { reviewStoreErrorMessage = nil }
@@ -1434,6 +1440,7 @@ public final class AppStore {
         }
 
         history.remap(renamed)
+        reviewDraftSession.draftStore.remap(renamed)
 
         guard let move = SnapshotDocumentRename(currentDocumentID, renamed: renamed, in: snapshot) else { return nil }
         let retained = collectionResults.retained == move.source
@@ -2160,7 +2167,8 @@ public final class AppStore {
             return
         }
 
-        if didReplaceRoot || cleanReplacementResetState[id] == .needsReviewResetAndBaseline {
+        let needsReplacementReset = didReplaceRoot || cleanReplacementResetState[id] == .needsReviewResetAndBaseline
+        if needsReplacementReset {
             clearStaleStateAfterCleanRootReplacement(
                 for: id, restartMonitor: false, queueAlreadyReset: libraries[index].pendingReviewReset == .inboxOnly
             )
@@ -2216,10 +2224,10 @@ public final class AppStore {
             await self.cleanReplacementResetTasks[id]?.value
             guard let currentLib = currentRegistration() else { return }
             let result: Result<LibraryScanOutcome, LibraryScanError>
-            if didReplaceRoot || previousRootIdentity == nil {
+            if needsReplacementReset || previousRootIdentity == nil {
                 // An explicitly approved legacy reconnect can establish a new binding.
                 // The retired watcher may still know an identity the record lacked.
-                let baseline = didReplaceRoot ? nil : self.libraryBaselines[id] ?? savedBaseline
+                let baseline = needsReplacementReset ? nil : self.libraryBaselines[id] ?? savedBaseline
                 result = await self.changeMonitor.startMonitoring(currentLib, baseline: baseline)
             } else {
                 result = await self.changeMonitor.reconnectLibrary(
@@ -2423,6 +2431,13 @@ public final class AppStore {
         }
         refreshMCPAccessState()
 
+        let removed = "Removed “\(lib.displayName)” from Neon Ink. Your files and folders are unchanged."
+        let removalBanner: UUID
+        if case .grantStoreInvalidFailClosed = revocationOutcome {
+            removalBanner = banners.showBanner(removed + " Agent sharing settings still need to be reset.", kind: .warning)
+        } else {
+            removalBanner = banners.showBanner(removed)
+        }
         let cleanupTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -2433,6 +2448,9 @@ public final class AppStore {
             try? await self.searchCoordinator.removeLibrary(id)
             await self.revisionOpenTask?.value
             await self.finishLibraryRemoval(id)
+            if !self.pendingLibraryRemovals.contains(id), self.statusBanner?.id == removalBanner, self.statusBanner?.kind == .info {
+                self.showBanner(removed + " Neon Ink cleared this library’s unsaved changes, private notes, shared comments and approvals.", kind: .info)
+            }
             await self.refreshReviewInboxFromStore()
             if self.isSearchSelected && !self.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.executeSearchNow()
@@ -2441,18 +2459,6 @@ public final class AppStore {
         }
         activeRemoveLibraryTasks[id] = cleanupTask
         lastRemoveLibraryTask = cleanupTask
-
-        if case .grantStoreInvalidFailClosed = revocationOutcome {
-            showBanner(
-                "Removed “\(lib.displayName)” from Neon Ink and cleared its local unsaved changes, notes, comments, and approvals. Folder on disk was left untouched. Agent sharing settings still need reset.",
-                kind: .warning
-            )
-        } else {
-            showBanner(
-                "Removed “\(lib.displayName)” from Neon Ink and cleared its local unsaved changes, notes, comments, and approvals. Folder on disk was left untouched.",
-                kind: .info
-            )
-        }
     }
 
     public func refreshAllLibraries() {
@@ -2473,14 +2479,34 @@ public final class AppStore {
             guard let self else { return }
             await monitoringReady.value
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
-            guard self.library(for: id) != nil else { return }
-            let isMonitored = await self.changeMonitor.isMonitoring(libraryID: id)
+            guard let registered = self.library(for: id) else { return }
+            let retryReset = self.cleanReplacementResetState[id] == .needsReviewResetAndBaseline
+            if retryReset {
+                if self.cleanReplacementResetTasks[id] == nil {
+                    self.scheduleReplacementReset(for: id, restartMonitor: false, queueAlreadyReset: registered.pendingReviewReset == .inboxOnly)
+                }
+                guard let reset = self.cleanReplacementResetTasks[id] else { return }
+                await reset.value
+                guard !Task.isCancelled, !reset.isCancelled, self.monitoringGeneration == generation,
+                      let live = self.library(for: id), live.rootIdentity == registered.rootIdentity,
+                      self.cleanReplacementResetTasks[id] == nil else { return }
+                if self.cleanReplacementResetState[id] == .needsReviewResetAndBaseline {
+                    onFinish?(false)
+                    return
+                }
+            }
+            // A clean replacement always starts a new watcher. Avoid another
+            // suspension between validating its reset and claiming the scan.
+            let isMonitored = retryReset ? false : await self.changeMonitor.isMonitoring(libraryID: id)
             guard !Task.isCancelled, self.monitoringGeneration == generation else { return }
             guard let currentLib = self.library(for: id) else { return }
             let requested = self.pendingEditorSaves.filter { $0.key.libraryID == id }
             let result: Result<LibraryScanOutcome, LibraryScanError>
-            let needsFreshScan = self.librariesNeedingFreshScan.remove(id) != nil
-            if needsFreshScan {
+            if retryReset {
+                guard self.cleanReplacementResetState[id] == .needsBaselineOnly else { return }
+                self.librariesNeedingFreshScan.remove(id)
+                result = await self.changeMonitor.startMonitoring(currentLib, baseline: nil)
+            } else if self.librariesNeedingFreshScan.remove(id) != nil {
                 result = await self.changeMonitor.startMonitoring(currentLib, baseline: self.libraryBaselines[currentLib.id] ?? savedBaseline)
             } else if isMonitored {
                 result = await self.changeMonitor.rescan(libraryID: currentLib.id, forceFullHash: forceFullHash)
@@ -2891,6 +2917,7 @@ public final class AppStore {
                 self.isDocumentChangesPresented = true
             }
         }
+        pendingDiagram = request.diagram.map { (activeLoadToken, $0) }
         pendingLinkHeading = navigationDestination?.linkHeading.map { (activeLoadToken, $0) }
         if let targetSlug, !targetSlug.isEmpty { pendingHeadingCheck = (activeLoadToken, targetSlug) }
         saveImmediately()
@@ -2913,6 +2940,7 @@ public final class AppStore {
         guard currentDocumentID == docID, let library = library(for: docID.libraryID) else { return }
 
         if renamedReadingDocument == docID { flushReadingPositions() }
+        let diagram = pendingDiagram?.token == activeLoadToken ? pendingDiagram?.origin : nil
         let linkedHeading = pendingLinkHeading?.token == activeLoadToken ? pendingLinkHeading?.heading : nil
         let hadLoadedDocument = (loadedDocument != nil)
         let priorRemap: PendingReloadAnchorRemap? = {
@@ -2968,11 +2996,13 @@ public final class AppStore {
             }
             await self.presentDocument(loaded, token: loadToken, reloading: true, priorRemap: priorRemap)
         }
+        pendingDiagram = diagram.map { (activeLoadToken, $0) }
         pendingLinkHeading = linkedHeading.map { (activeLoadToken, $0) }
     }
 
     private func presentDocument(_ loaded: LoadedDocument, token: UInt64, reloading: Bool, priorRemap: PendingReloadAnchorRemap?) async {
         presentationState.applyLoadedDocument(loaded)
+        if presentationMode.isIsolatedHTML { find.close() }
         sourceEditor.documentDidLoad()
 
         if presentationMode.isSourceMode, let priorRemap {
@@ -2989,6 +3019,9 @@ public final class AppStore {
         if canRender {
             if !reloading, showSourceView, find.isPresented { find.recompute() }
             startRender(loaded, loadToken: token, pendingRemap: presentationMode == .richMarkdown ? priorRemap : nil)
+        } else if pendingDiagram?.token == token {
+            pendingDiagram = nil
+            showBanner("Open a formatted note to see the diagram.", kind: .warning)
         } else if pendingLinkHeading?.token == token {
             pendingLinkHeading = nil
             showBanner("Heading navigation requires a formatted note.", kind: .warning)
@@ -3073,6 +3106,7 @@ public final class AppStore {
         isDocumentChangesPresented = false
         guard let loaded = loadedDocument, loaded.id == currentDocumentID else { return }
         sourceEditor.cancelReaderJump()
+        pendingChangeJump = nil
         guard comparedText.map({ SourceTextCodec.utf8BytesEqual(loaded.sourceText, $0) }) ?? true else {
             showBanner("The saved file changed. Reopen the comparison to jump to this change.", kind: .warning)
             return
@@ -3091,23 +3125,29 @@ public final class AppStore {
             return
         }
 
-        if let rendered = renderedDocument {
-            let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
-            let sourceContext = ReadingAnchorRemapper.captureContext(
-                atUTF16Offset: sourceOffset,
-                scrollFraction: 0,
-                in: sourceSnapshot
-            )
-            let renderedSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
-            let remapped = ReadingAnchorRemapper.remap(
-                context: sourceContext,
-                from: sourceSnapshot,
-                to: renderedSnapshot
-            )
-            pendingScrollTarget = .characterOffset(remapped.utf16Offset)
-            activeHeadingID = rendered.activeHeading(atCharacterOffset: remapped.utf16Offset)?.id
-            scrollRequestRevision += 1
+        guard let rendered = currentRenderedDocument(for: loaded) else {
+            pendingChangeJump = (activeLoadToken, loaded.contentRevision, scrollRequestRevision, sourceOffset)
+            return
         }
+        applyChangeJump(sourceOffset, in: loaded, rendered: rendered)
+    }
+
+    private func applyChangeJump(_ sourceOffset: Int, in loaded: LoadedDocument, rendered: RenderedMarkdownDocument) {
+        let sourceSnapshot = AnchorDocumentSnapshot.source(text: loaded.sourceText, format: loaded.format)
+        let sourceContext = ReadingAnchorRemapper.captureContext(
+            atUTF16Offset: sourceOffset,
+            scrollFraction: 0,
+            in: sourceSnapshot
+        )
+        let renderedSnapshot = AnchorDocumentSnapshot.renderedMarkdown(rendered)
+        let remapped = ReadingAnchorRemapper.remap(
+            context: sourceContext,
+            from: sourceSnapshot,
+            to: renderedSnapshot
+        )
+        pendingScrollTarget = .characterOffset(remapped.utf16Offset)
+        activeHeadingID = rendered.activeHeading(atCharacterOffset: remapped.utf16Offset)?.id
+        scrollRequestRevision += 1
     }
 
     private func offsetForLine(_ lineNumber: Int, in text: String) -> Int {
@@ -3197,7 +3237,15 @@ public final class AppStore {
                     )
                 }
             }
+            let jump = self.pendingChangeJump
+            self.pendingChangeJump = nil
             if !self.showSourceView {
+                if let jump, jump.token == loadToken, jump.revision == loaded.contentRevision,
+                   jump.scroll == self.scrollRequestRevision, !self.sourceEditor.isEditing {
+                    self.searchDestination = nil
+                    self.navigationDestination?.backlink = nil
+                    self.applyChangeJump(jump.offset, in: loaded, rendered: rendered)
+                }
                 // A width/theme render can finish after a newer jump or scroll.
                 // Unchanged prose keeps the exact line, including blank lines
                 // and repeated text which a snippet cannot disambiguate.
@@ -3225,6 +3273,10 @@ public final class AppStore {
                 }
                 self.find.advanceScrollRevision(preservingFind: keepFind)
                 self.revealSearchDestination(in: rendered)
+            }
+            if let request = self.pendingDiagram, request.token == loadToken {
+                self.pendingDiagram = nil
+                self.revealDiagram(request.origin, in: rendered, revision: loaded.contentRevision)
             }
 
             if !self.showSourceView, !keepFind, self.find.isPresented, !self.find.query.isEmpty {
@@ -3356,6 +3408,7 @@ public final class AppStore {
     }
 
     private func finishSourceViewToggle() {
+        if presentationMode.isIsolatedHTML { find.close() }
         remapAnchorAcrossSourceModeToggle(enteringSourceMode: showSourceView)
         if showSourceView, let docID = currentDocumentID {
             completeSuccessfulUserViewIfPending(for: docID, token: activeLoadToken)
@@ -3523,8 +3576,12 @@ public final class AppStore {
 
     // MARK: - Find in Document
 
+    var findActionTitle: String {
+        loadedDocument?.format == .html ? "Find in HTML Source" : "Find in Document"
+    }
+
     private func searchableReaderText() -> String? {
-        guard let loaded = loadedDocument else { return nil }
+        guard let loaded = loadedDocument, !presentationMode.isIsolatedHTML else { return nil }
         let text: String
         if presentationMode == .richMarkdown {
             guard let rendered = currentRenderedDocument(for: loaded) else { return nil }
@@ -3544,6 +3601,7 @@ public final class AppStore {
             sourceEditor.find(.showFindPanel)
             return
         }
+        if presentationMode.isIsolatedHTML, !setShowSourceView(true) { return }
         find.isPresented = true
         if !find.query.isEmpty { find.willNavigate() }
         find.recompute()

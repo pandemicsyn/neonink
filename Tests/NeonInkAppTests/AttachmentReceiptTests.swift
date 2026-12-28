@@ -250,6 +250,31 @@ final class AttachmentReceiptTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         }
     }
 
+    func testReplacementReceiptWaitsForPointerExitAndCountsInterruptedLinks() async throws {
+        let library = LibraryRecord(displayName: "Notes", rootPath: "/private/tmp/none")
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md"))
+        let receipts = AttachmentReceipts(delay: .zero)
+        let result = AttachmentResult(markdown: "[A](A) [B](B)", copies: ["attachments/B"])
+        let request = EditorAttachmentController.Request(copy: { _ in result }, current: { true }, context: context)
+        let mixed = try XCTUnwrap(request.record(result, of: 2, linked: false))
+        XCTAssertEqual(mixed.detail, "The note changed before we could add the links. The file is still in the folder.")
+        receipts.record(AttachmentReceipt(context: context, copies: ["attachments/A"]), voiceOverEnabled: false)
+        let first = try XCTUnwrap(receipts.dismissal)
+        receipts.pointer(inside: true)
+        receipts.record(mixed, voiceOverEnabled: false)
+        XCTAssertNil(receipts.dismissal)
+        await first.value
+        XCTAssertTrue(receipts.isExpanded)
+        XCTAssertEqual(receipts.latest, mixed)
+        receipts.pointer(inside: false)
+        let closing = try XCTUnwrap(receipts.dismissal)
+        await closing.value
+        XCTAssertFalse(receipts.isExpanded)
+        receipts.record(mixed, voiceOverEnabled: true)
+        XCTAssertNil(receipts.dismissal)
+        XCTAssertTrue(receipts.isExpanded)
+    }
+
     func testReceiptClosesAfterADelayAndStaysWithinReach() async throws {
         let library = LibraryRecord(displayName: "Notes", rootPath: "/private/tmp/none")
         let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "A.md"))

@@ -638,7 +638,7 @@ final class AppStoreMCPAccessTests: XCTestCase, BoolWaitUntilTestSupport {
         )
     }
 
-    // MARK: - 7. Sharing Sheet Live Sync, Deferred Sheet Swap & State Corruption Diagnostics
+    // MARK: - 7. Sharing Sheet Live Sync, Nested Exclusions Sheet & State Corruption Diagnostics
 
     func testStateJSONCorruptionDoesNotSurfaceAccessResetActionAndReportsWarning() async throws {
         let workspace = try makeTempDirectory(prefix: "AppStoreMCPStateCorruptUX")

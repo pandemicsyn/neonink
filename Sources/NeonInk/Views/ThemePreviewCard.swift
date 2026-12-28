@@ -17,10 +17,6 @@ struct ThemePreviewCard: View {
 
     @State private var isHovered: Bool = false
 
-    private var headingColor: Color {
-        (useExtendedPalette ? colors.heading1 : colors.text).swiftUIColor
-    }
-
     private var groupTagText: String {
         switch theme.group {
         case .defaultTheme: return "Default"
@@ -33,7 +29,7 @@ struct ThemePreviewCard: View {
         ZStack(alignment: .bottomTrailing) {
             Button(action: onSelect) {
                 VStack(alignment: .leading, spacing: 3) {
-                    miniaturePage
+                    ThemeMiniaturePage(colors: colors, useExtendedPalette: useExtendedPalette, isPreviewing: isPreviewing)
                         .frame(height: 74)
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         .overlay(
@@ -54,7 +50,7 @@ struct ThemePreviewCard: View {
                                         .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
                                     Image(systemName: "checkmark")
                                         .font(.system(size: 10, weight: .bold))
-                                        .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
+                                        .foregroundStyle(colors.readerAccentInk().swiftUIColor)
                                 }
                                 .padding(6)
                             }
@@ -67,7 +63,7 @@ struct ThemePreviewCard: View {
                                     Text("Preview")
                                         .font(.system(size: 8.5, weight: .semibold))
                                 }
-                                .foregroundStyle(colors.accent.contrastingText.swiftUIColor)
+                                .foregroundStyle(colors.readerAccentInk(opacity: 0.95).swiftUIColor)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2.5)
                                 .background(
@@ -158,8 +154,18 @@ struct ThemePreviewCard: View {
             }
         }
     }
+}
 
-    private var miniaturePage: some View {
+struct ThemeMiniaturePage: View {
+    let colors: ThemePaletteColors
+    let useExtendedPalette: Bool
+    let isPreviewing: Bool
+
+    private var headingColor: Color {
+        (useExtendedPalette ? colors.heading1 : colors.text).swiftUIColor
+    }
+
+    var body: some View {
         HStack(spacing: 0) {
             miniSidebar
             Rectangle()
@@ -218,7 +224,7 @@ struct ThemePreviewCard: View {
                 .foregroundStyle(headingColor)
                 .lineLimit(1)
 
-            let link = Text("trail map").foregroundStyle(colors.link.swiftUIColor).underline()
+            let link = Text("trail map").foregroundStyle(colors.readerLink(useExtendedPalette: useExtendedPalette).swiftUIColor).underline()
             Text("See the \(link)")
                 .font(.system(size: 9))
                 .foregroundStyle(colors.text.swiftUIColor)

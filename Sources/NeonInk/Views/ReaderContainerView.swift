@@ -9,7 +9,7 @@ struct ReaderContainerView: View {
     let reviewDraftSession: ReviewInspectorDraftSession
     @AppStorage(HTMLPreviewPreferences.javaScriptEnabledKey) private var runsPreviewScripts = HTMLPreviewPreferences.defaultJavaScriptEnabled
     @State private var isolatedHTMLState: IsolatedHTMLPreviewState = .idle
-    @State private var readerContainerWidth: CGFloat = 720
+    private var readerContainerWidth: CGFloat { store.readerContainerWidth }
     @State private var passageActionHandlerID: UUID?
     @State private var deferredRecovery: RecoveryKey?
     @State private var showsBannerDetails = false
@@ -35,6 +35,14 @@ struct ReaderContainerView: View {
 
     private var isReviewPanelVisible: Bool {
         store.passageResearch == nil && shouldShowInspectorPanel && store.selectedInspectorTab == .review
+    }
+
+    var reviewResearchAction: (() -> Void)? {
+        guard isReviewPanelVisible, !store.sourceEditor.isEditing, store.canResearchSelection else { return nil }
+        return { [store] in
+            guard !store.sourceEditor.isEditing else { return }
+            store.researchSelection()
+        }
     }
 
     private var isCompactToolbar: Bool {
@@ -195,6 +203,11 @@ struct ReaderContainerView: View {
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if store.isWhatsNewRenderPending {
+                        ReaderAurora(accent: colors.accent.swiftUIColor, label: "Loading release notes")
+                    }
+                }
             } else if let error = store.whatsNewErrorMessage {
                 VStack(spacing: 10) {
                     Image(systemName: "doc.text")
@@ -313,6 +326,8 @@ struct ReaderContainerView: View {
                                 .frame(height: 1)
 
                             ReaderPassageCaptureBar(
+                                document: store.documentReview.state.document,
+                                canResearch: store.canResearchSelection,
                                 previewText: store.passageSelection.selectionSummary.previewText,
                                 isCompact: isCompactToolbar,
                                 colors: colors,
@@ -323,7 +338,7 @@ struct ReaderContainerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if let research = store.passageResearch, readerContainerWidth >= 760 {
+                if let research = store.passageResearch, !store.researchCoversReader {
                     Divider()
                     ResearchInspector(store: store, research: research)
                         .frame(width: min(380, readerContainerWidth - 400))
@@ -343,10 +358,10 @@ struct ReaderContainerView: View {
             ReaderHandoffStage(handoff: store.readerHandoff, isPagePending: isReaderPending)
                 .accessibilityHidden(true)
         }
-        .disabled(store.passageResearch != nil && readerContainerWidth < 760)
-        .accessibilityHidden(store.passageResearch != nil && readerContainerWidth < 760)
+        .disabled(store.researchCoversReader)
+        .accessibilityHidden(store.researchCoversReader)
         .overlay {
-            if let research = store.passageResearch, readerContainerWidth < 760 {
+            if let research = store.passageResearch, store.researchCoversReader {
                 ResearchInspector(store: store, research: research)
                     .id(ObjectIdentifier(research))
             }
@@ -370,7 +385,7 @@ struct ReaderContainerView: View {
             proxy.size.width
         } action: { newWidth in
             if abs(newWidth - readerContainerWidth) >= 1 {
-                readerContainerWidth = newWidth
+                store.readerContainerWidth = newWidth
             }
         }
         .task(id: store.loadedDocument?.id) {
@@ -620,6 +635,12 @@ struct ReaderContainerView: View {
         .background(warnTint.opacity(0.12))
     }
 
+    static func reviewActionLabel(for state: ReviewDocumentState) -> String {
+        state.isModifiedSinceSubmission
+            ? "Mark the submitted revision reviewed in Inbox. Later edits will stay unreviewed."
+            : "Mark the current revision reviewed in Inbox."
+    }
+
     private func changesSinceLastReadBanner(
         comparison: DocumentChangeComparisonContext,
         colors: ThemePaletteColors
@@ -731,8 +752,8 @@ struct ReaderContainerView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Mark this revision reviewed in Inbox (does not approve the document)")
-                .accessibilityLabel("Mark current revision reviewed in Inbox")
+                .help(Self.reviewActionLabel(for: reviewState) + " This doesn’t approve the document.")
+                .accessibilityLabel(Self.reviewActionLabel(for: reviewState))
             }
         }
         .fixedSize()
@@ -1078,6 +1099,7 @@ struct ReaderContainerView: View {
                     colors: colors,
                     state: store.documentReview.state,
                     draftSession: reviewDraftSession,
+                    researchSelection: reviewResearchAction,
                     previewSaved: store.sourceEditor.isEditing ? { store.sourceEditor.returnToReader() } : nil,
                     captureAnchor: { await store.documentReview.draftAnchor(for: $0) },
                     markOriginal: { store.documentReview.markDraftQuote($0) },
@@ -1186,7 +1208,11 @@ struct ReaderFindBar: View {
     var body: some View {
         let queryBinding = Binding<String>(
             get: { find.query },
-            set: { find.updateQuery($0) }
+            set: {
+                // Losing focus can echo the query after a link jump or Find Next.
+                guard find.isPresented, $0 != find.query else { return }
+                find.updateQuery($0)
+            }
         )
 
         let matchCounterText: String = {

@@ -65,6 +65,29 @@ final class MarkdownCompletionTests: XCTestCase {
         }
     }
 
+    func testFrontmatterAndLeadingRuleCompletion() {
+        for (trigger, kind) in [("[[Tr", MarkdownCompletion.Kind.note), ("#tr", .tag)] {
+            XCTAssertEqual(token("---\n\nProse " + trigger)?.kind, kind)
+            XCTAssertEqual(token("---\ntags: [one]\n---\u{A0}\n" + trigger)?.kind, kind)
+            XCTAssertNil(token("--- \nkey: " + trigger))
+            XCTAssertNil(token("---\n  ---\nkey: " + trigger))
+            XCTAssertNil(token("---\n  ...\nkey: " + trigger))
+            XCTAssertEqual(token("---\n" + String(repeating: "a", count: 65537) + "\nProse " + trigger)?.kind, kind)
+            XCTAssertNil(token("---\nkey: " + trigger))
+        }
+    }
+
+    func testClosingDelimiterMustFinishBeforeCompletionToken() {
+        for delimiter in ["---", "..."] {
+            let header = "---\nkey: 1\n" + delimiter
+            XCTAssertEqual(MarkdownMetadata.body(from: header), "")
+            XCTAssertNil(token(header + " #ta"))
+            XCTAssertNil(token(header + "[[Tr"))
+            XCTAssertEqual(token(header + "\n#ta")?.kind, .tag)
+            XCTAssertEqual(token(header + "\n[[Tr")?.kind, .note)
+        }
+    }
+
     func testExactReplacements() throws {
         for (input, target, expected) in [
             ("| [[No¦ | Second |", "Note", "| [[Note]] | Second |"),
@@ -74,6 +97,8 @@ final class MarkdownCompletionTests: XCTestCase {
             ("[[No¦ then [[Next]]", "Note", "[[Note]] then [[Next]]"),
             ("😀 [[Cafe\u{301}¦|cafe\u{301}]]", "Café", "😀 [[Café|cafe\u{301}]]"),
             ("😀 [[no¦|A & B]]!", "Folder/Note", "😀 [[Folder/Note|A & B]]!"),
+            ("[[No¦te.md|Plan]]", "Notebook", "[[Notebook|Plan]]"),
+            ("| [[No¦te\\|Plan]] |", "Notebook", "| [[Notebook\\|Plan]] |"),
             ("[[no¦]]", "Note", "[[Note]]"),
             ("[[no¦]", "Note", "[[Note]]"),
             ("![[no¦#Details|caption]]", "Note", "![[Note#Details|caption]]"),
@@ -127,10 +152,11 @@ final class MarkdownCompletionTests: XCTestCase {
         let headings = SourceHeadingExtractor.extractMarkdownHeadings(from: text)
         let rows = CompletionCatalog(document: DocumentLoader.preview(text, path: "", in: nil), source: text).rows(for: "")
         XCTAssertEqual(rows.count, titles.count)
-        for (i, row) in rows.enumerated() {
+        XCTAssertEqual(headings.count, titles.count)
+        for (row, heading) in zip(rows, headings) {
             let raw = "[[#\(row.target)]]"
             let fragment = try XCTUnwrap(WikiLink.matches(raw).first?.heading)
-            XCTAssertEqual(SourceHeadingExtractor.resolve(fragment, in: headings)?.index, headings[i].index)
+            XCTAssertEqual(SourceHeadingExtractor.resolve(fragment, in: headings)?.index, heading.index)
         }
     }
 }

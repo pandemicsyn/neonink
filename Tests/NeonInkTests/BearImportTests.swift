@@ -111,6 +111,23 @@ final class BearImportTests: XCTestCase {
         }
     }
 
+    func testRepeatedTagChangesAreReportedOnceAcrossNotes() throws {
+        for path in ["A.md", "B.md"] {
+            try put(path, "#meeting notes# #meeting notes# #meeting-notes #meeting-notes #2026#")
+        }
+        let preview = try BearImport.preview(source: source, destination: destination)
+        XCTAssertEqual(preview.warnings, [
+            .normalized("#meeting notes#", "#meeting-notes"),
+            .collision("meeting notes", "meeting-notes"),
+            .normalized("#2026#", "#tag-2026")
+        ])
+        try preview.commit()
+        for path in ["A.md", "B.md"] {
+            XCTAssertEqual(try String(contentsOf: destination.appendingPathComponent(path), encoding: .utf8),
+                           "#meeting-notes #meeting-notes #meeting-notes #meeting-notes #tag-2026")
+        }
+    }
+
     func testExport() throws {
         try put("Folder/A.markdown", "# Heading\n#work/projects #meeting notes# #meeting-notes #2026#\n`#2026#` [[Other]] ![](../img.png)")
         try put("Other.md", "Hi")

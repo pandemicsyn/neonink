@@ -269,7 +269,7 @@ public enum STLMeshLoader {
         )
     }
 
-    private static func openValidatedLibrary(relativePath: String, in library: LibraryRecord) throws -> OpenedTarget {
+    static func openValidatedRoot(relativePath: String, in library: LibraryRecord) throws -> (PinnedFileAccess.PinnedRoot, Bool) {
         let components = try validateRelativePath(relativePath)
 
         let pinnedRoot: PinnedFileAccess.PinnedRoot
@@ -284,6 +284,14 @@ public enum STLMeshLoader {
         let isCaseSensitive = pinnedRoot.isCaseSensitiveVolume && !DocumentWritePathGuard.isRootCaseInsensitive(rootFD: pinnedRoot.fd)
         try enforceExclusions(relativePath: relativePath, components: components, exclusions: library.exclusions, isCaseSensitive: isCaseSensitive)
 
+        keepRoot = true
+        return (pinnedRoot, isCaseSensitive)
+    }
+
+    private static func openValidatedLibrary(relativePath: String, in library: LibraryRecord) throws -> OpenedTarget {
+        let (pinnedRoot, isCaseSensitive) = try openValidatedRoot(relativePath: relativePath, in: library)
+        var keepRoot = false
+        defer { if !keepRoot { pinnedRoot.close() } }
         let fileFD = try openModel(relativePath, under: pinnedRoot.fd, label: relativePath)
         var keepFile = false
         defer { if !keepFile { _ = Darwin.close(fileFD) } }

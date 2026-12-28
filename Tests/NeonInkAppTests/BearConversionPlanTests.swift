@@ -239,7 +239,7 @@ import Testing
         """
         try put("Meadow.md", body)
         let plan = try await preview(source)
-        #expect(plan.warnings.count == 4)
+        try #require(plan.warnings.count == 4)
         #expect(plan.warnings[0].message == "“Meadow.md” links to a note we couldn’t find. We’ll leave the link as it is.")
         #expect(plan.warnings[0].details == ["Bear ID: 112233"])
         #expect(plan.warnings[1].message == "The link “Trail Plan” in “Meadow.md” points to a note we couldn’t find. We’ll leave the link as it is.")

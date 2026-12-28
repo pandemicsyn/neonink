@@ -16,7 +16,24 @@ public struct MarkdownMetadata: Sendable, Equatable {
         return String(source[range.upperBound...])
     }
 
+    /// While typing, a leading rule followed by a blank line and prose
+    /// should not disable completion for the rest of the note.
+    static func hasUnfinishedHeader(_ prefix: Substring) -> Bool {
+        guard let header = headerBounds(in: prefix, atEOF: false), header.end == nil else { return false }
+        let first = header.yaml.prefix { $0 != "\r" && $0 != "\n" && $0 != "\r\n" }
+        return first.endIndex == prefix.endIndex || !first.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     static func frontmatter(_ source: String) -> (range: Range<String.Index>, mapping: Node.Mapping)? {
+        guard let (yaml, closing) = headerBounds(in: source[...], atEOF: true), let end = closing else { return nil }
+        // Alias graphs used as mapping keys can require exponential hashing.
+        guard isBoundedHeader(yaml), hasNoYAMLReferences(yaml),
+              let mapping = try? Yams.compose(yaml: String(yaml))?.mapping else { return nil }
+        return (source.startIndex..<end, mapping)
+    }
+
+    /// A missing end denotes an unfinished header still within the byte budget.
+    private static func headerBounds(in source: Substring, atEOF: Bool) -> (yaml: Substring, end: String.Index?)? {
         let bytes = source.utf8
         var cursor = bytes.startIndex
         if bytes.starts(with: "\u{FEFF}".utf8) { bytes.formIndex(&cursor, offsetBy: 3) }
@@ -41,7 +58,7 @@ public struct MarkdownMetadata: Sendable, Equatable {
 
         let maxBytes = 65536
         let openingBound = bytes.index(cursor, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
-        guard let opening = readLine(through: openingBound),
+        guard let opening = readLine(through: openingBound), opening.endIndex < cursor,
               String(decoding: opening, as: UTF8.self).trimmingCharacters(in: .whitespaces) == "---" else { return nil }
         let start = cursor
         let lastStart = bytes.index(start, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
@@ -50,16 +67,15 @@ public struct MarkdownMetadata: Sendable, Equatable {
         while cursor < bytes.endIndex, cursor <= lastStart {
             let lineStart = cursor
             guard let line = readLine(through: bound) else { return nil }
+            // A completion token still follows the last line of a prefix.
+            if !atEOF, line.endIndex == cursor { break }
             guard line.starts(with: "---".utf8) || line.starts(with: "...".utf8) else { continue }
             let delimiter = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespaces)
             guard delimiter == "---" || delimiter == "..." else { continue }
-            let yaml = source[start..<lineStart]
-            // Alias graphs used as mapping keys can require exponential hashing.
-            guard isBoundedHeader(yaml), hasNoYAMLReferences(yaml),
-                  let mapping = try? Yams.compose(yaml: String(yaml))?.mapping else { return nil }
-            return (source.startIndex..<cursor, mapping)
+            return (source[start..<lineStart], cursor)
         }
-        return nil
+        guard cursor <= lastStart else { return nil }
+        return (source[start...], nil)
     }
 
     /// Conservative preflight before composing an untrusted YAML tree. Bound

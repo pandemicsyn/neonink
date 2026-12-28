@@ -588,6 +588,8 @@ actor STLMetalOffscreenRenderer {
 
 /// Background offscreen STL thumbnail generator returning PNG `Data`.
 enum STLMetalThumbnail {
+    static let previewSize = CGSize(width: 1600, height: 1000)
+    static let previewCamera = STLMetalCamera.default
     static let defaultPixelSize = 512
     static let maxPixelSize = STLMetalOffscreenRenderer.maxPixelSize
     private static let sharedRenderer = STLMetalOffscreenRenderer()

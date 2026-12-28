@@ -198,11 +198,22 @@ public struct ReviewInboxView: View {
         return nil
     }
 
+    enum StorageError: Equatable {
+        case banner(String)
+        case unavailable(String)
+
+        init?(_ message: String?, hasRows: Bool, offlineState: ReviewInboxOfflineState?) {
+            guard let message, !message.isEmpty else { return nil }
+            self = hasRows || offlineState != nil ? .banner(message) : .unavailable(message)
+        }
+    }
+
     public var body: some View {
         let currentAvailable = availableEntries
         let currentVisible = visibleEntries
         let currentCounts = counts
         let currentOfflineState = offlineState
+        let storageError = StorageError(errorMessage, hasRows: !currentVisible.isEmpty, offlineState: currentOfflineState)
         let offline = offlineLibraries
         // Offline libraries fill the pane when nothing else is connected.
         let notice = currentOfflineState == nil ? offline : nil
@@ -245,7 +256,7 @@ public struct ReviewInboxView: View {
             .background(colors.sidebarBackground.swiftUIColor)
             Divider()
 
-            if let errorMessage, !errorMessage.isEmpty {
+            if case .banner(let errorMessage) = storageError {
                 warningBanner(message: errorMessage, accessibilityPrefix: "Inbox storage error")
                 Rectangle()
                     .fill(colors.border.swiftUIColor)
@@ -262,6 +273,7 @@ public struct ReviewInboxView: View {
             contentArea(
                 visible: currentVisible,
                 offlineState: currentOfflineState,
+                storageError: storageError,
                 offline: offline,
                 emptyKind: emptyKind
             )
@@ -481,12 +493,13 @@ public struct ReviewInboxView: View {
     private func contentArea(
         visible: [ReviewInboxRowItem],
         offlineState: ReviewInboxOfflineState?,
+        storageError: StorageError?,
         offline: OfflineLibraries?,
         emptyKind: ReviewInboxEmptyStateKind?
     ) -> some View {
         if let offlineState, let offline {
             offlineStateView(for: offlineState, libraries: offline)
-        } else if let errorMessage, !errorMessage.isEmpty, visible.isEmpty {
+        } else if case .unavailable(let errorMessage) = storageError {
             M2EmptyStateView(
                 systemImage: "exclamationmark.triangle.fill",
                 tint: .orange,

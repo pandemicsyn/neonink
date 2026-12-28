@@ -126,10 +126,9 @@ public final class MermaidPlaceholderAttachment: NSTextAttachment {
 /// Immutable rendered Markdown snapshot passed across concurrency boundaries.
 ///
 /// `@unchecked Sendable` is safe because `NSAttributedString` is not marked `Sendable` in the macOS
-/// SDK, yet every `RenderedMarkdownDocument` holds an immutable snapshot (`.empty` or an immutable
-/// `NSAttributedString(attributedString:)` copy created off-actor) whose storage and attachments
-/// are never mutated in place by readers (`MermaidReaderController` replaces attachments in the
-/// reader's own `NSTextStorage`).
+/// SDK. The initializer copies the text into immutable storage. Attribute values,
+/// including attachments, remain shared and must be treated as immutable. The
+/// reader replaces attachments in its own NSTextStorage.
 public struct RenderedMarkdownDocument: @unchecked Sendable {
     public static let empty = RenderedMarkdownDocument(
         attributedString: NSAttributedString(),
@@ -159,7 +158,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
         mermaidDiagrams: [RenderedMermaidDiagram] = [],
         hasEmbeddedFiles: Bool = false
     ) {
-        self.attributedString = attributedString
+        self.attributedString = NSAttributedString(attributedString: attributedString)
         self.blocks = blocks
         self.headings = headings
         self.codeBlockRanges = codeBlockRanges
@@ -169,19 +168,23 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
     }
 
     public func heading(forSlug slug: String) -> RenderedHeading? {
+        Self.resolveHeading(slug, in: headings, outline: \.outline)
+    }
+
+    package static func resolveHeading<T>(_ slug: String, in headings: [T], outline: (T) -> OutlineHeading) -> T? {
         if slug.contains("#") {
             let path = slug.components(separatedBy: "#").map(OutlineHeading.makeSlug)
-            return headings.first { $0.outline.headingPath.suffix(path.count).map(OutlineHeading.makeSlug) == path }
+            return headings.first { outline($0).headingPath.suffix(path.count).map(OutlineHeading.makeSlug) == path }
         }
-        if let exact = headings.first(where: { $0.outline.slug == slug }) {
+        if let exact = headings.first(where: { outline($0).slug == slug }) {
             return exact
         }
         let lowered = slug.lowercased()
-        if let caseInsensitive = headings.first(where: { $0.outline.slug.lowercased() == lowered }) {
+        if let caseInsensitive = headings.first(where: { outline($0).slug.lowercased() == lowered }) {
             return caseInsensitive
         }
         let normalized = OutlineHeading.makeSlug(from: slug)
-        return headings.first(where: { $0.outline.slug == normalized })
+        return headings.first(where: { outline($0).slug == normalized })
     }
 
     public func activeHeading(atCharacterOffset offset: Int) -> RenderedHeading? {
@@ -208,7 +211,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
             )
         }
 
-        let clampedOffset = min(max(0, offset), totalLength - 1)
+        let clampedOffset = UTF16TextUtilities.snapToCharacterBoundary(min(max(0, offset), totalLength - 1), in: attributedString.string as NSString)
         let headingPath = activeHeading(atCharacterOffset: clampedOffset)?.outline.headingPath ?? []
         let snippet = extractAnchorSnippet(at: clampedOffset)
 
@@ -235,7 +238,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
 
         let windowLength = min(160, totalLength - offset)
         if windowLength > 0 {
-            let raw = nsString.substring(with: NSRange(location: offset, length: windowLength))
+            let raw = UTF16TextUtilities.safeSubstring(in: nsString, range: NSRange(location: offset, length: windowLength))
             if let snippet = UTF16TextUtilities.firstMeaningfulLine(in: raw) {
                 return snippet
             }
@@ -244,7 +247,7 @@ public struct RenderedMarkdownDocument: @unchecked Sendable {
         // Look slightly backward if offset landed at trailing whitespace/newline
         let backStart = max(0, offset - 160)
         if offset > backStart {
-            let rawBack = nsString.substring(with: NSRange(location: backStart, length: offset - backStart))
+            let rawBack = UTF16TextUtilities.safeSubstring(in: nsString, range: NSRange(location: backStart, length: offset - backStart))
             if let snippet = UTF16TextUtilities.lastMeaningfulLine(in: rawBack) {
                 return snippet
             }
@@ -272,6 +275,37 @@ public enum MarkdownDocumentRenderer {
             options: [.anchorsMatchLines]
         )
     }()
+
+    package static func syntaxColors(for colors: ThemePaletteColors, useExtendedPalette: Bool) -> MarkdownKit.Theme.SyntaxColors {
+        if useExtendedPalette {
+            return MarkdownKit.Theme.SyntaxColors(
+                keyword: colors.syntaxKeyword.nsColor,
+                string: colors.syntaxString.nsColor,
+                type: colors.syntaxType.nsColor,
+                call: colors.syntaxCall.nsColor,
+                number: colors.syntaxNumber.nsColor,
+                comment: colors.syntaxComment.nsColor,
+                property: colors.syntaxProperty.nsColor,
+                dotAccess: colors.syntaxProperty.nsColor,
+                preprocessing: colors.syntaxPreprocessing.nsColor
+            )
+        } else {
+            let textColor = colors.text.nsColor
+            let accentColor = colors.accent.nsColor
+            let mutedColor = colors.mutedText.nsColor
+            return MarkdownKit.Theme.SyntaxColors(
+                keyword: accentColor,
+                string: blend(textColor, with: mutedColor, fraction: 0.35),
+                type: blend(textColor, with: accentColor, fraction: 0.45),
+                call: blend(textColor, with: accentColor, fraction: 0.35),
+                number: blend(textColor, with: accentColor, fraction: 0.5),
+                comment: mutedColor,
+                property: blend(textColor, with: mutedColor, fraction: 0.25),
+                dotAccess: blend(textColor, with: mutedColor, fraction: 0.25),
+                preprocessing: blend(accentColor, with: mutedColor, fraction: 0.5)
+            )
+        }
+    }
 
     public static func makeMarkdownKitTheme(from snapshot: ResolvedThemeSnapshot) -> MarkdownKit.Theme {
         let colors = snapshot.colors
@@ -313,7 +347,7 @@ public enum MarkdownDocumentRenderer {
             )
         )
 
-        let linkNSColor = snapshot.useExtendedPalette ? colors.link.nsColor : colors.accent.nsColor
+        let linkNSColor = colors.readerLink(useExtendedPalette: snapshot.useExtendedPalette).nsColor
         let blockquoteBarColor = snapshot.useExtendedPalette ? colors.blockquoteBar.nsColor : colors.accent.nsColor
         let blockquoteTextColor = snapshot.useExtendedPalette ? colors.blockquoteText.nsColor : colors.mutedText.nsColor
 
@@ -326,36 +360,6 @@ public enum MarkdownDocumentRenderer {
             blockQuoteColor: ColorToken(foreground: blockquoteBarColor, background: blockquoteTextColor),
             thematicBreakColor: ColorToken(foreground: colors.border.nsColor, background: .clear)
         )
-
-        let syntaxColors: MarkdownKit.Theme.SyntaxColors
-        if snapshot.useExtendedPalette {
-            syntaxColors = MarkdownKit.Theme.SyntaxColors(
-                keyword: colors.syntaxKeyword.nsColor,
-                string: colors.syntaxString.nsColor,
-                type: colors.syntaxType.nsColor,
-                call: colors.syntaxCall.nsColor,
-                number: colors.syntaxNumber.nsColor,
-                comment: colors.syntaxComment.nsColor,
-                property: colors.syntaxProperty.nsColor,
-                dotAccess: colors.syntaxProperty.nsColor,
-                preprocessing: colors.syntaxPreprocessing.nsColor
-            )
-        } else {
-            let textColor = colors.text.nsColor
-            let accentColor = colors.accent.nsColor
-            let mutedColor = colors.mutedText.nsColor
-            syntaxColors = MarkdownKit.Theme.SyntaxColors(
-                keyword: accentColor,
-                string: blend(textColor, with: mutedColor, fraction: 0.35),
-                type: blend(textColor, with: accentColor, fraction: 0.45),
-                call: blend(textColor, with: accentColor, fraction: 0.35),
-                number: blend(textColor, with: accentColor, fraction: 0.5),
-                comment: mutedColor,
-                property: blend(textColor, with: mutedColor, fraction: 0.25),
-                dotAccess: blend(textColor, with: mutedColor, fraction: 0.25),
-                preprocessing: blend(accentColor, with: mutedColor, fraction: 0.5)
-            )
-        }
 
         let codeBlockStyle = MarkdownKit.Theme.CodeBlockStyle(
             labelFont: NSFont.monospacedSystemFont(ofSize: max(10, baseSize * 0.72), weight: .semibold),
@@ -371,7 +375,7 @@ public enum MarkdownDocumentRenderer {
             colors: mkColors,
             codeBlock: codeBlockStyle,
             table: tableStyle,
-            syntaxColors: syntaxColors
+            syntaxColors: syntaxColors(for: colors, useExtendedPalette: snapshot.useExtendedPalette)
         )
     }
 
@@ -381,7 +385,10 @@ public enum MarkdownDocumentRenderer {
         snapshot: ResolvedThemeSnapshot,
         contentWidth: CGFloat, images: WikiImages? = nil
     ) async -> RenderedMarkdownDocument {
-        await render(document: document, outline: outline, snapshot: snapshot, contentWidth: contentWidth, images: images, recordFolds: true)
+        let observation = await images?.beginRender()
+        let result = await render(document: document, outline: outline, snapshot: snapshot, contentWidth: contentWidth, images: images, recordFolds: true)
+        if let observation { await images?.finishRender(observation) }
+        return result
     }
 
     static func render(
@@ -406,6 +413,14 @@ public enum MarkdownDocumentRenderer {
         var markers = [String: LocalImage]()
         var hasEmbeddedFiles = false
         let prepared = prepareAttachments(document, context: images?.context, markers: &markers)
+        // Preparation replaces inline images with display labels but preserves
+        // heading order. Match the outline using the authored titles, even in lists.
+        var sourceHeaders: [UUID: HeaderNode] = [:]
+        if prepared.id != document.id {
+            for (display, source) in zip(collectNestedHeaders(in: prepared), collectNestedHeaders(in: document)) {
+                sourceHeaders[display.id] = source
+            }
+        }
         var provenance = FoldMarkers()
         let marked = recordFolds ? provenance.prepare(prepared) : prepared
         let rootLayout = await solver.solve(node: marked, constrainedToWidth: effectiveWidth)
@@ -426,7 +441,7 @@ public enum MarkdownDocumentRenderer {
 
         let colors = snapshot.colors
         let baseSize = CGFloat(snapshot.typography.fontSize)
-        let effectiveLinkColor = snapshot.useExtendedPalette ? colors.link.nsColor : colors.accent.nsColor
+        let effectiveLinkColor = colors.readerLink(useExtendedPalette: snapshot.useExtendedPalette).nsColor
 
         var outlineCursor = 0
         var previousEndedWithNewline = false
@@ -466,7 +481,7 @@ public enum MarkdownDocumentRenderer {
 
             if let header = node as? HeaderNode {
                 let resolvedOutline = matchOutlineHeading(
-                    for: header,
+                    for: sourceHeaders[header.id] ?? header,
                     in: outline,
                     cursor: &outlineCursor
                 )
@@ -560,7 +575,7 @@ public enum MarkdownDocumentRenderer {
                 let labels = provenance.record(markedBlock?.events ?? [], offsets: offsets, at: blockStart, in: fullText.mutableString)
                 for (index, nestedHeader) in nestedHeaders.enumerated() {
                     let nestedOutline = matchOutlineHeading(
-                        for: nestedHeader,
+                        for: sourceHeaders[nestedHeader.id] ?? nestedHeader,
                         in: outline,
                         cursor: &outlineCursor
                     )
@@ -612,9 +627,8 @@ public enum MarkdownDocumentRenderer {
             return .empty
         }
 
-        let immutableAttributedString = NSAttributedString(attributedString: fullText)
         var result = RenderedMarkdownDocument(
-            attributedString: immutableAttributedString,
+            attributedString: fullText,
             blocks: blocks,
             headings: headings,
             codeBlockRanges: codeBlockRanges,
@@ -1017,7 +1031,8 @@ public enum MarkdownDocumentRenderer {
         var ordinal = 0
         var links: [(Int, String)] = []
         func visit(_ node: MarkdownNode) {
-            if let link = node as? LinkNode, let href = link.destination, TagLink.decode(href) != nil {
+            if let link = node as? LinkNode, let href = link.destination, let tag = TagLink.decode(href),
+               DocumentLoader.flattenPlainText(link) == "#" + tag {
                 links.append((ordinal, href))
             }
             if let value = (node as? TextNode)?.text ?? (node as? InlineCodeNode)?.code ?? (node as? MathNode)?.equation {
@@ -1205,6 +1220,13 @@ public enum MarkdownDocumentRenderer {
         let srgbBase = base.usingColorSpace(.sRGB) ?? base
         let srgbOther = other.usingColorSpace(.sRGB) ?? other
         return srgbBase.blended(withFraction: min(max(0, fraction), 1), of: srgbOther) ?? srgbBase
+    }
+
+    /// Code block normalization replaces runs that still match body text.
+    package static func sampleCodeColor(_ ink: NSColor, colors: ThemePaletteColors) -> NSColor {
+        let body = colors.text.nsColor
+        let code = colors.codeText.nsColor
+        return !colorsApproximatelyEqual(code, body) && colorsApproximatelyEqual(ink, body) ? code : ink
     }
 
     private static func colorsApproximatelyEqual(_ lhs: NSColor, _ rhs: NSColor) -> Bool {

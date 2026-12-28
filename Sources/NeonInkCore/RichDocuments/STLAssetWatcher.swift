@@ -226,6 +226,9 @@ public actor STLAssetWatcher {
 
     private func noteEvent(gen: UInt64, isFileWrite: Bool) {
         guard gen == generation else { return }
+        // Directory churn must not postpone an already scheduled inspection or
+        // reset stamp settlement. Only another write needs a fresh quiet period.
+        if !isFileWrite, debounceTask != nil { return }
         if isFileWrite { pendingFileWrite = true }
         settleState = .idle
         let delay = pendingFileWrite ? timings.fileWriteQuietPeriod : timings.parentQuietPeriod
@@ -259,6 +262,9 @@ public actor STLAssetWatcher {
         ) else {
             pendingFileWrite = false
             settleState = .idle
+            if inspection == nil, refreshMissingFileParent(target, gen: gen) {
+                noteEvent(gen: gen, isFileWrite: true)
+            }
             return
         }
 
@@ -325,7 +331,7 @@ public actor STLAssetWatcher {
         guard let inspection else {
             detachFileSource()
             baseline = .unavailable
-            return false
+            return refreshMissingFileParent(target, gen: gen)
         }
 
         if inspection.parentIdentity != watchedParentIdentity {
@@ -336,11 +342,9 @@ public actor STLAssetWatcher {
                 let afterStamp = STLFileStamp.capture(fd: handles.fileFD)
                 return handles.fileIdentity != inspection.stamp.identity || afterStamp != inspection.stamp
             }
-            parentSource?.cancel()
-            parentSource = nil
             detachFileSource()
             baseline = .unavailable
-            return false
+            return refreshMissingFileParent(target, gen: gen)
         }
 
         if fileSource == nil || watchedFileIdentity != inspection.stamp.identity {
@@ -383,30 +387,65 @@ public actor STLAssetWatcher {
         at path: String,
         under directoryFD: Int32,
         expectedRealPath: String,
-        isCaseSensitive: Bool
+        isCaseSensitive: Bool? = nil
     ) -> (fd: Int32, identity: STLFileIdentity)? {
         var flags: Int32 = O_EVTONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC
         if directoryFD != AT_FDCWD { flags |= O_RESOLVE_BENEATH }
         let fd = Darwin.openat(directoryFD, path, flags)
         guard fd >= 0 else { return nil }
+        // With no standalone file yet, query the replacement directory itself.
+        // Keep exact matching if its volume cannot report case sensitivity.
+        let sensitive = isCaseSensitive ?? (Darwin.fpathconf(fd, _PC_CASE_SENSITIVE) != 0)
         guard let identity = STLFileIdentity.captureDirectory(fd: fd),
               let realPath = DocumentPathUtilities.realPathForFD(fd),
-              DocumentWritePathGuard.pathsMatch(realPath, expectedRealPath, isCaseSensitive: isCaseSensitive) else {
+              DocumentWritePathGuard.pathsMatch(realPath, expectedRealPath, isCaseSensitive: sensitive) else {
             _ = Darwin.close(fd)
             return nil
         }
         return (fd, identity)
     }
 
+    /// A replacement directory may exist before the exporter recreates the file.
+    /// Recheck after installing the source to cover a create during the handoff.
+    private func refreshMissingFileParent(_ target: Target, gen: UInt64) -> Bool {
+        let parent: (fd: Int32, identity: STLFileIdentity)?
+        switch target {
+        case .standalone(let url):
+            guard let path = PinnedFileAccess.authorizedCanonicalRootComponents(for: url.path)?.canonicalPath else { return false }
+            let directory = (path as NSString).deletingLastPathComponent
+            parent = Self.openVerifiedDirectoryFD(at: directory, under: AT_FDCWD, expectedRealPath: directory)
+        case .library(let library, let path):
+            guard let (root, sensitive) = try? STLMeshLoader.openValidatedRoot(relativePath: path, in: library) else { return false }
+            defer { root.close() }
+            guard !DocumentPathUtilities.hasPackageAncestorOnDisk(realRelativePath: path, pinnedRootRealPath: root.realPath, includeLeaf: false) else { return false }
+            parent = Self.openParentEventFD(filePath: (root.realPath as NSString).appendingPathComponent(path),
+                                            root: root, relativePath: path, isCaseSensitive: sensitive)
+        }
+        guard let parent else { return false }
+        guard parent.identity != watchedParentIdentity else {
+            _ = Darwin.close(parent.fd)
+            return false
+        }
+        installParentSource(fd: parent.fd, identity: parent.identity, generation: gen)
+        return Self.inspect(target: target) != nil
+    }
+
     private static func openParentEventFD(for opened: STLMeshLoader.OpenedTarget) -> (fd: Int32, identity: STLFileIdentity)? {
-        if let root = opened.pinnedRoot, let rel = opened.canonicalRelativePath {
+        openParentEventFD(filePath: opened.fileRealPath, root: opened.pinnedRoot,
+                          relativePath: opened.canonicalRelativePath, isCaseSensitive: opened.isCaseSensitive)
+    }
+
+    private static func openParentEventFD(
+        filePath: String, root: PinnedFileAccess.PinnedRoot?, relativePath: String?, isCaseSensitive: Bool
+    ) -> (fd: Int32, identity: STLFileIdentity)? {
+        if let root, let rel = relativePath {
             let dir = (rel as NSString).deletingLastPathComponent
             if dir.isEmpty || dir == "." {
                 guard let parent = openVerifiedDirectoryFD(
                     at: root.realPath,
                     under: AT_FDCWD,
                     expectedRealPath: root.realPath,
-                    isCaseSensitive: opened.isCaseSensitive
+                    isCaseSensitive: isCaseSensitive
                 ) else { return nil }
                 guard parent.identity == STLFileIdentity.captureDirectory(fd: root.fd) else {
                     _ = Darwin.close(parent.fd)
@@ -414,20 +453,20 @@ public actor STLAssetWatcher {
                 }
                 return parent
             }
-            let expectedParentPath = (opened.fileRealPath as NSString).deletingLastPathComponent
+            let expectedParentPath = (filePath as NSString).deletingLastPathComponent
             return openVerifiedDirectoryFD(
                 at: dir,
                 under: root.fd,
                 expectedRealPath: expectedParentPath,
-                isCaseSensitive: opened.isCaseSensitive
+                isCaseSensitive: isCaseSensitive
             )
         }
-        let expectedParentPath = (opened.fileRealPath as NSString).deletingLastPathComponent
+        let expectedParentPath = (filePath as NSString).deletingLastPathComponent
         return openVerifiedDirectoryFD(
             at: expectedParentPath,
             under: AT_FDCWD,
             expectedRealPath: expectedParentPath,
-            isCaseSensitive: opened.isCaseSensitive
+            isCaseSensitive: isCaseSensitive
         )
     }
 

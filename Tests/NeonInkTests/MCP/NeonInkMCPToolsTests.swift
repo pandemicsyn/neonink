@@ -1317,14 +1317,15 @@ final class NeonInkMCPToolsTests: XCTestCase {
             ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .int(9)])])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["session": .object(["id": .bool(false)])])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["session": .object(["url": .object([:])])])), "invalid_arguments"),
-            // NUL bytes rejected in all 6 metadata fields
+            // NUL bytes rejected in all five supported metadata strings
             ("request_review", reviewArgs(meta: .object(["title": .string("a\0b")])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["message": .string("a\0b")])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["agent": .string("a\0b")])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["session": .object(["provider": .string("a\0b")])])), "invalid_arguments"),
             ("request_review", reviewArgs(meta: .object(["session": .object(["id": .string("a\0b")])])), "invalid_arguments"),
+            // session.url is rejected as an unknown key regardless of its value.
             ("request_review", reviewArgs(meta: .object(["session": .object(["url": .string("a\0b")])])), "invalid_arguments"),
-            // Oversized UTF-8 byte limits (ASCII + multi-byte UTF-8) for all 6 fields -> payload_too_large
+            // All five strings exceed their byte limits here. Title also covers multibyte UTF-8.
             ("request_review", reviewArgs(meta: .object(["title": .string(String(repeating: "t", count: 161))])), "payload_too_large"),
             ("request_review", reviewArgs(meta: .object(["title": .string(String(repeating: "é", count: 81))])), "payload_too_large"),
             ("request_review", reviewArgs(meta: .object(["message": .string(secretMarker + String(repeating: "m", count: 1000))])), "payload_too_large"),

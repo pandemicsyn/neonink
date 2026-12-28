@@ -113,7 +113,7 @@ struct ThemeEditorSheet: View {
     }
 
     private var canSave: Bool {
-        !trimmedName.isEmpty && invalidEntries.isEmpty
+        ThemeJSONCodec.nameProblem(trimmedName) == nil && invalidEntries.isEmpty
     }
 
     private var draftTheme: ThemeDefinition {
@@ -130,7 +130,7 @@ struct ThemeEditorSheet: View {
 
     var body: some View {
         let colors = resolvedColors
-        let contrastReport = colors.contrastReport()
+        let contrastReport = colors.contrastReport(useExtendedPalette: previewExtendedPalette)
 
         VStack(spacing: 0) {
             editorHeader
@@ -279,8 +279,8 @@ struct ThemeEditorSheet: View {
                     selectedRole = newValue.roles.first
                 }
 
-            if trimmedName.isEmpty {
-                Text("Enter a theme name before saving.").foregroundStyle(.secondary)
+            if let problem = ThemeJSONCodec.nameProblem(trimmedName) {
+                Text(problem).foregroundStyle(.secondary)
             }
             ScrollViewReader { proxy in
                 if let invalid = ThemeColorRole.allCases.first(where: { invalidEntries[$0] != nil }) {
@@ -582,23 +582,28 @@ struct ThemeEditorSheet: View {
             .foregroundStyle(colors.text.swiftUIColor)
         let mid = Text(", predictable ")
             .foregroundStyle(colors.text.swiftUIColor)
+        let linkColor = colors.readerLink(useExtendedPalette: previewExtendedPalette).swiftUIColor
         let link = Text("underlined links")
-            .foregroundStyle(colors.link.swiftUIColor)
-            .underline(true, color: colors.link.swiftUIColor)
+            .foregroundStyle(linkColor)
+            .underline(true, color: linkColor)
         let tail = Text(" and native selection.")
             .foregroundStyle(colors.text.swiftUIColor)
         return Text("\(lead)\(bold)\(mid)\(link)\(tail)")
     }
 
     private func sampleCodeBlock(colors: ThemePaletteColors) -> some View {
-        let keyword = (previewExtendedPalette ? colors.syntaxKeyword : colors.codeText).swiftUIColor
-        let typeColor = (previewExtendedPalette ? colors.syntaxType : colors.codeText).swiftUIColor
-        let callColor = (previewExtendedPalette ? colors.syntaxCall : colors.codeText).swiftUIColor
-        let stringColor = (previewExtendedPalette ? colors.syntaxString : colors.codeText).swiftUIColor
-        let numberColor = (previewExtendedPalette ? colors.syntaxNumber : colors.codeText).swiftUIColor
-        let commentColor = (previewExtendedPalette ? colors.syntaxComment : colors.mutedText).swiftUIColor
-        let propertyColor = (previewExtendedPalette ? colors.syntaxProperty : colors.codeText).swiftUIColor
-        let prepColor = (previewExtendedPalette ? colors.syntaxPreprocessing : colors.codeText).swiftUIColor
+        let syntax = MarkdownDocumentRenderer.syntaxColors(for: colors, useExtendedPalette: previewExtendedPalette)
+        func sample(_ ink: NSColor) -> Color {
+            Color(nsColor: MarkdownDocumentRenderer.sampleCodeColor(ink, colors: colors))
+        }
+        let keyword = sample(syntax.keyword)
+        let typeColor = sample(syntax.type)
+        let callColor = sample(syntax.call)
+        let stringColor = sample(syntax.string)
+        let numberColor = sample(syntax.number)
+        let commentColor = sample(syntax.comment)
+        let propertyColor = sample(syntax.property)
+        let prepColor = sample(syntax.preprocessing)
         let plain = colors.codeText.swiftUIColor
 
         let line1 = Text("\(Text("#if ").foregroundStyle(prepColor))\(Text("os(macOS)").foregroundStyle(plain))")
@@ -848,6 +853,13 @@ struct ThemeEditorSheet: View {
 }
 
 struct ThemeLowContrastWarningCard: View {
+    static func ratioDescription(_ issue: ContrastIssue) -> String {
+        let ratio = String(format: "%.1f", issue.ratio)
+        let minimum = String(format: "%.1f", issue.minimumRecommended)
+        let prefix = issue.ratio < issue.minimumRecommended && ratio == minimum ? "< " : ""
+        return "\(prefix)\(ratio):1 (recommend ≥ \(minimum):1)"
+    }
+
     let report: ThemeContrastReport
 
     var body: some View {
@@ -871,15 +883,9 @@ struct ThemeLowContrastWarningCard: View {
                     Text(issue.label)
                         .font(.caption)
                     Spacer()
-                    Text(
-                        String(
-                            format: "%.1f:1 (recommend ≥ %.1f:1)",
-                            issue.ratio,
-                            issue.minimumRecommended
-                        )
-                    )
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    Text(Self.ratioDescription(issue))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.primary)
                 }
             }
         }

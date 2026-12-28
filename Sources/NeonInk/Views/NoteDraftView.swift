@@ -45,6 +45,7 @@ struct NoteDraftView: View {
                 isEditable: !draft.saving, themeSnapshot: store.activeThemeSnapshot,
                 previewDocument: LivePreviewDocument(fileURL: root.appendingPathComponent("Draft.md"), libraryRoot: root),
                 accessibilityLabel: "Live Preview editor for new note",
+                accessibilityHelp: MarkdownSourceTextView.draftAccessibilityHelp,
                 initialFocus: { [weak draft, weak store] view in
                     guard let draft, let store, store.noteDrafts.active === draft, draft.editor !== view else { return }
                     draft.editor = view

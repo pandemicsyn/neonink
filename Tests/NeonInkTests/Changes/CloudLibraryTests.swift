@@ -274,7 +274,7 @@ struct CloudLibraryTests {
         #expect(returned?.inboxReason == .reviewRequested)
     }
 
-    @Test(arguments: [nil, "Note.md", "A"] as [String?], ["A", "B"])
+    @Test(.timeLimit(.minutes(1)), arguments: [nil, "Note.md", "A"] as [String?], ["A", "B"])
     func `a visible file move takes precedence over its offloaded parent`(earlierOffload: String?, parent: String) async throws {
         let library = try fixture(["A/Note.md", "A/Other.md"])
         let root = library.rootURL
@@ -329,7 +329,7 @@ struct CloudLibraryTests {
         await monitor.shutdown()
     }
 
-    @Test func `a lagging subscriber cannot adopt the replacement's pending folder move`() async throws {
+    @Test(.timeLimit(.minutes(1))) func `a lagging subscriber cannot adopt the replacement's pending folder move`() async throws {
         let library = try fixture(["A/Note.md"])
         let root = library.rootURL
         defer { try? FileManager.default.removeItem(at: root) }

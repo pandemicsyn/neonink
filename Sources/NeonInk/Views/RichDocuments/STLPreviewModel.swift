@@ -101,7 +101,7 @@ final class STLPreviewController {
                 return try await STLMeshLoader.load(relativePath: path, in: lib)
             }
         },
-        thumbnailRenderer: @escaping ThumbnailRenderer = { try await STLMetalThumbnail.render(mesh: $0, pixelSize: CGSize(width: 1600, height: 1000), appearance: $1, camera: STLMetalCamera(zoom: 1.18)) },
+        thumbnailRenderer: @escaping ThumbnailRenderer = { try await STLMetalThumbnail.render(mesh: $0, pixelSize: STLMetalThumbnail.previewSize, appearance: $1, camera: STLMetalThumbnail.previewCamera) },
         watcherTimings: STLAssetWatcher.Timings = .default
     ) {
         self.meshLoader = meshLoader
@@ -173,7 +173,12 @@ final class STLPreviewController {
                     self.loadedLibrary = library
                     if case .loaded(let previous) = self.state,
                        previous.contentRevision == loaded.contentRevision,
-                       previous.fileURL == loaded.fileURL { return }
+                       previous.fileURL == loaded.fileURL {
+                        if case .failed = self.thumbnailState {
+                            self.renderThumbnail(loaded, request: request, library: library)
+                        }
+                        return
+                    }
                     self.state = .loaded(loaded)
                     self.renderThumbnail(loaded, request: request, library: library)
                     return

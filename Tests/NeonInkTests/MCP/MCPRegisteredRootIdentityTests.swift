@@ -235,10 +235,11 @@ final class MCPRegisteredRootIdentityTests: XCTestCase {
 
         let shared = try store.sharedLibraries()
         XCTAssertEqual(shared.count, 1)
-        XCTAssertNil(shared[0].rootIdentity)
-        XCTAssertNil(shared[0].bookmarkData)
-        XCTAssertNil(shared[0].lastDocumentPath)
-        XCTAssertFalse(try String(decoding: JSONEncoder().encode(shared[0]), as: UTF8.self).contains("readingPositions"))
+        let sharedLibrary = try XCTUnwrap(shared.first)
+        XCTAssertNil(sharedLibrary.rootIdentity)
+        XCTAssertNil(sharedLibrary.bookmarkData)
+        XCTAssertNil(sharedLibrary.lastDocumentPath)
+        XCTAssertFalse(try String(decoding: JSONEncoder().encode(sharedLibrary), as: UTF8.self).contains("readingPositions"))
 
         // Schema v1 keeps root details unchanged. Only the local grant carries a sharing period ID.
         let rawGrantData = try Data(contentsOf: store.accessFileURL)

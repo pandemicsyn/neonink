@@ -547,8 +547,8 @@ enum DocumentWritePathGuard {
         guard st.st_flags & UInt32(UF_HIDDEN) == 0 else {
             throw DocumentWriteError.excludedPath(path: relativePath)
         }
-        // All callers are checking for exclusive creation. An offloaded item owns
-        // the name even though a revision for the conflict cannot be read locally.
+        // An offloaded item owns its name even though we can't read a conflict
+        // revision locally. Attachment insertion also requires a local note.
         if st.st_flags & UInt32(SF_DATALESS) != 0 {
             throw DocumentWriteError.ioFailure(operation: "create", errno: EEXIST)
         }

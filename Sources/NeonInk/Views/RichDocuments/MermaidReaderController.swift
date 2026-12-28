@@ -12,6 +12,13 @@ enum MermaidDiagramRenderState {
     var renderedImage: NSImage? { if case .rendered(let image) = self { image } else { nil } }
     var failureReason: MermaidFailureReason? { if case .failed(let reason) = self { reason } else { nil } }
     var isFailed: Bool { failureReason != nil }
+    var canRetry: Bool {
+        switch self {
+        case .failed(.emptySource), .failed(.sourceTooLarge): false
+        case .failed: true
+        default: false
+        }
+    }
 }
 
 // MARK: - Reader Controller
@@ -283,7 +290,7 @@ final class MermaidReaderController {
 
     func retryDiagram(for diagramID: String) {
         guard let i = slots.firstIndex(where: { $0.descriptor.id == diagramID }) else { return }
-        guard !slots[i].descriptor.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard slots[i].state.canRetry else { return }
         activeTasks.removeValue(forKey: diagramID)?.task.cancel()
         slots[i].state = .pending
         slots[i].showsSourceOverride = false
@@ -665,7 +672,7 @@ final class MermaidReaderController {
             openZoomViewer(for: diagramID)
             return true
         case .retry:
-            guard case .failed(let reason) = slot.state, reason != .emptySource else { return false }
+            guard slot.state.canRetry else { return false }
             retryDiagram(for: diagramID)
             return true
         case .copySource:
@@ -705,7 +712,7 @@ final class MermaidReaderController {
                     }
                 )
             }
-            if case .failed(let reason) = slot.state, reason != .emptySource {
+            if slot.state.canRetry {
                 actions.append(
                     NSAccessibilityCustomAction(name: "Retry \(labelPrefix)") { [weak self] in
                         self?.performOverlayAccessibilityAction(

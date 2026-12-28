@@ -80,8 +80,8 @@ public struct RecentlyChangedLibraryInput: Sendable {
     }
 }
 
-/// Pre-sorted, scope-indexed Changes results computed in a single pass so scope switches
-/// and UI updates stay O(1) without re-sorting or recomputing duplicate filename sets.
+/// A resolved scope can look up its sorted rows and duplicate filenames directly.
+/// Resolving the scope and expanding sessions are separate from this lookup.
 public struct RecentlyChangedSnapshot: Equatable, Sendable {
     public let allItems: [RecentlyChangedRowItem]
     public let allDuplicateFileNames: Set<String>
@@ -141,8 +141,9 @@ public struct RecentlyChangedSnapshot: Equatable, Sendable {
 }
 
 public enum RecentlyChangedPresentation {
-    /// Strict total order: newest `modifiedAt` first (`nil` last), then library display name,
-    /// relative path, and library UUID for deterministic tie-breaking across libraries.
+    /// Sort by newest `modifiedAt` first (`nil` last), then library display name,
+    /// relative path, and library UUID. Stable sorting preserves input order for edits
+    /// to the same file with identical timestamps.
     public static func areInNewestFirstOrder(
         _ lhs: RecentlyChangedRowItem,
         _ rhs: RecentlyChangedRowItem
@@ -200,7 +201,7 @@ public enum RecentlyChangedPresentation {
         return inputs
     }
 
-    /// Builds a sorted, scope-indexed snapshot across all connected libraries in one pass.
+    /// Builds a sorted, scope-indexed snapshot across all connected libraries.
     public static func buildSnapshot(
         libraries: [LibraryRecord],
         documentsByLibrary: [UUID: [DocumentItem]],

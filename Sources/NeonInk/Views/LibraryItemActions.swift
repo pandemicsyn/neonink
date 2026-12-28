@@ -336,6 +336,12 @@ struct ItemErrorPresentation: Equatable, Sendable {
 }
 
 extension AppStore {
+    static func copyDestination(name: String, directory: String) throws -> String {
+        guard !name.isEmpty else { throw ItemOperationError.invalid(.emptyName) }
+        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid(.containsSlash) }
+        return directory.isEmpty ? name : directory + "/" + name
+    }
+
     static let moveFolderPickerPrompt = "Review Move…"
 
     func selectFolderRow(_ id: DocumentID) {
@@ -732,8 +738,7 @@ extension AppStore {
                 } else {
                     review = nil
                     while true {
-                        guard !name.unicodeScalars.contains("/") else { throw ItemOperationError.invalid(.containsSlash) }
-                        let target = action == .trash ? nil : (directory.isEmpty ? name : directory + "/" + name)
+                        let target = action == .trash ? nil : try Self.copyDestination(name: name, directory: directory)
                         let conflict: ItemNameConflict
                         do {
                             let candidate = try await Task.detached {

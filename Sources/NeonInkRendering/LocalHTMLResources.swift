@@ -9,8 +9,9 @@ struct LocalHTMLPage: Sendable {
     let url: URL
     let files: WikiLibrary
     let drive: ICloudDrive
+    private let documentDigest: String?
 
-    init?(target: IsolatedHTMLLoadTarget, library: LibraryRecord?, drive: ICloudDrive) {
+    init?(target: IsolatedHTMLLoadTarget, library: LibraryRecord?, drive: ICloudDrive, contentRevision: String? = nil) {
         let root = target.canonicalLibraryRootURL
         guard let identity = LibraryRootIdentity.capture(at: root) else { return nil }
         var scope = library ?? LibraryRecord(displayName: "", rootPath: root.path)
@@ -26,6 +27,8 @@ struct LocalHTMLPage: Sendable {
         self.url = url
         self.files = WikiLibrary(library: scope, source: DocumentID(libraryID: scope.id, relativePath: path))
         self.drive = drive
+        // Callers can also supply opaque reload tokens. DocumentLoader uses SHA-256.
+        documentDigest = contentRevision.flatMap { DocumentRevisionHasher.isValidRevision($0) ? $0 : nil }
     }
 
     func matches(_ candidate: URL) -> Bool {
@@ -36,8 +39,8 @@ struct LocalHTMLPage: Sendable {
         guard let url = request.url, url.scheme == self.url.scheme, url.host == self.url.host, url.port == nil,
               url.user == nil, url.password == nil, request.httpMethod == "GET" || request.httpMethod == "HEAD",
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              !parts.percentEncodedPath.lowercased().contains("%2f"), parts.path.hasPrefix("/") else { return nil }
-        let path = String(parts.path.dropFirst())
+              !parts.percentEncodedPath.lowercased().contains("%2f"), parts.path.unicodeScalars.first == "/" else { return nil }
+        let path = String(parts.path.unicodeScalars.dropFirst())
         let mime: String
         let isDocument = path == files.source.relativePath
         if isDocument {
@@ -71,7 +74,7 @@ struct LocalHTMLPage: Sendable {
         }
         let asset = ICloudDrive.$current.withValue(drive) { files.openLocalAsset(path) }
         guard let asset, !isDocument || asset.length <= DocumentLoader.defaultMaxRenderBytes else { return nil }
-        return LocalHTMLResponse(asset: asset, request: request, mime: mime)
+        return LocalHTMLResponse(asset: asset, request: request, mime: mime, expectedDigest: isDocument ? documentDigest : nil)
     }
 
     private static func imageMIME(_ header: Data) -> String? {
@@ -86,11 +89,18 @@ struct LocalHTMLPage: Sendable {
 /// WebKit probes local media with byte ranges. Keep even large requests bounded
 /// and stop reading as soon as WebKit cancels or another page replaces this one.
 struct LocalHTMLResponse: Sendable {
-    let asset: LocalAsset
+    private let asset: LocalAsset
+    private let verifiedDocument: Data?
     let response: HTTPURLResponse
     let body: Range<Int>
 
-    init?(asset: LocalAsset, request: URLRequest, mime: String) {
+    func read(_ range: Range<Int>) throws -> Data {
+        guard let verifiedDocument else { return try asset.read(range) }
+        guard range.lowerBound >= 0, range.upperBound <= verifiedDocument.count else { throw CocoaError(.fileReadUnknown) }
+        return verifiedDocument.subdata(in: range)
+    }
+
+    init?(asset: LocalAsset, request: URLRequest, mime: String, expectedDigest: String? = nil) {
         guard let url = request.url else { return nil }
         self.asset = asset
         let requested = request.value(forHTTPHeaderField: "Range")
@@ -105,6 +115,15 @@ struct LocalHTMLResponse: Sendable {
         }
         headers["Content-Length"] = String(range.count)
         guard let response = HTTPURLResponse(url: url, statusCode: requested == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: headers) else { return nil }
+        // Read once through the scoped descriptor. Even an in-place rewrite between
+        // WebKit chunks must never change the bytes behind a navigation receipt.
+        if let expectedDigest {
+            guard let data = try? asset.read(0..<asset.length),
+                  DocumentRevisionHasher.sha256Hex(data: data) == expectedDigest else { return nil }
+            verifiedDocument = data
+        } else {
+            verifiedDocument = nil
+        }
         self.response = response
         self.body = request.httpMethod == "HEAD" ? 0..<0 : range
     }
@@ -154,7 +173,7 @@ final class LocalHTMLResources: NSObject, WKURLSchemeHandler {
             while offset < result.body.upperBound, !Task.isCancelled {
                 let next = offset + min(256 * 1024, result.body.upperBound - offset)
                 let range = offset..<next
-                let data = await Task.detached(priority: .userInitiated) { try? result.asset.read(range) }.value
+                let data = await Task.detached(priority: .userInitiated) { try? result.read(range) }.value
                 guard !Task.isCancelled else { return }
                 guard self.page?.url == page.url, let data else {
                     task.didFailWithError(URLError(.resourceUnavailable))

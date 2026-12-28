@@ -446,6 +446,11 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             defer { window.contentView = nil }
             scroll.layoutSubtreeIfNeeded()
             c.applyRepresentableUpdate(view)
+            if scenario == .cancelled {
+                let pending = try XCTUnwrap(state.pending)
+                pending.cancel()
+                await pending.value
+            }
             await turn()
             let text = try XCTUnwrap(c.textView)
             let lm = try XCTUnwrap(c.layoutManager)
@@ -473,7 +478,6 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
             case .jumped:
                 NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
                 _ = await controller.jump(to: reading)
-            case .cancelled: state.pending?.cancel()
             default: break
             }
             await state.pending?.value

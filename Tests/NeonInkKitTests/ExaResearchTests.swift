@@ -6,7 +6,7 @@ import XCTest
 
 private actor TestKeys: ExaKeyStore {
     var key: String?
-    var beforeRead: (@Sendable () async -> Void)?
+    var beforeRead: (@Sendable () async throws -> Void)?
     private var failSave = false
     func preventSave(_ value: Bool) { failSave = value }
     private var failRemoval = false
@@ -29,9 +29,9 @@ private actor TestKeys: ExaKeyStore {
         }
     }
 
-    func intercept(_ action: @escaping @Sendable () async -> Void) { beforeRead = action }
-    func load() async -> String? {
-        await beforeRead?()
+    func intercept(_ action: @escaping @Sendable () async throws -> Void) { beforeRead = action }
+    func load() async throws -> String? {
+        try await beforeRead?()
         return key
     }
 }
@@ -284,6 +284,18 @@ final class ExaResearchTests: XCTestCase {
         try await service.replaceKey(with: nil)
         XCTAssertFalse(makeService().enabled(for: id))
         XCTAssertEqual(service.estimatedMills, 7)
+    }
+
+    func testCancelledKeyReadDoesNotReserveOrDispatch() async throws {
+        let service = try await connected()
+        await keys.intercept { throw CancellationError() }
+        do {
+            _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        let requests = await fixture.requests
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(service.estimatedMills, 0)
     }
 
     func testRevocationDuringKeychainReadPreventsDispatch() async throws {

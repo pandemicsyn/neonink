@@ -223,3 +223,24 @@ func makeLibrary(
         rootIdentity: LibraryRootIdentity.capture(at: dir)
     )
 }
+
+/// One sender and one waiter. A signal sent before registration stays buffered.
+/// Timeout and task cancellation both end the stream without leaving a suspended waiter.
+struct OneShotTestSignal: Sendable {
+    private let channel = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+
+    func signal() {
+        channel.continuation.yield(())
+        channel.continuation.finish()
+    }
+
+    func wait(timeout: Duration = .seconds(5)) async -> Bool {
+        let timer = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            channel.continuation.finish()
+        }
+        defer { timer.cancel() }
+        var iterator = channel.stream.makeAsyncIterator()
+        return await iterator.next() != nil && !Task.isCancelled
+    }
+}

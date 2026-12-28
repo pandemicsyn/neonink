@@ -32,6 +32,46 @@ final class LiveFoldingInteractionTests: XCTestCase {
         return view
     }
 
+    func testSharedFoldLabelUsesClosedButtonOwnerAndSurvivesReparse() async throws {
+        let text = "- # First\n  - nested\n  # Second\n  body\n- sibling"
+        let view = try await editor(text)
+        let folding = try XCTUnwrap(view.folding)
+        let shared = try XCTUnwrap(folding.state.model?.regions).filter { $0.label.utf16.lowerBound == 0 }
+        XCTAssertEqual(shared.count, 2)
+        let outer = try XCTUnwrap(shared.max { $0.body.utf16.count < $1.body.utf16.count })
+        folding.performFold(.all)
+        folding.updateButtons()
+        XCTAssertNotNil(folding.buttons[outer.id])
+        XCTAssertFalse(view.accessibilityValue()?.contains("Second") == true)
+        folding.performFold(.current)
+        XCTAssertTrue(view.accessibilityValue()?.contains("Second") == true)
+        XCTAssertFalse(folding.state.closed.contains(outer.id))
+
+        folding.performFold(.none)
+        folding.toggle(outer.id)
+        view.insertText("!", replacementRange: NSRange(location: text.utf16.count, length: 0))
+        folding.state.update(id, source: view.string, dialect: .init(), editing: true)
+        await folding.state.pending?.value
+        folding.sync()
+        XCTAssertEqual(view.foldFilter?.hidden, [outer.body.utf16])
+    }
+
+    func testSelectingVisibleHeadingThroughAccessibilityKeepsBodyClosed() async throws {
+        let view = try await editor("# A\nbody\n# B\nend")
+        view.folding?.performFold(.current)
+        let heading = view.accessibilityRange(forLine: 0)
+        XCTAssertEqual(heading, NSRange(location: 0, length: 4))
+        view.setAccessibilitySelectedTextRange(heading)
+        XCTAssertEqual(view.selectedRange(), heading)
+        XCTAssertEqual(view.foldFilter?.hidden, [4..<9])
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        view.setAccessibilitySelectedTextRanges([NSValue(range: heading)])
+        XCTAssertEqual(view.selectedRange(), heading)
+        XCTAssertEqual(view.foldFilter?.hidden, [4..<9])
+        view.setSelectedRange(NSRange(location: 0, length: 5))
+        XCTAssertTrue(view.foldFilter?.hidden.isEmpty ?? true)
+    }
+
     func testRawBreakAndCommentHeadingRemainInTheCorrectBody() async throws {
         let text = "<br>\n# First\n\nbody\n# %%hidden%%\nmore\n<br>\n# Last\nend"
         let view = try await editor(text, dialect: .init(hidesComments: true))

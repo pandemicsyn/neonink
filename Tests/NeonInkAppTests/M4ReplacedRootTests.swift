@@ -915,6 +915,47 @@ final class M4ReplacedRootTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertTrue(try edits.records().isEmpty)
     }
 
+    func testFailedReconnectStopsScanningAndRetriesReplacementReset() async throws {
+        for refresh in [true, false] {
+            let root = try makeTempDirectory()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let original = root.appendingPathComponent("Original")
+            let replacement = root.appendingPathComponent("Replacement")
+            try writeUTF8("Old", to: "Plan.md", in: original)
+            try writeUTF8("New", to: "Plan.md", in: replacement)
+            let library = LibraryRecord(displayName: "Plans", rootPath: original.path, rootIdentity: try XCTUnwrap(LibraryRootIdentity.capture(at: original)))
+            let (store, persistence, _) = try makeStore(appSupportDir: root.appendingPathComponent("Support"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            let queue = MCPReviewQueue(stateURL: persistence.fileURL)
+            _ = try await store.changeMonitor.startMonitoring(library).get()
+            store.reconnectLibrary(id: library.id, to: replacement)
+            // Block the queued reset before the main actor yields.
+            if FileManager.default.fileExists(atPath: queue.lockFileURL.path) { try FileManager.default.removeItem(at: queue.lockFileURL) }
+            try FileManager.default.createDirectory(at: queue.lockFileURL, withIntermediateDirectories: true)
+            await store.lastMonitoringTask?.value
+            XCTAssertTrue(store.offlineLibraryIDs.contains(library.id))
+            XCTAssertFalse(store.scanningLibraryIDs.contains(library.id))
+            XCTAssertEqual(store.cleanReplacementResetState[library.id], .needsReviewResetAndBaseline)
+            store.librariesNeedingFreshScan.insert(library.id)
+            var results: [Bool] = []
+            store.scanLibrary(id: library.id) { results.append($0) }
+            await store.lastMonitoringTask?.value
+            XCTAssertEqual(results, [false])
+            XCTAssertTrue(store.librariesNeedingFreshScan.contains(library.id))
+            store.refreshOfflineLibraries([library.id])
+            await store.lastMonitoringTask?.value
+            XCTAssertFalse(store.scanningLibraryIDs.contains(library.id))
+            XCTAssertTrue(store.statusBanner?.message.contains("Reconnect the folder to try again") == true)
+            try FileManager.default.removeItem(at: queue.lockFileURL)
+            if refresh { store.refreshOfflineLibraries([library.id]) }
+            else { store.reconnectLibrary(id: library.id, to: replacement) }
+            await store.lastMonitoringTask?.value
+            XCTAssertNil(store.library(for: library.id)?.pendingReviewReset)
+            let snapshot = await store.changeMonitor.snapshot(for: library.id)
+            XCTAssertEqual(snapshot?.documents.values.first?.revision, sha256("New"))
+        }
+    }
+
     func testInterruptedReplacementRetriesFailedQueueResetBeforeIdenticalFileCanBeReviewed() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }

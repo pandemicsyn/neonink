@@ -41,6 +41,7 @@ final class STLMetalTests: XCTestCase {
 
     func testCameraFramingFitsNonsquareMeshesAndViewportsInMetalNDC() {
         let boxes: [STLBounds] = [
+            STLBounds(min: SIMD3(-0.01, -1, -0.01), max: SIMD3(0.01, 1, 0.01)),
             STLBounds(min: SIMD3(-1, -1, -1), max: SIMD3(1, 1, 1)),
             STLBounds(min: SIMD3(-50, -4, -2), max: SIMD3(50, 4, 2)),
             STLBounds(min: SIMD3(-3, -60, -3), max: SIMD3(3, 60, 3)),
@@ -48,9 +49,9 @@ final class STLMetalTests: XCTestCase {
             STLBounds(min: SIMD3(50_000, -30_000, 12_000), max: SIMD3(50_002, -29_998, 12_002)),
             STLBounds(min: SIMD3(0, 0, 0), max: SIMD3(0.0005, 0.0004, 0.0003))
         ]
-        let viewports = [CGSize(width: 512, height: 512), CGSize(width: 900, height: 300), CGSize(width: 300, height: 900)]
+        let viewports = [STLMetalThumbnail.previewSize, CGSize(width: 512, height: 512), CGSize(width: 900, height: 300), CGSize(width: 300, height: 900)]
         let cameras = [
-            STLMetalCamera.default,
+            STLMetalThumbnail.previewCamera,
             STLMetalCamera(yaw: -1.2, pitch: 0.8, zoom: 1.0),
             STLMetalCamera(yaw: 2.4, pitch: -0.7, zoom: 1.0)
         ]
@@ -154,35 +155,40 @@ final class STLMetalTests: XCTestCase {
             maxQueuedBytes: 2 * cube.vertexBufferByteCount,
             beforeRender: { await cancelGate.enterAndWait() }
         )
-        let activeTask = Task {
-            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
+        func render(_ mesh: STLMesh, completion: XCTestExpectation? = nil) -> Task<Data, Error> {
+            let task = Task {
+                defer { completion?.fulfill() }
+                return try await cancellableRenderer.renderPNG(mesh: mesh, width: 64, height: 64, appearance: .light, camera: .default)
+            }
+            addTeardownBlock {
+                task.cancel()
+                await cancelGate.release()
+                _ = await task.result
+            }
+            return task
         }
-        defer { Task { await cancelGate.release() } }
-        await cancelGate.waitUntilEntered()
+        func requireRejection(_ mesh: STLMesh, _ message: String, line: UInt = #line) async throws {
+            let finished = XCTestExpectation(description: message)
+            let probe = render(mesh, completion: finished)
+            try await Self.requireSignal(finished, line: line)
+            do {
+                _ = try await probe.value
+                XCTFail(message, line: line)
+            } catch let error as STLMetalError {
+                XCTAssertEqual(error, .queueFull, line: line)
+            }
+        }
 
-        let cancelledTask = Task {
-            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
-        }
+        let activeTask = render(cube)
+        try await Self.requireSignal(cancelGate.entered)
+        let cancelledTask = render(cube)
         try await waitUntilQueuedCount(1, on: cancellableRenderer)
 
         let larger = STLMesh(format: .binary, vertices: cube.vertices + cube.vertices, bounds: cube.bounds)
-        do {
-            _ = try await cancellableRenderer.renderPNG(mesh: larger, width: 64, height: 64, appearance: .light, camera: .default)
-            XCTFail("The queue admitted more vertex bytes than its budget")
-        } catch let error as STLMetalError {
-            XCTAssertEqual(error, .queueFull)
-        }
-        let trailingTask = Task {
-            try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
-        }
+        try await requireRejection(larger, "The queue admitted more vertex bytes than its budget")
+        let trailingTask = render(cube)
         try await waitUntilQueuedCount(2, on: cancellableRenderer)
-
-        do {
-            _ = try await cancellableRenderer.renderPNG(mesh: cube, width: 64, height: 64, appearance: .light, camera: .default)
-            XCTFail("The full queue accepted another render")
-        } catch let error as STLMetalError {
-            XCTAssertEqual(error, .queueFull)
-        }
+        try await requireRejection(cube, "The full queue accepted another render")
         cancelledTask.cancel()
         try await waitUntilQueuedCount(1, on: cancellableRenderer)
         do {
@@ -448,8 +454,8 @@ final class STLMetalTests: XCTestCase {
         let firstTask = Task {
             try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .light, camera: .default)
         }
-        defer { Task { await gate.release() } }
-        await gate.waitUntilEntered()
+        addTeardownBlock { await gate.release() }
+        try await Self.requireSignal(gate.entered)
 
         let cancelledTask = Task {
             try await contendedRenderer.renderPNG(mesh: cube, width: 128, height: 128, appearance: .dark, camera: .default)
@@ -746,13 +752,14 @@ final class STLMetalTests: XCTestCase {
 
         // Stale upload returning a buffer after switching to cube must not overwrite cube.
         let successGate = RenderGate()
+        addTeardownBlock { await successGate.release() }
         let successView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { pipeline, mesh in
             await successGate.enterAndWait()
             return try pipeline.makeVertexBuffer(for: mesh).buffer
         }
         successView.updateMesh(large)
         let staleSuccessTask = try XCTUnwrap(successView.uploadTask)
-        await successGate.waitUntilEntered()
+        try await Self.requireSignal(successGate.entered)
         XCTAssertEqual(successView.uploadState, .uploading)
         XCTAssertNil(successView.vertexBuffer)
 
@@ -770,13 +777,14 @@ final class STLMetalTests: XCTestCase {
 
         // Stale upload failing with a non-cancellation error after switching to cube must not clobber cube.
         let errorGate = RenderGate()
+        addTeardownBlock { await errorGate.release() }
         let errorView = STLMetalCanvasView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), pipeline: pipeline) { _, _ in
             await errorGate.enterAndWait()
             throw STLMetalError.failed("stale upload failed")
         }
         errorView.updateMesh(large)
         let staleErrorTask = try XCTUnwrap(errorView.uploadTask)
-        await errorGate.waitUntilEntered()
+        try await Self.requireSignal(errorGate.entered)
 
         errorView.updateMesh(cube)
         let errorViewCubeID = ObjectIdentifier(try XCTUnwrap(errorView.vertexBuffer) as AnyObject)
@@ -838,6 +846,11 @@ final class STLMetalTests: XCTestCase {
         ]
     }
 
+    func testDecodeOpaqueRedPixel() throws {
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"))
+        XCTAssertEqual(try decodePNG(png).rgba, [255, 0, 0, 255])
+    }
+
     private func decodePNG(_ data: Data) throws -> DecodedImage {
         XCTAssertGreaterThan(data.count, 8)
         XCTAssertEqual(Array(data.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
@@ -846,16 +859,18 @@ final class STLMetalTests: XCTestCase {
         let w = cgImage.width, h = cgImage.height
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         let cs = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let ctx = try XCTUnwrap(CGContext(
-            data: &rgba,
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w * 4,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        try rgba.withUnsafeMutableBytes { bytes in
+            let ctx = try XCTUnwrap(CGContext(
+                data: bytes.baseAddress,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
         return DecodedImage(width: w, height: h, rgba: rgba)
     }
 
@@ -912,24 +927,27 @@ final class STLMetalTests: XCTestCase {
         }
     }
 
+    private static func requireSignal(_ signal: XCTestExpectation, line: UInt = #line) async throws {
+        guard await XCTWaiter.fulfillment(of: [signal], timeout: 5) == .completed else {
+            XCTFail("Timed out: \(signal.expectationDescription)", line: line)
+            throw CancellationError()
+        }
+    }
+
     private actor RenderGate {
+        nonisolated let entered = XCTestExpectation(description: "Expected render or upload gate entry")
         private var started = false
         private var released = false
-        private var startWaiters: [CheckedContinuation<Void, Never>] = []
         private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
         func enterAndWait() async {
-            started = true
-            for waiter in startWaiters { waiter.resume() }
-            startWaiters.removeAll()
+            if !started {
+                started = true
+                entered.fulfill()
+            }
             if !released {
                 await withCheckedContinuation { releaseWaiters.append($0) }
             }
-        }
-
-        func waitUntilEntered() async {
-            if started { return }
-            await withCheckedContinuation { startWaiters.append($0) }
         }
 
         func release() {

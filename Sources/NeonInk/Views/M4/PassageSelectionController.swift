@@ -61,6 +61,8 @@ public final class PassageSelectionController {
     public private(set) var lastNavigationResult: PassageNavigationResult?
     public private(set) var lastFailure: PassageBridgeFailure?
 
+    var hasPendingHighlightClear: Bool { transientHighlightClearTask != nil }
+
     public var activeHighlights: [PassageHighlight] {
         if let transientHighlight {
             return persistentHighlights + [transientHighlight]
@@ -121,7 +123,7 @@ public final class PassageSelectionController {
         eventHandlers.removeValue(forKey: id)
     }
 
-    /// Signals that the user invoked a passage action (note or share) from a toolbar,
+    /// Signals that the user invoked a passage action from a toolbar,
     /// menu, or keyboard shortcut while a selection is active or preserved across focus loss.
     @discardableResult
     public func requestSelectionAction(_ intent: PassageActionIntent) -> Bool {
@@ -552,11 +554,12 @@ public final class PassageSelectionController {
         generation: UInt64,
         utf16Range: NSRange?,
         previewText: String,
+        htmlRangeVersion: Int? = nil,
         source: PassageSelectionSource
     ) {
         guard activeAdapter === adapter, generation == documentGeneration, isReady else { return }
 
-        let boundedPreview = Self.truncateUTF16(previewText, limit: PassageSelectionSummary.maxPreviewUTF16Length)
+        let boundedPreview = PassageSelectionSummary.preview(in: previewText as NSString, range: NSRange(location: 0, length: previewText.utf16.count))
         let summary = PassageSelectionSummary(
             surface: adapter.surfaceKind,
             documentGeneration: generation,
@@ -565,6 +568,7 @@ public final class PassageSelectionController {
             hasSelection: source != .none,
             utf16Range: utf16Range,
             previewText: boundedPreview,
+            htmlRangeVersion: htmlRangeVersion,
             source: source
         )
         guard summary != selectionSummary else { return }
@@ -721,7 +725,7 @@ public final class PassageSelectionController {
         )
         switch validated {
         case .success(let applied):
-            if applied.appliedCount > 0 {
+            if applied.lastHighlightApplied {
                 let transientToken = nextTransientHighlightToken()
                 transientHighlight = highlight
                 handleAppliedHighlightResult(applied, surface: adapter.surfaceKind, generation: generation)
@@ -934,12 +938,5 @@ public final class PassageSelectionController {
         for handler in handlers {
             handler(event)
         }
-    }
-
-    private static func truncateUTF16(_ text: String, limit: Int) -> String {
-        let ns = text as NSString
-        guard ns.length > limit else { return text }
-        let safeRange = UTF16TextUtilities.safeRange(NSRange(location: 0, length: limit), in: ns)
-        return ns.substring(with: safeRange)
     }
 }

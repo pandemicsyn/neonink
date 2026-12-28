@@ -157,6 +157,7 @@ struct IndexedLinkReference: Codable, Hashable, Sendable {
 }
 
 struct ExtractedDocumentContent {
+    var incompleteMarkdown = false
     var facts: SearchContentFacts? = SearchContentFacts()
     let title: String
     let headings: [String]

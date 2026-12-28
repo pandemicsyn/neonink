@@ -54,7 +54,7 @@ public struct MermaidBundledResources: Equatable, Sendable {
 /// Dedicated, reusable, network-isolated `WKWebView` renderer backed by MarkdownKit's pinned bundled `mermaid.min.js`.
 @MainActor
 public final class MermaidWebViewSnapshotRenderer: NSObject, MermaidSnapshotRendering, WKNavigationDelegate {
-    public nonisolated static let defaultRendererVersion = "mermaid-10.9.5-neonink-v1"
+    public nonisolated static let defaultRendererVersion = "mermaid-10.9.5-neonink-v2"
     public static let blockRemoteRuleListIdentifier = "app.neonink.mermaid-renderer.bundle-only-v1"
     public nonisolated let rendererVersion = MermaidWebViewSnapshotRenderer.defaultRendererVersion
     nonisolated static let diagramPadding: CGFloat = 12

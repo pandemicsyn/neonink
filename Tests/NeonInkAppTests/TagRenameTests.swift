@@ -5,7 +5,7 @@ import SwiftUI
 import XCTest
 
 @MainActor
-final class TagRenameTests: XCTestCase {
+final class TagRenameTests: XCTestCase, BoolWaitUntilTestSupport {
     typealias Fixture = LinkImpactTests.Fixture
     let rename = TagRename(from: "travel", to: "trips")!
 
@@ -558,7 +558,9 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(buttons.map(\.keyEquivalent), ["\u{1b}", "\r", ""])
         let field = try XCTUnwrap(find(NSTextField.self, in: content).first(where: \.isEditable))
         let list = try XCTUnwrap(find(NSTableView.self, in: content).first)
-        for place in [field, list, buttons[0], buttons[2]] as [NSView] {
+        let cancel = try XCTUnwrap(buttons.first { $0.title == "Cancel" })
+        let merge = try XCTUnwrap(buttons.first { $0.title == "Merge Tags" })
+        for place in [field, list, cancel, merge] as [NSView] {
             // The sheet uses a SwiftUI default button beside its text field.
             for (key, code, expected) in [("\r", UInt16(36), "Preview"), ("\u{1b}", UInt16(53), "Cancel")] where place !== field || expected == "Cancel" {
                 pressed = []
@@ -599,9 +601,12 @@ final class TagRenameTests: XCTestCase {
         let before = TagRenamePresentation(plan: plan, tag: "travel")
         XCTAssertEqual(before.summary, "2 notes · 1 collection · Includes nested tags")
         XCTAssertEqual(before.warning, "There’s no automatic undo. Updated notes lose their approval.")
-        XCTAssertEqual(before.collection(plan.collections[0]), .init(state: .changes, name: "Local", scope: local.scope, rule: "tag:trips has:task", previous: "tag:travel has:task"))
+        XCTAssertEqual(plan.collections.map(\.id), [local.id, all.id])
+        let planLocal = try XCTUnwrap(plan.collections.first { $0.id == local.id })
+        XCTAssertEqual(before.collection(planLocal), .init(state: .changes, name: "Local", scope: local.scope, rule: "tag:trips has:task", previous: "tag:travel has:task"))
         let reason = "It searches every library. Other libraries may still use #travel."
-        XCTAssertEqual(before.collection(plan.collections[1]), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Stays tag:travel", detail: reason))
+        let planAll = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertEqual(before.collection(planAll), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Stays tag:travel", detail: reason))
 
         // One note fails, so neither filter moves yet.
         let partial = try await store.applyTagRename(plan) { if $0 == "B.md" { throw ItemOperationError.changed } }
@@ -609,7 +614,7 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(waiting.title, "This rename isn’t finished")
         XCTAssertEqual(waiting.summary, "1 of 2 notes updated")
         XCTAssertEqual(waiting.problems, [.init(id: "B.md", reason: "Changed on disk")])
-        XCTAssertEqual(waiting.collection(plan.collections[0]).rule, "Still uses tag:travel has:task")
+        XCTAssertEqual(waiting.collection(planLocal).rule, "Still uses tag:travel has:task")
         XCTAssertNil(waiting.followUp)
         try await settle(store, f)
 
@@ -622,8 +627,11 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(result.updated, ["A.md", "B.md"])
         XCTAssertNil(done.problemSummary)
         XCTAssertNil(done.followUp)
-        XCTAssertEqual(done.collection(retry.collections[0]), .init(state: .updated, name: "Local", scope: local.scope, rule: "Now uses tag:trips has:task", previous: "tag:travel has:task"))
-        XCTAssertEqual(done.collection(retry.collections[1]), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Still uses tag:travel", detail: reason))
+        XCTAssertEqual(retry.collections.map(\.id), [local.id, all.id])
+        let retryLocal = try XCTUnwrap(retry.collections.first { $0.id == local.id })
+        XCTAssertEqual(done.collection(retryLocal), .init(state: .updated, name: "Local", scope: local.scope, rule: "Now uses tag:trips has:task", previous: "tag:travel has:task"))
+        let retryAll = try XCTUnwrap(retry.collections.first { $0.id == all.id })
+        XCTAssertEqual(done.collection(retryAll), .init(state: .kept, name: "All", scope: .allLibraries, rule: "Still uses tag:travel", detail: reason))
         // What it says is what a relaunch reads.
         XCTAssertEqual(PersistenceStore(fileURL: f.state).load().savedSearches.map(\.query), ["tag:trips has:task", "tag:travel"])
     }
@@ -647,7 +655,8 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(words.finished)
         XCTAssertEqual(plan.collections.map { words.collection($0).rule }, ["Still uses tag:travel", "Removed", "Uses tag:beach"])
         XCTAssertEqual(plan.collections.map { words.collection($0).name }, ["One", "Two", "Beaches"])
-        XCTAssertEqual(words.collection(plan.collections[2]).scope, .allLibraries)
+        let planEdited = try XCTUnwrap(plan.collections.first { $0.id == searches[2].id })
+        XCTAssertEqual(words.collection(planEdited).scope, .allLibraries)
         XCTAssertEqual(words.scopeTitle(.allLibraries) { _ in nil }, "All Libraries")
         XCTAssertEqual(words.scopeTitle(.library(f.library.id)) { _ in nil }, "This library")
         XCTAssertEqual(words.scopeTitle(.library(UUID())) { _ in "Second" }, "Second")
@@ -669,8 +678,9 @@ final class TagRenameTests: XCTestCase {
         XCTAssertFalse(quiet.uncheckedNotes)
         // The All Libraries filter still needs complete coverage to follow the tag.
         XCTAssertTrue(quiet.incompleteCoverage)
-        XCTAssertNil(quiet.collections[0].change)
-        XCTAssertEqual(quiet.collections[0].reason, "It searches every library. Excluded items may still use #travel.")
+        let quietRow = try XCTUnwrap(quiet.collections.first { $0.id == all.id })
+        XCTAssertNil(quietRow.change)
+        XCTAssertEqual(quietRow.reason, "It searches every library. Excluded items may still use #travel.")
         let words = TagRenamePresentation(plan: quiet, tag: "travel")
         XCTAssertNil(words.problemSummary)
         XCTAssertEqual(words.exclusionTitle, "1 excluded folder · .obsidian")
@@ -678,7 +688,8 @@ final class TagRenameTests: XCTestCase {
         try f.write("Broken.md", "---\ntags: [travel")
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(plan.uncheckedNotes)
-        XCTAssertEqual(plan.collections[0].reason, "It searches every library. Notes that weren’t checked may still use #travel.")
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertEqual(planRow.reason, "It searches every library. Notes that weren’t checked may still use #travel.")
         let result = try await store.applyTagRename(plan)
         let done = TagRenamePresentation(plan: plan, tag: "travel", result: result)
         XCTAssertTrue(done.finished)
@@ -1020,10 +1031,13 @@ final class TagRenameTests: XCTestCase {
         XCTAssertTrue(plan.rows.isEmpty)
         store.offlineLibraryIDs.insert(other.id)
         let offline = try await store.previewTagRename(rename, in: f.library)
-        XCTAssertNil(offline.collections[1].change)
+        let offlineAll = try XCTUnwrap(offline.collections.first { $0.id == all.id })
+        XCTAssertNil(offlineAll.change)
         XCTAssertEqual(plan.collections.map(\.id), [local.id, all.id])
-        XCTAssertTrue(plan.collections[0].contradiction)
-        XCTAssertNotNil(plan.collections[1].reason)
+        let planLocal = try XCTUnwrap(plan.collections.first { $0.id == local.id })
+        XCTAssertTrue(planLocal.contradiction)
+        let planAll = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertNotNil(planAll.reason)
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
         XCTAssertEqual(store.savedSearches.map(\.query), [" TAG:trips/x\t-tag:trips \"tag:travel\" has:task ", all.query, elsewhere.query])
@@ -1040,13 +1054,16 @@ final class TagRenameTests: XCTestCase {
         try f.write("Broken.md", "---\ntags: [travel")
         let skipped = try await store.previewTagRename(rename, in: f.library)
         XCTAssertTrue(skipped.incompleteCoverage)
-        XCTAssertNil(skipped.collections[0].change)
-        XCTAssertNotNil(skipped.collections[1].change)
+        let skippedAll = try XCTUnwrap(skipped.collections.first { $0.id == all.id })
+        XCTAssertNil(skippedAll.change)
+        let skippedLocal = try XCTUnwrap(skipped.collections.first { $0.id == local.id })
+        XCTAssertNotNil(skippedLocal.change)
         try f.write("Broken.md", "Plain text")
         store.selectSidebar(.collection(all.id))
         let plan = try await store.previewTagRename(rename, in: f.library)
         XCTAssertFalse(plan.incompleteCoverage)
-        XCTAssertEqual(plan.collections[0].change?.newQuery, "tag:trips ")
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == all.id })
+        XCTAssertEqual(planRow.change?.newQuery, "tag:trips ")
         let token = store.collectionResults.token
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
@@ -1368,7 +1385,8 @@ final class TagRenameTests: XCTestCase {
         XCTAssertEqual(result.collections, .saveFailed)
         let words = TagRenamePresentation(plan: plan, tag: "travel", result: result)
         XCTAssertFalse(words.finished)
-        XCTAssertEqual(words.collection(plan.collections[0]).rule, "Still uses tag:travel")
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == search.id })
+        XCTAssertEqual(words.collection(planRow).rule, "Still uses tag:travel")
         XCTAssertEqual(result.collections.message(savedNotes: false), "Couldn’t save the collection changes. No collections were updated.")
         XCTAssertEqual(result.collections.message(savedNotes: true), "Couldn’t save the collection changes. No collections were updated. Saved notes keep their changes.")
         XCTAssertEqual(store.savedSearches, [search])
@@ -1388,7 +1406,8 @@ final class TagRenameTests: XCTestCase {
         let plan = try await store.previewTagRename(nested, in: f.library)
         XCTAssertEqual(plan.rows.map(\.id), ["Plan.md"])
         XCTAssertEqual(plan.collections.map { $0.change == nil }, [true, true, false])
-        XCTAssertNotNil(plan.collections[0].reason)
+        let planRow = try XCTUnwrap(plan.collections.first { $0.id == searches[0].id })
+        XCTAssertNotNil(planRow.reason)
         let result = try await store.applyTagRename(plan)
         XCTAssertEqual(result.collections, .updated)
         XCTAssertEqual(store.savedSearches.map(\.query), [deep, long, "tag:trips/summer"])
@@ -1436,14 +1455,28 @@ final class TagRenameTests: XCTestCase {
         let store = try await workspace(f, searches: [search])
         defer { store.shutdownMonitoring() }
         let plan = try await store.previewTagRename(rename, in: f.library)
-        let first = Task { try await store.applyTagRename(plan) }
-        // The main actor runs the first call up to its disk check.
-        await Task.yield()
-        XCTAssertTrue(store.organizingItem)
+        XCTAssertTrue(plan.rows.isEmpty)
+        let barrier = ScanBarrier()
+        barrier.arm()
+        let first = Task {
+            try await store.applyTagRename(plan, beforeCollectionValidation: { barrier.onBeforeOpenRoot() })
+        }
         do {
-            _ = try await store.applyTagRename(plan)
-            XCTFail("A second change started")
-        } catch {}
+            defer { barrier.releasePausedScan() }
+            if await waitUntil(condition: { barrier.scansSinceArm > 0 }) {
+                XCTAssertTrue(store.organizingItem)
+                do {
+                    _ = try await store.applyTagRename(plan)
+                    XCTFail("A second change started")
+                } catch ItemOperationError.changed {
+                    // The first rename still owns the operation.
+                } catch {
+                    XCTFail("Unexpected second rename error: \(error)")
+                }
+            } else {
+                XCTFail("The first rename never reached collection validation")
+            }
+        }
         let result = try await first.value
         XCTAssertEqual(result.collections, .updated)
         XCTAssertFalse(store.organizingItem)
@@ -1467,13 +1500,14 @@ final class TagRenameTests: XCTestCase {
         let before = TagRenamePresentation(plan: retry, tag: "travel")
         XCTAssertTrue(before.changesNothing)
         XCTAssertEqual(before.problems, [.init(id: "B.md", reason: "No longer available")])
-        XCTAssertEqual(before.collection(retry.collections[0]).rule, "Stays tag:travel")
+        let retryRow = try XCTUnwrap(retry.collections.first { $0.id == search.id })
+        XCTAssertEqual(before.collection(retryRow).rule, "Stays tag:travel")
         let result = try await store.applyTagRename(retry)
         XCTAssertEqual(result.collections, .pendingNotes)
         let words = TagRenamePresentation(plan: retry, tag: "travel", result: result)
         XCTAssertFalse(words.finished)
         XCTAssertEqual(words.summary, "1 of 2 notes updated")
-        XCTAssertEqual(words.collection(retry.collections[0]).rule, "Still uses tag:travel")
+        XCTAssertEqual(words.collection(retryRow).rule, "Still uses tag:travel")
         XCTAssertEqual(store.savedSearches, [search])
     }
 

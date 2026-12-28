@@ -21,13 +21,15 @@ enum MarkdownRecordExtractor {
                 recordLink: recordLink
             )
             // Missing subtrees cannot establish the absence of tasks or attachments.
-            if !diagnostics.isEmpty { content.facts = nil }
+            if !diagnostics.isEmpty {
+                content.facts = nil
+                content.incompleteMarkdown = true
+            }
             return content
         case .rejected:
-            return extractFallback(
-                source: source,
-                fallbackTitle: fallbackTitle
-            )
+            var result = extractFallback(source: source, fallbackTitle: fallbackTitle)
+            result.incompleteMarkdown = true
+            return result
         }
     }
 

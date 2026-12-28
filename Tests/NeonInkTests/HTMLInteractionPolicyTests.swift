@@ -308,6 +308,52 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         }
     }
 
+    func testDelayedMainRequestCannotFinishWithAnotherRevision() async throws {
+        let (root, store) = try makeWorkspace("DelayedHTML")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = "<title>First</title>"
+        let second = "<title>Other</title>"
+        let file = try write(first, to: "report.html", in: root)
+        let (webView, controller) = makePreview(ruleStore: store)
+        defer { controller.invalidate() }
+        var receipts: [String?] = []
+        controller.onDocumentNavigationDidFinish = { _, revision in receipts.append(revision) }
+        controller.load(documentURL: file, libraryRootURL: root, contentRevision: DocumentRevisionHasher.sha256Hex(data: Data(first.utf8)))
+        // Replace before yielding the main actor to the scheme handler.
+        try write(second, to: "report.html", in: root)
+        let rejected = await waitUntil { controller.state == .failed(.loadFailed) || !receipts.isEmpty }
+        XCTAssertTrue(rejected)
+        XCTAssertEqual(controller.state, .failed(.loadFailed))
+        XCTAssertTrue(receipts.isEmpty)
+
+        let revision = DocumentRevisionHasher.sha256Hex(data: Data(second.utf8))
+        controller.load(documentURL: file, libraryRootURL: root, contentRevision: revision)
+        let finished = await waitUntil { !receipts.isEmpty }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(receipts, [revision])
+        XCTAssertEqual(webView.title, "Other")
+    }
+
+    func testRootCombiningMarkPathsAndVerifiedResponseBytes() throws {
+        let (root, _) = try makeWorkspace("CombiningHTML")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let html = Data("<p>first</p>".utf8)
+        let file = try write(String(decoding: html, as: UTF8.self), to: "\u{301}index.html", in: root)
+        try write("plain", to: "Sky.png", in: root)
+        try write("marked", to: "\u{301}Sky.png", in: root)
+        let target = try XCTUnwrap(IsolatedHTMLLoadTarget(documentURL: file, libraryRootURL: root))
+        let page = try XCTUnwrap(LocalHTMLPage(target: target, library: nil, drive: .current, contentRevision: DocumentRevisionHasher.sha256Hex(data: html)))
+        let response = try XCTUnwrap(page.open(URLRequest(url: page.url)))
+        try Data("<p>other</p>".utf8).write(to: file)
+        XCTAssertEqual(try response.read(response.body), html)
+        XCTAssertNil(page.open(URLRequest(url: page.url)))
+        for (path, text) in [("/Sky.png", "plain"), ("/%CC%81Sky.png", "marked")] {
+            let url = try XCTUnwrap(URL(string: path, relativeTo: page.url)?.absoluteURL)
+            let image = try XCTUnwrap(page.open(URLRequest(url: url)))
+            XCTAssertEqual(try image.read(image.body), Data(text.utf8))
+        }
+    }
+
     func testLocalHTMLAssetsServeBoundedMediaRangesAndEmptyStylesheets() throws {
         let (workspace, _) = try makeWorkspace("LocalPageAssets")
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -327,7 +373,7 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         let empty = try XCTUnwrap(page.open(request("empty.css")))
         XCTAssertEqual(empty.response.mimeType, "text/css")
         XCTAssertEqual(empty.response.expectedContentLength, 0)
-        XCTAssertEqual(try empty.asset.read(empty.body), Data())
+        XCTAssertEqual(try empty.read(empty.body), Data())
         XCTAssertEqual(try page.open(request("saved.js.download"))?.response.mimeType, "text/javascript")
         for path in ["note.md", "credentials", "images%2Fpixel.png", "//another-host/clip.mp4", "file:///clip.mp4"] {
             XCTAssertNil(try page.open(request(path)), path)
@@ -338,8 +384,8 @@ final class HTMLInteractionPolicyTests: XCTestCase {
         XCTAssertEqual(result.response.statusCode, 206)
         XCTAssertEqual(result.response.mimeType, "video/mp4")
         XCTAssertEqual(result.response.value(forHTTPHeaderField: "Content-Range"), "bytes 2-5/10")
-        XCTAssertEqual(try result.asset.read(result.body), Data("2345".utf8))
-        XCTAssertThrowsError(try result.asset.read(9..<11))
+        XCTAssertEqual(try result.read(result.body), Data("2345".utf8))
+        XCTAssertThrowsError(try result.read(9..<11))
         media.httpMethod = "HEAD"
         let head = try XCTUnwrap(page.open(media))
         XCTAssertEqual(head.response.expectedContentLength, 4)

@@ -18,18 +18,30 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         let loaded = try WhatsNewReleaseNotes.loadDocument(from: url)
         store.whatsNewDocument = loaded
         let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let (release, gate) = AsyncStream.makeStream(of: Void.self)
+        defer { gate.finish() }
         store.startWhatsNewRender(for: loaded, contentWidth: 600) { _, _, _, _ in
             signal.finish()
-            try? await Task.sleep(for: .seconds(2))
+            for await _ in release {}
             XCTAssertTrue(Task.isCancelled)
             return .empty
         }
         let first = try XCTUnwrap(store.whatsNewRenderTask)
         for await _ in started {}
+        XCTAssertTrue(store.isWhatsNewRenderPending)
         store.startWhatsNewRender(for: loaded, contentWidth: 400)
+        gate.finish()
         await first.value
         await store.whatsNewRenderTask?.value
         XCTAssertNotNil(store.currentRenderedWhatsNewDocument(for: loaded))
+        XCTAssertFalse(store.isWhatsNewRenderPending)
+        store.startWhatsNewRender(for: loaded, contentWidth: 500)
+        XCTAssertFalse(store.isWhatsNewRenderPending, "Keep the existing render visible during resize")
+        await store.whatsNewRenderTask?.value
+        store.whatsNewDocument = LoadedDocument(id: loaded.id, fileURL: url, format: .markdown,
+                                                fileSizeBytes: 1, sourceText: "?", isTruncatedExcerpt: false,
+                                                parsedDocument: nil, outline: [], fallbackReason: .invalidUTF8, parseDiagnostics: [])
+        XCTAssertFalse(store.isWhatsNewRenderPending)
     }
 
     // MARK: - Helpers
@@ -117,11 +129,11 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         defer { panel.contentView = nil }
         let paragraph = String(repeating: "A *quiet* **night** at the café. See [the plan](plan.md) before leaving. ", count: 8) + "\n\n"
         let environment = ProcessInfo.processInfo.environment
-        let rows = Int(environment["NEONINK_LIVE_TABLE_ROWS"] ?? "") ?? 4
-        let columns = Int(environment["NEONINK_LIVE_TABLE_COLUMNS"] ?? "") ?? 3
         let budgetBytes = DocumentLoader.defaultMaxRenderBytes
         // Keep the note size fixed. Never silently downsize a requested table.
-        guard rows >= 4, columns >= 3, rows <= budgetBytes / columns else {
+        guard let rows = Int(environment["NEONINK_LIVE_TABLE_ROWS"] ?? "4"),
+              let columns = Int(environment["NEONINK_LIVE_TABLE_COLUMNS"] ?? "3"),
+              rows >= 4, columns >= 3, rows <= budgetBytes / columns else {
             return XCTFail("Use at least four rows and three columns within the document size budget.")
         }
         let extraHeaders = (3..<columns).map { "C\($0) | " }.joined()
@@ -151,6 +163,12 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 return XCTFail("Requested fixture exceeds the document size budget. Use scale for one table.")
             }
         }
+        // A wide grid can also contain a C1600 header.
+        let fixture = table as NSString
+        let iso = fixture.range(of: "| 1600 |")
+        guard iso.location != NSNotFound else { return XCTFail("Missing first ISO cell") }
+        let cell = iso.location + 2
+        XCTAssertTrue(fixture.substring(with: fixture.lineRange(for: iso)).hasPrefix("| 20 mm |"))
         for size in scale ? [2048] : [50, 500, 2048] {
             let id = DocumentID(libraryID: library.id, relativePath: "\(size).md")
             let targets = scale ? [0.0] : [0.0, 0.5, 0.85]
@@ -210,7 +228,6 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                 var exits = [Double]()
                 var cachedExits = [Double]()
                 for start in positions {
-                    let cell = (table as NSString).range(of: "1600").location
                     let selection = NSRange(location: start + (includeTables ? cell : 2), length: 0)
                     if includeTables, let preview = view.livePreview {
                         let header = start + (table as NSString).range(of: "| Lens").location
@@ -1527,7 +1544,16 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
     func testResearchCitationFromReadOpensSourceAndKeepsTheClaim() async throws {
         let claim = "Green light comes from oxygen."
         let disk = "# Aurora\n\n" + claim
-        try await withLiveWorkspace(disk) { store, _, panel, url in
+        try await withLiveWorkspace(disk) { store, editor, panel, url in
+            let session = ReviewInspectorDraftSession()
+            let container = ReaderContainerView(store: store, reviewDraftSession: session)
+            store.selectInspector(.review, pin: true)
+            panel.makeFirstResponder(editor)
+            editor.setSelectedRange((editor.string as NSString).range(of: claim))
+            let editorReady = await waitUntil { store.canResearchSelection }
+            XCTAssertTrue(editorReady)
+            XCTAssertNil(container.reviewResearchAction, "Review must not research an editor selection.")
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
             store.sourceEditor.selectMode(.read)
             let ready = await waitUntil {
                 panel.contentView?.layoutSubtreeIfNeeded()
@@ -1535,14 +1561,35 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
             }
             XCTAssertTrue(ready)
             let reader = try XCTUnwrap(store.passageSelection.linkView)
+            panel.contentView?.layoutSubtreeIfNeeded()
             panel.makeFirstResponder(reader)
+            reader.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertNil(container.reviewResearchAction)
             let selection = (reader.string as NSString).range(of: claim)
             reader.setSelectedRange(selection)
-            let selected = await waitUntil { store.canResearchSelection }
+            let selected = await waitUntil {
+                store.canResearchSelection && store.documentReview.state.activeSelectionForCurrentDocument != nil
+            }
             XCTAssertTrue(selected)
-            store.researchSelection()
+            let state = store.documentReview.state
+            let research = try XCTUnwrap(container.reviewResearchAction)
+            let inspector = ReviewInspectorView(
+                colors: store.activeThemeSnapshot.colors, state: state, draftSession: session, researchSelection: research
+            ) { _ in XCTFail("Unexpected annotation") }
+            let actions = inspector.selectionActions(document: try XCTUnwrap(state.document),
+                                                     selection: try XCTUnwrap(state.activeSelectionForCurrentDocument))
+            let width = ReaderWorkspaceLayout.reviewInspectorMinWidth - 24
+            let size = NSHostingController(rootView: actions).sizeThatFits(in: CGSize(width: width, height: 100))
+            XCTAssertLessThanOrEqual(size.width, width)
+            XCTAssertTrue(actions.canResearch)
+            XCTAssertEqual(store.selectedInspectorTab, .review)
+            XCTAssertNil(store.passageResearch)
+            actions.onAction(.research)
             let shown = await waitUntil { store.passageResearch?.query == claim }
             XCTAssertTrue(shown)
+            XCTAssertNil(container.reviewResearchAction)
+            XCTAssertEqual(store.passageResearch?.searching, false)
+            XCTAssertNil(store.passageResearch?.results)
             store.closeResearch()
             await Task.yield()
             XCTAssertEqual(reader.selectedRange(), selection)
@@ -1771,6 +1818,45 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
         _ = await editor.flushPendingDraft()
         await store.presentDefaultMarkdownMode()
         XCTAssertEqual(editor.mode, .read, "An explicit choice must survive a workspace remount.")
+    }
+
+    func testEmptyFragmentsGoToStartAndPreserveBack() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        for (name, suffix) in [("Start.md", ""), ("Other.md", "\n\n## Section")] {
+            let id = DocumentID(libraryID: library.id, relativePath: name)
+            _ = try writeUTF8("# Start\n\nA paragraph" + suffix, to: name, in: root)
+            let (store, _, _) = try makeStore(appSupportDir: workspace.appendingPathComponent(name + "-state"), libraries: [library])
+            defer { store.shutdownMonitoring() }
+            store.openDocument(id, targetSlug: "start")
+            await flushDocumentWork(store)
+            let rendered = try XCTUnwrap(store.renderedDocument)
+            var anchor = rendered.makeReadingAnchor(atCharacterOffset: 8, scrollFraction: 0.5)
+            anchor.viewport = .init(revision: try XCTUnwrap(store.loadedDocument).contentRevision, length: rendered.attributedString.length, lineY: 18)
+            for link in ["#", name + "#"] {
+                store.currentLiveAnchor = anchor
+                store.handleLinkTap(rawHref: link)
+                XCTAssertEqual(store.pendingScrollTarget, .characterOffset(0))
+                XCTAssertNil(store.statusBanner)
+                store.goBack()
+                XCTAssertEqual(store.pendingScrollTarget, .anchor(anchor))
+            }
+            let editor = store.sourceEditor
+            editor.selectMode(.live)
+            let ready = await waitUntil { editor.mode == .live }
+            XCTAssertTrue(ready)
+            let origin = EditorSelection(location: 9, length: 2)
+            editor.selection = origin
+            for link in ["#", name + "#"] {
+                store.handleLinkTap(rawHref: link)
+                XCTAssertEqual(editor.selection, EditorSelection(location: 0))
+                XCTAssertNil(store.statusBanner)
+                store.goBack()
+                XCTAssertEqual(editor.selection, origin)
+            }
+        }
     }
 
     func testInternalLinkHistoryRestoresInspectorAndEditingMode() async throws {

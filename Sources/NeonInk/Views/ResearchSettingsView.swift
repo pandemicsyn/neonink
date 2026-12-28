@@ -150,15 +150,28 @@ struct ResearchSettingsView: View {
         limit = (Double(service.limitCents) / 100).formatted(.number.grouping(.never).precision(.fractionLength(2)))
     }
 
-    private func saveLimit() {
-        let normalized = limit.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+    static func limitCents(_ limit: String, locale: Locale) -> Int? {
+        let input = limit.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        var normalized = ""
+        for scalar in input.unicodeScalars {
+            if scalar.properties.numericType == .decimal, let digit = Character(scalar).wholeNumberValue {
+                normalized += String(digit)
+            } else {
+                normalized.unicodeScalars.append(scalar)
+            }
+        }
         guard normalized.wholeMatch(of: /[0-9]{1,5}(\.[0-9]{1,2})?/) != nil,
-              let dollars = Double(normalized), dollars <= 10000 else {
+              let dollars = Double(normalized), dollars <= 10000 else { return nil }
+        return Int((dollars * 100).rounded())
+    }
+
+    private func saveLimit() {
+        guard let cents = Self.limitCents(limit, locale: .current) else {
             message = "Enter an amount from 0 to 10,000 with up to two decimal places."
             return
         }
-        apply { try service.setLimit(cents: Int((dollars * 100).rounded())) }
+        apply { try service.setLimit(cents: cents) }
         resetLimit()
     }
 }

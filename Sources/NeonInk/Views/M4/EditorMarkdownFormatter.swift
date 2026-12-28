@@ -1,4 +1,5 @@
 import Foundation
+import MarkdownKit
 import NeonInkCore
 import NeonInkKit
 
@@ -46,8 +47,6 @@ public enum EditorMarkdownFormatter {
         case .bold:
             return makeInlineWrapperEdit(
                 marker: "**",
-                isItalicSpecialCase: false,
-                isInlineCodeSpecialCase: false,
                 actionName: command.undoActionName,
                 in: nsString,
                 selection: safeRange
@@ -55,8 +54,6 @@ public enum EditorMarkdownFormatter {
         case .italic:
             return makeInlineWrapperEdit(
                 marker: "*",
-                isItalicSpecialCase: true,
-                isInlineCodeSpecialCase: false,
                 actionName: command.undoActionName,
                 in: nsString,
                 selection: safeRange
@@ -64,8 +61,6 @@ public enum EditorMarkdownFormatter {
         case .inlineCode:
             return makeInlineWrapperEdit(
                 marker: "`",
-                isItalicSpecialCase: false,
-                isInlineCodeSpecialCase: true,
                 actionName: command.undoActionName,
                 in: nsString,
                 selection: safeRange
@@ -99,150 +94,154 @@ public enum EditorMarkdownFormatter {
 
     private static func makeInlineWrapperEdit(
         marker: String,
-        isItalicSpecialCase: Bool,
-        isInlineCodeSpecialCase: Bool,
         actionName: String,
-        in nsString: NSString,
+        in text: NSString,
         selection: NSRange
-    ) -> EditorTextEdit {
-        let markerLen = (marker as NSString).length
+    ) -> EditorTextEdit? {
+        let trimmed = trimmedSelectionRange(selection, in: text)
+        let selected = text.substring(with: trimmed)
+        let width = marker.utf16.count
 
-        if selection.length > 0 {
-            let selected = nsString.substring(with: selection)
-
-            // Preserve unwrapping when an inline code selection already spans the exact
-            // interior of backticks (including CommonMark-valid spaces without newlines).
-            if isInlineCodeSpecialCase,
-               !selected.contains(where: \.isNewline),
-               isSurrounded(
-                   selection,
-                   in: nsString,
-                   marker: marker,
-                   markerLen: markerLen,
-                   isItalicSpecialCase: isItalicSpecialCase,
-                   isInlineCodeSpecialCase: isInlineCodeSpecialCase
-               ) {
-                let expandedRange = NSRange(
-                    location: selection.location - markerLen,
-                    length: selection.length + markerLen * 2
-                )
-                return EditorTextEdit(
-                    replacementRange: expandedRange,
-                    replacementText: selected,
-                    resultingSelection: NSRange(location: expandedRange.location, length: selection.length),
-                    actionName: actionName
-                )
-            }
-
-            let trimmedSelection = trimmedSelectionRange(selection, in: nsString)
-            if trimmedSelection.length > 0 {
-                let trimmedSelected = nsString.substring(with: trimmedSelection)
-
-                // 1. Check if the trimmed selection itself starts and ends with the marker
-                if isSelfWrapped(
-                    trimmedSelected,
-                    marker: marker,
-                    isItalicSpecialCase: isItalicSpecialCase,
-                    isInlineCodeSpecialCase: isInlineCodeSpecialCase
-                ) {
-                    let selectedNS = trimmedSelected as NSString
-                    let innerRange = NSRange(location: markerLen, length: selectedNS.length - markerLen * 2)
-                    let inner = selectedNS.substring(with: innerRange)
-                    return EditorTextEdit(
-                        replacementRange: trimmedSelection,
-                        replacementText: inner,
-                        resultingSelection: NSRange(location: trimmedSelection.location, length: innerRange.length),
-                        actionName: actionName
-                    )
-                }
-
-                // 2. Check if markers immediately surround the trimmed selection
-                if isSurrounded(
-                    trimmedSelection,
-                    in: nsString,
-                    marker: marker,
-                    markerLen: markerLen,
-                    isItalicSpecialCase: isItalicSpecialCase,
-                    isInlineCodeSpecialCase: isInlineCodeSpecialCase
-                ) {
-                    let expandedRange = NSRange(
-                        location: trimmedSelection.location - markerLen,
-                        length: trimmedSelection.length + markerLen * 2
-                    )
-                    return EditorTextEdit(
-                        replacementRange: expandedRange,
-                        replacementText: trimmedSelected,
-                        resultingSelection: NSRange(location: expandedRange.location, length: trimmedSelection.length),
-                        actionName: actionName
-                    )
-                }
-
-                // 3. Otherwise wrap trimmed selection so leading/trailing whitespace & newlines stay outside markers
-                let wrapped = marker + trimmedSelected + marker
-                return EditorTextEdit(
-                    replacementRange: trimmedSelection,
-                    replacementText: wrapped,
-                    resultingSelection: NSRange(
-                        location: trimmedSelection.location + markerLen,
-                        length: trimmedSelection.length
-                    ),
-                    actionName: actionName
-                )
-            }
-
-            // Selection contained only whitespace/newlines: insert empty markers before it
-            // rather than pulling whitespace or line breaks inside the markers.
-        }
-
-        return makeEmptyInlineWrapperEdit(
-            marker: marker,
-            markerLen: markerLen,
-            isItalicSpecialCase: isItalicSpecialCase,
-            isInlineCodeSpecialCase: isInlineCodeSpecialCase,
-            actionName: actionName,
-            in: nsString,
-            selection: NSRange(location: selection.location, length: 0)
-        )
-    }
-
-    private static func makeEmptyInlineWrapperEdit(
-        marker: String,
-        markerLen: Int,
-        isItalicSpecialCase: Bool,
-        isInlineCodeSpecialCase: Bool,
-        actionName: String,
-        in nsString: NSString,
-        selection: NSRange
-    ) -> EditorTextEdit {
-        let totalLen = nsString.length
-
-        // Empty selection (caret): toggle off if seated directly between empty markers
-        if selection.location >= markerLen,
-           selection.location + markerLen <= totalLen,
-           isSurrounded(
-               selection,
-               in: nsString,
-               marker: marker,
-               markerLen: markerLen,
-               isItalicSpecialCase: isItalicSpecialCase,
-               isInlineCodeSpecialCase: isInlineCodeSpecialCase
-           ) {
-            let emptyPairRange = NSRange(location: selection.location - markerLen, length: markerLen * 2)
-            return EditorTextEdit(
-                replacementRange: emptyPairRange,
-                replacementText: "",
-                resultingSelection: NSRange(location: emptyPairRange.location, length: 0),
+        func unwrap(_ range: NSRange, keeping content: String) -> EditorTextEdit {
+            EditorTextEdit(
+                replacementRange: range, replacementText: content,
+                resultingSelection: NSRange(location: range.location, length: content.utf16.count),
                 actionName: actionName
             )
         }
 
-        // Insert empty pair and place caret between markers
+        func expanded(_ range: NSRange, by length: Int) -> NSRange? {
+            guard range.location >= length, NSMaxRange(range) + length <= text.length else { return nil }
+            let outer = NSRange(location: range.location - length, length: range.length + 2 * length)
+            guard EditorSelection.safeRange(outer, in: text) == outer,
+                  countConsecutive(unit: 0x5C, backwardsFrom: outer.location, in: text).isMultiple(of: 2) else { return nil }
+            return outer
+        }
+
+        var delimiter = marker
+        var padding = ""
+        if marker == "`", selection.length > 0 {
+            /// Parsing a multiline selection at column zero can turn a valid
+            /// mid-paragraph span into a fence. Include its actual line prefix.
+            func parsesInline(_ candidate: String, at start: Int) -> Bool {
+                let lineStart = text.lineRange(for: NSRange(location: start, length: 0)).location
+                let prefix = text.substring(with: NSRange(location: lineStart, length: start - lineStart))
+                guard case .parsed(let document, _) = MarkdownParser(plugins: []).parseOutcome(prefix + candidate),
+                      document.children.count == 1, let block = document.children.first else { return false }
+                var leaf = block
+                while let last = leaf.children.last { leaf = last }
+                return leaf is InlineCodeNode
+            }
+
+            func completeSpan(_ range: NSRange, width: Int, inner: String) -> Bool {
+                guard countConsecutive(unit: 0x60, backwardsFrom: range.location, in: text) == 0,
+                      countConsecutive(unit: 0x60, forwardsFrom: NSMaxRange(range), in: text) == 0,
+                      !hasTickRun(width, in: inner) else { return false }
+                if !inner.contains(where: \.isNewline) {
+                    return width < 3 || inner.contains("`")
+                }
+                return parsesInline(text.substring(with: range), at: range.location)
+            }
+
+            // Preserve spaces explicitly selected inside a code span.
+            let raw = text.substring(with: selection)
+            let before = countConsecutive(unit: 0x60, backwardsFrom: selection.location, in: text)
+            if before > 0, !raw.hasPrefix("`"), !raw.hasSuffix("`"),
+               before == countConsecutive(unit: 0x60, forwardsFrom: NSMaxRange(selection), in: text),
+               let outer = expanded(selection, by: before), completeSpan(outer, width: before, inner: raw) {
+                return unwrap(outer, keeping: raw)
+            }
+
+            // Consume the entire padded delimiter, even if the author chose
+            // more backticks than the minimum needed around this content.
+            if selected.hasPrefix("`") || selected.hasSuffix("`"),
+               let padded = expanded(trimmed, by: 1),
+               text.substring(with: padded) == " " + selected + " " {
+                let width = countConsecutive(unit: 0x60, backwardsFrom: padded.location, in: text)
+                if width > 0, width == countConsecutive(unit: 0x60, forwardsFrom: NSMaxRange(padded), in: text),
+                   let outer = expanded(padded, by: width), completeSpan(outer, width: width, inner: selected) {
+                    return unwrap(outer, keeping: selected)
+                }
+            }
+
+            let ticks = selected.prefix { $0 == "`" }.count
+            if ticks > 0, selected.utf16.count > ticks * 2,
+               selected.reversed().prefix(while: { $0 == "`" }).count == ticks,
+               let range = expanded(trimmed, by: 0) {
+                let inner = String(selected.dropFirst(ticks).dropLast(ticks))
+                if completeSpan(range, width: ticks, inner: inner) {
+                    if inner.hasPrefix(" "), inner.hasSuffix(" "), inner.hasPrefix(" `") || inner.hasSuffix("` ") {
+                        return unwrap(range, keeping: String(inner.dropFirst().dropLast()))
+                    }
+                    return unwrap(range, keeping: inner)
+                }
+            }
+
+            if selected.contains("`") {
+                let runs = selected.split(whereSeparator: { $0 != "`" }).map(\.count)
+                let longest = runs.max() ?? 0
+                // Preserve the existing command behavior for a selected fence
+                // with a body. A bare run or separate spans are literal content.
+                func isSelectedFence() -> Bool {
+                    guard ticks >= 3, selected.hasSuffix("```"), runs.count > 1 else { return false }
+                    if !selected.contains(where: \.isNewline) { return runs.count == 2 }
+                    guard case .parsed(let document, _) = MarkdownParser(plugins: []).parseOutcome(selected) else { return false }
+                    return document.children.count == 1 && document.children.first is CodeBlockNode
+                }
+                if !isSelectedFence() {
+                    delimiter = String(repeating: "`", count: longest + 1)
+                    if selected.hasPrefix("`") || selected.hasSuffix("`") { padding = " " }
+                    if longest >= 2, selected.contains(where: \.isNewline),
+                       !parsesInline(delimiter + padding + selected + padding + delimiter, at: trimmed.location) {
+                        // At a block boundary three ticks may open a fence.
+                        // CommonMark only closes a span on an exact run length.
+                        guard let shorter = [1, 2].first(where: { !runs.contains($0) }) else { return nil }
+                        delimiter = String(repeating: "`", count: shorter)
+                        guard parsesInline(delimiter + padding + selected + padding + delimiter, at: trimmed.location) else { return nil }
+                    }
+                }
+            }
+        }
+
+        if marker != "`", trimmed.length >= 2 * width, selected.hasPrefix(marker), selected.hasSuffix(marker),
+           expanded(trimmed, by: 0) != nil, isSingleEmphasis(selected, marker: marker) {
+            return unwrap(trimmed, keeping: String(selected.dropFirst(width).dropLast(width)))
+        }
+
+        if marker != "`" || trimmed.length == 0, let outer = expanded(trimmed, by: width),
+           text.substring(with: outer) == marker + selected + marker {
+            let unit: unichar = marker == "`" ? 0x60 : 0x2A
+            let left = countConsecutive(unit: unit, backwardsFrom: trimmed.location, in: text)
+            let right = countConsecutive(unit: unit, forwardsFrom: NSMaxRange(trimmed), in: text)
+            let active = marker == "**" || (marker == "*" ? left % 2 == 1 && right % 2 == 1 : left == 1 && right == 1)
+            if active, trimmed.length == 0 || isSingleEmphasis(marker + selected + marker, marker: marker) {
+                return unwrap(outer, keeping: selected)
+            }
+        }
+
         return EditorTextEdit(
-            replacementRange: selection,
-            replacementText: marker + marker,
-            resultingSelection: NSRange(location: selection.location + markerLen, length: 0),
+            replacementRange: trimmed,
+            replacementText: delimiter + padding + selected + padding + delimiter,
+            resultingSelection: NSRange(location: trimmed.location + delimiter.utf16.count + padding.utf16.count, length: trimmed.length),
             actionName: actionName
         )
+    }
+
+    private static func hasTickRun(_ width: Int, in value: String) -> Bool {
+        value.split(whereSeparator: { $0 != "`" }).contains { $0.count == width }
+    }
+
+    private static func isSingleEmphasis(_ value: String, marker: String) -> Bool {
+        if marker == "*" {
+            let leading = value.prefix { $0 == "*" }.count
+            let trailing = value.reversed().prefix { $0 == "*" }.count
+            guard leading % 2 == 1, trailing % 2 == 1 else { return false }
+        }
+        guard case .parsed(let document, _) = MarkdownParser().parseOutcome(value),
+              document.children.count == 1, let paragraph = document.children.first as? ParagraphNode,
+              paragraph.children.count == 1, let span = paragraph.children.first else { return false }
+        if marker == "*" { return span is EmphasisNode }
+        return span is StrongNode || (span is EmphasisNode && span.children.count == 1 && span.children.first is StrongNode)
     }
 
     /// Trims leading and trailing whitespace and newline grapheme clusters from `selection`
@@ -261,70 +260,6 @@ public enum EditorMarkdownFormatter {
         let leadingUTF16 = selected.utf16.distance(from: selected.startIndex, to: firstContentIndex)
         let contentUTF16 = selected.utf16.distance(from: firstContentIndex, to: endContentIndex)
         return NSRange(location: selection.location + leadingUTF16, length: contentUTF16)
-    }
-
-    private static func isSelfWrapped(
-        _ selected: String,
-        marker: String,
-        isItalicSpecialCase: Bool,
-        isInlineCodeSpecialCase: Bool
-    ) -> Bool {
-        let markerLen = (marker as NSString).length
-        let selectedLen = (selected as NSString).length
-        guard selectedLen >= markerLen * 2 else { return false }
-        guard selected.hasPrefix(marker), selected.hasSuffix(marker) else { return false }
-
-        if isItalicSpecialCase {
-            // Do not mistake **bold** for *italic*, while still allowing ***bold+italic*** to unwrap italic.
-            let leadingStars = selected.prefix(while: { $0 == "*" }).count
-            let trailingStars = selected.reversed().prefix(while: { $0 == "*" }).count
-            return (leadingStars % 2 == 1) && (trailingStars % 2 == 1)
-        }
-
-        if isInlineCodeSpecialCase {
-            // Do not unwrap fenced code blocks ```...``` as inline code.
-            if selected.hasPrefix("```") || selected.hasSuffix("```") {
-                return false
-            }
-        }
-
-        return true
-    }
-
-    private static func isSurrounded(
-        _ selection: NSRange,
-        in nsString: NSString,
-        marker: String,
-        markerLen: Int,
-        isItalicSpecialCase: Bool,
-        isInlineCodeSpecialCase: Bool
-    ) -> Bool {
-        let totalLen = nsString.length
-        guard selection.location >= markerLen,
-              NSMaxRange(selection) + markerLen <= totalLen else {
-            return false
-        }
-
-        let before = nsString.substring(with: NSRange(location: selection.location - markerLen, length: markerLen))
-        let after = nsString.substring(with: NSRange(location: NSMaxRange(selection), length: markerLen))
-        guard before == marker, after == marker else {
-            return false
-        }
-
-        if isItalicSpecialCase {
-            // Count consecutive '*' immediately adjacent on each side; odd means italic is active.
-            let starsBefore = countConsecutive(unit: 0x2A, backwardsFrom: selection.location, in: nsString)
-            let starsAfter = countConsecutive(unit: 0x2A, forwardsFrom: NSMaxRange(selection), in: nsString)
-            return (starsBefore % 2 == 1) && (starsAfter % 2 == 1)
-        }
-
-        if isInlineCodeSpecialCase {
-            let ticksBefore = countConsecutive(unit: 0x60, backwardsFrom: selection.location, in: nsString)
-            let ticksAfter = countConsecutive(unit: 0x60, forwardsFrom: NSMaxRange(selection), in: nsString)
-            return ticksBefore == 1 && ticksAfter == 1
-        }
-
-        return true
     }
 
     private static func countConsecutive(unit: unichar, backwardsFrom index: Int, in nsString: NSString) -> Int {
@@ -371,7 +306,12 @@ public enum EditorMarkdownFormatter {
             && !selected.contains(where: { $0.isWhitespace || $0.isNewline })
 
         if isLikelyURL {
-            let inserted = "[link](\(selected))"
+            var destination = selected.replacingOccurrences(of: "\\", with: "\\\\")
+            if selected.contains(where: { "()<>".contains($0) }) {
+                destination = destination.replacingOccurrences(of: "<", with: "\\<").replacingOccurrences(of: ">", with: "\\>")
+                destination = "<\(destination)>"
+            }
+            let inserted = "[link](\(destination))"
             return EditorTextEdit(
                 replacementRange: trimmedSelection,
                 replacementText: inserted,
@@ -380,14 +320,45 @@ public enum EditorMarkdownFormatter {
             )
         }
 
-        let inserted = "[\(selected)](url)"
-        let urlOffset = trimmedSelection.location + 1 + trimmedSelection.length + 2
+        let label = linkLabel(selected)
+        let inserted = "[\(label)](url)"
+        let urlOffset = trimmedSelection.location + 1 + label.utf16.count + 2
         return EditorTextEdit(
             replacementRange: trimmedSelection,
             replacementText: inserted,
             resultingSelection: NSRange(location: urlOffset, length: 3),
             actionName: actionName
         )
+    }
+
+    /// Preserve balanced brackets and existing escapes in Markdown labels.
+    private static func linkLabel(_ text: String) -> String {
+        var opens: [String.Index] = []
+        var unmatched = Set<String.Index>()
+        var escaped = false
+        var code: ArraySlice<Range<Int>> = text.contains("`") ? MarkdownReadingRanges(in: text, codeOnly: true).code[...] : []
+        for i in text.indices {
+            if !code.isEmpty {
+                let offset = text.utf8.distance(from: text.startIndex, to: i)
+                while let span = code.first, offset >= span.upperBound { code = code.dropFirst() }
+                if code.first?.contains(offset) == true { continue }
+            }
+            if escaped { escaped = false; continue }
+            switch text[i] {
+            case "\\": escaped = true
+            case "[": opens.append(i)
+            case "]": if opens.popLast() == nil { unmatched.insert(i) }
+            default: break
+            }
+        }
+        unmatched.formUnion(opens)
+        var label = ""
+        for i in text.indices {
+            if unmatched.contains(i) { label.append("\\") }
+            label.append(text[i])
+        }
+        if escaped { label.append("\\") }
+        return label
     }
 
     // MARK: Headings
@@ -487,7 +458,16 @@ public enum EditorMarkdownFormatter {
 
             if analysis.level != nil {
                 oldPrefixLen = analysis.prefixUTF16Length
-                body = lineNS.substring(from: oldPrefixLen)
+                let title = lineNS.substring(from: oldPrefixLen)
+                if shouldStripOnly, let stripped = SourceHeadingExtractor.stripClosingATXHashes(title) {
+                    body = stripped
+                    let suffixStart = lineStart + oldPrefixLen + body.utf16.count
+                    let removed = title.utf16.count - body.utf16.count
+                    startDelta -= min(removed, max(0, selStart - suffixStart))
+                    endDelta -= min(removed, max(0, selEnd - suffixStart))
+                } else {
+                    body = title
+                }
             } else {
                 oldPrefixLen = 0
                 body = line.text
