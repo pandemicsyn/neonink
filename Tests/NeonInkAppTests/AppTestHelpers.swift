@@ -258,18 +258,16 @@ extension XCTestCase {
     func makeGatedSaveSession(
         stateURL: URL,
         draftStore: EditorDraftStore,
-        draftDebounceNanoseconds: UInt64 = 10_000_000,
-        entered: XCTestExpectation? = nil
-    ) -> (session: MarkdownEditorSession, enteredStream: AsyncStream<Void>, releaseSave: DispatchSemaphore) {
-        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        draftDebounceNanoseconds: UInt64 = 10_000_000
+    ) -> (session: MarkdownEditorSession, entered: XCTestExpectation, releaseSave: DispatchSemaphore) {
+        let entered = XCTestExpectation(description: "The save reached the disk write")
         let releaseSave = DispatchSemaphore(value: 0)
         let session = MarkdownEditorSession(
             stateURL: stateURL,
             draftStore: draftStore,
             draftDebounceNanoseconds: draftDebounceNanoseconds,
             saveAction: { library, path, expectedRevision, data, stateURL, reauthorize in
-                enteredContinuation.yield()
-                entered?.fulfill()
+                entered.fulfill()
                 // Outlasts the callers' bounded waits, so an expired gate is a failure.
                 XCTAssertEqual(releaseSave.wait(timeout: .now() + 60), .success, "The test never released the save.")
                 return try HumanMarkdownSaveService.save(
@@ -282,7 +280,14 @@ extension XCTestCase {
                 )
             }
         )
-        return (session, enteredStream, releaseSave)
+        return (session, entered, releaseSave)
+    }
+
+    @MainActor
+    func waitForSaveEntry(_ entered: XCTestExpectation, file: StaticString = #filePath, line: UInt = #line) async -> Bool {
+        let result = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(result, .completed, "The save never reached the disk write.", file: file, line: line)
+        return result == .completed
     }
 }
 

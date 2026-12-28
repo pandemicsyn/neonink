@@ -638,11 +638,9 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         let (store, persistence, _) = try makeStore(appSupportDir: appSupport, libraries: [library])
         defer { store.shutdownMonitoring() }
 
-        let saveEntered = XCTestExpectation(description: "The save reached the disk write")
-        let (gatedSession, _, releaseSave) = makeGatedSaveSession(
+        let (gatedSession, entered, releaseSave) = makeGatedSaveSession(
             stateURL: persistence.fileURL,
-            draftStore: store.editorDraftStore,
-            entered: saveEntered
+            draftStore: store.editorDraftStore
         )
         var savingAtRename: [Bool] = []
         gatedSession.beforeDraftRenameForTesting = {
@@ -667,8 +665,7 @@ final class EditorRenameLifecycleTests: XCTestCase, AppStoreFactoryTestSupport, 
         editor.text = editedText
         editor.save()
 
-        let entered = await XCTWaiter.fulfillment(of: [saveEntered], timeout: 5)
-        guard entered == .completed else { return XCTFail("The save never reached the disk write.") }
+        guard await waitForSaveEntry(entered) else { return }
 
         // Rename a.md -> b.md on disk and start snapshot reconciliation while save is in flight.
         try FileManager.default.moveItem(at: urlA, to: urlB)
