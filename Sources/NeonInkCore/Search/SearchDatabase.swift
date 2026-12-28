@@ -221,6 +221,21 @@ final class SQLiteConnection {
         sqlite3_column_int64(statement, column)
     }
 
+    /// The marker itself is replaced by rename. Lock a stable sibling across the
+    /// entire compare-and-mutate operation, including between processes. A busy
+    /// writer leaves the pending request intact and can retry without blocking.
+    private static func lockRecovery(in directory: Int32, marker: URL) throws -> Int32 {
+        let fd = Darwin.openat(directory, marker.lastPathComponent + ".lock",
+                               O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, mode_t(0o600))
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+            Darwin.close(fd)
+            throw POSIXError(.EINVAL)
+        }
+        return fd
+    }
+
     /// Persist the recovery requirement before unlinking SQLite, including the interval
     /// when no database exists. A new recovery supersedes any still-open older handle.
     static func discardCorruptDatabase(at url: URL) throws {
@@ -230,6 +245,8 @@ final class SQLiteConnection {
         ) else { throw SearchDatabaseError.recoveryRequired }
         defer { Darwin.close(directory) }
         let marker = url.appendingPathExtension("rebuilding")
+        let lock = try lockRecovery(in: directory, marker: marker)
+        defer { Darwin.close(lock) }
         let previous = try recoveryID(in: directory, marker: marker)
         try AppStateFileStorage.writeAtomically(
             data: Data(UUID().uuidString.utf8),
@@ -249,8 +266,10 @@ final class SQLiteConnection {
         ) else { throw SearchDatabaseError.recoveryRequired }
         defer { Darwin.close(directory) }
         let marker = url.appendingPathExtension("rebuilding")
-        let currentID = try recoveryID(in: directory, marker: marker)
-        guard let completedID, let currentID else { return currentID }
+        guard let completedID else { return try recoveryID(in: directory, marker: marker) }
+        let lock = try lockRecovery(in: directory, marker: marker)
+        defer { Darwin.close(lock) }
+        guard let currentID = try recoveryID(in: directory, marker: marker) else { return nil }
         // Do not signal SQLite corruption here. Retrying by discarding the *newer*
         // index would interrupt the recovery that superseded this handle.
         guard completedID == currentID else { throw POSIXError(.ESTALE) }

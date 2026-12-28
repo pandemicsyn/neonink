@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 @testable import NeonInkCore
 import SQLite3
@@ -299,6 +300,30 @@ struct SearchIndexTests {
             #expect(throws: (any Error).self) { _ = try SearchIndex(databaseURL: url) }
             #expect(try Data(contentsOf: marker) == notes)
             #expect(try Data(contentsOf: url) == damage)
+        }
+    }
+
+    @Test func `recovery publication and completion respect the same writer lock`() async throws {
+        try await withIndex { _, url in
+            let older = try SearchIndex.recreate(databaseURL: url)
+            let marker = url.appendingPathExtension("rebuilding")
+            let original = try Data(contentsOf: marker)
+            do {
+                let lock = Darwin.open(marker.appendingPathExtension("lock").path, O_RDWR | O_EXLOCK | O_NONBLOCK)
+                try #require(lock >= 0)
+                defer { Darwin.close(lock) }
+                await #expect(throws: POSIXError.self) { try await older.rebuild([]) }
+                #expect(throws: POSIXError.self) { try SearchDatabase.discardCorruptDatabase(at: url) }
+                #expect(try Data(contentsOf: marker) == original)
+            }
+            let newer = try SearchIndex.recreate(databaseURL: url)
+            let replacement = try Data(contentsOf: marker)
+            #expect(replacement != original)
+            let oldID = try #require(UUID(uuidString: String(decoding: original, as: UTF8.self)))
+            #expect(throws: POSIXError.self) { _ = try SearchDatabase.pendingRecovery(at: url, completing: oldID) }
+            #expect(try Data(contentsOf: marker) == replacement)
+            try await newer.rebuild([])
+            #expect(try !SearchIndex(databaseURL: url).didRecoverFromCorruption)
         }
     }
 
