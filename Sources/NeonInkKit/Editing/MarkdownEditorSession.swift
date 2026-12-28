@@ -386,11 +386,10 @@ public final class MarkdownEditorSession {
             draftsDirectoryURL: draftStore.draftsDirectoryURL
         )
         let renamedFrom = renamedFrom?.libraryID == library.id ? renamedFrom : nil
-        let (restoreOutcome, invalidRecordSourceID) = await draftStore.editorRestoreOutcome(
+        let (restoreOutcome, invalidRecordSourceID, nextVersion) = await draftStore.editorRestoreOutcome(
             for: document.id, revision: snapshot.revision, identity: snapshot.filesystemIdentity,
             renamedFrom: renamedFrom, library: library
         )
-        let nextVersion = await draftStore.nextVersion(for: document.id)
 
         guard sessionGeneration == myGeneration else {
             return .superseded
@@ -856,6 +855,36 @@ public final class MarkdownEditorSession {
 
     // MARK: - Draft Recovery & Discard
 
+    private func refreshChangedChoice(from sourceDocumentID: DocumentID, isCurrent: () -> Bool) async -> String? {
+        // A changed choice needs the live file's revision and identity, including
+        // a replacement or deletion the file monitor hasn't delivered yet.
+        let refresh = await refreshFromDisk()
+        guard isCurrent(), let current = activeDocument else { return nil }
+        if case .failed(let message) = refresh { return message }
+        let targetDocID = current.documentID
+        let missing = isDiskFileMissing
+        let knownRename = current.renameHintOnOpen == sourceDocumentID || current.relocatedFrom == sourceDocumentID
+        let health = await draftStorageInspector.inspect(draftsDirectoryURL: draftStore.draftsDirectoryURL)
+        guard isCurrent() else { return nil }
+        if case .blocked(let detail) = health {
+            let message = "Could not verify recovery storage (\(detail))."
+            showDraftError(message)
+            return message
+        }
+        let (outcome, invalidSource, nextVersion) = await draftStore.editorRestoreOutcome(
+            for: targetDocID, revision: missing ? nil : current.baseRevision,
+            identity: missing ? nil : current.baseFilesystemIdentity,
+            renamedFrom: knownRename ? sourceDocumentID : nil, library: current.library
+        )
+        guard isCurrent(), isDiskFileMissing == missing,
+              activeDocument?.baseRevision == current.baseRevision,
+              activeDocument?.baseFilesystemIdentity == current.baseFilesystemIdentity else { return nil }
+        draftQueue.advanceVersion(to: nextVersion - 1)
+        _ = applyRestoreOutcome(outcome, storageHealth: health, invalidRecordSourceID: invalidSource)
+        isEditable = pendingRecoverableDraft == nil && !missing
+        return nil
+    }
+
     /// Recovers the persisted draft surfaced in `draftRecovery`, relocating a renamed draft if needed
     /// and entering side-by-side conflict review if disk contents diverged from the draft's base.
     @discardableResult
@@ -878,12 +907,13 @@ public final class MarkdownEditorSession {
         let myRefreshToken = externalRefreshToken
 
         let transition = openTransitionToken
+        var recoveredDraft = draft
         func choiceIsCurrent() -> Bool {
             guard case .valid(let current, let source, _, _) = pendingRecoverableDraft else { return false }
             return sessionGeneration == myGeneration && openTransitionToken == transition
                 && externalRefreshToken == myRefreshToken && activeDocument?.documentID == targetDocID
                 && activeRenameTask == nil && !saveState.isSaving && activeSaveTask == nil
-                && source == sourceDocumentID && current.version == draft.version
+                && source == recoveredDraft.documentID && current.version == recoveredDraft.version
         }
 
         await waitForInFlightRename()
@@ -897,37 +927,15 @@ public final class MarkdownEditorSession {
             return .failed(message)
         }
 
-        var recoveredDraft = draft
         var ownsTargetDraftSlot = true
         var destinationCollisionDetail: String?
         do {
             let result = try await draftStore.recoverPresentedDraft(draft, to: targetDocID, updatedAt: nowProvider())
             guard choiceIsCurrent() else { return .superseded }
             guard let relocateOutcome = result else {
-                // A changed choice needs the live file's revision and identity, including
-                // a replacement or deletion the file monitor hasn't delivered yet.
-                let refresh = await refreshFromDisk()
-                guard choiceIsCurrent(), let current = activeDocument else { return .superseded }
-                if case .failed(let message) = refresh { return .failed(message) }
-                let missing = isDiskFileMissing
-                let knownRename = current.renameHintOnOpen == sourceDocumentID || current.relocatedFrom == sourceDocumentID
-                let health = await draftStorageInspector.inspect(draftsDirectoryURL: draftStore.draftsDirectoryURL)
-                guard choiceIsCurrent() else { return .superseded }
-                if case .blocked(let detail) = health {
-                    let message = "Could not verify recovery storage (\(detail))."
-                    showDraftError(message)
+                if let message = await refreshChangedChoice(from: sourceDocumentID, isCurrent: choiceIsCurrent) {
                     return .failed(message)
                 }
-                let (outcome, invalidSource) = await draftStore.editorRestoreOutcome(
-                    for: targetDocID, revision: missing ? nil : current.baseRevision,
-                    identity: missing ? nil : current.baseFilesystemIdentity,
-                    renamedFrom: knownRename ? sourceDocumentID : nil, library: targetLibrary
-                )
-                guard choiceIsCurrent(), isDiskFileMissing == missing,
-                      activeDocument?.baseRevision == current.baseRevision,
-                      activeDocument?.baseFilesystemIdentity == current.baseFilesystemIdentity else { return .superseded }
-                _ = applyRestoreOutcome(outcome, storageHealth: health, invalidRecordSourceID: invalidSource)
-                isEditable = pendingRecoverableDraft == nil && !missing
                 return .superseded
             }
             switch relocateOutcome {
@@ -938,6 +946,11 @@ public final class MarkdownEditorSession {
                     return .superseded
                 }
                 recoveredDraft = migrated
+                // Relocation already unlinked the source. Even if the final read
+                // is superseded, the next action must address the moved copy.
+                if sourceDocumentID != targetDocID {
+                    retargetPendingDraft(migrated, from: sourceDocumentID)
+                }
             case .destinationAlreadyHasDraft:
                 // Keep the user's chosen draft from sourceDocumentID in the editor while
                 // protecting the pre-existing destination draft at targetDocID from overwrite.
@@ -1092,8 +1105,6 @@ public final class MarkdownEditorSession {
     /// or drafts belonging to any other document.
     @discardableResult
     public func discardDraft() async -> MarkdownEditorDiscardOutcome {
-        await waitForInFlightRename()
-
         guard let active = activeDocument,
               let pending = pendingRecoverableDraft, draftRecovery?.canDiscard != false else {
             return .nothingToDiscard
@@ -1104,40 +1115,44 @@ public final class MarkdownEditorSession {
         let discardTargetID = pending.sourceDocumentID
         externalRefreshToken += 1
         let myRefreshToken = externalRefreshToken
-        let upToVersion: UInt64?
+        let transition = openTransitionToken
+        let offered: EditorDraft?
         switch pending {
         case .valid(let draft, _, _, _):
-            upToVersion = draft.version
+            offered = draft
         case .invalid:
-            upToVersion = nil
+            offered = nil
+        }
+        func choiceIsCurrent() -> Bool {
+            sessionGeneration == myGeneration && openTransitionToken == transition
+                && externalRefreshToken == myRefreshToken && activeRenameTask == nil
+                && activeDocument?.documentID == targetDocID
+                && pendingRecoverableDraft?.sourceDocumentID == discardTargetID
         }
 
+        await waitForInFlightRename()
+        guard choiceIsCurrent() else { return .superseded }
         _ = await draftQueue.drain(for: self)
-        guard sessionGeneration == myGeneration,
-              externalRefreshToken == myRefreshToken,
-              activeDocument?.documentID == targetDocID,
-              pendingRecoverableDraft != nil else {
-            return .superseded
-        }
+        guard choiceIsCurrent() else { return .superseded }
 
         let discardResult: EditorDraftDiscardOutcome
         do {
-            discardResult = try await draftStore.discardPresentedDraft(for: discardTargetID, upToVersion: upToVersion)
+            discardResult = try await draftStore.discardPresentedDraft(for: discardTargetID, offered: offered)
         } catch {
-            guard sessionGeneration == myGeneration,
-                  externalRefreshToken == myRefreshToken,
-                  activeDocument?.documentID == targetDocID else {
-                return .superseded
-            }
+            guard choiceIsCurrent() else { return .superseded }
             let message = Self.userFacingDraftError(error, action: "discard changes")
             showDraftError(message)
             return .failed(message)
         }
 
-        guard sessionGeneration == myGeneration,
-              externalRefreshToken == myRefreshToken,
-              activeDocument?.documentID == targetDocID,
-              pendingRecoverableDraft != nil else {
+        guard choiceIsCurrent() else { return .superseded }
+        guard case .discarded = discardResult else {
+            if case .ignoredStale(let version) = discardResult, discardTargetID == targetDocID {
+                draftQueue.advanceVersion(to: version)
+            }
+            if let message = await refreshChangedChoice(from: discardTargetID, isCurrent: choiceIsCurrent) {
+                return .failed(message)
+            }
             return .superseded
         }
 
@@ -1148,27 +1163,15 @@ public final class MarkdownEditorSession {
         activeStatusBannerIsDraftError = false
         statusMessage = "Unsaved changes discarded."
 
-        if let upToVersion, discardTargetID == targetDocID {
-            draftQueue.advanceVersion(to: upToVersion)
-        }
-
-        let targetSlotWasIgnoredStale: Bool
-        if case .ignoredStale = discardResult {
-            targetSlotWasIgnoredStale = true
-        } else {
-            targetSlotWasIgnoredStale = false
-        }
-
-        if discardTargetID != targetDocID || targetSlotWasIgnoredStale {
-            // Discarding a source draft from another path (or encountering a newer version) does
-            // not clear targetDocID's own draft slot; inspect targetDocID immediately so any
-            // waiting draft or invalid record becomes visible right away.
+        if discardTargetID != targetDocID {
+            // Discarding a renamed source leaves the destination slot untouched.
             requiresPriorDraftCheckBeforePersist = true
             await reconcilePriorDraftAfterSettledCleanState(
                 for: targetDocID,
                 generation: myGeneration
             )
         } else {
+            if let offered { draftQueue.advanceVersion(to: offered.version) }
             requiresPriorDraftCheckBeforePersist = false
         }
 
@@ -1604,7 +1607,7 @@ public final class MarkdownEditorSession {
             relocatedDraftFromOldID = nil
         }
 
-        let destination = relocatedDraftFromOldID == nil ? await draftStore.inspectRenameDestination(newID) : nil
+        let destination = relocatedDraftFromOldID == nil ? await draftStore.inspectDraftSlot(newID) : nil
         let destinationLoadResult = destination?.record
         let destinationNextVersion = destination?.nextVersion ?? 0
 
@@ -1798,20 +1801,23 @@ public final class MarkdownEditorSession {
         }
     }
 
+    private func retargetPendingDraft(_ migrated: EditorDraft, from oldID: DocumentID) {
+        guard case .valid(_, let sourceID, _, let relation) = pendingRecoverableDraft, sourceID == oldID else { return }
+        let origin = migrated.relocatedFrom ?? oldID
+        pendingRecoverableDraft = .valid(
+            draft: migrated, sourceDocumentID: migrated.documentID, relocatedFrom: origin, diskRelation: relation
+        )
+        draftRecovery = Self.makeRecoveryState(for: migrated, relocatedFrom: origin, diskRelation: relation)
+    }
+
     private func acceptRelocatedDraft(
         _ migrated: EditorDraft, from oldID: DocumentID, active: ActiveDocumentContext,
         owned: Bool, flushOK: Bool
     ) -> Bool {
         let newID = active.documentID
         draftQueue.advanceVersion(to: migrated.version)
-        if let pending = pendingRecoverableDraft {
-            if case .valid(_, let sourceID, _, let relation) = pending, sourceID == oldID {
-                let origin = migrated.relocatedFrom ?? oldID
-                pendingRecoverableDraft = .valid(
-                    draft: migrated, sourceDocumentID: newID, relocatedFrom: origin, diskRelation: relation
-                )
-                draftRecovery = Self.makeRecoveryState(for: migrated, relocatedFrom: origin, diskRelation: relation)
-            }
+        if pendingRecoverableDraft != nil {
+            retargetPendingDraft(migrated, from: oldID)
             draftQueue.persistedVersion = nil
             isEditable = false
             return flushOK
@@ -2506,7 +2512,7 @@ public final class MarkdownEditorSession {
         let storageHealth = await draftStorageInspector.inspect(
             draftsDirectoryURL: draftStore.draftsDirectoryURL
         )
-        let loadResult = await draftStore.loadResult(for: targetDocID)
+        let (loadResult, nextVersion) = await draftStore.inspectDraftSlot(targetDocID)
 
         guard sessionGeneration == generation,
               let currentActive = activeDocument,
@@ -2524,6 +2530,7 @@ public final class MarkdownEditorSession {
 
         switch loadResult {
         case .missing:
+            draftQueue.advanceVersion(to: nextVersion - 1)
             requiresPriorDraftCheckBeforePersist = false
             clearDraftError()
         case .loaded, .invalid:
@@ -3076,16 +3083,16 @@ private extension EditorDraftStore {
     func editorRestoreOutcome(
         for id: DocumentID, revision: String?, identity: FilesystemIdentity?,
         renamedFrom: DocumentID?, library: LibraryRecord
-    ) -> (EditorDraftRestoreOutcome, DocumentID) {
+    ) -> (EditorDraftRestoreOutcome, DocumentID, UInt64) {
         let outcome = restoreOutcome(
             for: id, currentDiskRevision: revision, currentFilesystemIdentity: identity,
             renamedFrom: renamedFrom, library: library
         )
         if case .invalidRecord = outcome, let renamedFrom, renamedFrom != id,
            case .missing = loadResult(for: id) {
-            return (outcome, renamedFrom)
+            return (outcome, renamedFrom, nextVersion(for: id))
         }
-        return (outcome, id)
+        return (outcome, id, nextVersion(for: id))
     }
 
     /// Check the offered copy and relocate in one store turn. A changed copy
@@ -3093,7 +3100,7 @@ private extension EditorDraftStore {
     func recoverPresentedDraft(_ offered: EditorDraft, to target: DocumentID, updatedAt: Date) throws -> EditorDraftRelocateOutcome? {
         switch loadResult(for: offered.documentID) {
         case .loaded(let current):
-            guard current == offered, SourceTextCodec.utf8BytesEqual(current.editedText, offered.editedText) else { return nil }
+            guard matchesPresentation(current, offered) else { return nil }
             if offered.documentID == target { return .relocated(current) }
             return try relocateDraft(from: offered.documentID, to: target, updatedAt: updatedAt)
         case .invalid, .missing:
@@ -3101,13 +3108,22 @@ private extension EditorDraftStore {
         }
     }
 
-    /// An unreadable record has no version. A valid replacement was never
-    /// presented to the person who chose to discard the unreadable one.
-    func discardPresentedDraft(for id: DocumentID, upToVersion: UInt64?) throws -> EditorDraftDiscardOutcome {
-        if upToVersion == nil, case .loaded(let current) = loadResult(for: id) {
-            return .ignoredStale(currentVersion: current.version)
+    private func matchesPresentation(_ current: EditorDraft, _ offered: EditorDraft) -> Bool {
+        current == offered && SourceTextCodec.utf8BytesEqual(current.editedText, offered.editedText)
+    }
+
+    func discardPresentedDraft(for id: DocumentID, offered: EditorDraft?) throws -> EditorDraftDiscardOutcome {
+        switch loadResult(for: id) {
+        case .loaded(let current):
+            guard let offered, matchesPresentation(current, offered) else {
+                return .ignoredStale(currentVersion: current.version)
+            }
+        case .invalid:
+            if let offered { return .ignoredStale(currentVersion: offered.version) }
+        case .missing:
+            return .notFound
         }
-        return try discard(for: id, upToVersion: upToVersion)
+        return try discard(for: id, upToVersion: offered?.version)
     }
 
     func renameEditorDrafts(
@@ -3123,7 +3139,7 @@ private extension EditorDraftStore {
         return try (applyRenames(renames, operationID: operationID, partial: partial, updatedAt: updatedAt), verifiedVersion)
     }
 
-    func inspectRenameDestination(_ id: DocumentID) -> (record: EditorDraftLoadResult, nextVersion: UInt64) {
+    func inspectDraftSlot(_ id: DocumentID) -> (record: EditorDraftLoadResult, nextVersion: UInt64) {
         let record = loadResult(for: id)
         if case .missing = record { return (record, nextVersion(for: id)) }
         return (record, 0)

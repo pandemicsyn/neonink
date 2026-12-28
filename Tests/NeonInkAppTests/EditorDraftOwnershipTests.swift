@@ -1,6 +1,7 @@
 import Foundation
 @testable import NeonInkCore
 @testable import NeonInkKit
+import Observation
 import XCTest
 
 @MainActor
@@ -319,6 +320,111 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
+    func testDiscardRequiresExactPresentedBytesEvenWhenVersionIsReused() async throws {
+        let (editor, id, library) = try await openEditor()
+        _ = await editor.close()
+        let date = Date(timeIntervalSince1970: 1000)
+        func draft(_ text: String) -> EditorDraft {
+            EditorDraft(documentID: id, baseRawData: Data("Original".utf8), editedText: text, version: 1, createdAt: date, updatedAt: date)
+        }
+        try await editor.draftStore.save(draft("café"))
+        _ = await editor.open(document: try DocumentLoader.load(documentID: id, in: library), in: library)
+        try FileManager.default.removeItem(at: editor.draftStore.draftFileURL(for: id))
+        let other = EditorDraftStore(stateURL: editor.stateURL)
+        let replacement = "cafe\u{301}"
+        try await other.save(draft(replacement))
+        let result = await editor.discardDraft()
+        XCTAssertEqual(result, .superseded)
+        XCTAssertFalse(editor.isEditable)
+        let stored = await other.loadDraft(for: id)
+        XCTAssertEqual(stored.map { Data($0.editedText.utf8) }, Data(replacement.utf8))
+        let confirmed = await editor.discardDraft()
+        XCTAssertEqual(confirmed, .discarded)
+    }
+
+    func testDiscardReoffersChangedRenameSource() async throws {
+        for explicit in [true, false] {
+            let (editor, source, target, _) = try await offeredMovedDraft(explicit: explicit)
+            let original = await editor.draftStore.loadDraft(for: source)
+            try await editor.draftStore.save(EditorDraft(
+                documentID: source, baseRawData: Data("Original".utf8), editedText: "Other",
+                version: 2, baseFilesystemIdentity: original?.baseFilesystemIdentity
+            ))
+            let result = await editor.discardDraft()
+            XCTAssertEqual(result, .superseded)
+            XCTAssertFalse(editor.isEditable)
+            XCTAssertEqual(editor.draftRecovery?.canRecover, true)
+            let restored = await editor.recoverDraft()
+            XCTAssertEqual(restored, .recovered(hasConflict: false))
+            XCTAssertEqual(editor.text, "Other")
+            let stored = await editor.draftStore.loadDraft(for: target)
+            XCTAssertEqual(stored?.editedText, "Other")
+        }
+    }
+
+    func testClearedSlotAdvancesFloorForBothRecoveryChoices() async throws {
+        for restore in [false, true] {
+            let (editor, id, library) = try await openEditor()
+            editor.updateText("First")
+            _ = await editor.close()
+            _ = await editor.open(document: try DocumentLoader.load(documentID: id, in: library), in: library)
+            _ = try await editor.draftStore.discard(for: id, upToVersion: 4)
+            if restore {
+                let result = await editor.recoverDraft()
+                XCTAssertEqual(result, .superseded)
+            } else {
+                let result = await editor.discardDraft()
+                XCTAssertEqual(result, .superseded)
+            }
+            XCTAssertTrue(editor.isEditable)
+            editor.updateText("Next")
+            let closed = await editor.close()
+            XCTAssertTrue(closed)
+            let saved = await editor.draftStore.loadDraft(for: id)
+            XCTAssertEqual(saved?.version, 5)
+            XCTAssertEqual(saved?.editedText, "Next")
+        }
+    }
+
+    func testDiscardOfRenameSourceReconcilesClearedDestinationFloor() async throws {
+        let (editor, _, target, _) = try await offeredMovedDraft()
+        _ = try await editor.draftStore.discard(for: target, upToVersion: 4)
+        let result = await editor.discardDraft()
+        XCTAssertEqual(result, .discarded)
+        editor.updateText("Next")
+        let closed = await editor.close()
+        XCTAssertTrue(closed)
+        let saved = await editor.draftStore.loadDraft(for: target)
+        XCTAssertEqual(saved?.version, 5)
+    }
+
+    func testDiscardSupersedingRecoveryAfterRelocationUsesMovedCopy() async throws {
+        let (editor, source, target, _) = try await offeredMovedDraft()
+        // Start the competing action synchronously when the moved prompt is
+        // published, before recovery can finish its final disk read.
+        let (actions, signal) = AsyncStream.makeStream(of: Task<MarkdownEditorDiscardOutcome, Never>.self)
+        withObservationTracking {
+            _ = editor.draftRecovery
+        } onChange: {
+            MainActor.assumeIsolated {
+                let discard = Task.immediate { await editor.discardDraft() }
+                signal.yield(discard)
+            }
+        }
+        let result = await editor.recoverDraft()
+        signal.finish()
+        XCTAssertEqual(result, .superseded)
+        var iterator = actions.makeAsyncIterator()
+        let action = await iterator.next()
+        let discarded = await action?.value
+        XCTAssertEqual(discarded, .discarded)
+        XCTAssertFalse(editor.hasRecoverableDraft)
+        for id in [source, target] {
+            let stored = await editor.draftStore.loadDraft(for: id)
+            XCTAssertNil(stored)
+        }
+    }
+
     func testDiscardOfUnreadableRecordKeepsValidReplacement() async throws {
         let (editor, id, library) = try await openEditor()
         _ = await editor.close()
@@ -330,7 +436,8 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
         XCTAssertEqual(editor.draftRecovery?.canRecover, false)
         try FileManager.default.removeItem(at: slot)
         try await editor.draftStore.save(EditorDraft(documentID: id, baseRawData: Data("Original".utf8), editedText: "Replacement", version: 1))
-        _ = await editor.discardDraft()
+        let result = await editor.discardDraft()
+        XCTAssertEqual(result, .superseded)
         XCTAssertEqual(editor.draftRecovery?.canRecover, true)
         _ = await editor.recoverDraft()
         XCTAssertEqual(editor.text, "Replacement")
