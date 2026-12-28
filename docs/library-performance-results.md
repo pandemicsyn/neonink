@@ -6,7 +6,7 @@ The [five changes](library-performance-plan.md#scope-and-sequence) let a watcher
 
 ## Before and after
 
-The table compares Release builds on the same M4 Pro Mac with 64 GiB of memory, macOS 27.2.1 and Swift 6.4.4. The baseline was `2c216885`. The new build was `d65b4b14`. Both used a local APFS library of 50,000 synthetic notes, about 1 KB each, with nested folders, repeated filenames, tags, aliases, links and tasks. Each cell gives the median and observed range of three runs after one warmup. Tests ran serially and checked for competing builds and CPU activity before each scenario.
+The table compares Release builds on the same M4 Pro Mac with 64 GiB of memory, macOS 27.2.1 and Swift 6.4.4. The baseline was `2c216885`. The new build was `d65b4b14`. Both used a local APFS library of 50,000 synthetic notes, about 1 KB each, with nested folders, repeated filenames, tags, aliases, links and tasks. Each cell gives the median and observed range of three runs after one warmup. Tests ran serially and checked for competing builds and CPU activity before each scenario. The two builds ran in separate sessions. Treat small differences with caution.
 
 | Operation at 50,000 notes | Before (ms) | After (ms) |
 | --- | ---: | ---: |
@@ -26,7 +26,7 @@ The table compares Release builds on the same M4 Pro Mac with 64 GiB of memory, 
 | Finish indexing on reopen | 11,790 (11,659–13,182) | 11,166 (11,099–11,519) |
 
 - Reconciliation starts after the file write. The indexing rows time a separate call after reconciliation. The one-edit total measures the whole path from reconciliation through app updates, Inbox and checkpoint work, index completion and an explicit state save. Each total already includes the earlier stages.
-- The text query matched all 50,000 notes. The unread collection matched 37,500. Each check requested every matching ID after displacing the previous cached result. The unread time includes constructing the eligible set. Interactive search still ranks results and supplies snippets.
+- The text query matched all 50,000 notes. The unread collection matched 37,500. Each check requested every matching ID. The new build displaced the previous cached result before each measurement. The earlier build had no result cache. The unread time includes constructing the eligible set. Interactive search still ranks results and supplies snippets.
 - Saving a position compares the old workspace save, which included the scan inventory, with a committed SQLite row update. A separate connection read back the anchor. Checking an MCP grant excludes opening and reading the note itself.
 - Reopening starts at app store construction with a saved selection. Note and list readiness measure in-memory data. Search readiness waits for indexing. All three share one start time and exclude window presentation.
 
@@ -45,7 +45,7 @@ For two known replacements at 50,000 notes, the scanner opened two files and has
 
 ### What still takes time
 
-**Opening a library still requires verification.** The unchanged 50,000-note relaunch opened all 50,000 files and reused their hashes. Initializing the store fell from 669 to 98 ms because it no longer decodes the full inventory and reading history before loading the note. The list and index still wait on the filesystem. In one first-time run, the list was ready after 10.50 seconds and search after 19.11 seconds. That run hashed every note. A new folder, an uncertain move or a gap in watcher coverage can also require a full scan.
+**Opening a library still requires verification.** The unchanged 50,000-note relaunch opened all 50,000 files and reused their hashes. Initializing the store fell from 669 to 98 ms. The scan inventory no longer loads with the workspace. The Inbox still loads its records on the main thread, now from SQLite. Separate tests measured the workspace load at 188 → 0.23 ms and the Inbox load at 522 → 97 ms. Those timings do not add up to an exact breakdown of launch time. The launch fixture had no saved positions or read receipts. The list and index still wait on the filesystem. In one first-time run, the list was ready after 10.50 seconds and search after 19.11 seconds. That run hashed every note. A new folder, an uncertain move or a gap in watcher coverage can also require a full scan.
 
 Search completion can precede the final checkpoint. After search, the test checked every tag match and waited for snapshot publication to finish. This last check completed at 12.36 seconds on an unchanged relaunch and 20.29 seconds on the first launch. The interval includes the query, so it cannot isolate the cost of writing the checkpoint.
 
@@ -59,14 +59,18 @@ Search completion can precede the final checkpoint. After search, the test check
 
 A complete folder scan can supply the full list of names. A snapshot that only rechecked individual notes inherits the previous list. A full sync would have to discover the names again, even when it could reuse some verified file revisions. The index now uses the same inventory check to estimate the work and to perform it.
 
-In the 120-note test, a measured regression exposed the difference. For 21 replacements, the initial planner picked a 30.6 ms full pass. Forcing each strategy on the same type of snapshot took 13.4 ms for targeted work and 30.7 ms for full sync. The [regression test](../Tests/NeonInkTests/Search/SearchReplacementBatchTests.swift) checks that only 21 metadata rows are visited and compares the result with a rebuild.
+We compared forced strategies on build `0e1a4b4d` before changing the planner. With 21 replacements in 120 notes and an inherited listing, targeted work took 13.4 ms and a full sync took 30.6 ms. The [regression test](../Tests/NeonInkTests/Search/SearchReplacementBatchTests.swift) checks that only 21 metadata rows are visited and compares the result with a rebuild.
 
 | Replacements with inherited names | 120 notes | 1,000 notes | 10,000 notes |
 | --- | ---: | ---: | ---: |
 | 50% changed, targeted / full (ms) | 32.8 / 36.1 | 208 / 227 | 1,608 / 2,082 |
 | 75% changed, targeted / full (ms) | 46.2 / 40.2 | 283 / 261 | 2,380 / 2,413 |
 
-These are medians of five measured pairs at 120 and three at the other sizes. At 75%, the two smaller libraries favored a full pass. At 10,000 notes the two strategies were close. The [strategy benchmark](../script/README.md#choosing-between-targeted-indexing-and-a-full-sync) alternates order, checks the metadata row count and compares every indexed revision after each sync. With a fresh complete scan at 1,000 notes, a full pass already won at 25% changed (79 ms versus 120 ms). The planner targets up to **10%** with a reusable inventory and **50%** when a full pass needs discovery. These are heuristics for eligible edits. Uncertain paths, a changed root or a missing predecessor still trigger verification.
+These are medians of five measured pairs at 120 and three at the other sizes. At 75%, the two smaller libraries favored a full pass. At 10,000 notes the two strategies were close. The [strategy benchmark](../script/README.md#choosing-between-targeted-indexing-and-a-full-sync) alternates order, checks the metadata row count and compares every indexed revision after each sync.
+
+**With a fresh complete scan**, the smaller fixtures differed at 10% changed. A full sync won at 120 notes (7.56 ms versus 8.47 ms for targeted work). At 1,000 notes, targeted work was slightly faster (53.0 ms versus 56.8 ms). A full pass won at 25% changed in both sizes, taking 79 ms versus 120 ms at 1,000 notes. These comparisons used three measured pairs per size.
+
+The planner targets up to **10%** with a reusable inventory and **50%** when a full pass needs discovery. These are heuristics for eligible edits. Uncertain paths, a changed root or a missing predecessor still trigger verification.
 
 ### Reading state and file writes
 
@@ -92,7 +96,7 @@ The [app benchmark](../Tests/NeonInkAppTests/LibraryPerformanceTests.swift) used
 | 21 | 21 | 21 | 21 | 37.10 (36.13–37.17) |
 | 100 | 100 | 100 | 100 | 84.46 (83.56–86.23) |
 
-With the retention budget full, recording a read and evicting the oldest source took 3.75 ms. Each eviction transaction considered one eviction candidate, wrote two document rows and inserted one history entry. The test reopened the database and checked read status, history and the retained bytes.
+For the read and eviction tests, the retained sources were just 54 bytes. The test capped retention at 12 snapshots and 256 bytes per note to exercise eviction and oversized notes. The defaults are 500 snapshots, 32 MiB total and 512 KiB per note. With that test budget full, recording a read and evicting the oldest source took 3.75 ms. Each eviction transaction considered one eviction candidate, wrote two document rows and inserted one history entry. The test reopened the database and checked read status, history and the retained bytes.
 
 | Action | Retained text (ms) | Above the test’s 256-byte limit (ms) |
 | --- | ---: | ---: |
@@ -124,10 +128,11 @@ The 1,000-note launch trace did show [Inbox records loading](../Sources/NeonInkC
 ### Correctness checks
 
 - Two fresh profiles opened the same ordinary folder. Both discovered the expected four Markdown and HTML documents and the same two tag matches. Neither imported a saved collection from a pre-existing hidden folder. File contents and the directory listing stayed identical.
-- The live watcher detected a parent directory move in three of three trials after a control edit, up from zero of three. A same-size edit with a restored modification time was detected in the 1,000-note test.
+- The live watcher detected a parent directory move in three of three trials after a control edit, up from zero of three.
+- In a separate 1,000-note test, we changed a note without changing its size, restored its modification time and created a folder. We called the scanner directly with no dirty paths. It detected the edit on rescan. The baseline missed it.
 - In the 10,000-note Git fixture, switching branches changed 100 notes. From the start of the switch to seeing every expected revision through the watcher took 375 ms, down from 1.98 s. The subsequent search update took 61.5 ms, down from 475 ms. The test then checked the complete index against disk-derived revisions.
-- A simulated file provider reported 750 cloud-only files and 250 local files. The scanner opened and hashed 250. Search returned 250 matches with zero download requests. A real iCloud account was outside this test.
-- A synthetic upgrade test set up the previous workspace format with an unsaved recovery draft and a read/write grant. Neon Ink preserved those files, opened setup with no grants and indexed the same Markdown and HTML files after the folder was added again. The second launch restored the new workspace. The [setup test](../Tests/NeonInkAppTests/WelcomeFlowTests.swift) compares the files before and after.
+- A simulated file provider reported 750 cloud-only files and 250 local files. The scanner opened and hashed 250. The tag index returned 250 matches for `work`. There were no download requests. A real iCloud account was outside this test.
+- A synthetic test put a workspace marked with the prior schema version, an unsaved recovery draft and a read/write grant in the earlier location. Neon Ink left those files intact and opened setup with no grants. Adding the folder listed both the Markdown and HTML files and made the Markdown note findable by tag. The second launch restored the new workspace. The [setup test](../Tests/NeonInkAppTests/WelcomeFlowTests.swift) compares the files before and after.
 - In the Mac app, external tag edits refreshed the open tag browser and a saved collection across folders with duplicate note names. A wrapped paragraph returned to the same position after relaunch and stayed there when an external edit removed another note from the collection.
 
 ## Repeating the measurements
