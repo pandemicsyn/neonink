@@ -528,7 +528,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: fileURL), initialData)
 
-        // Restore write permission for mid-save tests.
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
 
         // Case B: File becomes read-only (0o444) MID-SAVE during staging -> aborts before rename & cleans temp file.
@@ -560,7 +559,6 @@ final class M6RecoveryRegressionTests: XCTestCase {
         XCTAssertEqual(try fileMode(of: fileURL), 0o444)
         XCTAssertEqual(try allEntries(in: libRoot), ["notes", "notes/plan.md"])
 
-        // Restore write permission.
         XCTAssertEqual(Darwin.chmod(fileURL.path, 0o644), 0)
 
         // Case C: File becomes unreadable (0o000) MID-SAVE during staging -> aborts & cleans temp file.

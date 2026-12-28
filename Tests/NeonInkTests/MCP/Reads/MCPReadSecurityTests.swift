@@ -195,11 +195,9 @@ final class MCPReadSecurityTests: XCTestCase {
         let root = workspace.appendingPathComponent("Lib", isDirectory: true)
         try writeUTF8("# Valid\n", to: "valid.md", in: root)
 
-        // Directory with .md extension
         let dirNamedMD = root.appendingPathComponent("folder.md", isDirectory: true)
         try FileManager.default.createDirectory(at: dirNamedMD, withIntermediateDirectories: true)
 
-        // FIFO named pipe with .md extension
         let fifoPath = root.appendingPathComponent("pipe.md").path
         XCTAssertEqual(Darwin.mkfifo(fifoPath, 0o600), 0)
 
@@ -262,7 +260,6 @@ final class MCPReadSecurityTests: XCTestCase {
         }
 
         // On case-insensitive macOS APFS, requesting `secretdir/plan.md` must still be blocked
-        // via F_GETPATH real-case verification (or notFound on case-sensitive volumes).
         XCTAssertThrowsError(try MCPReadService.read(library: library, path: "secretdir/plan.md")) { error in
             guard let readError = error as? MCPReadError else {
                 return XCTFail("Unexpected error type: \(error)")
@@ -274,7 +271,6 @@ final class MCPReadSecurityTests: XCTestCase {
             )
         }
 
-        // Unsupported extensions rejected
         for path in ["plain.txt", "data.json", "noextension"] {
             XCTAssertThrowsError(try MCPReadService.read(library: library, path: path)) { error in
                 XCTAssertEqual(error as? MCPReadError, .unsupportedFileType(path: path))
@@ -352,7 +348,6 @@ final class MCPReadSecurityTests: XCTestCase {
             XCTAssertEqual(error as? MCPReadError, .invalidUTF8(path: "broken.md"))
         }
 
-        // Oversized read rejected cleanly
         XCTAssertThrowsError(try MCPReadService.readDocument(library: library, path: "sized.md", maxBytes: 128)) { error in
             XCTAssertEqual(
                 error as? MCPReadError,

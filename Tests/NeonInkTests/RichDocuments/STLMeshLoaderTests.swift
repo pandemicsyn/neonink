@@ -113,7 +113,6 @@ final class STLMeshLoaderTests: XCTestCase {
         XCTAssertEqual(loaded1.contentRevision, DocumentRevisionHasher.sha256Hex(data: v1))
         XCTAssertTrue(DocumentRevisionHasher.isValidRevision(loaded1.contentRevision))
 
-        // Revision invalidates when file bytes change
         let v2 = asciiSTL(scale: 2)
         try writeAtomic(v2, to: stlURL)
         let loaded2 = try await STLMeshLoader.load(standaloneURL: stlURL)

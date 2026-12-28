@@ -83,7 +83,6 @@ final class ReviewInboxChangesTests: XCTestCase {
         let noOp = await reopened.persistenceWork
         XCTAssertEqual(noOp, ReviewPersistenceWork(documentsVisited: 1))
 
-        // Returning to earlier bytes cannot resurrect an approval or a read receipt.
         try await reopened.reconcileChanges(.init(libraryID: library, documents: [files[2]], capturedAt: next.addingTimeInterval(1)))
         let reverted = await reopened.documentState(for: edited.id)
         XCTAssertEqual(reverted?.revisionGeneration, 2)

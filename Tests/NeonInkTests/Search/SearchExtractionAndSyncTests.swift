@@ -434,7 +434,6 @@ struct SearchExtractionAndSyncTests {
 
             // Default exclusions skipped node_modules.
             #expect(try await index.search("vendor phrase", allowedLibraryIDs: [library.id]).isEmpty)
-            // Backlinks to target.md come from both alpha.md and report.html.
             let targetBacklinks = try await index.backlinks(
                 libraryID: library.id,
                 relativePath: "target.md",
@@ -442,13 +441,11 @@ struct SearchExtractionAndSyncTests {
             )
             #expect(targetBacklinks.map(\.relativePath) == ["alpha.md", "report.html"])
 
-            // Second sync with no changes skips all files.
             let noopSync = try await index.syncLibrary(library)
             #expect(noopSync.indexedCount == 0)
             #expect(noopSync.unchangedCount == 5)
             #expect(noopSync.deletedCount == 0)
 
-            // Edit alpha.md to replace its content and point to secondary.md instead of target.md.
             _ = try writeUTF8("# Alpha Revised\n\nUpdated narrative pointing to [Secondary](./secondary.md).\n", to: "alpha.md", in: libRoot)
             let singleUpdated = try await index.syncDocument(relativePath: "alpha.md", in: library)
             #expect(singleUpdated == true)
@@ -460,7 +457,6 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "target.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["report.html"])
             #expect(try await index.backlinks(libraryID: library.id, relativePath: "secondary.md", allowedLibraryIDs: [library.id]).map(\.relativePath) == ["alpha.md"])
 
-            // Exclude drafts/ and delete report.html from disk.
             library.exclusions.append("drafts")
             try FileManager.default.removeItem(at: libRoot.appendingPathComponent("report.html"))
 
@@ -504,10 +500,8 @@ struct SearchExtractionAndSyncTests {
             #expect(rebuildSummary.totalIndexedDocuments == 6)
             #expect(rebuildSummary.unavailableLibraryIDs.isEmpty)
 
-            // Disconnect libB by removing its folder on disk.
             try FileManager.default.removeItem(at: libBRoot)
 
-            // All connected libraries -> only libA and libC.
             let connectedHits = try await index.search("Shared Topic", in: libraries)
             #expect(Set(connectedHits.map(\.libraryID)) == [libA.id, libC.id])
 
@@ -582,11 +576,9 @@ struct SearchExtractionAndSyncTests {
             #expect(expectedBacklinksA.map(\.relativePath) == ["arch.md"])
             #expect(expectedBacklinksB.map(\.relativePath) == ["latency.html"])
 
-            // Delete the SQLite database completely from disk.
             try SearchIndex.deleteDatabase(at: dbURL)
             #expect(!FileManager.default.fileExists(atPath: dbURL.path))
 
-            // Open a fresh index at the deleted path and rebuild from the libraries.
             let rebuilt = try SearchIndex(databaseURL: dbURL)
             #expect(try await rebuilt.documentCount() == 0)
             let summary = try await rebuilt.rebuild(libraries: libraries)
@@ -597,7 +589,6 @@ struct SearchExtractionAndSyncTests {
             #expect(try await rebuilt.backlinks(libraryID: libA.id, relativePath: "storage.md", in: libraries) == expectedBacklinksA)
             #expect(try await rebuilt.backlinks(libraryID: libB.id, relativePath: "notes.md", in: libraries) == expectedBacklinksB)
 
-            // User library directories remain untouched.
             #expect(try snapshotDirectoryInventory(at: libARoot) == invABefore)
             #expect(try snapshotDirectoryInventory(at: libBRoot) == invBBefore)
         }
@@ -1246,13 +1237,11 @@ struct SearchExtractionAndSyncTests {
             #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
             #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
 
-            // Target appears ONLY in LibA.
             _ = try writeUTF8("# Shared A\n", to: "shared.md", in: libARoot)
             _ = try await index.syncDocument(relativePath: "shared.md", in: libA)
             #expect(try await index.backlinks(libraryID: libA.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).map(\.libraryID) == [libA.id])
             #expect(try await index.backlinks(libraryID: libB.id, relativePath: "shared.md", allowedLibraryIDs: [libA.id, libB.id]).isEmpty)
 
-            // Target appears in LibB, then disappears in LibA.
             _ = try writeUTF8("# Shared B\n", to: "shared.md", in: libBRoot)
             _ = try await index.syncLibrary(libB)
             try FileManager.default.removeItem(at: libARoot.appendingPathComponent("shared.md"))

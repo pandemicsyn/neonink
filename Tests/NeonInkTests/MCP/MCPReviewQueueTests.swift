@@ -147,7 +147,6 @@ final class MCPReviewQueueTests: XCTestCase {
             }
         }
 
-        // Valid Markdown and HTML extensions succeed.
         for validPath in ["a.md", "b.markdown", "c.mdown", "d.mkd", "e.html", "f.htm"] {
             XCTAssertTrue(try queue.submit(library: library, path: validPath, revision: validRev))
         }

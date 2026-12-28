@@ -1002,7 +1002,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
             ])
         ])
 
-        // Durable write succeeded: must NOT report isError: true or falsely claim write failed.
         XCTAssertFalse(createRes.isError)
         let payload = try decodeToolPayloadText(createRes)
         XCTAssertEqual(payload["applied"]?.boolValue, true)
@@ -1022,7 +1021,6 @@ final class MCPReviewMetadataAndAutoEnqueueTests: XCTestCase {
         XCTAssertFalse(warning.contains(secretBodyMarker), "Warning must never leak document contents.")
         XCTAssertFalse(warning.contains(secretMetaMarker), "Warning must never leak metadata contents.")
 
-        // Remove the blocker and follow the recovery instruction via request_review.
         try FileManager.default.removeItem(at: queueBlockerURL)
         let recoveryReview = try await client.callTool(name: "request_review", arguments: [
             "library_id": .string(rwID),

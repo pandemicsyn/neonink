@@ -574,17 +574,14 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let dbInodeAfter = try XCTUnwrap(LibraryFileSystem.fileIdentity(of: dbURL))
         XCTAssertEqual(dbInodeBefore, dbInodeAfter)
 
-        // Late-created file is searchable.
         let lateHits = try await coordinator.searchWithSnippets("postscanmarker", in: [library])
         XCTAssertEqual(lateHits.map(\.result.documentID), [lateID])
 
-        // Post-scan edit replaced old term with new term.
         let oldAlphaHits = try await coordinator.searchWithSnippets("oldalphatoken", in: [library])
         XCTAssertTrue(oldAlphaHits.isEmpty)
         let freshAlphaHits = try await coordinator.searchWithSnippets("freshalphatoken", in: [library])
         XCTAssertEqual(freshAlphaHits.map(\.result.documentID), [alphaID])
 
-        // Post-scan deletion was removed from index.
         let obsoleteHits = try await coordinator.searchWithSnippets("obsoletetoken", in: [library])
         XCTAssertTrue(obsoleteHits.isEmpty)
 
@@ -625,12 +622,10 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         }
         await enteredStart.wait()
 
-        // Launch secondary overlapping rebuild while primary is paused inside rebuild.
         let secondaryTask = Task {
             try await coordinator.rebuild(libraries: [library])
         }
 
-        // Wait deterministically for secondaryTask to enter the actor and queue its continuation.
         await Self.waitForQueuedRebuild(on: coordinator)
 
         // Cancel secondary WHILE primary is still paused! Secondary must throw CancellationError promptly.
@@ -941,7 +936,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         _ = try writeUTF8("# Alpha Target\n\nContains launchrecoveryalpha token.\n", to: "target.md", in: alphaRoot)
         _ = try writeUTF8("# Beta Note\n\nContains launchrecoverybeta token.\n", to: "notes.md", in: betaRoot)
 
-        // Corrupt search.sqlite before launch!
         try Data("corrupted sqlite file before launch!".utf8).write(to: dbURL, options: .atomic)
 
         let alphaLib = LibraryRecord(displayName: "Alpha", rootPath: alphaRoot.path)
@@ -1019,14 +1013,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
 
         _ = await monitor.startMonitoringLibraries(libraries, baselines: [:])
 
-        // Wait for recovery rebuild and any concurrent monitor-enqueued syncs to finish.
         await recoveryRebuildTask?.value
         for task in syncTasks {
             await task.value
         }
         await postRebuildRefreshTask?.value
 
-        // Busy state and coordinator queue MUST converge cleanly (never wedged!).
         XCTAssertFalse(session.isRebuildingSearchIndex, "isRebuildingSearchIndex must reset to false after launch corruption recovery.")
         XCTAssertEqual(session.activeRebuildRequests, 0)
         let pendingAfterLaunchRecovery = await coordinator.hasPendingWork()
@@ -1037,14 +1029,12 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertEqual(observedBanners.count, 1)
         XCTAssertEqual(observedBanners.first?.1, false)
 
-        // Backlinks for open target document converged to .loaded (never stuck on .loading).
         if case .loaded(let rows) = session.backlinksState {
             XCTAssertEqual(rows.map(\.sourceRelativePath), ["hub.md"])
         } else {
             XCTFail("Expected .loaded backlinks after launch recovery, got: \(session.backlinksState)")
         }
 
-        // Live full-text search works across both connected libraries immediately!
         let alphaSearch = session.executeSearch(
             query: "launchrecoveryalpha",
             scope: .allLibraries,
@@ -1126,7 +1116,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         )
         await enteredStart.wait()
 
-        // Second overlapping rebuild request increments request counter cleanly.
         let rebuildTask2 = session.rebuildSearchIndex(
             libraries: [library],
             hasActiveDocument: { true },
@@ -1355,7 +1344,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         let coordinator = SearchIndexCoordinator(databaseURL: dbURL)
         let session = SearchSessionController(coordinator: coordinator)
 
-        // Initial sync indexes both libraries.
         try await coordinator.enqueueSync(for: libA, reconciliation: nil, forceFullSync: true)
         try await coordinator.enqueueSync(for: libB, reconciliation: nil, forceFullSync: true)
 
@@ -1410,7 +1398,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertFalse(pendingAll)
         XCTAssertFalse(pendingB)
 
-        // Verify search.sqlite has zero rows and zero backlinks for removed libB.
         let removedHits = try await coordinator.searchWithSnippets("tombstonedbetatoken", in: [libA, libB])
         XCTAssertTrue(removedHits.isEmpty, "Removed library must never be re-indexed by late enqueueSync.")
         let removedBacklinks = try await coordinator.backlinks(
@@ -1420,7 +1407,6 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         )
         XCTAssertTrue(removedBacklinks.isEmpty)
 
-        // Verify surviving libA continues to sync and update normally.
         _ = try writeUTF8("# Alpha\n\nUpdated alphasyncafterremovaltoken content.\n", to: "alpha.md", in: rootA)
         try await coordinator.enqueueSync(
             for: libA,

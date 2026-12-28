@@ -752,20 +752,17 @@ final class LibraryChangeMonitorRemediationTests: XCTestCase {
         let fifoURL = workspace.appendingPathComponent("pipe.md")
         XCTAssertEqual(Darwin.mkfifo(fifoURL.path, 0o600), 0)
 
-        // Regular file succeeds.
         XCTAssertEqual(
             try DocumentRevisionHasher.sha256Hex(ofFileAt: regularURL),
             DocumentRevisionHasher.sha256Hex(data: Data("# Regular\n".utf8))
         )
 
-        // Leaf symlink is rejected with ELOOP.
         XCTAssertThrowsError(try DocumentRevisionHasher.sha256Hex(ofFileAt: symlinkURL)) { error in
             let nsError = error as NSError
             XCTAssertEqual(nsError.domain, NSPOSIXErrorDomain)
             XCTAssertEqual(nsError.code, Int(ELOOP))
         }
 
-        // Directory is rejected with EISDIR.
         XCTAssertThrowsError(try DocumentRevisionHasher.sha256Hex(ofFileAt: dirURL)) { error in
             let nsError = error as NSError
             XCTAssertEqual(nsError.domain, NSPOSIXErrorDomain)

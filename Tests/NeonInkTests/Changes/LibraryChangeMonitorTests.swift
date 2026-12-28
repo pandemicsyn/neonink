@@ -540,7 +540,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
             .libraryDocument(guideID, fragment: nil)
         )
 
-        // Event stream received `.baseline`.
         let firstEvent = await nextEvent(from: recorder) { _ in true }
         XCTAssertEqual(firstEvent, .baseline(snapshot))
 
@@ -657,7 +656,6 @@ final class LibraryChangeMonitorTests: XCTestCase {
         let recorder = await EventRecorder.start(stream: monitor.events(for: library.id))
         _ = try await monitor.startMonitoring(library).get()
 
-        // Drain initial baseline event.
         let baselineEvent = await nextEvent(from: recorder)
         if case .baseline = baselineEvent {
             // ok

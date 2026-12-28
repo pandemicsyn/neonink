@@ -171,7 +171,6 @@ final class MCPWriteServiceTests: XCTestCase {
     // MARK: - Public Signature & Contract Tests
 
     func testExactEightParameterPublicSignatureCompilesAndRuns() throws {
-        // Verify unapplied function reference matches exact convergence contract signature.
         let applyRef: (
             LibraryRecord,
             String,
@@ -203,7 +202,6 @@ final class MCPWriteServiceTests: XCTestCase {
         XCTAssertNil(result.previousRevision)
         XCTAssertEqual(result.revision.count, 64)
         XCTAssertEqual(result.revision, result.revision.lowercased())
-        // Preview must not create any files or directories
         XCTAssertEqual(try allEntries(in: libraryRoot), [])
     }
 
@@ -256,7 +254,6 @@ final class MCPWriteServiceTests: XCTestCase {
             XCTAssertNil(conflict.expectedRevision)
             XCTAssertEqual(conflict.currentRevision, mdResult.revision)
         }
-        // Original content untouched
         XCTAssertEqual(
             try Data(contentsOf: libraryRoot.appendingPathComponent("plans/v1/migration.md")),
             Data(mdContent.utf8)
@@ -523,7 +520,6 @@ final class MCPWriteServiceTests: XCTestCase {
         let written = try Data(contentsOf: fileURL)
         XCTAssertEqual(result.revision, DocumentRevisionHasher.sha256Hex(data: written))
 
-        // Exact prefix and suffix must be preserved bit-for-bit!
         XCTAssertEqual(written.prefix(prefixBytes.count), prefixBytes)
         XCTAssertEqual(written.suffix(suffixBytes.count), suffixBytes)
 

@@ -632,7 +632,6 @@ final class ReaderAndHTMLTests: XCTestCase {
         )
         let parsedDocument = try XCTUnwrap(loaded.parsedDocument)
 
-        // Initial render: Paper light, 16 pt System Sans, 720 pt column width
         let initialPrefs = AppearancePreferences(
             mode: .light,
             selectedLightThemeID: "paper",
@@ -661,7 +660,6 @@ final class ReaderAndHTMLTests: XCTestCase {
         XCTAssertEqual(anchor.headingPath, ["Field Manual", "Hardware Overview", "Calibration Procedure"])
         XCTAssertTrue(anchor.snippet.contains("Unique telemetry calibration paragraph"))
 
-        // Reflowed render: Midnight dark extended, 20 pt New York Serif, 580 pt column width
         let reflowedPrefs = AppearancePreferences(
             mode: .dark,
             selectedDarkThemeID: "midnight",
@@ -1124,13 +1122,11 @@ final class ReaderAndHTMLTests: XCTestCase {
             controller.load(documentURL: newURL, libraryRootURL: libraryRoot)
             XCTAssertEqual(harness.pendingCompletions.count, 2)
 
-            // Fire stale completion #1 (oldURL)
             harness.pendingCompletions[0](.compiled(realRuleList))
             XCTAssertTrue(harness.loadedURLs.isEmpty, "Stale completion for old.html must not load old.html.")
             XCTAssertEqual(controller.state, .preparing)
             XCTAssertFalse(controller.hasInstalledContentRules)
 
-            // Fire current completion #2 (newURL)
             harness.pendingCompletions[1](.compiled(realRuleList))
             XCTAssertEqual(harness.loadedURLs, [newURL])
             XCTAssertEqual(controller.state, .loaded(newURL))
@@ -1150,7 +1146,6 @@ final class ReaderAndHTMLTests: XCTestCase {
             XCTAssertEqual(harness.loadedURLs, [newURL])
             XCTAssertEqual(controller.state, .loaded(newURL))
 
-            // Late stale completion #1 arrives after newURL is already loaded
             harness.pendingCompletions[0](.compiled(realRuleList))
             XCTAssertEqual(harness.loadedURLs, [newURL], "Late stale completion must never load old.html after new.html loaded.")
             XCTAssertEqual(controller.state, .loaded(newURL))
@@ -1212,7 +1207,6 @@ final class ReaderAndHTMLTests: XCTestCase {
             XCTAssertEqual(loadedPairs.count, 1)
             XCTAssertEqual(loadedPairs[0].0, ObjectIdentifier(webView1))
 
-            // Start a second load on webView1? Rules are installed, so let's also test replacing webView1 with webView2:
             controller.attach(webView: webView2)
             XCTAssertFalse(controller.hasInstalledContentRules, "Reattaching to a different WKWebView must reset hasInstalledContentRules.")
             XCTAssertEqual(controller.state, .idle)
