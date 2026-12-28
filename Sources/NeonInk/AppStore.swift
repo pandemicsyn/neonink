@@ -1728,11 +1728,11 @@ public final class AppStore {
             return current.rootIdentity == library.rootIdentity && current.rootPath == library.rootPath &&
                 current.exclusions == library.exclusions && !offlineLibraryIDs.contains(libraryID)
         }
-        let queued: SearchIndexCoordinator.QueuedSyncCompletion = { @MainActor [weak self, generation = monitoringGeneration] recovered in
+        let queued: SearchIndexCoordinator.QueuedSyncCompletion = { @MainActor [weak self, generation = monitoringGeneration] needsPublication in
             await confirmReplacement?()
-            // Ordinary coalesced work is covered by the original publication.
-            // A detached retry can commit after that publication has settled.
-            guard recovered, let self, monitoringGeneration == generation, present() else { return }
+            // Recovery can commit edits from an earlier publication, including
+            // changes to notes outside this update's before/after comparison.
+            guard needsPublication, let self, monitoringGeneration == generation, present() else { return }
             publishSearchChanges(.all, in: libraryID)
         }
         let sync = updates.schedule(

@@ -566,9 +566,17 @@ extension CollectionTests: BoolWaitUntilTestSupport {
     }
 
     func testOrdinaryEditQueuedBehindFailedRebuildRefreshesTagsAndCollectionAfterRetry() async throws {
+        try await checkQueuedEdit(retryFails: false)
+    }
+
+    func testDirectEditAfterAFailedRetryPublishesTagChangesFromTheEarlierEdit() async throws {
+        try await checkQueuedEdit(retryFails: true)
+    }
+
+    private func checkQueuedEdit(retryFails: Bool) async throws {
         defer { try? FileManager.default.removeItem(at: base) }
         let library = try library(count: 20)
-        let search = SavedSearch(name: "Coast", query: "tag:coast sunset")
+        let search = SavedSearch(name: "Coast", query: retryFails ? "tag:coast" : "tag:coast sunset")
         let store = try await openCollection(search, in: [library])
         defer { store.shutdownMonitoring() }
         XCTAssertTrue(store.collectionIDs.isEmpty)
@@ -597,8 +605,24 @@ extension CollectionTests: BoolWaitUntilTestSupport {
         await store.collectionResults.task?.value
         XCTAssertTrue(store.collectionIDs.isEmpty)
         let tags = store.tagInventoryRevision
-        try await index.allowCollectionTestWrites()
-        retry.continuation.finish()
+        if retryFails {
+            retry.continuation.finish()
+            let settled = await waitUntil { await !store.searchCoordinator.hasPendingWork(for: library.id) }
+            XCTAssertTrue(settled)
+            try await index.allowCollectionTestWrites()
+            // The next publication only changes the body of a different file.
+            // Its recovery pass also commits the tag edit that was left behind.
+            let prior = try XCTUnwrap(store.latestSnapshotsByLibrary[library.id])
+            try Data("# New body\n#travel/iceland".utf8).write(to: library.rootURL.appending(path: "1.md"))
+            let current = try await LibrarySnapshotScanner().scanSnapshot(for: library, reusing: .replacement(prior, path: "1.md")).get()
+            let changes = LibraryReconciler.reconcile(previous: prior, current: current)
+            XCTAssertTrue(changes.isReplacement)
+            await store.applySuccessfulSnapshot(current, reconciliation: changes, isInitialBaseline: false)
+            await store.lastSearchSyncTask?.value
+        } else {
+            try await index.allowCollectionTestWrites()
+            retry.continuation.finish()
+        }
         await fulfillment(of: [committed], timeout: 5)
         let id = DocumentID(libraryID: library.id, relativePath: "0.md")
         let matches = try await store.searchCoordinator.collectionMatches(search.query, in: [library])

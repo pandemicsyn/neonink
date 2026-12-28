@@ -361,6 +361,54 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         XCTAssertFalse(pending)
     }
 
+    func testChangesJoiningADetachedRetryEachRequestPublicationOnCommit() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let ids = (0..<20).map { DocumentID(libraryID: library.id, relativePath: "\($0).md") }
+        for id in ids { try writeUTF8("Initial", to: id.relativePath, in: root, atomic: false) }
+        let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+        let coordinator = SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index)
+        _ = try await index.syncLibrary(library)
+        let first = expectation(description: "First pass")
+        let retry = expectation(description: "Detached recovery pass")
+        let published = expectation(description: "Both edits request a refresh")
+        published.expectedFulfillmentCount = 2
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal(); release.signal() }
+        let passes = Mutex(0)
+        await index.observeSyncForTesting { event in
+            guard event == .read("0.md") else { return }
+            let pass = passes.withLock { $0 += 1; return $0 }
+            guard pass <= 2 else { return }
+            (pass == 1 ? first : retry).fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+        }
+        let enqueue: @Sendable (Int) async throws -> Void = { n in
+            try writeUTF8("Edit \(n)", to: ids[n].relativePath, in: root)
+            let changes = LibraryReconciliation(libraryID: library.id, modified: [ids[n]])
+            try await coordinator.enqueueSync(for: library, reconciliation: changes, forceFullSync: false) { needsPublication in
+                XCTAssertTrue(needsPublication, "Detached worker committed edit \(n)")
+                published.fulfill()
+            }
+        }
+        let worker = Task { try await enqueue(0) }
+        await fulfillment(of: [first], timeout: 10)
+        try await enqueue(1)
+        worker.cancel()
+        release.signal()
+        do {
+            try await worker.value
+            XCTFail("Expected the original worker to roll back")
+        } catch LibraryScanError.cancelled {}
+        await fulfillment(of: [retry], timeout: 10)
+        try await enqueue(2)
+        release.signal()
+        await fulfillment(of: [published], timeout: 10)
+        let revisions = try await index.indexedRevisions(for: library.id)
+        for n in 0...2 { XCTAssertEqual(revisions[ids[n].relativePath], sha256("Edit \(n)")) }
+    }
+
     func testQueuedWorkRetainsRootIdentityWithoutReusingScannedBytes() async throws {
         let workspace = try makeAutoCleaningTempDirectory()
         let root = workspace.appendingPathComponent("Notes")

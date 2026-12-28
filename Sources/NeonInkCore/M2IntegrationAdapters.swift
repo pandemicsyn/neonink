@@ -490,7 +490,7 @@ public enum SearchPresentationAdapter {
 /// overlapping rebuild requests coalesce cleanly, and normal rebuilds run transactionally
 /// without unlinking a live SQLite database handle.
 public actor SearchIndexCoordinator {
-    public typealias QueuedSyncCompletion = @Sendable (_ recoveredAfterFailure: Bool) async -> Void
+    public typealias QueuedSyncCompletion = @Sendable (_ needsPublication: Bool) async -> Void
 
     public nonisolated let databaseURL: URL
     /// The default (.max) selects by library size. A finite limit overrides only the cost
@@ -671,7 +671,7 @@ public actor SearchIndexCoordinator {
         let hasPending = pendingWorkByLibrary[library.id] != nil
         let work = PendingLibraryWork(
             library: library, delta: delta, snapshot: snapshot, expectedRoot: root,
-            includesQueuedRequest: queued, onQueuedSyncCompleted: queued || hasPending ? onQueuedSyncCompleted : nil
+            includesQueuedRequest: queued, onQueuedSyncCompleted: queued || hasPending || retry ? onQueuedSyncCompleted : nil
         )
         if hasPending {
             pendingWorkByLibrary[library.id]?.append(work)
@@ -1148,7 +1148,7 @@ public actor SearchIndexCoordinator {
         return try openIndex().index
     }
 
-    private func drainLibrary(_ libraryID: UUID, allowDuringRebuildDrain: Bool) async throws {
+    private func drainLibrary(_ libraryID: UUID, allowDuringRebuildDrain: Bool, backgroundRetry: Bool = false) async throws {
         guard !activeLibraryWorkers.contains(libraryID) else { return }
         activeLibraryWorkers.insert(libraryID)
         defer {
@@ -1191,7 +1191,9 @@ public actor SearchIndexCoordinator {
                 }
                 let recovered = failedLibrarySyncs.remove(libraryID) != nil
                 if let completed = work.onQueuedSyncCompleted {
-                    Task { await completed(recovered) }
+                    // No publication waits for this worker after a failed drain.
+                    // An edit joining it can settle before its own commit too.
+                    Task { await completed(backgroundRetry || recovered) }
                 }
                 onLibrarySyncCompleted?(libraryID)
             }
@@ -1232,7 +1234,7 @@ public actor SearchIndexCoordinator {
         Task {
             await beforeRetry?()
             guard !isRebuilding else { return }
-            try? await drainLibrary(libraryID, allowDuringRebuildDrain: false)
+            try? await drainLibrary(libraryID, allowDuringRebuildDrain: false, backgroundRetry: true)
         }
     }
 }
