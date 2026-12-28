@@ -175,15 +175,107 @@ final class EditorDraftOwnershipTests: XCTestCase, BoolWaitUntilTestSupport {
         }
     }
 
-    func testChangedInferredRecoveryMustStillMatchFileIdentity() async throws {
+    func testDiskChoiceAdvancesPastClearedReplacementWithoutClaimingIt() async throws {
+        let (editor, id, _) = try await conflictedEditor()
+        try await editor.draftStore.save(EditorDraft(documentID: id, baseRawData: Data("Original".utf8), editedText: "Other", version: 2))
+        _ = try await editor.draftStore.discard(for: id, upToVersion: 2)
+        let adopted = await editor.useDiskVersion()
+        XCTAssertTrue(adopted)
+        editor.updateText("Next")
+        let closed = await editor.close()
+        XCTAssertTrue(closed)
+        let stored = await editor.draftStore.loadDraft(for: id)
+        XCTAssertEqual(stored?.editedText, "Next")
+        XCTAssertEqual(stored?.version, 3)
+    }
+
+    private func offeredMovedDraft(explicit: Bool = false) async throws -> (MarkdownEditorSession, DocumentID, DocumentID, URL) {
         let (editor, id, library) = try await openEditor()
         editor.updateText("First")
         _ = await editor.close()
         let target = DocumentID(libraryID: library.id, relativePath: "moved.md")
-        try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(id.relativePath), to: library.rootURL.appendingPathComponent(target.relativePath))
+        let url = library.rootURL.appendingPathComponent(target.relativePath)
+        try FileManager.default.moveItem(at: library.rootURL.appendingPathComponent(id.relativePath), to: url)
         let document = try DocumentLoader.load(documentID: target, in: library)
-        _ = await editor.open(document: document, in: library)
+        _ = await editor.open(document: document, in: library, renamedFrom: explicit ? id : nil)
         XCTAssertTrue(editor.hasRecoverableDraft)
+        return (editor, id, target, url)
+    }
+
+    func testRecoveryComparesWithRefreshDuringRelocation() async throws {
+        let (editor, _, target, url) = try await offeredMovedDraft()
+        let (entered, notify) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        await editor.draftStore.setBeforeRenameUnlinkForTesting {
+            notify.yield()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+        }
+        let recovery = Task {
+            defer { notify.finish() }
+            return await editor.recoverDraft()
+        }
+        var iterator = entered.makeAsyncIterator()
+        guard await iterator.next() != nil else { return XCTFail("Recovery did not relocate the draft") }
+        try Data("External".utf8).write(to: url, options: .atomic)
+        _ = await editor.refreshFromDisk()
+        XCTAssertEqual(editor.text, "External")
+        release.signal()
+        let result = await recovery.value
+        XCTAssertEqual(result, .recovered(hasConflict: true))
+        XCTAssertEqual(editor.conflict?.diskText, "External")
+        XCTAssertEqual(editor.text, "First")
+        let stored = await editor.draftStore.loadDraft(for: target)
+        XCTAssertEqual(stored?.editedText, "First")
+    }
+
+    func testChangedRecoveryRechecksMissingAndReplacedFiles() async throws {
+        for missing in [false, true] {
+            let (editor, source, _, url) = try await offeredMovedDraft()
+            let original = await editor.draftStore.loadDraft(for: source)
+            if missing {
+                try FileManager.default.removeItem(at: url)
+            } else {
+                try Data("Replacement".utf8).write(to: url, options: .atomic)
+            }
+            try await editor.draftStore.save(EditorDraft(
+                documentID: source, baseRawData: Data("Original".utf8), editedText: "Other",
+                version: 2, baseFilesystemIdentity: original?.baseFilesystemIdentity
+            ))
+            let result = await editor.recoverDraft()
+            XCTAssertEqual(result, .superseded)
+            XCTAssertFalse(editor.hasRecoverableDraft)
+            XCTAssertEqual(editor.isEditable, !missing)
+            if !missing { XCTAssertEqual(editor.text, "Replacement") }
+            let preserved = await editor.draftStore.loadDraft(for: source)
+            XCTAssertEqual(preserved?.editedText, "Other")
+        }
+    }
+
+    func testChangedRecoveryOffersDiscardForActualUnreadableSlot() async throws {
+        for corruptTarget in [false, true] {
+            let (editor, source, target, _) = try await offeredMovedDraft(explicit: true)
+            if corruptTarget {
+                try await editor.draftStore.save(EditorDraft(documentID: source, baseRawData: Data("Original".utf8), editedText: "Other", version: 2))
+            }
+            let slot = editor.draftStore.draftFileURL(for: corruptTarget ? target : source)
+            try Data("broken".utf8).write(to: slot, options: .atomic)
+            _ = await editor.recoverDraft()
+            XCTAssertFalse(editor.isEditable)
+            XCTAssertEqual(editor.draftRecovery?.canRecover, false)
+            XCTAssertEqual(editor.draftRecovery?.canDiscard, true)
+            let discarded = await editor.discardDraft()
+            XCTAssertEqual(discarded, .discarded)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: slot.path))
+            if corruptTarget {
+                let preserved = await editor.draftStore.loadDraft(for: source)
+                XCTAssertEqual(preserved?.editedText, "Other")
+            }
+        }
+    }
+
+    func testChangedInferredRecoveryMustStillMatchFileIdentity() async throws {
+        let (editor, id, _, _) = try await offeredMovedDraft()
         try await editor.draftStore.save(EditorDraft(
             documentID: id, baseRawData: Data("Different file".utf8), editedText: "Unrelated", version: 2
         ))
