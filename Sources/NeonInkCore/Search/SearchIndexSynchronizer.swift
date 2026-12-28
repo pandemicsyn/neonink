@@ -270,10 +270,19 @@ public extension SearchIndex {
         forceReindex: Bool = false,
         revisionProvider: (@Sendable (DocumentItem, Data) -> String)? = nil
     ) throws -> Bool {
+        let root = try SearchLibraryCoverage.verifiedRoot(of: library)
         let normalizedInputPath = normalizeRelativePath(relativePath)
 
-        func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
+        func commit(_ write: () throws -> Void) throws {
             try performTransaction {
+                try write()
+                _ = try SearchLibraryCoverage.verifiedRoot(of: library, expecting: root)
+            }
+            synchronizedLibraries[library.id] = nil
+        }
+
+        func deleteAndRefreshBacklinks(_ targetPath: String) throws -> Bool {
+            try commit {
                 try eraseInTransaction(libraryID: library.id, relativePath: targetPath)
                 for spelling in Self.alternateSpellings(targetPath) {
                     try eraseInTransaction(libraryID: library.id, relativePath: spelling)
@@ -287,7 +296,6 @@ public extension SearchIndex {
                     excludingSourcePaths: []
                 )
             }
-            synchronizedLibraries[library.id] = nil
             return false
         }
 
@@ -306,9 +314,15 @@ public extension SearchIndex {
         guard LibraryFileSystem.pathComponentsContain(root: canonicalRoot, candidate: directCandidateURL) else {
             return try deleteAndRefreshBacklinks(normalizedInputPath)
         }
-        if let directValues = try? directCandidateURL.resourceValues(forKeys: [.isSymbolicLinkKey]),
-           directValues.isSymbolicLink == true {
-            return try deleteAndRefreshBacklinks(normalizedInputPath)
+        // Discovery skips hidden files, symlinks and package descendants.
+        var candidate = canonicalRoot
+        for component in directCandidateURL.pathComponents.dropFirst(canonicalRoot.pathComponents.count) {
+            candidate.appendPathComponent(component)
+            guard let values = try? candidate.resourceValues(forKeys: [.isSymbolicLinkKey, .isHiddenKey, .isPackageKey]),
+                  values.isSymbolicLink == false, values.isHidden == false,
+                  candidate.path == directCandidateURL.path || values.isPackage == false else {
+                return try deleteAndRefreshBacklinks(normalizedInputPath)
+            }
         }
 
         guard let fileURL = LibraryFileSystem.resolveDocumentURL(
@@ -351,8 +365,7 @@ public extension SearchIndex {
 
         let existingRevision = try indexedRevision(libraryID: library.id, relativePath: canonicalPath)
         if !forceReindex, existingRevision == revision {
-            try updateModification(item.id, to: item.modifiedAt)
-            synchronizedLibraries[library.id] = nil
+            try commit { try updateModification(item.id, to: item.modifiedAt) }
             return false
         }
 
@@ -364,7 +377,7 @@ public extension SearchIndex {
         )
         let wasNewlyAdded = (existingRevision == nil)
 
-        try performTransaction {
+        try commit {
             if wasNewlyAdded {
                 for spelling in Self.alternateSpellings(canonicalPath) {
                     try eraseInTransaction(libraryID: library.id, relativePath: spelling)
@@ -379,7 +392,6 @@ public extension SearchIndex {
                 )
             }
         }
-        synchronizedLibraries[library.id] = nil
         return true
     }
 

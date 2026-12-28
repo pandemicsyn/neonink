@@ -5,6 +5,53 @@ import Synchronization
 import Testing
 
 struct SearchExtractionAndSyncTests {
+    @Test func `a replacement folder cannot expose or overwrite the registered library`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let moved = workspace.appendingPathComponent("Moved")
+            try writeUTF8("Original #travel", to: "Plan.md", in: root)
+            let identity = try #require(LibraryRootIdentity.capture(at: root))
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: identity)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            #expect(try await index.tagCounts(in: [library]) == ["travel": 1])
+            try FileManager.default.moveItem(at: root, to: moved)
+            #expect(try await index.search("Original", in: [library]).isEmpty)
+            try writeUTF8("Replacement", to: "Plan.md", in: root)
+            #expect(try await index.search("Original", in: [library]).isEmpty)
+            #expect(try await index.searchWithSnippets("tag:travel", in: [library]).isEmpty)
+            #expect(try await index.tagCounts(in: [library]).isEmpty)
+            #expect(try await index.matchCount("Original", in: [library], allowedLibraryIDs: [library.id]) == 0)
+            await #expect(throws: LibraryScanError.folderUnavailable(library.rootPath)) {
+                try await index.syncDocument(relativePath: "Plan.md", in: library)
+            }
+            try FileManager.default.removeItem(at: root)
+            try FileManager.default.moveItem(at: moved, to: root)
+            #expect(try await index.search("Original", in: [library]).count == 1)
+            #expect(try await index.search("Replacement", in: [library]).isEmpty)
+        }
+    }
+
+    @Test func `direct sync respects Finder visibility and package boundaries`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            let paths = ["Plan.md", "Hidden/Plan.md", "Archive.app/Plan.md", "Visible/Plan.md"]
+            for path in paths { try writeUTF8("Original", to: path, in: root) }
+            for path in ["Plan.md", "Hidden"] {
+                var url = root.appendingPathComponent(path)
+                var values = URLResourceValues()
+                values.isHidden = true
+                try url.setResourceValues(values)
+            }
+            let discovered = try LibraryFileSystem.scanLibrary(library).get()
+            #expect(discovered.map(\.relativePath) == ["Visible/Plan.md"])
+            for path in paths { try await index.syncDocument(relativePath: path, in: library) }
+            #expect(try await index.search("Original", in: [library]).map(\.relativePath) == ["Visible/Plan.md"])
+        }
+    }
+
     @Test func `backlink offset identifies the linked repetition`() throws {
         let result = MarkdownRecordExtractor.extract(source: "The plan, see [plan](Plan.md).", fallbackTitle: "Test") { _ in }
         let reference = try #require(result.references["Plan.md"]?.first)

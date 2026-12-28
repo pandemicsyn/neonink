@@ -146,7 +146,7 @@ public actor SearchIndex {
             if let allowedLibraryIDs, !allowedLibraryIDs.contains(library.id) {
                 continue
             }
-            if LibraryFileSystem.isDirectoryAvailable(library.rootURL) {
+            if SearchLibraryScope(library).isReachable {
                 connected.insert(library.id)
             }
         }
