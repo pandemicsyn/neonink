@@ -270,6 +270,16 @@ struct SearchIndexTests {
         }
     }
 
+    @Test func `equal counts with shifted full text IDs require recovery on reopen`() async throws {
+        try await withIndex { index, url in
+            try await index.upsert(record(a))
+            try SearchDatabase(url: url).run("UPDATE content_fts SET rowid = rowid + 10")
+            let reopened = try SearchIndex(databaseURL: url)
+            #expect(reopened.didRecoverFromCorruption)
+            #expect(try await reopened.documentCount() == 0)
+        }
+    }
+
     @Test func `explicit integrity compares row IDs and rebuild removes orphaned full text`() async throws {
         try await withIndex { index, url in
             try await index.upsert(record(a))
@@ -278,6 +288,9 @@ struct SearchIndexTests {
             try await index.rebuild([record(a)])
             #expect(try await index.integrityCheck())
             #expect(try await index.search("setup", allowedLibraryIDs: [a]).count == 1)
+            try SearchDatabase(url: url).run("UPDATE content_fts SET rowid = rowid + 10")
+            try await index.reset()
+            #expect(try await index.integrityCheck())
         }
     }
 

@@ -222,9 +222,7 @@ public actor SearchIndex {
 
     /// Clears all indexed documents, FTS entries, and backlinks.
     public func reset() throws {
-        try database.transaction {
-            try database.run("DELETE FROM documents")
-        }
+        try database.transaction { try clearDocuments() }
         synchronizedLibraries.removeAll()
     }
 
@@ -650,16 +648,7 @@ public actor SearchIndex {
         guard quickCheckOK, rowCount > 0 else { return false }
 
         do {
-            try database.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
-            // Equal counts can still hide a missing document paired with an orphan.
-            var covered = false
-            try database.run(
-                """
-                SELECT NOT EXISTS (SELECT id FROM documents EXCEPT SELECT rowid FROM content_fts)
-                   AND NOT EXISTS (SELECT rowid FROM content_fts EXCEPT SELECT id FROM documents)
-                """
-            ) { covered = SearchDatabase.int64($0, 0) == 1 }
-            return covered
+            return try Self.hasFullTextCoverage(database)
         } catch let error as SearchDatabaseError where error.isCorruption {
             return false
         }
@@ -671,11 +660,30 @@ public actor SearchIndex {
         try database.transaction(operation)
     }
 
+    private static func hasFullTextCoverage(_ db: SearchDatabase) throws -> Bool {
+        try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
+        // Equal counts plus containment prove equality. Probe the compact
+        // docsize primary keys without sorting or loading full-text bodies.
+        var covered = false
+        try db.run("""
+        SELECT (SELECT count(*) FROM documents) = (SELECT count(*) FROM content_fts_docsize)
+           AND NOT EXISTS (
+               SELECT 1 FROM documents d
+               WHERE NOT EXISTS (SELECT 1 FROM content_fts_docsize f WHERE f.id = d.id)
+           )
+        """) { covered = SearchDatabase.int64($0, 0) == 1 }
+        return covered
+    }
+
+    private func clearDocuments() throws {
+        try database.run("DELETE FROM documents")
+        // The delete trigger cannot reach orphaned full-text rows.
+        try database.run("DELETE FROM content_fts")
+    }
+
     func performRebuild(_ populate: () throws -> Void) throws {
         try database.transaction {
-            try database.run("DELETE FROM documents")
-            // The delete trigger cannot reach orphaned full-text rows.
-            try database.run("DELETE FROM content_fts")
+            try clearDocuments()
             try populate()
         }
         // A rollback leaves both the previous rows and their coverage valid.
@@ -919,13 +927,8 @@ public actor SearchIndex {
                 try db.run("SELECT title, headings, body FROM content_fts LIMIT 0")
                 try db.run("SELECT source, target FROM links LIMIT 0")
                 try db.run("SELECT source, candidate_target, raw_href, excerpts, resolved FROM link_candidates LIMIT 0")
-                try db.run("INSERT INTO content_fts(content_fts) VALUES('integrity-check')")
-                // FTS5's compact docsize table has one entry per row. Both counts
-                // use SQLite's B-tree count operation. Reserve ID comparisons for integrityCheck().
-                try db.run("SELECT (SELECT count(*) FROM documents) = (SELECT count(*) FROM content_fts_docsize)") { row in
-                    guard SearchDatabase.int64(row, 0) == 1 else {
-                        throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Search document and full-text counts differ.")
-                    }
+                guard try hasFullTextCoverage(db) else {
+                    throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Search document and full-text IDs differ.")
                 }
             } catch let error as SearchDatabaseError where (error.code & 0xFF) == SQLITE_ERROR {
                 throw SearchDatabaseError(code: SQLITE_CORRUPT, message: "Incompatible search index schema: \(error.message)")
