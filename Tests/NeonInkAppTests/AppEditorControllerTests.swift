@@ -2215,9 +2215,62 @@ final class AppEditorControllerTests: XCTestCase, BoolWaitUntilTestSupport {
                     XCTAssertEqual(position.y, margin, accuracy: 1)
                     reopened.saveImmediately()
                     XCTAssertEqual(reopened.currentLiveAnchor.characterOffset, expected.characterOffset)
+                    XCTAssertEqual(try XCTUnwrap(reopened.currentLiveAnchor.viewport?.lineY), margin, accuracy: 1)
                     panel.contentView = nil
                 }
             }
+        }
+    }
+
+    func testSavedEditorPositionYieldsToScrollOrNewSelectionBeforeLayout() async throws {
+        let body = (1...90).map { "Paragraph \($0) on the coastal path.\n\n" }.joined()
+        try await withLiveWorkspace(body) { store, view, panel, _ in
+            let placement = store.sourceEditor.readingPosition
+            let scroll = try XCTUnwrap(view.enclosingScrollView)
+            let target = (body as NSString).range(of: "Paragraph 60").location
+            for liveScroll in [true, false] {
+                placement.detach(view)
+                view.setSelectedRange(NSRange(location: target, length: 0))
+                view.scroll(.zero)
+                store.reportEditorReadingPosition(characterOffset: target, scrollFraction: 0.6, lineY: 12)
+                placement.attach(view)
+                XCTAssertNotNil(view.pendingPositionRestore)
+                if liveScroll {
+                    NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+                    XCTAssertNil(view.pendingPositionRestore)
+                } else {
+                    view.setSelectedRange(NSRange(location: 0, length: 0))
+                }
+                let settled = await settled(panel) { view.pendingPositionRestore == nil }
+                XCTAssertTrue(settled)
+                XCTAssertEqual(view.visibleRect.minY, 0, accuracy: 1)
+            }
+        }
+    }
+
+    func testSaveRefreshesAPreviouslySampledEditorLineWithoutAnotherScroll() async throws {
+        let body = (1...90).map { "Paragraph \($0) on the coastal path.\n\n" }.joined()
+        try await withLiveWorkspace(body) { store, view, panel, _ in
+            let target = (body as NSString).range(of: "Paragraph 50")
+            panel.makeFirstResponder(view)
+            view.setSelectedRange(NSRange(location: NSMaxRange(target), length: 0))
+            try await scrollToParagraph("Paragraph 50", in: view)
+            store.saveImmediately()
+            let initial = store.currentLiveAnchor
+            XCTAssertEqual(initial.characterOffset, target.location)
+            view.insertText(" here", replacementRange: view.selectedRange())
+            XCTAssertTrue(store.sourceEditor.session.hasUnsavedChanges)
+            store.saveImmediately()
+            let top = view.visibleRect.minY
+            guard case .saved(let result) = await store.sourceEditor.session.save() else {
+                return XCTFail("Could not save the note")
+            }
+            store.saveImmediately()
+            XCTAssertEqual(view.visibleRect.minY, top, accuracy: 1)
+            XCTAssertNotEqual(initial.viewport?.revision, result.revision)
+            XCTAssertEqual(store.currentLiveAnchor.viewport?.revision, result.revision)
+            XCTAssertTrue(store.currentLiveAnchor.snippet.hasPrefix("Paragraph 50 here"))
+            XCTAssertEqual(store.currentLiveAnchor.characterOffset, initial.characterOffset)
         }
     }
 

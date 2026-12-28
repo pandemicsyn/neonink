@@ -918,6 +918,7 @@ public final class AppEditorController {
             title.revision = completion.writeResult.revision
         }
         if !completion.hasRemainingUnsavedChanges {
+            readingPosition.didSave(completion.documentID, revision: completion.writeResult.revision)
             if readerDraft?.id == completion.documentID {
                 readerDraft = nil
             }

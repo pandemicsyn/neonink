@@ -135,6 +135,20 @@ final class EditorReadingPosition {
            [.keyDown, .scrollWheel, .leftMouseDragged].contains(event.type) {
             didInteract()
         }
+        scheduleSample()
+    }
+
+    /// A save can change the revision without moving the clip view. Refresh
+    /// an existing position after layout so it still matches on relaunch.
+    func didSave(_ id: DocumentID, revision: String) {
+        guard let store, view != nil, pending == nil, store.currentDocumentID == id,
+              store.sourceEditor.session.documentID == id, store.sourceEditor.session.baseRevision == revision,
+              store.currentLiveAnchor.coordinateSpace == .editor, store.currentLiveAnchor.characterOffset > 0,
+              store.currentLiveAnchor.viewport?.revision != revision else { return }
+        scheduleSample()
+    }
+
+    private func scheduleSample() {
         pending?.cancel()
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
