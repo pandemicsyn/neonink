@@ -41,7 +41,10 @@ public struct WikiIndex: Sendable {
         }
         guard let name = components.last else { return [] }
         let query = components.joined(separator: "/").lowercased()
+        // An attachment embed names a file, never a Markdown stem or alias.
+        let attachment = link.isAttachmentEmbed
         var matches = names[name.lowercased(), default: []].filter { candidate in
+            if attachment, DocumentFormat.from(fileExtension: (candidate as NSString).pathExtension) != nil { return false }
             if !exact, components.count == 1 { return true }
             let full = candidate.lowercased()
             let stem = (full as NSString).deletingPathExtension
@@ -54,7 +57,7 @@ public struct WikiIndex: Sendable {
             }
             if !rooted.isEmpty { matches = rooted }
         }
-        if !exact, components.count == 1 {
+        if !attachment, !exact, components.count == 1 {
             for (path, aliases) in indexedAliases where aliases.contains(where: { $0.lowercased() == query }) {
                 let leaf = (path as NSString).lastPathComponent.lowercased()
                 if names[leaf]?.contains(path) == true { matches.append(path) }

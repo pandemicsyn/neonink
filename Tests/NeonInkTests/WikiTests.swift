@@ -253,6 +253,8 @@ final class WikiTests: XCTestCase {
         """
         try source.write(to: root.appendingPathComponent("Start.md"), atomically: true, encoding: .utf8)
         try "# Map".write(to: root.appendingPathComponent("Map.md"), atomically: true, encoding: .utf8)
+        try "# Cover".write(to: root.appendingPathComponent("Blue hour.png.md"), atomically: true, encoding: .utf8)
+        try "[[Blue hour.png]]".write(to: root.appendingPathComponent("Link.md"), atomically: true, encoding: .utf8)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 6, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
         for name in ["Blue hour.png", "private.png"] { try data.write(to: root.appendingPathComponent(name)) }
@@ -321,6 +323,8 @@ final class WikiTests: XCTestCase {
         }
         let one = try await refs()
         XCTAssertEqual(one.first?.references.count, 3)
+        let cover = try await index.backlinks(libraryID: library.id, relativePath: "Blue hour.png.md", allowedLibraryIDs: [library.id])
+        XCTAssertEqual(cover.map(\.relativePath), ["Link.md"])
         let duplicate = root.appendingPathComponent("Map.markdown")
         try "# Duplicate".write(to: duplicate, atomically: true, encoding: .utf8)
         let two = try await refs()

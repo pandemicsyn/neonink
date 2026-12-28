@@ -326,6 +326,17 @@ final class LinkImpactTests: XCTestCase {
         XCTAssertTrue(try f.read(note).contains("?view=full#first-light"))
     }
 
+    func testAttachmentEmbedFollowsImageInsteadOfMatchingNoteStem() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        try f.write("West/map.png", "image")
+        try f.write("West/map.png.md", "# Map")
+        try f.write("Links.md", "![[West/map.png]] and [[West/map.png]]")
+        let impact = try LinkImpact(plan: f.plan("West", "Hill"))
+        let links = impact.rows.filter { $0.source == "Links.md" }
+        XCTAssertEqual(links.flatMap(\.before).sorted(), ["West/map.png", "West/map.png.md"])
+    }
+
     func testImagesAndAttachmentsArePreviewOnly() throws {
         let f = try Fixture()
         defer { f.cleanup() }
