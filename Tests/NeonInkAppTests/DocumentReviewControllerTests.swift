@@ -190,7 +190,11 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         XCTAssertEqual(notesAfterCreate.count, 1)
         XCTAssertTrue(notesAfterCreate[0].isHighlightOnly)
         let threadsAfterPrivateCreate = try await store.sharedCommentStore.threads(for: docID)
-        XCTAssertEqual(threadsAfterPrivateCreate.count, 1)
+        let sharedQuestion = "How do we roll back if the migration fails?"
+        XCTAssertEqual(persistedThreads[0].messages.map(\.body), [sharedQuestion])
+        XCTAssertEqual(threadsAfterPrivateCreate.map(\.id), persistedThreads.map(\.id))
+        XCTAssertEqual(threadsAfterPrivateCreate.map(\.messages), persistedThreads.map(\.messages))
+        let sharedBytes = try Data(contentsOf: store.sharedCommentStore.storageFileURL)
 
         // Verify highlights pushed to PassageSelectionController include both private note and shared comment.
         XCTAssertEqual(store.passageSelection.persistentHighlights.count, 2)
@@ -229,7 +233,11 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         await controller.waitForPendingTasks()
         XCTAssertTrue(controller.state.operations.isCompleted(editPrivateOp))
         let editedNotes = try await store.privateNoteStore.notes(for: docID)
-        XCTAssertEqual(editedNotes.first?.body, "Double-check prod metrics personally")
+        XCTAssertEqual(editedNotes.map(\.body), ["Double-check prod metrics personally"])
+        XCTAssertEqual(
+            try Data(contentsOf: store.sharedCommentStore.storageFileURL), sharedBytes,
+            "Editing a private note must not touch shared comments"
+        )
 
         // 3. Human reply + Agent reply + Resolve thread (must NOT approve revision).
         let threadID = persistedThreads[0].id
@@ -261,6 +269,19 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
             return nil
         }.first
         XCTAssertEqual(threadItem?.messages.map(\.author), [.human, .human, .agent])
+        let conversation = [
+            sharedQuestion,
+            "Please include the exact SQL rollback steps.",
+            "Added rollback steps in Section 2."
+        ]
+        XCTAssertEqual(threadItem?.messages.map(\.body), conversation)
+        // Read the thread through a second store so an in-memory copy can't hide what was saved.
+        let savedThreads = try await SharedCommentStore(stateURL: appSupportDir.appendingPathComponent("state.json"))
+            .threads(for: docID)
+        XCTAssertEqual(savedThreads.map(\.id), [threadID])
+        XCTAssertEqual(savedThreads.first?.messages.map(\.body), conversation)
+        XCTAssertEqual(savedThreads.first?.messages.first?.id, persistedThreads[0].messages.first?.id)
+        XCTAssertEqual(savedThreads.first?.messages.map(\.id), threadItem?.messages.map(\.id))
 
         let resolveOp = UUID()
         controller.send(
@@ -901,7 +922,18 @@ final class DocumentReviewControllerTests: XCTestCase, DocumentReviewStoreTestSu
         XCTAssertEqual(composerAfterFailure.audience, .sharedComment)
         XCTAssertEqual(composerAfterFailure.body, "Preserve this draft on failure")
         XCTAssertNil(composerAfterFailure.pendingOperationID)
-        XCTAssertEqual(controller.state.operations.failure?.operationID, failOp)
+        let failure = try XCTUnwrap(controller.state.operations.failure)
+        XCTAssertEqual(failure.operationID, failOp)
+        XCTAssertEqual(failure.scope, .composer)
+        XCTAssertTrue(failure.message.contains("This file changed on disk"), failure.message)
+        XCTAssertFalse(controller.state.operations.isCompleted(failOp))
+        XCTAssertFalse(controller.state.operations.hasInFlightOperations)
+        // Check storage through a second store before reset can hide a thread saved by the failed send.
+        let savedThreads = try await SharedCommentStore(stateURL: appSupportDir.appendingPathComponent("state.json"))
+            .threads(for: docA)
+        XCTAssertEqual(savedThreads, [])
+        let savedNotes = try await store.privateNoteStore.notes(for: docA)
+        XCTAssertEqual(savedNotes, [])
 
         // Reset clears active state, selection, and comparison sheet cleanly.
         controller.comparison = ReviewBaselineSheet(
