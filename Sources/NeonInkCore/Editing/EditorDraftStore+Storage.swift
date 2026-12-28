@@ -442,12 +442,16 @@ extension EditorDraftStore {
         return index
     }
 
+    nonisolated static func mayHaveBetaSlot(_ path: String) -> Bool {
+        // The Kelvin sign, Greek question mark and Greek varia normalize to
+        // ASCII alone. Other ASCII paths never need a beta index scan.
+        path.utf8.contains { $0 >= 128 || $0 == 0x4B || $0 == 0x3B || $0 == 0x60 }
+    }
+
     /// Only after cycle recovery: a pending beta journal still owns its original filenames.
     /// Leave validation to the normal reader so a lone corrupt draft remains discardable.
     func migrateBetaSlot(for id: DocumentID, inDirectoryFD dirFD: Int32) -> EditorDraftInvalidReason? {
-        // Three non-ASCII scalars normalize to ASCII alone: the Kelvin sign,
-        // Greek question mark and Greek varia. Keep other ASCII lookups scan-free.
-        guard id.relativePath.utf8.contains(where: { $0 >= 128 || $0 == 0x4B || $0 == 0x3B || $0 == 0x60 }) else { return nil }
+        guard Self.mayHaveBetaSlot(id.relativePath) else { return nil }
         if betaSlotsByLibrary[id.libraryID] == nil {
             do { betaSlotsByLibrary[id.libraryID] = try betaSlotIndex(for: id.libraryID, inDirectoryFD: dirFD) }
             catch { return .ambiguousDocument }

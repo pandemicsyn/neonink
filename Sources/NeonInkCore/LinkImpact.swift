@@ -451,7 +451,7 @@ package extension EditorDraftStore {
     }
 
     internal nonisolated func betaRepairPaths(_ paths: [String], in library: UUID) throws -> [String] {
-        guard paths.contains(where: { !$0.utf8.allSatisfy { $0 < 128 } }),
+        guard paths.contains(where: Self.mayHaveBetaSlot),
               case .opened(let fd) = Self.openSafeDirectory(atPath: draftsDirectoryURL.path) else { return [] }
         defer { close(fd) }
         let index = try betaSlotIndex(for: library, inDirectoryFD: fd)
