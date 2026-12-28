@@ -91,8 +91,6 @@ public extension AppStore {
             whatsNewRenderedDocumentBinding = nil
             return
         }
-        activeWhatsNewRenderToken &+= 1
-        let token = activeWhatsNewRenderToken
         let snapshot = activeThemeSnapshot
         if let contentWidth { whatsNewContentWidth = contentWidth }
         let width = whatsNewContentWidth ?? effectiveRenderWidth
@@ -107,7 +105,6 @@ public extension AppStore {
             let rendered = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled,
                   let self,
-                  self.activeWhatsNewRenderToken == token,
                   self.whatsNewDocument?.id == expectedDocID,
                   self.whatsNewDocument?.contentRevision == expectedRevision else {
                 return

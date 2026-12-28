@@ -465,7 +465,6 @@ public final class AppStore {
 
     @ObservationIgnored var whatsNewRenderTask: Task<Void, Never>?
     @ObservationIgnored var whatsNewContentWidth: CGFloat?
-    @ObservationIgnored var activeWhatsNewRenderToken: UInt64 = 0
 
     public var shouldShowWhatsNewSidebarEntry: Bool {
         guard let pending = whatsNewUpgradeState.pendingWhatsNewVersion,

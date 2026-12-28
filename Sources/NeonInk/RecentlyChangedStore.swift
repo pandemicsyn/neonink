@@ -233,8 +233,6 @@ import Observation
     }
 
     private func refresh(coalesceIfBusy: Bool) {
-        guard isVisible() else { return }
-
         let catalog = currentCatalog()
         let totalCount = documentCount(in: catalog)
         let replacements = pendingReplacements

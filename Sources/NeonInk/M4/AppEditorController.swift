@@ -1656,7 +1656,7 @@ public final class AppEditorController {
             .identityRefresh,
             documentID: documentID,
             cancelExisting: true
-        ) { controller, myToken in
+        ) { controller, _ in
             let identity = await Task.detached(priority: .utility) {
                 guard let url = LibraryFileSystem.resolveDocumentURL(for: documentID, in: library) else {
                     return nil as FilesystemIdentity?
@@ -1664,7 +1664,6 @@ public final class AppEditorController {
                 return LibraryFileSystem.fileIdentity(of: url)
             }.value
             guard !Task.isCancelled,
-                  controller.identityRefreshTask.token == myToken,
                   controller.controllerGeneration == myGeneration,
                   controller.session.documentID == documentID else {
                 return
@@ -1802,13 +1801,12 @@ public final class AppEditorController {
             .draftProbe,
             documentID: targetDocID,
             cancelExisting: true
-        ) { controller, probeToken in
+        ) { controller, _ in
             if let pendingClose = controller.pendingCloseTask.task {
                 _ = await pendingClose.value
             }
 
             guard !Task.isCancelled,
-                  controller.draftProbeTask.token == probeToken,
                   !controller.isEditing,
                   controller.store?.currentDocumentID == targetDocID else {
                 return
@@ -1828,7 +1826,6 @@ public final class AppEditorController {
             )
 
             guard !Task.isCancelled,
-                  controller.draftProbeTask.token == probeToken,
                   !controller.isEditing,
                   let liveStore = controller.store,
                   liveStore.currentDocumentID == targetDocID,
@@ -1894,12 +1891,8 @@ public final class AppEditorController {
         while predicate: () -> Bool = { true }
     ) async {
         while predicate(), let task = trackedTask(for: slot).task {
-            let seenToken = trackedTask(for: slot).token
             if slot == .save { beforeSaveWaitForTesting?(saveTask.documentID) }
             await task.value
-            if trackedTask(for: slot).token == seenToken {
-                break
-            }
         }
     }
 
@@ -1909,12 +1902,8 @@ public final class AppEditorController {
     ) async -> Bool {
         var allOK = true
         while predicate(), let task = readTracked().task {
-            let seenToken = readTracked().token
             let result = await task.value
             allOK = allOK && result
-            if readTracked().token == seenToken {
-                break
-            }
         }
         return allOK
     }
