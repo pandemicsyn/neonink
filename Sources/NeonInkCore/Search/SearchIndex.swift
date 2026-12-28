@@ -285,14 +285,14 @@ public actor SearchIndex {
 
         let startMarker = "\u{1E}"
         let endMarker = "\u{1F}"
-        let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker), .text(startMarker), .text(endMarker)] + plan.bindings
+        let bindings: [SQLiteBinding] = [.text(startMarker), .text(endMarker)] + plan.bindings
 
         var matches: [SearchSnippetResult] = []
         try database.run(
             """
             SELECT d.library, d.path, d.revision, d.title,
-                   snippet(content_fts, 1, ?, ?, '…', 12),
-                   snippet(content_fts, 2, ?, ?, '…', 24), content_fts.headings
+                   snippet(content_fts, 1, ?1, ?2, '…', 12),
+                   snippet(content_fts, 2, ?1, ?2, '…', 24), highlight(content_fts, 1, ?1, ?2)
             \(plan.sql)
             """,
             bindings: bindings
@@ -307,22 +307,11 @@ public actor SearchIndex {
             let rawHeadingSnippet = SearchDatabase.text(statement, 4)
             let rawBodySnippet = SearchDatabase.text(statement, 5)
 
-            let matchedHeading: String? = Self.extractMatchedHeading(
-                from: rawHeadingSnippet,
-                startMarker: startMarker,
-                endMarker: endMarker
-            )
-            let matchedHeadingSlug = matchedHeading.map { title in
-                let base = OutlineHeading.makeSlug(from: title)
-                // Only a numbered title can collide with an earlier generated slug.
-                guard base.last?.isNumber == true, base.contains("-") else { return base }
-                var slugs = MarkdownSource.HeadingSlugs()
-                for heading in SearchDatabase.text(statement, 6).split(separator: "\n", omittingEmptySubsequences: false) {
-                    let slug = slugs.next(for: String(heading))
-                    if heading == title { return slug }
-                }
-                return base
-            }
+            // A snippet can start halfway through a heading. Replay the reader's
+            // slug allocation through the marked line in the full column.
+            let heading = rawHeadingSnippet.contains(startMarker) ? Self.extractMatchedHeading(
+                from: SearchDatabase.text(statement, 6), startMarker: startMarker, endMarker: endMarker
+            ) : nil
 
             let bodyParsed = Self.parseMarkedSnippet(
                 rawBodySnippet,
@@ -334,7 +323,7 @@ public actor SearchIndex {
             if !bodyParsed.highlights.isEmpty {
                 finalSnippet = bodyParsed.text
                 finalHighlights = bodyParsed.highlights
-            } else if !bodyParsed.text.isEmpty {
+            } else if heading == nil, !bodyParsed.text.isEmpty {
                 finalSnippet = bodyParsed.text
                 finalHighlights = []
             } else {
@@ -350,8 +339,8 @@ public actor SearchIndex {
             matches.append(
                 SearchSnippetResult(
                     result: searchResult,
-                    matchedHeading: matchedHeading,
-                    matchedHeadingSlug: matchedHeadingSlug,
+                    matchedHeading: heading?.title,
+                    matchedHeadingSlug: heading?.slug,
                     snippet: finalSnippet,
                     highlights: finalHighlights
                 )
@@ -375,16 +364,14 @@ public actor SearchIndex {
         from raw: String,
         startMarker: String,
         endMarker: String
-    ) -> String? {
-        guard raw.contains(startMarker) else { return nil }
-        for line in raw.components(separatedBy: .newlines) where line.contains(startMarker) {
-            let cleaned = line
-                .replacingOccurrences(of: startMarker, with: "")
-                .replacingOccurrences(of: endMarker, with: "")
-                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "…")))
-            if !cleaned.isEmpty {
-                return cleaned
+    ) -> (title: String, slug: String)? {
+        var slugs = MarkdownSource.HeadingSlugs()
+        for line in raw.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.contains(startMarker) {
+                let title = line.replacingOccurrences(of: startMarker, with: "").replacingOccurrences(of: endMarker, with: "")
+                return (title, slugs.next(for: title))
             }
+            _ = slugs.next(for: String(line))
         }
         return nil
     }

@@ -191,6 +191,26 @@ struct SearchExtractionAndSyncTests {
         }
     }
 
+    @Test func `heading destinations use the full marked title and every prior slug`() async throws {
+        try await withTempWorkspace { workspace in
+            let root = workspace.appendingPathComponent("Notes")
+            let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+            let title = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen Lagoon"
+            try writeUTF8("## FooBar\n## Foo.Bar\n## \(title)\n\nUnrelated prose", to: "Plan.md", in: root)
+            let index = try SearchIndex(databaseURL: workspace.appendingPathComponent("search.sqlite"))
+            _ = try await index.syncLibrary(library)
+            let long = try await index.searchWithSnippets("lag", in: [library])
+            let hit = try #require(long.first)
+            #expect(hit.matchedHeading == title)
+            #expect(hit.matchedHeadingSlug == OutlineHeading.makeSlug(from: title))
+            let range = (hit.snippet as NSString).range(of: "Lagoon")
+            #expect(hit.highlights == [.init(location: range.location, length: range.length)])
+            let second = try await index.searchWithSnippets("bar", in: [library])
+            #expect(second.first?.matchedHeading == "Foo.Bar")
+            #expect(second.first?.matchedHeadingSlug == "foobar-1")
+        }
+    }
+
     @Test func `empty headings reserve outline slugs in search results`() async throws {
         try await withTempWorkspace { workspace in
             let root = workspace.appendingPathComponent("Notes")
