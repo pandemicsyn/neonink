@@ -90,9 +90,6 @@ final class ReviewInboxController {
     func refresh(libraries: () -> [LibraryRecord], offlineIDs: () -> Set<UUID>, affected: Set<DocumentID>? = nil) async -> Bool {
         guard let reviewInboxStore else {
             entries = []
-            comparableRevisions = [:]
-            readDocuments = []
-            changedSinceReading = []
             reviewBaselineEstablished = false
             return false
         }

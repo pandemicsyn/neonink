@@ -467,7 +467,6 @@ private struct ThemeImportPreviewSheet: View {
                 Button("Save Theme") {
                     var finalTheme = preview.theme
                     finalTheme.name = trimmedName
-                    finalTheme.group = .custom
                     onSave(finalTheme)
                 }
                 .buttonStyle(.borderedProminent)

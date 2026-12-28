@@ -94,7 +94,6 @@ struct CollectSheet: View {
             if draft.source != nil { return "Exa found this page on \(draft.source?.url.host() ?? host). To save the text, preview it again on your Mac." }
             return "Preview sends this link to Exa and uses your Exa credits."
         }
-        if draft.source != nil { return "Preview from \(draft.source?.url.host() ?? host)" }
         guard draft.hasResearch else { return "Your Mac will open \(host) directly." }
         let reason = switch draft.availability {
         case .budgetReached: "You’ve reached your Exa budget. "

@@ -115,10 +115,6 @@ final class SectionArrivalCue {
 
     private func withdrawButton() {
         offersSection = false
-        removeButton()
-    }
-
-    private func removeButton() {
         guard button.superview != nil else { return }
         if let window = button.window, window.firstResponder === button { window.makeFirstResponder(view) }
         button.removeFromSuperview()

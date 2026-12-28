@@ -139,7 +139,6 @@ struct WelcomeView: View {
             if flow.step != .folder {
                 Button("Skip to Folders") {
                     music.stop(fade: true)
-                    selection = 0
                     flow.complete()
                 }
             }

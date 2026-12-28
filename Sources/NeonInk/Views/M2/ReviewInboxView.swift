@@ -336,90 +336,88 @@ public struct ReviewInboxView: View {
     }
 
     private func header(counts: ReviewInboxPresentationCounts, pending: String?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "tray.full")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(colors.accent.swiftUIColor)
-                        .accessibilityHidden(true)
+        HStack(alignment: .center, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "tray.full")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(colors.accent.swiftUIColor)
+                    .accessibilityHidden(true)
 
-                    Text("Inbox")
-                        .lineLimit(1)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(colors.text.swiftUIColor)
-                        .accessibilityAddTraits(.isHeader)
-                }
-                .fixedSize()
+                Text("Inbox")
+                    .lineLimit(1)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(colors.text.swiftUIColor)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .fixedSize()
 
-                Spacer(minLength: 4)
+            Spacer(minLength: 4)
 
-                if let pending {
-                    Text(pending)
-                        .font(.system(size: 11))
+            if let pending {
+                Text(pending)
+                    .font(.system(size: 11))
+                    .foregroundStyle(colors.mutedText.swiftUIColor)
+                    .lineLimit(1)
+                    .help(counts.needsReview > 0 ? "\(counts.unreadNeedsReview) not opened yet" : "")
+                    .accessibilityLabel(counts.needsReview > 0
+                        ? "\(pending), \(counts.unreadNeedsReview) unopened, \(counts.readNeedsReview) read"
+                        : pending)
+            }
+
+            if isRefreshing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityLabel("Refreshing Inbox")
+            }
+
+            if let onMarkEntriesReviewed, let bulkAction = scopedBulkReviewAction {
+                Menu {
+                    Button(bulkAction.buttonTitle) { onMarkEntriesReviewed(bulkAction.targets) }
+                        .accessibilityLabel(bulkAction.accessibilityLabel)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .lineLimit(1)
-                        .help(counts.needsReview > 0 ? "\(counts.unreadNeedsReview) not opened yet" : "")
-                        .accessibilityLabel(counts.needsReview > 0
-                            ? "\(pending), \(counts.unreadNeedsReview) unopened, \(counts.readNeedsReview) read"
-                            : pending)
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(bulkAction.helpText)
+                .accessibilityLabel("Inbox actions")
+            }
 
-                if isRefreshing {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityLabel("Refreshing Inbox")
+            if let onRefresh {
+                Button {
+                    onRefresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(
+                            isRefreshHovered
+                                ? colors.text.swiftUIColor
+                                : colors.mutedText.swiftUIColor
+                        )
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(
+                                    isRefreshHovered
+                                        ? colors.selection.swiftUIColor.opacity(0.6)
+                                        : colors.listBackground.swiftUIColor
+                                )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(colors.border.swiftUIColor, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
                 }
-
-                if let onMarkEntriesReviewed, let bulkAction = scopedBulkReviewAction {
-                    Menu {
-                        Button(bulkAction.buttonTitle) { onMarkEntriesReviewed(bulkAction.targets) }
-                            .accessibilityLabel(bulkAction.accessibilityLabel)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(colors.mutedText.swiftUIColor)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help(bulkAction.helpText)
-                    .accessibilityLabel("Inbox actions")
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    isRefreshHovered = hovering
                 }
-
-                if let onRefresh {
-                    Button {
-                        onRefresh()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(
-                                isRefreshHovered
-                                    ? colors.text.swiftUIColor
-                                    : colors.mutedText.swiftUIColor
-                            )
-                            .frame(width: 24, height: 24)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(
-                                        isRefreshHovered
-                                            ? colors.selection.swiftUIColor.opacity(0.6)
-                                            : colors.listBackground.swiftUIColor
-                                    )
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .stroke(colors.border.swiftUIColor, lineWidth: 1)
-                            )
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        isRefreshHovered = hovering
-                    }
-                    .help("Refresh Inbox")
-                    .accessibilityLabel("Refresh Inbox")
-                }
+                .help("Refresh Inbox")
+                .accessibilityLabel("Refresh Inbox")
             }
         }
         .padding(.horizontal, 12)
@@ -658,12 +656,10 @@ public struct ReviewInboxView: View {
                     : "You’ve opened everything here.",
                 colors: colors
             ) {
-                HStack(spacing: 8) {
-                    if readPendingCount > 0 {
-                        needsReviewFilterButton(count: readPendingCount)
-                    } else if reviewedCount > 0 {
-                        viewReviewedFilterButton(count: reviewedCount)
-                    }
+                if readPendingCount > 0 {
+                    needsReviewFilterButton(count: readPendingCount)
+                } else if reviewedCount > 0 {
+                    viewReviewedFilterButton(count: reviewedCount)
                 }
             }
 

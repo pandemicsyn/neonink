@@ -759,7 +759,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
         let doc2 = PassageDocumentIdentity(surface: .isolatedHTML, contentRevision: "rev-2", contentToken: "doc-2")
 
         let gen1 = controller.attachAdapter(adapter, identity: doc1, isReady: true)
-        adapter.currentDocumentIdentity = doc1
 
         // Start an async capture for doc1 that will suspend until we manually resume it.
         let inFlightTask = Task { @MainActor in
@@ -771,7 +770,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
 
         // Replace document BEFORE the in-flight callback resolves.
         let gen2 = controller.beginDocumentReplacement(from: adapter, identity: doc2)
-        adapter.currentDocumentIdentity = doc2
         controller.adapterDidBecomeReady(adapter, generation: gen2, identity: doc2)
         XCTAssertGreaterThan(gen2, gen1)
 
@@ -1431,7 +1429,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             contentToken: "mock-reconcile"
         )
         let gen = mockController.attachAdapter(mockAdapter, identity: docIdentity, isReady: true)
-        mockAdapter.currentDocumentIdentity = docIdentity
 
         let hlA = PassageHighlight(id: "hl-a", utf16Range: NSRange(location: 0, length: 4), role: .privateNote)
         let hlB = PassageHighlight(id: "hl-b", utf16Range: NSRange(location: 5, length: 5), role: .sharedComment)
@@ -1615,7 +1612,6 @@ final class PassageSelectionBridgeTests: XCTestCase, BoolWaitUntilTestSupport {
             contentToken: "transient-expiry"
         )
         adapter.surfaceKind = .renderedMarkdown
-        adapter.currentDocumentIdentity = identity
         _ = controller.attachAdapter(adapter, identity: identity, isReady: true)
 
         let jumpRange = NSRange(location: 0, length: 12)
@@ -1913,7 +1909,6 @@ private final class DelayedMockSurfaceAdapter: PassageSurfaceAdapter {
     }
 
     var surfaceKind: PassageSurfaceKind = .isolatedHTML
-    var currentDocumentIdentity: PassageDocumentIdentity?
     var pendingSnapshotContinuation: CheckedContinuation<Result<PassageDocumentSnapshot, PassageBridgeFailure>, Never>?
     var suspendNextApplyHighlights = false
     var pendingHighlightRequests: [PendingHighlightRequest] = []

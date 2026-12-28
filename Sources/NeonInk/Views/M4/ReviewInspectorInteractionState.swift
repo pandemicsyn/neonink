@@ -914,7 +914,6 @@ public struct ReviewInspectorDraftStore: Equatable, Sendable {
         state: ReviewInspectorState
     ) -> Bool {
         guard let document = state.document,
-              document.availability.isAvailable,
               state.activeSelectionForCurrentDocument != nil,
               let reattach = bucket(for: document.documentID).activeReattach,
               reattach.target == target,

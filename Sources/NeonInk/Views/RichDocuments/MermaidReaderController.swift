@@ -223,7 +223,6 @@ final class MermaidReaderController {
         }
 
         clear()
-        self.snapshotService = resolvedService
         syncKey = newKey
         headings = renderedDocument.headings
         slots = diagrams.map { Slot(descriptor: $0) }
@@ -256,7 +255,6 @@ final class MermaidReaderController {
         let hadOverlays = textView?.accessibleOverlayViews.isEmpty == false
         for i in slots.indices {
             slots[i].overlayView?.removeFromSuperview()
-            slots[i].overlayView = nil
         }
         slots.removeAll()
         syncKey = nil

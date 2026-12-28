@@ -200,7 +200,6 @@ struct ReviewInboxRowView: View {
     }
 
     private var structuralDetailText: String? {
-        guard entry.submissionMessage == nil else { return nil }
         if case .renamed(let previousPath) = entry.changeKind, let previousPath, !previousPath.isEmpty {
             return "Renamed from \(previousPath)"
         }

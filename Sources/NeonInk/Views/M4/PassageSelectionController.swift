@@ -8,7 +8,6 @@ import Observation
 @MainActor
 protocol PassageSurfaceAdapter: AnyObject {
     var surfaceKind: PassageSurfaceKind { get }
-    var currentDocumentIdentity: PassageDocumentIdentity? { get }
 
     func capturePassageSnapshot(expectedGeneration: UInt64) async -> Result<PassageDocumentSnapshot, PassageBridgeFailure>
     func captureVisibleDocumentText(expectedGeneration: UInt64) async -> Result<PassageVisibleTextSnapshot, PassageBridgeFailure>
@@ -570,11 +569,7 @@ public final class PassageSelectionController {
         )
         guard summary != selectionSummary else { return }
         selectionSummary = summary
-        if summary.hasSelection {
-            emit(.selectionChanged(summary))
-        } else {
-            emit(.selectionCleared(documentGeneration: generation))
-        }
+        emit(.selectionChanged(summary))
     }
 
     func adapterDidClearSelection(
@@ -790,11 +785,7 @@ public final class PassageSelectionController {
         activeDocumentIdentity = nextIdentity
         persistentHighlights = []
         lastNavigationResult = nil
-        if case .failed(let failure) = nextStatus {
-            lastFailure = failure
-        } else {
-            lastFailure = nil
-        }
+        lastFailure = nil
         selectionSummary = .empty(
             surface: nextSurface,
             documentGeneration: generation,

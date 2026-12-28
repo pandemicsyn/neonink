@@ -758,7 +758,6 @@ struct ThemeEditorSheet: View {
             get: { resolvedColors[role].swiftUIColor },
             set: { newColor in
                 invalidEntries[role] = nil
-                selectedRole = role
                 let hex = HexColor(nsColor: NSColor(newColor))
                 setColor(hex, for: role)
             }

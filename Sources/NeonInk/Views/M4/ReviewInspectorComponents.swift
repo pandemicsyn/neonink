@@ -85,9 +85,7 @@ struct ReviewQuoteLinkRow: View {
 
     var body: some View {
         Button {
-            if canNavigate {
-                onNavigate()
-            }
+            onNavigate()
         } label: {
             HStack(alignment: .top, spacing: 7) {
                 RoundedRectangle(cornerRadius: 1)
