@@ -1,6 +1,6 @@
 # Library performance and correctness
 
-Proposed implementation plan for the next beta. The starting point is commit `2c216885`.
+This plan records the starting point at `2c216885`. See [implementation results and benchmarks](library-performance-results.md) for what changed and what still requires a full scan.
 
 **An ordinary edit should cost roughly the work of verifying and updating the affected notes.** People can point Neon Ink at an existing directory without preparing the folder. Markdown and HTML on disk remain authoritative. Keep workspace files and indexes in Application Support, outside user libraries.
 
