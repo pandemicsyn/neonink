@@ -25,6 +25,7 @@ public final class SearchSessionController {
     public var onBanner: (@MainActor (_ message: String, _ isWarning: Bool) -> Void)?
     public var onCorruptionDetected: (@MainActor () -> Void)?
 
+    private var searchExecutionTask: Task<Void, Never>?
     private var searchDebounceTask: Task<Void, Never>?
     private var searchQueryToken: UInt64 = 0
     private var backlinksQueryToken: UInt64 = 0
@@ -73,6 +74,8 @@ public final class SearchSessionController {
 
     private func invalidateSearchQueries() {
         searchQueryToken &+= 1
+        searchExecutionTask?.cancel()
+        searchExecutionTask = nil
         searchDebounceTask?.cancel()
         searchDebounceTask = nil
     }
@@ -99,10 +102,10 @@ public final class SearchSessionController {
         onSettledRefresh: @escaping @MainActor () -> Void
     ) async -> Task<Void, Never>? {
         do {
-            let (_, didRecover) = try await coordinator.openIndex()
             let knownIDs = Set(libraries.map(\.id))
             try await coordinator.pruneLibraries(keeping: knownIDs)
-            if didRecover {
+            // Pruning opens the index. Another caller may already have consumed the launch notice.
+            if await coordinator.awaitsRecoveryRebuild {
                 return rebuildSearchIndex(
                     libraries: libraries,
                     hasActiveDocument: hasActiveDocument,
@@ -165,11 +168,11 @@ public final class SearchSessionController {
 
         let libraryNamesByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0.displayName) })
 
-        setSearchState(.searching)
         let time = SearchTime.live
 
-        return Task { [weak self] in
-            guard let self else { return }
+        let task = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer { if self.searchQueryToken == token { self.searchExecutionTask = nil } }
             do {
                 let rawMatches = try await self.coordinator.searchWithSnippets(
                     trimmed,
@@ -210,6 +213,9 @@ public final class SearchSessionController {
                 self.setSearchState(.error("Search failed: \(error.localizedDescription)"))
             }
         }
+        searchExecutionTask = task
+        setSearchState(.searching)
+        return task
     }
 
     @discardableResult

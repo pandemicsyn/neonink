@@ -43,6 +43,7 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
         await old.value
         await replaced.value
         await latest.value
+        XCTAssertTrue(old.isCancelled)
         XCTAssertTrue(replaced.isCancelled)
         XCTAssertEqual(runs, 1)
         XCTAssertEqual(states, [.searching, .searching, .searching])
@@ -72,6 +73,65 @@ final class SearchCoordinatorRemediationTests: XCTestCase {
             XCTAssertTrue(task.isCancelled)
             await task.value
         }
+    }
+
+    @MainActor
+    func testReplacingSearchCancelsTheRunningTotal() async throws {
+        let root = try makeAutoCleaningTempDirectory()
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let index = try SearchIndex(databaseURL: root.appendingPathComponent("search.sqlite"))
+        let session = SearchSessionController(coordinator: SearchIndexCoordinator(databaseURL: index.databaseURL, initialIndex: index))
+        try await index.upsert((0...SearchSessionController.resultLimit).map { i in
+            SearchRecord(libraryID: library.id, relativePath: "\(i).md", revision: "1", title: "Common",
+                         headings: [], body: i == 0 ? "Unique" : "", outboundLinks: [])
+        })
+        let started = expectation(description: "Counting beyond the first page")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        await index.observeStatementsForTesting { sql in
+            guard sql.hasPrefix("SELECT d.library, d.path ") else { return }
+            started.fulfill()
+            XCTAssertEqual(release.wait(timeout: .now() + 10), .success)
+            XCTAssertTrue(Task.isCancelled)
+        }
+        var totals: [Int] = []
+        session.onSearchTotalChange = { if let total = $0 { totals.append(total) } }
+        func search(_ query: String) throws -> Task<Void, Never> {
+            try XCTUnwrap(session.executeSearch(query: query, scope: .allLibraries, libraries: [library],
+                                                offlineLibraryIDs: [], modifiedDatesByDocumentID: [:]))
+        }
+        let old = try search("Common")
+        let result = await XCTWaiter.fulfillment(of: [started], timeout: 10)
+        XCTAssertEqual(result, .completed)
+        XCTAssertNil(session.searchTotal)
+        let successor = try search("Unique")
+        XCTAssertTrue(old.isCancelled)
+        release.signal()
+        await old.value
+        await successor.value
+        XCTAssertEqual(totals, [1])
+    }
+
+    @MainActor
+    func testLaunchRestoresCorruptIndexAfterEarlyLibraryRemoval() async throws {
+        let workspace = try makeAutoCleaningTempDirectory()
+        let root = workspace.appendingPathComponent("Notes")
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        try writeUTF8("Recoverable", to: "Note.md", in: root)
+        let url = workspace.appendingPathComponent("search.sqlite")
+        try Data(repeating: 0x3C, count: 4096).write(to: url)
+        let coordinator = SearchIndexCoordinator(databaseURL: url)
+        try await coordinator.removeLibrary(UUID())
+        let session = SearchSessionController(coordinator: coordinator)
+        let restore = await session.restoreIndexOnLaunch(libraries: [library], hasActiveDocument: { false },
+                                                         hasSearchQuery: { false }, onSettledRefresh: {})
+        XCTAssertNotNil(restore)
+        await restore?.value
+        let hits = try await coordinator.searchWithSnippets("Recoverable", in: [library])
+        XCTAssertEqual(hits.map(\.result.relativePath), ["Note.md"])
+        let again = await session.restoreIndexOnLaunch(libraries: [library], hasActiveDocument: { false },
+                                                       hasSearchQuery: { false }, onSettledRefresh: {})
+        XCTAssertNil(again)
     }
 
     // MARK: - 1. Mid-Rebuild Updates After Disk Scan Drain Cleanly
