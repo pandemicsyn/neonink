@@ -5,30 +5,44 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.14</title>
-      <pubDate>Mon, 28 Dec 2026 19:10:45 GMT</pubDate>
-      <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save any unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll start with an empty workspace and need to add your folders again. Your files stay where they are. If you’re already on beta 13, your libraries carry over.
+      <title>Neon Ink 1.0.0-beta.15</title>
+      <pubDate>Tue, 29 Dec 2026 20:27:15 GMT</pubDate>
+      <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or 14, your workspace carries over.
 
-### Close the window, keep your place
+### Organize notes with your agent
 
-Closing the window now leaves Neon Ink in the Dock. Click its icon to bring the window back. Choose **Neon Ink → Quit Neon Ink** (`⌘Q`) when you’re done.
+Ask your agent to [move or rename a Markdown note](https://neonink.app/mcp/#move-or-rename-a-note) in a library with **Read &amp; Write** access. Preview the destination and link fixes before saving. Your comments, reading position and approval follow the note.
 
-### Click into a note without the flicker
+Choose your app in **Settings → Agents** to [connect it](https://neonink.app/mcp/#set-up-access). If an agent still shows the old tools after updating, reconnect it. In Claude Desktop’s row, choose **Manage… → Reconnect**.
 
-The title stays put when you first click into a note. Before, it briefly showed its Markdown, even when you clicked somewhere else.
+Connected agents can no longer spend your Exa credits through Neon Ink. You can still use Exa in Research and Collect, and agents can use their own research tools.
 
-We also shortened the last step of setup so you can get to your notes sooner.
+### Write with your voice
 
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.14</description>
-      <sparkle:version>1100.0.14</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.14</sparkle:shortVersionString>
+Open a Markdown note in a library. Press **⌃⇧D** in Live or Source to [dictate on your Mac](https://neonink.app/features/#dictate-in-a-note). Press it again to insert the text. You don’t need an AI provider.
+
+[Write by Voice](https://neonink.app/features/#write-by-voice) starts off. Turn it on in **Settings → Writing** to use your dictation shortcut for voice edits. Try saying “Turn the packing list into checkboxes.” Press **⌃⇧E** to dictate locally. Turning Write by Voice off restores your usual shortcut to local dictation.
+
+**When you finish a voice edit**, your chosen provider receives your transcript, full note, selection, cursor position and editing instructions. Audio stays on your Mac. Voice editing works across your libraries, even where Autocomplete is off. Excluded notes stay out.
+
+### Finish a sentence
+
+Turn on [Autocomplete](https://neonink.app/features/#get-suggestions-while-you-write) in **Settings → Writing** and choose which libraries can send nearby text to your provider. Pause as you type, then press **Tab** to accept a suggestion or **Escape** to dismiss it.
+
+Open [Settings → Usage](https://neonink.app/features/#check-usage-and-spending) to see writing activity and estimated spending. You can pause or clear your history at any time.
+
+We also fixed a Live Preview issue that could move the cursor to the title when you clicked in the body of a note.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.15</description>
+      <sparkle:version>1100.0.15</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.15</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.14/NeonInk-1.0.0-beta.14-arm64.dmg" type="application/octet-stream" length="44365444" sparkle:edSignature="qE1HzxFKRUV6JuTBVjq2jbpf1ShnQrvki6V6pn/fUW4xzCko2WCYUs2p5GQZ/21AfqokoQ52fTw5x7Th72DfBw=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.15/NeonInk-1.0.0-beta.15-arm64.dmg" type="application/octet-stream" length="47529476" sparkle:edSignature="HsthRHcS/FRJUHT4mGCXScrkUbXxnxzxmTqVHWrIC9z5KYOtB+E7Ut9ndQ2UdjXW3YMf//WWf83sUYkGMTBnDQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: St4rFta+IuDz9LsQgLtJi7le8Me4jTfv8c5rW61YbsHc5jHCsqlTl0gZhaOperqKDC6SbIM3NL6GbhWbFWNLAQ==
-length: 2219
+edSignature: RtMR3bNzs5iAkYyQsSAYSq8NiptUp9pNAMkt0O/hG6ss4ZhJqNi2IE8jB/n0UptUg9tb/4STl/43vsryix/lCg==
+length: 3852
 -->

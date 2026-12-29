@@ -1,8 +1,34 @@
 # Release notes
 
-## Unreleased
+## 1.0 beta 15
 
-**If you use voice editing**, your dictation shortcut (⌃⇧D by default) now starts **Write by Voice**. When you finish recording, your writing provider receives your transcript, full note, selection and cursor position. Press **⌃⇧E** to dictate locally, or turn off Write by Voice in **Settings → Writing** to restore your usual shortcut to local dictation.
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or 14, your workspace carries over.
+
+### Organize notes with your agent
+
+Ask your agent to [move or rename a Markdown note](mcp.md#move-or-rename-a-note) in a library with **Read & Write** access. Preview the destination and link fixes before saving. Your comments, reading position and approval follow the note.
+
+Choose your app in **Settings → Agents** to [connect it](mcp.md#set-up-access). If an agent still shows the old tools after updating, reconnect it. In Claude Desktop’s row, choose **Manage… → Reconnect**.
+
+Connected agents can no longer spend your Exa credits through Neon Ink. You can still use Exa in Research and Collect, and agents can use their own research tools.
+
+### Write with your voice
+
+Open a Markdown note in a library. Press **⌃⇧D** in Live or Source to [dictate on your Mac](features.md#dictate-in-a-note). Press it again to insert the text. You don’t need an AI provider.
+
+[Write by Voice](features.md#write-by-voice) starts off. Turn it on in **Settings → Writing** to use your dictation shortcut for voice edits. Try saying “Turn the packing list into checkboxes.” Press **⌃⇧E** to dictate locally. Turning Write by Voice off restores your usual shortcut to local dictation.
+
+**When you finish a voice edit**, your chosen provider receives your transcript, full note, selection, cursor position and editing instructions. Audio stays on your Mac. Voice editing works across your libraries, even where Autocomplete is off. Excluded notes stay out.
+
+### Finish a sentence
+
+Turn on [Autocomplete](features.md#get-suggestions-while-you-write) in **Settings → Writing** and choose which libraries can send nearby text to your provider. Pause as you type, then press **Tab** to accept a suggestion or **Escape** to dismiss it.
+
+Open [Settings → Usage](features.md#check-usage-and-spending) to see writing activity and estimated spending. You can pause or clear your history at any time.
+
+We also fixed a Live Preview issue that could move the cursor to the title when you clicked in the body of a note.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.15
 
 ## 1.0 beta 14
 

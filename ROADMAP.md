@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 14](docs/releases.md#10-beta-14)** keeps Neon Ink in the Dock when you close its window and stops the title flickering when you click into a note.
+**[1.0 beta 15](docs/releases.md#10-beta-15)** lets you dictate on your Mac, edit by voice, accept writing suggestions and check usage. Agents can move and rename Markdown notes in shared writable libraries after a preview.
+
+[1.0 beta 14](docs/releases.md#10-beta-14) keeps Neon Ink in the Dock when you close its window and stops the title flickering when you click into a note.
 
 [1.0 beta 13](docs/releases.md#10-beta-13) improved library updates, search and editor recovery. It starts with a fresh workspace, so [save your work before updating](docs/install.md#install-the-beta) from beta 12 or earlier.
 
