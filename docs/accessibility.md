@@ -70,6 +70,8 @@ Editable Markdown normally opens in **Live**. The document mode menu in the tool
 
 While writing in Live or Source, type `[[` for notes, `[[#` for headings in this note or `#` for tags. Focus stays in the editor. Use ↑ and ↓ to hear each suggestion and its position. Return or Tab inserts the selection. Escape dismisses the list and ⌘Z undoes an insertion.
 
+If you turn on [writing suggestions](features.md#get-suggestions-while-you-write), VoiceOver reads each one after you pause. Press Tab to insert it or Escape to dismiss it. When a list of notes, headings or tags is open, those keys work on the list.
+
 In Documents, type part of a name or path. Use **↑** and **↓** to move the highlight and **Return** to open that row. VoiceOver announces the highlighted document and its position in the results. “Currently open” identifies the document in the reader until you press Return. Escape clears the filter. The pane shortcuts bring the lists back when you’re reading in distraction-free mode.
 
 Press **⌥⌘F** while filtering names or choose **Search text** when no filenames match. The phrase is selected so you can replace it. **Close** returns to the prior pane with your filter intact. Escape clears the query first, then returns to your previous pane. Open the document title to jump to a heading or reveal the file in Finder. Choose **Navigate → Show Outline** to keep the headings beside the document.

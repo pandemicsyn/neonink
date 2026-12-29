@@ -322,6 +322,23 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 - **Reconcile conflicting edits.** If the file changes while you’re editing, choose **Compare with Saved File** or **Later**. Choosing **Later** keeps your edits and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Text**. Review the result and check the confirmation before **Save Changes to File**. Another change to the saved file requires a fresh review. **Discard Changes and Use Saved File…** requires separate confirmation.
 - **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, frontmatter editing, local revision history and HTML or PDF export.
 
+### Get suggestions while you write
+
+Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears in a small box beside the line. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.
+
+Suggestions are off until you set them up in **Settings → Suggestions**.
+
+1. Choose a service.
+   - **OpenRouter** uses your own API key and charges your OpenRouter account. Pick from the text models in its catalog. Models that always think before answering can be too slow to help.
+   - **Claude Code** uses the copy on this Mac and the account you’re signed in with. It runs Haiku. Suggestions count toward your plan’s limits.
+   - **Codex** uses the copy on this Mac and the ChatGPT account you’re signed in with. It runs GPT-6 Luna. Suggestions count toward your plan’s limits.
+2. Choose **Test** to send a sample sentence and see how long an answer takes.
+3. Turn on each library where you want suggestions. New libraries start with them off.
+
+When you pause, Neon Ink sends up to 1,000 characters before the insertion point and up to 500 after it. That can include text from nearby paragraphs. It sends nothing from [excluded notes](#libraries-and-discovery) or standalone files. With OpenRouter, Neon Ink asks for companies that don’t store the text. Your key stays in Keychain. Neon Ink never reads your Claude or Codex sign-in, and it turns off their tools, connected servers and saved conversations for suggestions.
+
+If suggestions stop, open **Settings → Suggestions** to see why.
+
 ### Where attachments go
 
 Files already in this library stay where they are. Neon Ink copies other files into an `attachments` folder beside the note and saves pasted images there as PNG. The original files stay untouched. Other apps and people with access to that folder can see the copies.
