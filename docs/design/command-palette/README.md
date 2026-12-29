@@ -38,6 +38,12 @@ Neon Ink could store a small, versioned preset in Application Support, outside y
 3. **Format the recap.** Today [VoiceEdit](../../../Sources/NeonInkKit/Suggestions/VoiceEdit.swift) sends the whole note and accepts edits to it. Add a separate request through the [writing service](../../../Sources/NeonInkKit/Suggestions/SuggestionService.swift) that sends just the transcript and formatting instructions. Pass the instructions per request so ordinary voice edits keep their defaults. Treat the transcript as content. Ask for decisions and tasks with optional owners and dates. Reject unexpected fields or invalid output. The model has no file operations.
 4. **Preview and append.** Neon Ink renders the returned data as Markdown. Show the destination and the exact text to append. Recheck the service and permissions before sending, then the note and revision before applying. If the note changed, keep the result available for a fresh preview. If it’s still current, use the [editor’s undoable insertion](../../../Sources/NeonInk/Dictation/EditorDictation.swift) and normal autosave. Cancel leaves the note alone.
 
+### Reusing the steps
+
+Each step has a specific input and output. Dictation produces text. The formatter turns text into decisions and tasks. A local renderer turns those into a Markdown preview. Only the editor can append a confirmed preview. A keyboard shortcut and a ⌘K result could both run the same command by ID.
+
+For a second command, swap **Dictate** for **Use selected text**. The remaining steps work unchanged. Neon Ink would show the selected text before sharing it and check that the note allows the request. Start with a few supported combinations, so a saved command can never skip those checks.
+
 For example, “We picked the lake photo. Liv will send the print Friday. We should probably ask about framing” becomes the following preview. The last sentence is a suggestion, so it stays off the task list.
 
 ```markdown
