@@ -19,6 +19,7 @@ from swift_work import build_job_flags, checkout_lock, swift_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS_DIR = Path("Sources/NeonInk/AppIcons")
+AGENT_ICONS = ("claude-color.png", "claudecode-color.png", "codex-color.png", "cursor.png", "grokbot.png", "mcp.png", "LobeHub-LICENSE")
 WELCOME_ASSETS = ("aurora.png", "ridge.png", "Night-Desk.mp3")
 APP_ICONS = (
     "Paper.icns", "Parchment.icns", "SeaGlass.icns", "Daybreak.icns", "Porcelain.icns",
@@ -219,6 +220,9 @@ def stage_app(stage, version, commit, identity, binary_dir):
     shutil.copy2(binary_dir / "NeonInk", contents / "MacOS/NeonInk")
     for bundle in RESOURCE_BUNDLES:
         shutil.copytree(binary_dir / bundle, resources / bundle)
+    (resources / "AgentIcons").mkdir()
+    for name in AGENT_ICONS:
+        shutil.copy2(ROOT / "Sources/NeonInk/AgentIcons" / name, resources / "AgentIcons" / name)
     (resources / "Welcome").mkdir()
     for name in WELCOME_ASSETS:
         shutil.copy2(ROOT / "Sources/NeonInk/Welcome" / name, resources / "Welcome" / name)
@@ -260,6 +264,8 @@ def stage_app(stage, version, commit, identity, binary_dir):
     shutil.copytree(binary_dir / "Sparkle.framework", framework, symlinks=True,
                     ignore=shutil.ignore_patterns("Headers", "PrivateHeaders", "Modules", "XPCServices"))
     executable = contents / "MacOS/NeonInk"
+    # Change the staged binary before applying its final signature.
+    run("codesign", "--remove-signature", executable)
     run("install_name_tool", "-add_rpath", "@executable_path/../Frameworks", executable)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
@@ -380,6 +386,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
                 resources / "releases.md",
                 *(resources / name for name in APP_ICONS),
                 *(resources / "Welcome" / name for name in WELCOME_ASSETS),
+                *(resources / "AgentIcons" / name for name in AGENT_ICONS),
                 licenses / "LICENSE",
                 licenses / "MarkdownKit-LICENSE",
                 licenses / "THIRD_PARTY_NOTICES.md",

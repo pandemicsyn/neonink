@@ -48,7 +48,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
         case .suggestions: "OpenRouter key AI model autocomplete complete type ahead writing Tab libraries edit by voice dictation prompt"
-        case .agents: "Codex Claude Code Cursor Desktop extension MCP server URL token replace port connect app access permissions libraries sharing exclusions reset Command Line Launch at Login Activity"
+        case .agents: "Codex CLI Claude Code Cursor Grok Bot Grokbot custom connector This computer Desktop extension MCP server URL token replace revoke port connect app plugin prompt setup access permissions libraries sharing exclusions reset Command Line Launch at Login Activity"
         }
     }
 
@@ -144,44 +144,6 @@ enum AgentServicePresentation {
         let tone: LibraryBadgeTone
     }
 
-    /// Describes the reader's existing Exa choice before another agent connects.
-    static func spendingNotice(
-        libraryNames: [String], disconnected: Int, settingsUnreadable: Bool, limitReached: Bool, serving: Bool
-    ) -> String {
-        if settingsUnreadable {
-            return "Neon Ink can’t read your research settings, so agents can’t use Exa. Check Settings → Research."
-        }
-        var places: [String] = []
-        if let first = libraryNames.first {
-            places.append(libraryNames.count == 1 ? first : "\(libraryNames.count) shared libraries")
-        }
-        if disconnected > 0 {
-            places.append(disconnected == 1 ? "1 offline library" : "\(disconnected) offline libraries")
-        }
-        guard !places.isEmpty else {
-            return "Agents can’t spend Exa credits. You can allow this for each shared library in Settings → Research."
-        }
-        let place = places.joined(separator: " and ")
-        var text: String
-        if libraryNames.isEmpty || limitReached || !serving {
-            // Say what's possible now before describing the saved choice.
-            text = "Agents can’t spend Exa credits right now."
-            if limitReached {
-                text += " Searches are paused because they would exceed this month’s limit."
-            } else if !serving {
-                text += " The server isn’t running."
-            }
-            text += " Permission is saved for \(place). When access resumes, any connected agent can"
-        } else {
-            text = "Exa spending is on for \(place). Any connected agent can"
-        }
-        text += " spend your credits and send note text to Exa without asking, even with Read Only access. Change this in Settings → Research."
-        if disconnected > 0 {
-            text += " Access resumes if the same folder comes back online at the same location. Choosing Reconnect Folder turns off agent access and spending for that library."
-        }
-        return text
-    }
-
     static func statusTone(
         enabled: Bool,
         isRunning: Bool,
@@ -255,8 +217,6 @@ enum AgentServicePresentation {
         let accessibleCount: Int
         /// Nil while the server is off or permissions can’t be read. The detail explains why.
         let label: String?
-        /// What agents can do now, for the header.
-        let detail: String
         /// File access on its own, for the connection result.
         let access: String
     }
@@ -266,17 +226,16 @@ enum AgentServicePresentation {
         grantStatuses: [UUID: MCPGrantStatus],
         offlineLibraryIDs: Set<UUID>,
         storeErrorMessage: String?,
-        serving: Bool,
-        spendingCount: Int = 0
+        serving: Bool
     ) -> SharingScope {
         func unavailable(_ detail: String, label: String? = nil) -> SharingScope {
-            SharingScope(accessibleCount: 0, label: label, detail: detail, access: detail)
+            SharingScope(accessibleCount: 0, label: label, access: detail)
         }
         guard storeErrorMessage == nil else {
             return unavailable("Library access is blocked until sharing settings are repaired.")
         }
         guard serving else {
-            return unavailable("Agents can’t read your files or spend credits through Neon Ink.")
+            return unavailable("Agents can’t access your libraries through Neon Ink.")
         }
         let levels = libraries.filter { !offlineLibraryIDs.contains($0.id) }
             .map { (grantStatuses[$0.id] ?? .off).effectiveLevel }.filter { $0 != .off }
@@ -290,12 +249,9 @@ enum AgentServicePresentation {
         let writable = levels.filter(\.allowsWrite).count
         let access = "Connected agents can read \(count == 1 ? "1 library" : "\(count) libraries")"
             + (writable == 0 ? "." : writable == count ? " and edit files there." : " and edit files in \(writable) of them.")
-        let spending = spendingCount == 0
-            ? "Connected agents can’t spend Exa credits."
-            : "Connected agents can spend Exa credits in \(spendingCount == 1 ? "1 library" : "\(spendingCount) libraries")."
         return SharingScope(
             accessibleCount: count, label: count == 1 ? "1 library shared" : "\(count) libraries shared",
-            detail: "\(spending) Pause stops all clients and keeps your permissions.", access: access
+            access: access
         )
     }
 
@@ -356,107 +312,14 @@ enum AgentServicePresentation {
         return "The folder is offline, so agents can’t use it. \(level.displayName) access resumes if the same folder returns to this location. Choosing Reconnect Folder turns it off."
     }
 
-    /// Shown only beside a library whose saved permission lets agents spend credits.
-    static func researchNote(folderUnavailable: Bool, limitReached: Bool, serving: Bool) -> String {
-        if folderUnavailable {
-            return "Agents can’t use Exa while the folder is offline. Your permission to spend credits is saved."
-        }
-        if limitReached {
-            return "Exa searches are paused because they would exceed this month’s limit. Your permission to spend credits is saved."
-        }
-        return serving
-            ? "Agents can send note text to Exa and use your credits without asking."
-            : "Once the server is running, agents can send note text to Exa and use your credits without asking."
-    }
-
     // MARK: - Connecting an app
-
-    /// How each app gets the shared token. Commands read the clipboard and never contain the token.
-    enum TokenDelivery: Equatable, Sendable {
-        /// Sets a variable for one Terminal window.
-        case terminal(command: String)
-        /// Saves the token in Keychain for the bundled helper.
-        case signIn(command: String)
-        /// The app reads a variable that the person sets up.
-        case environment
-
-        var command: String? {
-            switch self {
-            case .terminal(let command), .signIn(let command): command
-            case .environment: nil
-            }
-        }
-    }
-
-    static func signInCommand(port: Int, helper: String) -> String {
-        "pbpaste | NEON_INK_MCP_PORT=\(port) \(helper) auth login"
-    }
-
-    static func tokenDelivery(for client: MCPClientConfiguration, port: Int, helper: String) -> TokenDelivery {
-        switch client {
-        case .codex, .claudeCode:
-            .terminal(command: "export \(MCPClientConfiguration.tokenEnvironmentVariable)=\"$(pbpaste)\"")
-        case .codexApp, .cursor, .stdio:
-            .signIn(command: signInCommand(port: port, helper: "'" + helper.replacingOccurrences(of: "'", with: "'\\''") + "'"))
-        case .generic:
-            .environment
-        }
-    }
-
-    /// The name to use in a sentence about opening or restarting the client.
-    static func appName(for client: MCPClientConfiguration) -> String {
-        switch client {
-        case .codex: "Codex"
-        case .codexApp: "the Codex app"
-        case .claudeCode, .cursor: client.title
-        case .stdio, .generic: "your app"
-        }
-    }
-
-    /// Says what a choice involves before anyone copies anything.
-    static func setupSummary(for client: MCPClientConfiguration) -> String {
-        switch client {
-        case .codex: "Use this when you start Codex from Terminal. You’ll supply the token in that window."
-        case .codexApp: "Use this for the Codex app on your Mac. You’ll sign in once and save the token in Keychain."
-        case .claudeCode: "Use this when you start Claude Code from Terminal. You’ll supply the token in that window."
-        case .cursor: "You’ll sign in once and save the token in Keychain."
-        case .stdio: "For apps that start a local command. You’ll sign in once and save the token in Keychain."
-        case .generic: "For apps that support MCP \(MCPServerConfiguration.protocolVersion) over HTTP."
-        }
-    }
 
     static func setupStep(for client: MCPClientConfiguration) -> String {
         switch client {
-        case .codex, .codexApp: "Add the example to ~/.codex/config.toml. Keep your other servers. If neonink is already there, replace only that entry."
-        case .claudeCode: "Add neonink under mcpServers in .mcp.json at the root of your trusted project. Keep your other servers."
-        case .cursor: "Add neonink under mcpServers in .cursor/mcp.json in your trusted project. Keep your other servers."
-        case .stdio: "Add neonink to your app’s MCP settings and adapt the variable syntax."
-        case .generic: "Use the example in your app’s MCP settings. Adapt the variable syntax to send NEON_INK_MCP_TOKEN as a Bearer token in the Authorization header."
-        }
-    }
-
-    /// What to do once the token is on the clipboard.
-    static func tokenStep(for client: MCPClientConfiguration) -> String {
-        switch client {
-        case .codex, .claudeCode:
-            "Then start \(appName(for: client)) in the same Terminal window."
-        case .codexApp, .cursor, .stdio:
-            "Look for “saved_token” in the reply, then quit and reopen \(appName(for: client))."
-        case .generic:
-            "Set NEON_INK_MCP_TOKEN in the environment that launches the app, then quit and reopen it. Apps opened from the Dock may miss shell variables."
-        }
-    }
-
-    /// Repeating both steps works even if the clipboard changed or expired.
-    static func tokenRecovery(for client: MCPClientConfiguration) -> String {
-        let problem = "A request had a missing or invalid token."
-        switch client {
-        case .codex, .claudeCode:
-            return "\(problem) Quit \(appName(for: client)), repeat steps 2 and 3 in that Terminal window, then start it again."
-        case .codexApp, .cursor, .stdio:
-            return "\(problem) Repeat steps 2 and 3, then quit and reopen \(appName(for: client)). If you set NEON_INK_MCP_TOKEN for it, update or remove that variable. It overrides the saved token."
-        case .generic:
-            return "\(problem) Copy the current token, update NEON_INK_MCP_TOKEN, then quit and reopen your app."
+        case .codex, .codexApp: "The copy includes your token. Add this entry to your personal ~/.codex/config.toml file."
+        case .cursor: "The copy includes your token. Add this entry to your personal ~/.cursor/mcp.json file."
+        case .claudeCode: "The copy includes your token. Add neonink under mcpServers in your personal ~/.claude.json. Keep it out of the project’s .mcp.json."
+        case .stdio, .generic: "The copy includes your token. Paste it only in the app’s private MCP settings."
         }
     }
 
@@ -472,16 +335,6 @@ enum AgentServicePresentation {
             return "It didn’t give a name. Any app with the token can connect."
         }
         return "It called itself “\(reportedName)”. Any app with the token can use this name."
-    }
-
-    static func connectionNextStep(for client: MCPClientConfiguration, reportedName: String?, accessibleCount: Int) -> String {
-        // Signing in makes its own request, which says nothing about the app yet.
-        if reportedName == "neonink-cli" {
-            return "The sign-in command uses this name. Choose Check Again, then restart \(appName(for: client)) to see its request."
-        }
-        return accessibleCount == 0
-            ? "Ask the agent to run list_libraries. Expect an empty list for now."
-            : "Ask the agent to run list_libraries. Compare the names and permissions with Library access."
     }
 
     static func libraryStatusBadge(

@@ -474,10 +474,9 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
         var shared = studio
         shared.agentAccess = true
         XCTAssertEqual(OfflineLibraries([shared])?.accessWarning, "Reconnect Folder turns off agent access for this library.")
-        shared.agentSpending = true
-        let spending = try XCTUnwrap(OfflineLibraries([shared]))
-        XCTAssertTrue(spending.guidance.contains("choose Refresh to keep agent access"))
-        XCTAssertTrue(spending.guidance.hasSuffix("Reconnect Folder turns off agent access and Exa spending for this library."))
+        let offline = try XCTUnwrap(OfflineLibraries([shared]))
+        XCTAssertTrue(offline.guidance.contains("choose Refresh to keep agent access"))
+        XCTAssertTrue(offline.guidance.hasSuffix("Reconnect Folder turns off agent access for this library."))
         shared.unverified = true
         XCTAssertTrue(try XCTUnwrap(OfflineLibraries([shared])).guidance.contains("can’t confirm"))
         let several = try XCTUnwrap(OfflineLibraries([shared, .init(id: UUID(), name: "Archive")]))
@@ -495,7 +494,7 @@ final class OfflineRecoveryTests: XCTestCase, AppStoreFactoryTestSupport, BoolWa
     /// The narrowest Inbox column with a long name and the longest explanation.
     func testNoticeStaysCompactInANarrowColumn() throws {
         let name = String(repeating: "Field Notes From the Long Winter Crossing ", count: 6)
-        let offline = try XCTUnwrap(OfflineLibraries([.init(id: UUID(), name: name, agentAccess: true, agentSpending: true)]))
+        let offline = try XCTUnwrap(OfflineLibraries([.init(id: UUID(), name: name, agentAccess: true)]))
         let notice = OfflineInboxNotice(
             libraries: offline, colors: AppearancePreferences.default.snapshot(for: .dark).colors,
             actions: OfflineLibraryActions(libraries: offline, controlSize: .small, refresh: { _ in }, reconnect: { _ in })

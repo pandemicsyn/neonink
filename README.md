@@ -32,13 +32,13 @@ To ask for a change like “Turn the packing list into checkboxes,” enable [Ed
 
 ## Review what your agents write
 
-Connect your agent through MCP or [use the neonink CLI](docs/mcp.md#use-the-command-line) from a shell. Both use the same library permissions. Open your **Inbox** to review a submission, ask your agent about a passage or keep a highlight private.
+Ask an agent to send its plan to your **Inbox**. Select a paragraph, leave a shared comment and ask, “How would we roll this back?” You can keep a separate highlight private.
 
 ![A migration plan in the Inbox with a private highlight, a shared question and the agent’s reply beside the new rollback steps](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m4/m4-review-plan-dark.png)
 
-Compare the revision, check the new steps and resolve the thread.
+When the agent replies, compare the revision, check the new steps and resolve the thread.
 
-[Connect an agent](https://neonink.app/mcp/) through the optional local MCP server. Access starts off. Choose **Read Only** or **Read & Write** for each library. Agents can’t read private notes or drafts through MCP.
+[Connect an app](docs/mcp.md#set-up-access) in **Settings → Agents** or [use the command line](docs/mcp.md#use-the-command-line). Both use the same local MCP server. Libraries start private. Choose **Read Only** for reference notes or **Read & Write** where you’d like help with revisions. [Check what agents can access](docs/mcp.md#what-agents-can-access).
 
 ## Make it yours
 

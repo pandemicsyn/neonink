@@ -20,8 +20,8 @@ final class AgentSettingsLayoutTests: XCTestCase {
         func remove() throws {}
     }
 
-    /// The 840-point window less its sidebar, divider and content padding.
-    private let width: CGFloat = 840 - 195 - 1 - 40
+    /// The 840-point window less its sidebar and divider.
+    private let width: CGFloat = 840 - 195 - 1
 
     private func makeStore() throws -> AppStore {
         let id = "NeonInkTests-\(UUID().uuidString)"
@@ -40,52 +40,56 @@ final class AgentSettingsLayoutTests: XCTestCase {
         return store
     }
 
-    /// The size the view takes when offered `width`. Controls that can’t shrink make it wider.
-    private func size(offered width: CGFloat, store: AppStore) -> NSSize {
-        let view = AgentClientSetupView(
-            store: store, helper: URL(filePath: "/Applications/Neon Ink.app/Contents/Helpers/neonink"), showLibraryAccess: {}
-        )
-        return NSHostingController(rootView: view).sizeThatFits(in: NSSize(width: width, height: 10000))
+    private func measure(_ view: some View, width: CGFloat = 528, height: CGFloat = 550) -> NSSize {
+        NSHostingController(rootView: view).sizeThatFits(in: NSSize(width: width, height: height))
     }
 
-    func testEverySetupPathFitsTheMinimumSettingsWidth() async throws {
+    func testAppAndLibraryListsFitAtMinimumWidth() async throws {
         let store = try makeStore()
+        let view = AgentSettingsView(store: store)
+        XCTAssertLessThanOrEqual(measure(view, width: width).width, width + 1)
+        for i in 0..<6 {
+            let folder = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("\(i)/" + String(repeating: "Long name ", count: 10))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let library = try XCTUnwrap(store.addLibrary(url: folder))
+            _ = store.setMCPAccessLevel(.readWrite, for: library.id)
+        }
         await store.agentServer.setEnabled(true)
-        XCTAssertNil(store.agentServer.setupRequirement)
-        // Confirm this measurement notices controls that don’t fit.
-        XCTAssertGreaterThan(size(offered: 120, store: store).width, 121)
-        for client in MCPClientConfiguration.allCases {
-            store.agentServer.setupClient = client
-            store.agentServer.beginSetupCheck()
-            let waiting = size(offered: width, store: store)
-            XCTAssertLessThanOrEqual(waiting.width, width + 1, client.title)
-            XCTAssertLessThan(waiting.height, 900, client.title)
-            store.agentServer.record(.request(
-                method: "tools/list", tool: nil, client: "codex-mcp-client", status: 200, setup: .succeeded(.now, Date())
-            ))
-            XCTAssertLessThanOrEqual(size(offered: width, store: store).width, width + 1, client.title)
-        }
-        // Pausing hides the steps and the earlier result.
-        let connected = size(offered: width, store: store).height
+        XCTAssertLessThanOrEqual(measure(view, width: width).width, width + 1)
         await store.agentServer.setPaused(true)
-        XCTAssertEqual(store.agentServer.setupCheck, .idle)
-        let requirement = try XCTUnwrap(store.agentServer.setupRequirement)
-        XCTAssertTrue(requirement.contains("Resume"))
-        let paused = size(offered: width, store: store).height
-        XCTAssertLessThan(paused, connected / 2)
-        // The picker and three lines of text account for the full height, so no setup button is left.
-        let text = VStack(alignment: .leading, spacing: 12) {
-            Picker("Agent app", selection: .constant(store.agentServer.setupClient)) {
-                ForEach(MCPClientConfiguration.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.menu)
-            Text(AgentServicePresentation.setupSummary(for: store.agentServer.setupClient))
-            Text(store.agentSpendingNotice)
-            Text(requirement)
+        XCTAssertLessThanOrEqual(measure(view, width: width).width, width + 1)
+    }
+
+    func testEverySetupSheetFitsTheMinimumSettingsWindow() async throws {
+        let store = try makeStore()
+        let server = store.agentServer
+        await server.setEnabled(true)
+        XCTAssertNil(server.setupRequirement)
+        func check(_ view: some View, _ name: String) {
+            let size = measure(view)
+            XCTAssertLessThanOrEqual(size.width, width, name)
+            XCTAssertLessThanOrEqual(size.height, 530, name)
+            XCTAssertGreaterThan(size.height, 120, name)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        let expected = NSHostingController(rootView: text).sizeThatFits(in: NSSize(width: width, height: 10000)).height
-        XCTAssertEqual(paused, expected, accuracy: 1)
+        check(ClaudeDesktopSetupView(store: store), "Claude Desktop")
+        check(AgentServerSettingsView(agentServer: server), "Server Settings")
+        check(AgentActivityView(agentServer: server), "Activity")
+        check(AgentCommandLineView(store: store), "Command Line")
+        let helper = URL(filePath: "/Applications/Neon Ink.app/Contents/Helpers/neonink")
+        for app in AgentApp.allCases where app != .claudeDesktop {
+            server.setupClient = try XCTUnwrap(app.configuration)
+            for installed in [true, false] {
+                let view = AgentClientSetupView(store: store, app: app, helper: helper, codexInstalled: installed, showLibraryAccess: {})
+                server.beginSetupCheck()
+                check(view, app.name)
+                server.record(.request(method: "tools/list", tool: nil, client: "test-app", status: 200, setup: .succeeded(.now, Date())))
+                check(view, app.name)
+            }
+        }
+        await server.setPaused(true)
+        XCTAssertEqual(server.setupCheck, .idle)
+        let requirement = try XCTUnwrap(server.setupRequirement)
+        XCTAssertTrue(requirement.contains("Resume"))
+        check(AgentClientSetupView(store: store, app: .codex, helper: helper, showLibraryAccess: {}), "Paused")
     }
 }

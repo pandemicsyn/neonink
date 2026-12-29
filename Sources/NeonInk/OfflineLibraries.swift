@@ -9,7 +9,6 @@ struct OfflineLibraries: Equatable {
         let id: UUID
         let name: String
         var agentAccess = false
-        var agentSpending = false
         /// A folder exists at the saved path, but it isn’t known to be the original.
         var unverified = false
     }
@@ -45,8 +44,7 @@ struct OfflineLibraries: Equatable {
 
     var accessWarning: String? {
         guard items.contains(where: \.agentAccess) else { return nil }
-        let access = items.contains(where: \.agentSpending) ? "agent access and Exa spending" : "agent access"
-        return "Reconnect Folder turns off \(access) for \(single == nil ? "the library you choose" : "this library")."
+        return "Reconnect Folder turns off agent access for \(single == nil ? "the library you choose" : "this library")."
     }
 
     /// Keeps a partial list or count from reading as complete.
@@ -117,7 +115,6 @@ extension AppStore {
         guard offlineLibraryIDs.contains(id), library(for: id) != nil else { return nil }
         let access = mcpGrantStatus(for: id).configuredLevel != .off
         return .init(id: id, name: libraryLabel(for: id), agentAccess: access,
-                     agentSpending: access && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id]),
                      unverified: blockedMismatchedRootByLibrary[id] != nil)
     }
 
@@ -217,8 +214,7 @@ extension AppStore {
     func reconnectPanelMessage(for id: UUID) -> String {
         let access = mcpGrantStatus(for: id).configuredLevel != .off
         let warning = OfflineLibraries([.init(
-            id: id, name: libraryLabel(for: id), agentAccess: access,
-            agentSpending: access && researchService.agentsEnabled(for: id, sharingID: mcpSharingIDsByLibrary[id])
+            id: id, name: libraryLabel(for: id), agentAccess: access
         )])?.accessWarning
         return ["Choose this library’s folder in its current location.", warning].compactMap { $0 }.joined(separator: " ")
     }

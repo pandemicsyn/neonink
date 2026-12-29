@@ -21,46 +21,24 @@ extension AppStore {
         }
     }
 
-    var agentReachableLibraries: [LibraryRecord] {
-        libraries.filter { mcpGrantStatus(for: $0.id).effectiveLevel != .off && !offlineLibraryIDs.contains($0.id) }
-    }
-
-    /// The original folder can come back in place. Reconnect Folder explicitly revokes access.
-    var disconnectedSpendingCount: Int {
-        libraries.count { library in
-            allowsAgentSpending(in: library.id)
-                && (offlineLibraryIDs.contains(library.id) || mcpGrantStatus(for: library.id).isBlocked)
+    /// Explain a saved research permission next to the switch that controls it.
+    func agentResearchDetail(for id: UUID) -> String {
+        let saved = allowsAgentSpending(in: id)
+        if saved && (offlineLibraryIDs.contains(id) || mcpGrantStatus(for: id).isBlocked) {
+            return "Searches are paused while this folder is offline. Access resumes if the original folder returns. Reconnect Folder turns off agent access and spending."
         }
-    }
-
-    var agentSpendingNotice: String {
-        let spending = agentReachableLibraries.filter { allowsAgentSpending(in: $0.id) }
-        return AgentServicePresentation.spendingNotice(
-            libraryNames: spending.map(\.displayName),
-            disconnected: disconnectedSpendingCount,
-            settingsUnreadable: researchService.storageFailed,
-            limitReached: spending.contains { !researchService.eligible(for: $0.id, search: true) },
-            serving: agentServer.isServing
-        )
-    }
-
-    /// The saved permission stays on while the monthly limit pauses searches.
-    func agentSpendingLimitReached(in id: UUID) -> Bool {
-        allowsAgentSpending(in: id) && !researchService.eligible(for: id, search: true)
-    }
-
-    /// What connected agents can do right now, separate from what's saved for later.
-    var agentSharingScope: AgentServicePresentation.SharingScope {
-        AgentServicePresentation.sharingScope(
-            libraries: libraries,
-            grantStatuses: mcpGrantStatusesByLibrary,
-            offlineLibraryIDs: offlineLibraryIDs,
-            storeErrorMessage: mcpAccessStoreErrorMessage,
-            serving: agentServer.isServing,
-            spendingCount: agentReachableLibraries.count {
-                allowsAgentSpending(in: $0.id) && !agentSpendingLimitReached(in: $0.id)
-            }
-        )
+        guard mcpAccessLevel(for: id) != .off else {
+            return "Share this library in Agents before allowing agents to search."
+        }
+        let effect = "Any connected agent can send note text to Exa and spend your credits without asking, even with Read Only access."
+        guard saved else { return "If you turn this on, any connected agent can send note text to Exa and spend your credits without asking, even with Read Only access." }
+        if !researchService.eligible(for: id, search: true) {
+            return "Searches are paused because they would exceed this month’s limit. Your permission is saved."
+        }
+        guard agentServer.isServing else {
+            return "Searches are paused until the agent server is running. Your permission is saved."
+        }
+        return effect
     }
 
     func makeResearchService() -> ExaResearchService {

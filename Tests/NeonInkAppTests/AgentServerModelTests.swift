@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 import NeonInkCore
@@ -14,9 +15,12 @@ final class AgentServerModelTests: XCTestCase {
         let token = Mutex<String?>(nil)
         let locked = Mutex(false)
         let reads = Mutex(0)
+        let beforeRead = Mutex<(@Sendable () -> Void)?>(nil)
 
         func load() throws -> String? {
             reads.withLock { $0 += 1 }
+            let hook = beforeRead.withLock { $0 }
+            hook?()
             if locked.withLock({ $0 }) { throw CocoaError(.fileReadNoPermission) }
             return token.withLock { $0 }
         }
@@ -143,26 +147,26 @@ final class AgentServerModelTests: XCTestCase {
         let moved = folder.deletingLastPathComponent().appendingPathComponent("Moved")
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
         try store.researchService.setAgents(true, for: id)
-        let online = store.agentSpendingNotice
+        let online = store.agentResearchDetail(for: id)
 
         try FileManager.default.moveItem(at: folder, to: moved)
         store.refreshMCPAccessState()
         XCTAssertEqual(store.mcpGrantStatus(for: id), .inactiveRootUnavailable(configuredLevel: .readOnly))
         XCTAssertTrue(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSpendingNotice.contains("1 offline library"))
-        XCTAssertTrue(store.agentSpendingNotice.contains("Reconnect Folder turns off"))
+        XCTAssertTrue(store.agentResearchDetail(for: id).contains("folder is offline"))
+        XCTAssertTrue(store.agentResearchDetail(for: id).contains("Reconnect Folder turns off"))
 
         // A different folder at the same path must not display the original spending grant.
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         store.refreshMCPAccessState()
         XCTAssertEqual(store.mcpGrantStatus(for: id), .invalidatedRootMismatch(configuredLevel: .readOnly))
         XCTAssertFalse(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend"))
+        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("Share this library"))
         try FileManager.default.removeItem(at: folder)
 
         try FileManager.default.moveItem(at: moved, to: folder)
         store.refreshMCPAccessState()
-        XCTAssertEqual(store.agentSpendingNotice, online)
+        XCTAssertEqual(store.agentResearchDetail(for: id), online)
         XCTAssertTrue(store.allowsAgentSpending(in: id))
 
         try FileManager.default.moveItem(at: folder, to: moved)
@@ -171,12 +175,12 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(store.library(for: id)?.rootPath, LibraryFileSystem.canonicalDirectoryURL(for: moved).path)
         XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
         XCTAssertFalse(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend"))
+        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("Share this library"))
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
         XCTAssertFalse(store.researchService.agentsEnabled(for: id))
     }
 
-    func testSpendingNoticeFollowsTheSeparateChoiceThroughPauseReplacementAndErrors() async throws {
+    func testResearchDetailsFollowConsentWithoutChangingTheAgentsSummary() async throws {
         let (store, id, _) = try await spendingFixture()
         let research = store.researchService
         let server = store.agentServer
@@ -185,61 +189,351 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
         XCTAssertTrue(research.enabled(for: id))
         XCTAssertTrue(!store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend Exa credits"))
+        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("If you turn this on"))
 
+        let beforeSpending = store.agentSharingScope
         try research.setAgents(true, for: id)
         XCTAssertTrue(store.allowsAgentSpending(in: id))
-        let on = store.agentSpendingNotice
-        XCTAssertTrue(on.hasPrefix("Exa spending is on for Notes."))
-        XCTAssertTrue(on.hasSuffix("Change this in Settings → Research."))
+        let on = store.agentResearchDetail(for: id)
+        XCTAssertTrue(on.contains("note text to Exa"))
+        XCTAssertTrue(on.contains("even with Read Only access"))
+        XCTAssertEqual(store.agentSharingScope, beforeSpending)
 
         await server.rotateToken()
-        XCTAssertEqual(store.agentSpendingNotice, on)
+        XCTAssertEqual(store.agentResearchDetail(for: id), on)
         await server.setPaused(true)
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend Exa credits right now. The server isn’t running."))
-        XCTAssertEqual(store.agentSharingScope.detail, "Agents can’t read your files or spend credits through Neon Ink.")
+        XCTAssertTrue(store.agentResearchDetail(for: id).contains("until the agent server is running"))
+        XCTAssertEqual(store.agentSharingScope.access, "Agents can’t access your libraries through Neon Ink.")
         XCTAssertNil(store.agentSharingScope.label)
         await server.setPaused(false)
-        XCTAssertEqual(store.agentSpendingNotice, on)
-        XCTAssertTrue(store.agentSharingScope.detail.hasPrefix("Connected agents can spend Exa credits in 1 library."))
+        XCTAssertEqual(store.agentResearchDetail(for: id), on)
+        XCTAssertEqual(store.agentSharingScope, beforeSpending)
 
         try research.setLimit(cents: 0)
-        XCTAssertTrue(store.agentSpendingNotice.contains("exceed this month’s limit."))
-        XCTAssertTrue(store.agentSpendingLimitReached(in: id))
-        XCTAssertTrue(store.agentSharingScope.detail.hasPrefix("Connected agents can’t spend Exa credits."))
+        XCTAssertTrue(store.agentResearchDetail(for: id).contains("exceed this month’s limit."))
+        XCTAssertEqual(store.agentSharingScope, beforeSpending)
         XCTAssertEqual(store.agentSharingScope.label, "1 library shared")
         try research.setLimit(cents: 500)
-        XCTAssertFalse(store.agentSpendingLimitReached(in: id))
+        XCTAssertEqual(store.agentResearchDetail(for: id), on)
 
         XCTAssertTrue(store.setMCPAccessLevel(.off, for: id))
         XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id))
         XCTAssertTrue(!store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSharingScope.detail.hasPrefix("Connected agents can’t spend Exa credits."))
+        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("If you turn this on"))
 
         // A disconnected folder keeps the choice for later. Unreadable permissions block everything.
         try research.setAgents(true, for: id)
         store.offlineLibraryIDs.insert(id)
         XCTAssertTrue(store.agentReachableLibraries.isEmpty)
-        XCTAssertTrue(store.agentSpendingNotice.contains("Permission is saved for 1 offline library."))
+        XCTAssertTrue(store.agentResearchDetail(for: id).contains("folder is offline"))
         XCTAssertEqual(store.agentSharingScope.label, "No libraries available")
         store.offlineLibraryIDs.remove(id)
-        XCTAssertEqual(store.agentSpendingNotice, on)
+        XCTAssertEqual(store.agentResearchDetail(for: id), on)
         let access = store.mcpAccessStore.accessFileURL
         let grants = try Data(contentsOf: access)
         try Data("broken".utf8).write(to: access)
         store.refreshMCPAccessState()
         XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
         XCTAssertFalse(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSpendingNotice.hasPrefix("Agents can’t spend Exa credits"))
+        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("Share this library"))
         try grants.write(to: access)
         store.refreshMCPAccessState()
-        XCTAssertEqual(store.agentSpendingNotice, on)
+        XCTAssertEqual(store.agentResearchDetail(for: id), on)
 
         // Another process changed the saved settings, so research stops.
         try Data("broken".utf8).write(to: store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("research.json"))
         XCTAssertThrowsError(try research.setLimit(cents: 100))
         XCTAssertTrue(!store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentSpendingNotice.contains("can’t read your research settings"))
+        XCTAssertTrue(research.storageFailed)
+    }
+
+    func testHelperUsesTheCurrentPortAndOnlyAnAppCanConfirmSetup() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let installed = try XCTUnwrap(URL(string: "codex://plugins/neonink"))
+        let calls = Mutex<[String]>([])
+        let helper = AgentHelper(prepare: { port, plugin in
+            calls.withLock { $0.append("prepare \(port) \(plugin)") }
+            return plugin ? installed : nil
+        }, signIn: { port, token in
+            XCTAssertEqual(token, try tokens.load())
+            calls.withLock { $0.append("login \(port)") }
+        })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, helper: helper) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setPort(8315)
+        await model.setEnabled(true)
+        model.beginSetupCheck()
+        let waiting = model.setupCheck
+        let link = try await model.signInHelper(port: 8315, forCodex: true)
+        XCTAssertEqual(link, installed)
+        let other = try await model.signInHelper(port: 8315, forCodex: false)
+        XCTAssertNil(other)
+        XCTAssertEqual(calls.withLock { $0 }, ["prepare 8315 true", "login 8315", "prepare 8315 false", "login 8315"])
+        XCTAssertFalse(model.isBusy)
+        XCTAssertEqual(model.setupCheck, waiting)
+        model.record(.request(method: "tools/call", tool: "list_libraries", client: "neonink-cli", status: 200,
+                              setup: .succeeded(.now, Date())))
+        XCTAssertEqual(model.setupCheck, waiting)
+        let date = Date()
+        model.record(.request(method: "tools/list", tool: nil, client: "codex-mcp-client", status: 200, setup: .succeeded(.now, date)))
+        XCTAssertEqual(model.setupCheck, .confirmed(at: date, reportedName: "codex-mcp-client"))
+        await model.setPort(8316)
+        do {
+            _ = try await model.signInHelper(port: 8315, forCodex: true)
+            XCTFail("A stale handoff must not save a sign-in.")
+        } catch AgentHelper.Failure.changed {}
+        await model.setPaused(true)
+        do {
+            _ = try await model.signInHelper(port: 8316, forCodex: false)
+            XCTFail("Setup can’t resume a paused server.")
+        } catch AgentHelper.Failure.changed {}
+        XCTAssertEqual(calls.withLock { $0.count }, 4)
+        XCTAssertTrue(model.isPaused)
+    }
+
+    #if DEBUG
+        func testPackagedDemoReusesTheRunningTokenForSetupOnly() async throws {
+            let (store, defaults, tokens) = try fixture()
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let received = Mutex<[String]>([])
+            let helper = AgentHelper(prepare: { _, _ in nil }, signIn: { _, token in
+                received.withLock { $0.append(token) }
+            })
+            let desktop = ClaudeDesktop(tokens: MemoryTokens(), updateHelper: { _ in }, prepare: { {} })
+            let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, desktop: desktop, helper: helper, setupPasteboard: board) {
+                _, token, _, observer in Endpoint(token: token, observer: observer, fail: false)
+            }
+            model.isDemo = true
+            store.agentServer = model
+            await model.setEnabled(true)
+            let original = try XCTUnwrap(tokens.token.withLock { $0 })
+            let reads = tokens.reads.withLock { $0 }
+            _ = try await model.signInHelper(port: model.port, forCodex: true)
+            await model.connectDesktop(startServer: false)
+            XCTAssertTrue(model.desktopPaired)
+            await model.disconnectDesktop()
+            _ = try await model.signInHelper(port: model.port, forCodex: false)
+            let copied = await model.copyConfiguration(for: .generic, helper: "")
+            XCTAssertTrue(copied)
+            XCTAssertTrue(board.string(forType: .string)?.contains(original) == true)
+            XCTAssertEqual(tokens.reads.withLock { $0 }, reads)
+            await model.rotateToken()
+            let replacement = try XCTUnwrap(tokens.token.withLock { $0 })
+            XCTAssertNotEqual(original, replacement)
+            _ = try await model.signInHelper(port: model.port, forCodex: true)
+            XCTAssertEqual(received.withLock { $0 }, [original, original, replacement])
+            await model.setPaused(true)
+            try tokens.remove()
+            await model.setPaused(false)
+            XCTAssertFalse(model.isServing)
+            XCTAssertFalse(model.hasToken)
+            let staleCopy = await model.copyToken()
+            XCTAssertFalse(staleCopy)
+            XCTAssertNil(board.string(forType: .string))
+        }
+    #endif
+
+    func testHelperSetupFailuresLeaveNoPartialSignIn() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let helper = AgentHelper(prepare: { _, plugin in
+            if plugin { throw AgentSetupAvailability.Block.invalidHelper }
+            return nil
+        }, signIn: { _, _ in XCTFail("Unexpected sign-in") })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, helper: helper) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let reads = tokens.reads.withLock { $0 }
+        do {
+            _ = try await model.signInHelper(port: model.port, forCodex: true)
+            XCTFail("Expected verification to fail.")
+        } catch AgentSetupAvailability.Block.invalidHelper {}
+        XCTAssertEqual(tokens.reads.withLock { $0 }, reads)
+        XCTAssertFalse(model.isBusy)
+        tokens.locked.withLock { $0 = true }
+        do {
+            _ = try await model.signInHelper(port: model.port, forCodex: false)
+            XCTFail("Expected Keychain access to fail.")
+        } catch AgentHelper.Failure.credentials {}
+        XCTAssertTrue(model.isServing)
+        tokens.locked.withLock { $0 = false }
+        try tokens.remove()
+        do {
+            _ = try await model.signInHelper(port: model.port, forCodex: false)
+            XCTFail("Expected the missing credential to stop the listener.")
+        } catch AgentHelper.Failure.credentials {}
+        XCTAssertFalse(model.hasToken)
+        XCTAssertFalse(model.isServing)
+        XCTAssertFalse(model.isBusy)
+        XCTAssertNotNil(model.errorMessage)
+        await model.setEnabled(true)
+        XCTAssertTrue(model.isServing)
+    }
+
+    func testRevokeDuringPluginPreparationPreventsSignIn() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let entered = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        let helper = AgentHelper(prepare: { _, _ in
+            entered.continuation.yield()
+            XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+            return nil
+        }, signIn: { _, _ in XCTFail("Revocation should prevent delivery.") })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, helper: helper) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let task = Task { try await model.signInHelper(port: model.port, forCodex: true) }
+        for await _ in entered.stream { break }
+        XCTAssertFalse(model.isBusy)
+        await model.revokeToken()
+        XCTAssertFalse(model.isServing)
+        XCTAssertNil(try tokens.load())
+        release.signal()
+        do {
+            _ = try await task.value
+            XCTFail("The plugin must not open after revocation.")
+        } catch AgentHelper.Failure.changed {}
+        XCTAssertFalse(model.isBusy)
+    }
+
+    func testCancellingAKeychainReadAllowsAnotherSignInBeforeTheReadReturns() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let delivered = Mutex<[Int]>([])
+        let helper = AgentHelper(prepare: { _, _ in nil }, signIn: { port, _ in
+            delivered.withLock { $0.append(port) }
+        })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, helper: helper) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let entered = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        tokens.beforeRead.withLock { hook in
+            hook = {
+                entered.continuation.yield()
+                XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+            }
+        }
+        defer { release.signal() }
+        let setup = Task { try await model.signInHelper(port: model.port, forCodex: true) }
+        for await _ in entered.stream { break }
+        tokens.beforeRead.withLock { $0 = nil }
+        setup.cancel()
+        do {
+            _ = try await setup.value
+            XCTFail("The cancelled sign-in should not finish.")
+        } catch AgentHelper.Failure.changed {}
+        XCTAssertTrue(model.isServing)
+        XCTAssertTrue(model.hasToken)
+        XCTAssertTrue(delivered.withLock { $0.isEmpty })
+        _ = try await model.signInHelper(port: model.port, forCodex: false)
+        XCTAssertEqual(delivered.withLock { $0 }, [model.port])
+    }
+
+    func testPendingHelperLoginDoesNotBlockServerControlsOrSurviveCancellation() async throws {
+        enum Action: CaseIterable { case pause, revoke, rotate, port, stop, cancel }
+        for action in Action.allCases {
+            let (store, defaults, tokens) = try fixture()
+            let entered = AsyncStream<Void>.makeStream()
+            let release = DispatchSemaphore(value: 0)
+            let helper = AgentHelper(prepare: { _, _ in nil }, signIn: { _, _ in
+                entered.continuation.yield()
+                XCTAssertEqual(release.wait(timeout: .now() + 5), .success, "\(action)")
+                XCTAssertTrue(Task.isCancelled, "\(action)")
+            })
+            let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, helper: helper) { _, token, _, observer in
+                Endpoint(token: token, observer: observer, fail: false)
+            }
+            store.agentServer = model
+            await model.setEnabled(true)
+            let initial = try XCTUnwrap(tokens.load())
+            let task = Task { try await model.signInHelper(port: model.port, forCodex: false) }
+            for await _ in entered.stream { break }
+            XCTAssertFalse(model.isBusy)
+            switch action {
+            case .pause:
+                await model.setPaused(true)
+                XCTAssertFalse(model.isServing)
+            case .revoke:
+                await model.revokeToken()
+                XCTAssertNil(try tokens.load())
+                XCTAssertFalse(model.isServing)
+            case .rotate:
+                await model.rotateToken()
+                XCTAssertNotEqual(try tokens.load(), initial)
+            case .port:
+                await model.setPort(8188)
+                XCTAssertEqual(model.port, 8188)
+            case .stop:
+                await model.setEnabled(false)
+                XCTAssertFalse(model.isServing)
+            case .cancel:
+                task.cancel()
+                XCTAssertTrue(model.isServing)
+            }
+            release.signal()
+            do {
+                _ = try await task.value
+                XCTFail("Unexpected sign-in after \(action)")
+            } catch AgentHelper.Failure.changed {}
+            XCTAssertFalse(model.isBusy)
+            await model.shutdown()
+        }
+    }
+
+    func testShutdownReapsTheHelperAfterCredentialDelivery() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/cat")
+        let input = Pipe(), output = Pipe()
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+        // Keep cat waiting for input after it echoes the test value. Only the
+        // sign-in worker can stop it before shutdown returns.
+        let extraWriter = dup(input.fileHandleForWriting.fileDescriptor)
+        guard extraWriter >= 0 else { return XCTFail("Couldn’t keep the test pipe open.") }
+        defer { close(extraWriter) }
+        let helper = AgentHelper(prepare: { _, _ in nil }, signIn: { _, _ in
+            var requirement: SecRequirement?
+            guard SecRequirementCreateWithString("anchor apple" as CFString, [], &requirement) == errSecSuccess,
+                  let requirement else { throw AgentSetupAvailability.Block.invalidHelper }
+            try AgentHelper.deliverCredential(
+                child, writer: input.fileHandleForWriting, secret: "test", requirement: requirement
+            )
+        })
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, helper: helper) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let setup = Task { try await model.signInHelper(port: model.port, forCodex: false) }
+        let echo = try await Task.detached {
+            let reader = output.fileHandleForReading
+            var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            guard Darwin.poll(&descriptor, 1, 5000) > 0 else { throw POSIXError(.ETIMEDOUT) }
+            return reader.availableData
+        }.value
+        XCTAssertEqual(echo, Data("test".utf8))
+        XCTAssertTrue(child.isRunning)
+        XCTAssertTrue(model.hasPendingWork)
+        await model.shutdown()
+        XCTAssertFalse(model.isServing)
+        XCTAssertFalse(child.isRunning)
+        if !child.isRunning { XCTAssertEqual(child.terminationReason, .uncaughtSignal) }
+        do {
+            _ = try await setup.value
+            XCTFail("Sign-in survived shutdown.")
+        } catch AgentHelper.Failure.changed {}
+        XCTAssertFalse(model.hasPendingWork)
     }
 
     func testManualSetupOnlyConfirmsFreshSuccessAndPreservesSharingAndResearch() async throws {
@@ -559,6 +853,79 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(try tokens.load(), original)
     }
 
+    func testPrivateHTTPConfigurationIncludesOnlyTheActiveEndpointAndTokenAndClearsOnRotation() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, setupPasteboard: board) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        let stopped = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertFalse(stopped)
+        await model.setPort(8392)
+        await model.setEnabled(true)
+        let reads = tokens.reads.withLock { $0 }
+        let preview = AgentSetupMethod.http.payload(for: .other, port: model.port, helper: "")
+        XCTAssertTrue(preview.contains("Bearer ••••••••"))
+        XCTAssertEqual(tokens.reads.withLock { $0 }, reads)
+        let didCopy = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertTrue(didCopy)
+        let copied = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertTrue(board.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(copied.utf8)) as? [String: Any])
+        XCTAssertEqual(Set(parsed.keys), ["url", "headers"])
+        XCTAssertEqual(parsed["url"] as? String, "http://127.0.0.1:8392/mcp")
+        let token = try XCTUnwrap(tokens.load())
+        XCTAssertEqual(parsed["headers"] as? [String: String], ["Authorization": "Bearer " + token])
+        XCTAssertEqual(copied.replacingOccurrences(of: token, with: "••••••••"), preview)
+        XCTAssertFalse(CodexPlugin.prompt.contains(token))
+        await model.rotateToken()
+        XCTAssertNil(board.string(forType: .string))
+        let copiedAgain = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertTrue(copiedAgain)
+        XCTAssertNotEqual(board.string(forType: .string), copied)
+        await model.revokeToken()
+        XCTAssertNil(board.string(forType: .string))
+    }
+
+    func testPrivateHTTPConfigurationLeavesClipboardAloneWhenUnavailableAndAfterAnotherCopy() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens, setupPasteboard: board) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        await model.setEnabled(true)
+        let success = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertTrue(success)
+        let path = "/Applications/Neon Ink.app/Contents/Helpers/neonink"
+        let command = AgentSetupMethod.customConnector.payload(for: .grokBot, port: model.port, helper: path)
+        XCTAssertTrue(model.copySetupText(command))
+        XCTAssertFalse(board.types?.contains(.init("org.nspasteboard.ConcealedType")) == true)
+        let change = board.changeCount
+        tokens.locked.withLock { $0 = true }
+        let locked = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertFalse(locked)
+        XCTAssertTrue(model.isServing)
+        XCTAssertNil(model.errorMessage)
+        tokens.locked.withLock { $0 = false }
+        await model.setPaused(true)
+        let paused = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertFalse(paused)
+        await model.setPaused(false)
+        let cancelled = Task { await model.copyConfiguration(for: .generic, helper: "") }
+        cancelled.cancel()
+        let result = await cancelled.value
+        XCTAssertFalse(result)
+        await model.shutdown()
+        let stopped = await model.copyConfiguration(for: .generic, helper: "")
+        XCTAssertFalse(stopped)
+        XCTAssertEqual(board.changeCount, change)
+        XCTAssertEqual(board.string(forType: .string), path)
+    }
+
     func testKeychainCopyFailureDoesNotResumePausedServerOrHideMissingToken() async throws {
         let (store, defaults, tokens) = try fixture()
         let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
@@ -608,6 +975,11 @@ final class AgentServerModelTests: XCTestCase {
         let token = try XCTUnwrap(tokens.load())
         let initial = LoopbackMCPClient(port: try XCTUnwrap(initialPort), token: token)
         defer { initial.invalidate() }
+        let text = MCPClientConfiguration.generic.privateConfiguration(port: try XCTUnwrap(initialPort), helper: "", token: token)
+        let export = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        let headers = try XCTUnwrap(export["headers"] as? [String: String])
+        let connected = try await initial.postRaw(method: "server/discover", authorization: headers["Authorization"], includeDefaultAuth: false)
+        XCTAssertEqual(connected.statusCode, 200)
         _ = try await initial.discover()
         let first = try await setup(confirmed)
         XCTAssertTrue(first)
@@ -882,8 +1254,32 @@ final class AgentServerModelTests: XCTestCase {
             try assertRefusesAdHocHelper(in: root, team: "ABCDE12345")
         }
 
+        func testDemoAcceptsOnlyThePinnedHelper() throws {
+            let files = FileManager.default
+            let root = try makeTempDirectory()
+            defer { try? files.removeItem(at: root) }
+            let helper = root.appendingPathComponent("neonink")
+            try files.copyItem(at: Self.builtHelper, to: helper)
+            try sign(helper, identity: "-")
+            var code: SecStaticCode?
+            var info: CFDictionary?
+            XCTAssertEqual(SecStaticCodeCreateWithPath(helper as CFURL, [], &code), errSecSuccess)
+            XCTAssertEqual(SecCodeCopySigningInformation(try XCTUnwrap(code), [], &info), errSecSuccess)
+            let hash = try XCTUnwrap((info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data)
+            let hex = hash.map { String(format: "%02x", $0) }.joined()
+            let requirement = try XCTUnwrap(AgentHelper.developmentRequirement(hash: hex))
+            let copy = root.appendingPathComponent("copy")
+            try files.copyItem(at: helper, to: copy)
+            XCTAssertTrue(AgentHelper.verifiedHelper(copy, requirement: requirement))
+            let other = try XCTUnwrap(AgentHelper.developmentRequirement(hash: String(repeating: "0", count: 40)))
+            XCTAssertFalse(AgentHelper.verifiedHelper(copy, requirement: other))
+            for invalid in ["", String(hex.dropLast()), hex + "0", String(repeating: "g", count: 40)] {
+                XCTAssertNil(AgentHelper.developmentRequirement(hash: invalid))
+            }
+        }
+
         private func sign(_ helper: URL, identity: String) throws {
-            try run("/usr/bin/codesign", ["--force", "--identifier", ClaudeDesktop.helperIdentifier, "--options", "runtime",
+            try run("/usr/bin/codesign", ["--force", "--identifier", AgentHelper.helperIdentifier, "--options", "runtime",
                                           "--timestamp=none", "--sign", identity, helper.path])
         }
 
@@ -905,14 +1301,14 @@ final class AgentServerModelTests: XCTestCase {
 
         /// Checks both the file and the running process. The secret is valid, so a helper that received it would save it.
         private func assertRefuses(_ helper: URL, in root: URL, team: String) throws {
-            let requirement = try XCTUnwrap(ClaudeDesktop.helperRequirement(team: team))
-            XCTAssertFalse(ClaudeDesktop.verifiedHelper(helper, requirement: requirement))
+            let requirement = try XCTUnwrap(AgentHelper.helperRequirement(team: team))
+            XCTAssertFalse(AgentHelper.verifiedHelper(helper, requirement: requirement))
             let state = root.appendingPathComponent("\(UUID().uuidString)/state.json")
             try FileManager.default.createDirectory(at: state.deletingLastPathComponent(), withIntermediateDirectories: true)
             let environment = ["NEONINK_DESKTOP_QA_STATE": state.path]
             let secret = LoopbackMCPClient.makeBearerToken()
             XCTAssertThrowsError(try Self.runQAHelper(helper, secret: secret, environment: environment, team: team)) {
-                XCTAssertEqual($0 as? DesktopAvailability.Block, .invalidHelper)
+                XCTAssertEqual($0 as? AgentSetupAvailability.Block, .invalidHelper)
             }
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: state.deletingLastPathComponent().path), [])
         }
@@ -929,7 +1325,7 @@ final class AgentServerModelTests: XCTestCase {
             defer { try? files.removeItem(at: root) }
             try files.copyItem(at: Self.builtHelper, to: helper)
             try sign(helper, identity: identity)
-            let shipped = try team.map { try XCTUnwrap(ClaudeDesktop.helperRequirement(team: $0)) }
+            let shipped = try team.map { try XCTUnwrap(AgentHelper.helperRequirement(team: $0)) }
             if let team {
                 try assertRefuses(helper, in: root, team: team == "ABCDE12345" ? "ABCDE12346" : "ABCDE12345")
                 try assertRefusesAdHocHelper(in: root, team: team)
@@ -937,7 +1333,7 @@ final class AgentServerModelTests: XCTestCase {
 
             // Launch what Claude would launch: the command from the manifest in the unpacked extension.
             let package = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: Data([0])) { copy in
-                shipped.map { ClaudeDesktop.verifiedHelper(copy, requirement: $0) } ?? true
+                shipped.map { AgentHelper.verifiedHelper(copy, requirement: $0) } ?? true
             }
             defer { try? files.removeItem(at: package.deletingLastPathComponent()) }
             let installed = root.appendingPathComponent("Extension")
@@ -947,7 +1343,7 @@ final class AgentServerModelTests: XCTestCase {
             let launch = try XCTUnwrap(server["mcp_config"] as? [String: Any])
             let command = try XCTUnwrap(launch["command"] as? String).replacingOccurrences(of: "${__dirname}", with: installed.path)
             try run("/usr/bin/codesign", ["--verify", "--strict", command])
-            if let shipped { XCTAssertTrue(ClaudeDesktop.verifiedHelper(URL(fileURLWithPath: command), requirement: shipped)) }
+            if let shipped { XCTAssertTrue(AgentHelper.verifiedHelper(URL(fileURLWithPath: command), requirement: shipped)) }
             try await desktopJourney(signedHelper: helper, keychain: keychain, team: team, launch: URL(fileURLWithPath: command),
                                      arguments: XCTUnwrap(launch["args"] as? [String]))
         }
@@ -955,11 +1351,11 @@ final class AgentServerModelTests: XCTestCase {
 
     private nonisolated static func runQAHelper(_ helper: URL, secret: String?, environment: [String: String], team: String? = nil) throws {
         if let team {
-            guard let shipped = ClaudeDesktop.helperRequirement(team: team) else { throw ClaudeDesktop.SetupError.keychain }
+            guard let shipped = AgentHelper.helperRequirement(team: team) else { throw ClaudeDesktop.SetupError.keychain }
             return try ClaudeDesktop.runHelper(helper, secret: secret, requirement: shipped, environment: environment)
         }
         var requirement: SecRequirement?
-        let expression = "identifier \"\(ClaudeDesktop.helperIdentifier)\""
+        let expression = "identifier \"\(AgentHelper.helperIdentifier)\""
         guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
               let requirement else { throw ClaudeDesktop.SetupError.keychain }
         try ClaudeDesktop.runHelper(helper, secret: secret, requirement: requirement, environment: environment)

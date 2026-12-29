@@ -33,7 +33,7 @@ open PATH [--heading TITLE]
 skill
 auth login | auth logout
 status | doctor
-mcp
+mcp [--port PORT]
 tools | schema TOOL | call TOOL [JSON | --stdin]
 
 \(Command.commands.map(\.usage).joined(separator: "\n"))
@@ -42,7 +42,7 @@ Use a shared library name or UUID for LIB. Paths are relative to the library.
 Use --key=value for option values starting with --.
 Pipe UTF-8 content to --stdin. Create, update and replace preview unless you add --apply.
 Saves stay out of Inbox by default. Use review only when a person’s attention is needed.
-Use Settings → Agents → Copy Token, then run pbpaste | neonink auth login.
+In Neon Ink, open Settings → Agents → Command Line and choose Save Sign-In.
 Set NEON_INK_MCP_PORT for a custom port or NEON_INK_MCP_TOKEN for automation.
 Agent apps can run neonink mcp to connect over stdio.
 """
@@ -153,10 +153,6 @@ if CommandLine.arguments.count == 2 {
         signal(SIGPIPE, SIG_IGN)
         await DesktopBridge().run()
         exit(0)
-    case "mcp":
-        signal(SIGPIPE, SIG_IGN)
-        await DesktopBridge(client: .configured, connection: { try Credentials.connection() }).run()
-        exit(0)
     case "desktop-pair", "desktop-forget":
         signal(SIGPIPE, SIG_IGN)
         do {
@@ -189,6 +185,21 @@ if words.isEmpty || showHelp {
 
 if words == ["skill"], !json { print(skill); exit(0) }
 do {
+    if words.first == "mcp", !json {
+        // Some local connectors have Command and Arguments fields but no environment editor.
+        let port: Int?
+        if words.count == 1 {
+            port = nil
+        } else {
+            guard words.count == 3, words[1] == "--port", let value = Int(words[2]), (1024...65535).contains(value) else {
+                throw Failure("Use neonink mcp or neonink mcp --port PORT with a port from 1024 to 65535.")
+            }
+            port = value
+        }
+        signal(SIGPIPE, SIG_IGN)
+        await DesktopBridge(client: .configured, connection: { try Credentials.connection(port: port) }).run()
+        exit(0)
+    }
     let result: Object = words == ["skill"] ? ["skill": skill] : try await run(words)
     if !json, let command = words.first, ["read", "section"].contains(command), let content = result["content"] as? String {
         FileHandle.standardOutput.write(Data(content.utf8))

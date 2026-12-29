@@ -18,21 +18,21 @@ public actor DesktopBridge {
         var unavailable: String {
             switch self {
             case .claudeDesktop: "Open Neon Ink and resume access in Settings → Agents. If needed, reconnect Claude Desktop."
-            case .configured: "Can’t reach Neon Ink. Open it and check that the server is running in Settings → Agents. If the port changed, copy the example again."
+            case .configured: "Can’t reach Neon Ink. Open it and check that the server is running in Settings → Agents. If the port changed, set up this app again."
             }
         }
 
         var missingCredentials: String {
             switch self {
             case .claudeDesktop: unavailable
-            case .configured: "Can’t find a Neon Ink token. Set NEON_INK_MCP_TOKEN and restart this app, or run neonink auth login. Check that NEON_INK_MCP_PORT matches Settings → Agents."
+            case .configured: "Can’t find a Neon Ink sign-in. In Neon Ink, open Settings → Agents → Command Line and choose Save Sign-In. For manual setup, check NEON_INK_MCP_TOKEN."
             }
         }
 
         var rejected: String {
             switch self {
             case .claudeDesktop: "Reconnect Claude Desktop in Neon Ink → Settings → Agents."
-            case .configured: "Neon Ink didn’t accept the token. Copy the current token in Settings → Agents. Update NEON_INK_MCP_TOKEN and restart this app, or run neonink auth login again."
+            case .configured: "Neon Ink didn’t accept the token. Choose Save Sign-In in Settings → Agents → Command Line. If you set NEON_INK_MCP_TOKEN, update it and restart this app."
             }
         }
     }

@@ -8,6 +8,25 @@ import XCTest
 
 @MainActor
 final class DesktopBridgeTests: XCTestCase {
+    func testDesktopWorkspaceRoundTripKeepsExistingInstallsAndSeparatesDemos() throws {
+        let standard = DesktopWorkspace(state: DesktopEndpoint.defaultState)
+        XCTAssertEqual(standard.environment, [:])
+        XCTAssertEqual(try DesktopWorkspace(environment: [:]).state, DesktopEndpoint.defaultState)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = DesktopWorkspace(state: root.appendingPathComponent("one/state.json"))
+        let second = DesktopWorkspace(state: root.appendingPathComponent("two/state.json"))
+        XCTAssertEqual(first.environment.count, 1)
+        XCTAssertEqual(try DesktopWorkspace(environment: first.environment).state, first.state)
+        XCTAssertNotEqual(first.state, second.state)
+        XCTAssertNotEqual(first.state, standard.state)
+        XCTAssertFalse(first.state.path.contains(root.lastPathComponent))
+        let variable = try XCTUnwrap(first.environment.keys.first)
+        let identifier = try XCTUnwrap(first.environment[variable])
+        for invalid in ["", "..", "state-../../credentials", String(identifier.dropLast()), identifier + "/state.json", identifier.uppercased()] {
+            XCTAssertThrowsError(try DesktopWorkspace(environment: [variable: invalid]))
+        }
+    }
+
     func testFramingOversizeRecoveryAndNotifications() async throws {
         let replies = Mutex<[Data]>([])
         let bridge = DesktopBridge(connection: { throw URLError(.cannotConnectToHost) }, output: { data in

@@ -212,7 +212,14 @@ struct NeonInkApp: App {
         if let idx = args.firstIndex(of: "--state-path"), args.indices.contains(idx + 1) {
             persistence = PersistenceStore(fileURL: URL(fileURLWithPath: args[idx + 1]))
         } else {
-            persistence = PersistenceStore()
+            #if DEBUG
+                // Opening the packaged demo in Finder should reopen its own libraries.
+                persistence = AgentHelper.isDemo
+                    ? PersistenceStore(fileURL: Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("state.json"))
+                    : PersistenceStore()
+            #else
+                persistence = PersistenceStore()
+            #endif
         }
         let createdStore = AppStore(persistence: persistence, autoLaunchRestore: true)
         createdStore.sourceEditor.session.startAutosaving()
@@ -376,17 +383,15 @@ struct NeonInkApp: App {
                 prepareShutdown: {
                     store.agentServer.prepareToQuit()
                     let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
-                    let busy = store.agentServer.isBusy || store.agentServer.isStopping
                     return store.usage.needsFlush || AppLifecyclePolicy.shouldDeferTermination(
                         hasPendingLibraryRemovalCleanup: needsLibraryCleanup,
                         agentServerIsRunning: store.agentServer.isRunning,
-                        agentServerIsBusy: busy
+                        agentServerIsBusy: store.agentServer.hasPendingWork
                     )
                 },
                 runShutdownCleanup: {
                     let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
-                    let busy = store.agentServer.isBusy || store.agentServer.isStopping
-                    let needsAgentShutdown = store.agentServer.isRunning || busy
+                    let needsAgentShutdown = store.agentServer.isRunning || store.agentServer.hasPendingWork
                     let shutdownTask: Task<Void, Never>? = needsAgentShutdown
                         ? Task { @MainActor in await store.agentServer.shutdown() }
                         : nil

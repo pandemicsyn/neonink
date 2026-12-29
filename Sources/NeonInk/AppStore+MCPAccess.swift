@@ -7,6 +7,20 @@ enum MCPRevocationOutcome {
     case failed(Error)
 }
 
+extension AppStore {
+    var agentReachableLibraries: [LibraryRecord] {
+        libraries.filter { mcpGrantStatus(for: $0.id).effectiveLevel != .off && !offlineLibraryIDs.contains($0.id) }
+    }
+
+    var agentSharingScope: AgentServicePresentation.SharingScope {
+        AgentServicePresentation.sharingScope(
+            libraries: libraries, grantStatuses: mcpGrantStatusesByLibrary,
+            offlineLibraryIDs: offlineLibraryIDs, storeErrorMessage: mcpAccessStoreErrorMessage,
+            serving: agentServer.isServing
+        )
+    }
+}
+
 public extension AppStore {
     func mcpAccessLevel(for libraryID: UUID) -> MCPAccessLevel {
         mcpAccessLevelsByLibrary[libraryID] ?? .off
