@@ -40,6 +40,14 @@ package enum CitationPlacement {
 
         for block in Document(parsing: body, options: [.disableSmartOpts]).children {
             guard let range = block.range, range.lowerBound.line <= line, range.upperBound.line >= line else { continue }
+            // Only the original block must survive a caret insertion. cmark
+            // trims trailing spaces and empty list items have no text span.
+            // The second pass checks the probe's inline context.
+            if bounds.isEmpty {
+                if block is Paragraph { return true }
+                guard block is UnorderedList, let marker = raw.prefixMatch(of: #/^ {0,3}[-*+] +/#) else { return false }
+                return column > marker.output.utf8.count
+            }
             let paragraph: Paragraph
             let textColumn: Int
             if let prose = block as? Paragraph {
@@ -58,7 +66,7 @@ package enum CitationPlacement {
                 let content = marker.output.utf8.count + 1
                 let markerColumn = raw.prefix(while: { $0 == " " }).count + 1
                 textColumn = !replacing && column == markerColumn ? content : column
-                guard textColumn >= content, replacing || end > textColumn else { return false }
+                guard textColumn >= content, end > textColumn else { return false }
                 paragraph = prose
             }
             for child in paragraph.children {

@@ -203,6 +203,10 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
             }
         }
         XCTAssertTrue(CitationPlacement.allowsLink(NSRange(location: 2, length: 0), in: "- Buy film"))
+        for (line, offset) in [("See ", 4), ("See \nnext", 4), ("- ", 2), ("**bold**", 8)] {
+            XCTAssertTrue(CitationPlacement.allowsLink(NSRange(location: offset, length: 0), in: line), line)
+        }
+        XCTAssertFalse(CitationPlacement.allowsLink(NSRange(location: 5, length: 0), in: "---  "))
         let bullet = "- Buy film"
         XCTAssertFalse(CitationPlacement.allowsLink(NSRange(location: 0, length: bullet.utf16.count), in: bullet))
         XCTAssertTrue(CitationPlacement.allowsLink(NSRange(location: 2, length: 8), in: bullet))
