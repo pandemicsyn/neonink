@@ -54,6 +54,13 @@ private actor Router {
     """#
 }
 
+private actor WritingToolSpy: SuggestionProvider, VoiceEditProvider {
+    private(set) var stops = 0
+    func stop() { stops += 1 }
+    func reply(to _: SuggestionRequest, allowed _: @escaping @MainActor () -> Bool) async throws -> String { "<fill> stop here</fill>" }
+    func edit(_ prompt: String, system _: String, allowed _: @escaping @MainActor () -> Bool) async throws -> String { "voice reply" }
+}
+
 /// Never answers, and records when it’s told to give up.
 private actor Endless: SuggestionProvider {
     private(set) var started = 0
@@ -140,6 +147,144 @@ final class SuggestionServiceTests: XCTestCase {
         let saved = try String(contentsOf: folder.appendingPathComponent("suggestions.json"), encoding: .utf8)
         for text in [saved, String(decoding: data, as: UTF8.self)] { XCTAssertFalse(text.contains("sk-or-test")) }
         XCTAssertFalse(saved.contains("differ"))
+    }
+
+    private func editSavedSettings(_ edit: (inout [String: Any]) -> Void) throws {
+        let url = folder.appendingPathComponent("suggestions.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        edit(&object)
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+    }
+
+    func testLegacyMissingKeyAndOffServicePreserveLibraryChoices() async throws {
+        XCTAssertTrue(service().preselectLibraries)
+        _ = try await ready()
+        try editSavedSettings { $0["hasKey"] = false; $0["paused"] = nil }
+        let migrated = service()
+        try await migrated.replaceKey(with: "voice-key")
+        XCTAssertFalse(migrated.isEnabled(for: library))
+        try editSavedSettings { $0["service"] = nil; $0["paused"] = nil; $0["model"] = nil }
+        let off = service()
+        XCTAssertFalse(off.preselectLibraries)
+        XCTAssertTrue(off.isOn(for: library))
+        XCTAssertFalse(off.isOn(for: UUID()))
+    }
+
+    func testUnknownVoiceChoiceDoesNotInheritAutocompleteOrEraseGrants() async throws {
+        let initial = try await ready()
+        try initial.setVoiceInstructions("Keep headings.")
+        try editSavedSettings { $0["voiceEnabled"] = true; $0["voiceChoice"] = ["kind": "future", "routing": "speed"] }
+        let restored = service()
+        XCTAssertFalse(restored.voiceEnabled)
+        XCTAssertTrue(restored.isEnabled(for: library))
+        XCTAssertEqual(restored.voiceInstructions, "Keep headings.")
+    }
+
+    func testCatalogRefreshUpdatesBothSavedModelsWithoutSelectingADefault() async throws {
+        let initial = try await ready()
+        let model = try XCTUnwrap(initial.model)
+        let stale = SuggestionModel(id: model.id, name: "Old", reasoning: nil, promptPrice: nil, completionPrice: nil)
+        try initial.setModel(stale)
+        try initial.configureVoice(WritingChoice(kind: .openRouter, model: stale), instructions: "")
+        try await initial.loadModels(selectDefault: false)
+        let restored = service()
+        XCTAssertEqual(restored.model, model)
+        XCTAssertEqual(restored.voiceChoice?.model, model)
+        XCTAssertTrue(restored.voiceEnabled)
+    }
+
+    func testAlternateToolsStopOnlyAfterTheirLastFeatureIsDisabled() async throws {
+        let service = service()
+        let claude = WritingToolSpy()
+        let codex = WritingToolSpy()
+        service.alternateTools = ["sonnet": claude, "gpt-6-sol": codex]
+        let sonnet = WritingChoice(kind: .claude, tool: "sonnet")
+        try service.configureAutocomplete(sonnet, libraries: [library])
+        try service.configureVoice(WritingChoice(kind: .codex, tool: "gpt-6-sol"), instructions: "")
+        let reply = await service.suggest(request, for: library)
+        XCTAssertEqual(reply, " stop here")
+        let edit = try VoiceEdit(note: "One", selection: NSRange(location: 0, length: 0), transcript: "Add title")
+        let answer = try await service.voiceEdit(edit, for: library) { true }
+        XCTAssertEqual(answer, "voice reply")
+        try service.configureVoice(sonnet, instructions: "")
+        try service.pauseAutocomplete()
+        for _ in 0..<100 where await codex.stops == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        let codexStops = await codex.stops
+        let sharedStops = await claude.stops
+        XCTAssertEqual(codexStops, 1)
+        XCTAssertEqual(sharedStops, 0)
+        try service.setVoiceEnabled(false)
+        for _ in 0..<100 where await claude.stops == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        let finalStops = await claude.stops
+        XCTAssertEqual(finalStops, 1)
+        try await service.setKind(.codex)
+        XCTAssertEqual(service.autocomplete?.tool, "gpt-6-luna")
+    }
+
+    func testIndependentWritingModelsSurviveRelaunchAndPause() async throws {
+        let initial = try await ready()
+        let voice = WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.model), routing: .balanced)
+        let completion = WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.models.first { $0.id == "a/thinker" }))
+        try initial.configureVoice(voice, instructions: "Keep headings.")
+        try initial.configureAutocomplete(completion, libraries: [library])
+        let restored = service()
+        XCTAssertEqual(restored.autocomplete, completion)
+        XCTAssertEqual(restored.voiceChoice, voice)
+        XCTAssertEqual(restored.voiceInstructions, "Keep headings.")
+        _ = await restored.suggest(request, for: library)
+        try restored.pauseAutocomplete()
+        XCTAssertFalse(restored.isEnabled(for: library))
+        XCTAssertTrue(restored.isOn(for: library))
+        let edit = try VoiceEdit(note: "One", selection: NSRange(location: 0, length: 0), transcript: "Add a title")
+        _ = try await restored.voiceEdit(edit, for: library) { true }
+        let bodies = await router.requests.compactMap(\.httpBody)
+        let models = try bodies.map { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }.compactMap { $0?["model"] as? String }
+        XCTAssertEqual(models, ["a/thinker", "anthropic/claude-haiku-5.5"])
+        try restored.setVoiceEnabled(false)
+        XCTAssertFalse(service().voiceEnabled)
+        XCTAssertEqual(service().voiceChoice, voice)
+        XCTAssertTrue(service().autocompletePaused)
+    }
+
+    func testLegacyVoiceOptInKeepsOriginalRecipientWhenConfiguringAutocomplete() async throws {
+        let legacy = try await ready()
+        try legacy.setVoiceEnabled(true)
+        let original = legacy.voiceChoice
+        let updated = service()
+        try await updated.loadModels(selectDefault: false)
+        let other = try XCTUnwrap(updated.models.first { $0.id == "a/thinker" })
+        try updated.configureAutocomplete(WritingChoice(kind: .openRouter, model: other), libraries: [library])
+        XCTAssertEqual(service().voiceChoice, original)
+        XCTAssertTrue(service().voiceEnabled)
+        try await updated.replaceKey(with: nil)
+        XCTAssertFalse(updated.voiceEnabled)
+        try await updated.replaceKey(with: "new-key")
+        XCTAssertFalse(updated.voiceEnabled)
+        XCTAssertFalse(updated.isEnabled(for: library))
+        XCTAssertTrue(updated.isOn(for: library))
+    }
+
+    func testTestingADraftModelLeavesTheSavedChoiceAlone() async throws {
+        let initial = try await ready()
+        let saved = initial.autocomplete
+        let draft = WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.models.first { $0.id == "a/thinker" }))
+        try await initial.testAutocomplete(draft)
+        let body = await router.requests.last?.httpBody
+        let request = try JSONSerialization.jsonObject(with: XCTUnwrap(body)) as? [String: Any]
+        XCTAssertEqual(request?["model"] as? String, "a/thinker")
+        XCTAssertEqual(service().autocomplete, saved)
+    }
+
+    func testVoiceOnlySetupDoesNotActivateAutocomplete() async throws {
+        let first = service()
+        try await first.replaceKey(with: "key")
+        try await first.loadModels(selectDefault: false)
+        XCTAssertNil(first.model)
+        try first.configureVoice(WritingChoice(kind: .openRouter, model: try XCTUnwrap(first.models.first)), instructions: "")
+        XCTAssertTrue(service().voiceEnabled)
+        XCTAssertNil(service().autocomplete)
+        XCTAssertFalse(first.isEnabled(for: library))
+        XCTAssertThrowsError(try first.configureVoice(WritingChoice(kind: .claude, tool: "invalid"), instructions: ""))
     }
 
     func testVoiceOptInPersistsIndependentlyOfSuggestions() async throws {
@@ -322,12 +467,15 @@ final class SuggestionServiceTests: XCTestCase {
 
     func testKeychainAndSettingsAgreeWhenEitherFails() async throws {
         let service = try await ready()
+        try service.setVoiceEnabled(true)
         await keys.fail()
         do {
             try await service.replaceKey(with: nil)
             XCTFail("Removed without Keychain")
         } catch { XCTAssertEqual(error as? SuggestionError, .keychain) }
         XCTAssertTrue(service.hasKey, "Remove Key stays available")
+        XCTAssertTrue(service.voiceEnabled)
+        XCTAssertTrue(service.isEnabled(for: library))
         await keys.fail(false)
 
         // A folder in place of the settings file makes every save fail.

@@ -1,27 +1,48 @@
 import SwiftUI
 
-struct DictationMenu: View {
-    @Bindable var voice: EditorDictation
+struct DictationActions: View {
+    let voice: EditorDictation
+    let writeFirst: Bool
+    var shortcuts = false
 
     var body: some View {
-        Menu {
-            Button(voice.title) { voice.toggle() }
-                .disabled(voice.editing || (!voice.active && !voice.available))
-            Button(voice.editTitle) { voice.toggleEdit() }
-                .disabled(voice.active ? !voice.editing : !voice.available)
-            Button("Dictation Settings…") { voice.settings = true }
-                .disabled(voice.active)
-        } label: {
-            Label("Dictation", systemImage: voice.active ? "mic.fill" : "mic")
-        }
-        .help("Dictation (⌃⇧\(voice.shortcut.uppercased()))")
-        .popover(isPresented: $voice.settings) {
-            DictationSettings(voice: voice, models: voice.models).disabled(voice.active)
+        action(write: writeFirst)
+        action(write: !writeFirst)
+    }
+
+    @ViewBuilder private func action(write: Bool) -> some View {
+        let button = Button(voice.commandTitle(write: write)) { voice.performCommand(write: write) }
+            .disabled(!voice.commandEnabled(write: write))
+        if shortcuts {
+            let key = voice.commandShortcut(write: write, writeFirst: writeFirst)
+            button.keyboardShortcut(KeyEquivalent(key.first ?? "d"), modifiers: [.control, .shift])
+        } else {
+            button
         }
     }
 }
 
-private struct DictationSettings: View {
+struct DictationMenu: View {
+    let writeFirst: Bool
+    @Bindable var voice: EditorDictation
+
+    var body: some View {
+        Menu {
+            DictationActions(voice: voice, writeFirst: writeFirst)
+            Button("Dictation Settings…") { voice.settings = true }
+                .disabled(voice.active)
+        } label: {
+            Label(writeFirst ? "Write by Voice" : "Dictation", systemImage: voice.active ? "mic.fill" : "mic")
+        }
+        .help("\(writeFirst ? "Write by Voice" : "Dictation") (⌃⇧\(voice.shortcut.uppercased()))")
+        .popover(isPresented: $voice.settings) {
+            DictationSettings(writeFirst: writeFirst, voice: voice, models: voice.models).disabled(voice.active)
+        }
+    }
+}
+
+struct DictationSettings: View {
+    let writeFirst: Bool
     @Bindable var voice: EditorDictation
     @Bindable var models: DictationModels
     @State private var confirmRemoval = false
@@ -29,11 +50,12 @@ private struct DictationSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Dictation").font(.headline)
-            Picker("Shortcut", selection: $voice.shortcut) {
+            Picker(writeFirst ? "Write by Voice shortcut" : "Shortcut", selection: $voice.shortcut) {
                 ForEach(["d", "m", "v"], id: \.self) { key in Text("⌃⇧" + key.uppercased()).tag(key) }
             }
+            if writeFirst { Text("Press ⌃⇧E for local dictation.").foregroundStyle(.secondary) }
             Toggle("Hold shortcut to talk", isOn: $voice.hold)
-            Text(voice.hold ? "Release to insert. Escape cancels." : "Press again to insert. Escape cancels.")
+            Text(voice.hold ? "Release to finish. Escape cancels." : "Press again to finish. Escape cancels.")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
             Picker("Transcription", selection: $models.provider) {
@@ -78,7 +100,7 @@ struct DictationOverlay: View {
         VStack {
             if let writer = voice.writer, voice.phase == .retry {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("Edit by Voice", systemImage: "waveform").font(.headline).foregroundStyle(accent)
+                    Label("Write by Voice", systemImage: "waveform").font(.headline).foregroundStyle(accent)
                     ScrollView {
                         Text(voice.fallback).frame(maxWidth: .infinity, alignment: .leading)
                     }

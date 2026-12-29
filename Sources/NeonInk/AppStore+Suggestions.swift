@@ -17,6 +17,8 @@ extension AppStore {
             },
             isWord: { NSSpellChecker.shared.checkSpelling(of: $0, startingAt: 0).length == 0 }
         )
+        for model in WritingChoice.options(.claude).dropFirst() { service.alternateTools[model] = ClaudeCodeSuggestions(model: model) }
+        for model in WritingChoice.options(.codex).dropFirst() { service.alternateTools[model] = CodexSuggestions(model: model) }
         service.usage = usage
         return service
     }

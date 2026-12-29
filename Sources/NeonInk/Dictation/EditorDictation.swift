@@ -16,7 +16,21 @@ final class EditorDictation {
     }
 
     var editing: Bool { writer != nil }
-    var editTitle: String { editing ? (phase == .listening ? "Stop Recording" : "Cancel Voice Edit") : "Edit by Voice…" }
+
+    func commandTitle(write: Bool) -> String { write ? editTitle : title }
+
+    func commandEnabled(write: Bool) -> Bool { active ? editing == write : available }
+
+    func performCommand(write: Bool) {
+        guard commandEnabled(write: write) else { return }
+        if write { toggleEdit() } else { toggle() }
+    }
+
+    func commandShortcut(write: Bool, writeFirst: Bool) -> String {
+        write == writeFirst ? shortcut : "e"
+    }
+
+    var editTitle: String { editing ? (phase == .listening ? "Stop Recording" : "Cancel Voice Edit") : "Write by Voice…" }
 
     func toggleEdit() {
         if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
@@ -108,7 +122,7 @@ final class EditorDictation {
         }
     }
 
-    var title: String { active && !editing ? (phase == .listening ? "Stop Dictation" : "Cancel Dictation") : "Start Dictation" }
+    var title: String { active && !editing ? (phase == .listening ? "Stop Dictation" : "Cancel Dictation") : "Dictate on This Mac" }
 
     func attach(_ view: MarkdownSourceTextView, editor: AppEditorController, theme: ResolvedThemeSnapshot) {
         if self.view !== view {
@@ -142,6 +156,11 @@ final class EditorDictation {
     static func matches(_ event: NSEvent, shortcut: String) -> Bool {
         event.type == .keyDown && event.modifierFlags.intersection([.control, .shift, .command, .option]) == [.control, .shift]
             && event.charactersIgnoringModifiers?.lowercased() == shortcut
+    }
+
+    func recordingKey(_ event: NSEvent?, write: Bool, writeFirst: Bool) -> UInt16? {
+        guard let event, Self.matches(event, shortcut: commandShortcut(write: write, writeFirst: writeFirst)) else { return nil }
+        return event.keyCode
     }
 
     func toggle() {
@@ -241,7 +260,7 @@ final class EditorDictation {
             }
             guard self.phase == .preparing || self.phase == .listening else { return event }
             if event.type == .keyDown, event.isARepeat, event.keyCode == key,
-               Self.matches(event, shortcut: self.editing ? "e" : self.shortcut) { return nil }
+               Self.matches(event, shortcut: self.shortcut) || Self.matches(event, shortcut: "e") { return nil }
             if event.type == .keyUp, event.keyCode == heldKey {
                 self.releasedShortcut()
                 return nil
@@ -267,7 +286,7 @@ final class EditorDictation {
         self.preview = preview
         view.dictationPreview = preview
         let event = NSApp.currentEvent
-        let key = event.flatMap { Self.matches($0, shortcut: writer == nil ? shortcut : "e") ? $0.keyCode : nil }
+        let key = recordingKey(event, write: writer != nil, writeFirst: store.suggestionService.voiceEnabled)
         let heldKey = hold ? key : nil
         installMonitor(in: view, window: window, key: key, heldKey: heldKey)
         phase = .preparing
@@ -380,7 +399,7 @@ final class EditorDictation {
             } catch {
                 guard run == id else { return }
                 failure = !current() ? VoiceEdit.Failure.changed.localizedDescription :
-                    (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Suggestions and try again."
+                    (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Writing and try again."
                 phase = .retry
             }
         }
@@ -389,7 +408,7 @@ final class EditorDictation {
     static func apply(_ edit: (range: NSRange, text: String), in view: MarkdownSourceTextView, current: () -> Bool) -> Bool {
         // A single undoable edit can span folded passages between the requested changes.
         view.foldFilter?.reveal(edit.range, editing: true)
-        return current() && view.insertPlainLFText(edit.text, replacing: edit.range, actionName: "Edit by Voice")
+        return current() && view.insertPlainLFText(edit.text, replacing: edit.range, actionName: "Write by Voice")
     }
 
     static func spaced(_ transcript: String, in source: String, range: NSRange) -> String {

@@ -12,8 +12,37 @@ public enum SuggestionServiceKind: String, Codable, CaseIterable, Sendable {
 }
 
 /// How OpenRouter picks between the companies that run a model.
-public enum SuggestionRouting: String, CaseIterable, Sendable {
+public enum SuggestionRouting: String, Codable, CaseIterable, Sendable {
     case balanced, speed
+}
+
+/// The account belongs to the provider. Each writing feature selects its own model.
+package struct WritingChoice: Codable, Equatable, Sendable {
+    package var kind: SuggestionServiceKind
+    package var model: SuggestionModel?
+    package var routing: SuggestionRouting
+    package var tool: String?
+
+    package init(kind: SuggestionServiceKind, model: SuggestionModel? = nil, routing: SuggestionRouting = .speed, tool: String? = nil) {
+        self.kind = kind
+        self.model = kind == .openRouter ? model : nil
+        self.routing = routing
+        self.tool = kind == .openRouter ? nil : tool ?? Self.options(kind).first
+    }
+
+    package static func options(_ kind: SuggestionServiceKind) -> [String] {
+        switch kind {
+        case .claude: ["haiku", "sonnet", "opus"]
+        case .codex: ["gpt-6-luna", "gpt-6-sol", "gpt-6-astra"]
+        case .openRouter: []
+        }
+    }
+
+    package var name: String {
+        if let model { return model.name }
+        guard let tool else { return "Choose a model" }
+        return tool.replacingOccurrences(of: "gpt-6-", with: "GPT-6 ").capitalized.replacingOccurrences(of: "Gpt", with: "GPT")
+    }
 }
 
 /// Decides whether, where and how to ask for suggestions. Everything is off until someone
@@ -29,8 +58,32 @@ public final class SuggestionService {
         var routing: String?
         var voiceInstructions: String?
         var voiceEnabled: Bool?
+        var voiceChoice: WritingChoice?
+        var tool: String?
+        var paused: Bool?
         /// Tied to the folder, so a different folder at the same path has to opt in again.
         var libraries: [UUID: LibraryRootIdentity] = [:]
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            service = try values.decodeIfPresent(String.self, forKey: .service)
+            hasKey = try values.decode(Bool.self, forKey: .hasKey)
+            model = try values.decodeIfPresent(SuggestionModel.self, forKey: .model)
+            routing = try values.decodeIfPresent(String.self, forKey: .routing)
+            tool = try values.decodeIfPresent(String.self, forKey: .tool)
+            paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
+            libraries = try values.decode([UUID: LibraryRootIdentity].self, forKey: .libraries)
+            voiceInstructions = try values.decodeIfPresent(String.self, forKey: .voiceInstructions)
+            voiceEnabled = try values.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
+            // Only a missing choice can inherit the legacy shared provider.
+            if values.contains(.voiceChoice) {
+                voiceChoice = try? values.decode(WritingChoice.self, forKey: .voiceChoice)
+                if voiceChoice == nil { voiceEnabled = false }
+            }
+            if service == SuggestionServiceKind.openRouter.rawValue && !hasKey { paused = true }
+        }
     }
 
     private var state = State()
@@ -39,6 +92,7 @@ public final class SuggestionService {
     private let keys: any SuggestionKeyStore
     private let client: OpenRouterClient
     private let external: [SuggestionServiceKind: any SuggestionProvider]
+    @ObservationIgnored package var alternateTools: [String: any SuggestionProvider] = [:]
     private let registeredRoot: (UUID) -> LibraryRootIdentity?
     private let liveRoot: (UUID) -> LibraryRootIdentity?
     private let isWord: (String) -> Bool
@@ -83,11 +137,63 @@ public final class SuggestionService {
     // MARK: - Settings
 
     public var kind: SuggestionServiceKind? { state.service.flatMap(SuggestionServiceKind.init) }
-    public var voiceEnabled: Bool { isReady && state.voiceEnabled == true }
+    package var autocomplete: WritingChoice? {
+        kind.map { WritingChoice(kind: $0, model: model, routing: routing, tool: state.tool) }
+    }
+
+    // Older versions stored a shared provider. Keep its recipient until explicitly changed.
+    package var voiceChoice: WritingChoice? { state.voiceChoice ?? (state.voiceEnabled == true ? autocomplete : nil) }
+    package var preselectLibraries: Bool { state.service == nil && state.libraries.isEmpty && state.model == nil && state.paused == nil }
+    package var autocompletePaused: Bool { state.paused == true }
+    public var voiceEnabled: Bool { state.voiceEnabled == true && ready(voiceChoice) }
+
+    private func provider(_ choice: WritingChoice?) -> (any SuggestionProvider)? {
+        guard let choice, let tool = choice.tool, WritingChoice.options(choice.kind).contains(tool) else { return nil }
+        if tool == WritingChoice.options(choice.kind).first { return external[choice.kind] }
+        return alternateTools[tool]
+    }
+
+    private func ready(_ choice: WritingChoice?) -> Bool {
+        guard let choice else { return false }
+        return choice.kind == .openRouter ? state.hasKey && choice.model != nil && !changingKey : provider(choice) != nil
+    }
+
+    package func configureVoice(_ choice: WritingChoice, instructions: String) throws {
+        guard ready(choice) else { throw SuggestionError.unavailable }
+        let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
+        try update {
+            $0.voiceChoice = choice
+            $0.voiceEnabled = true
+            $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text
+        }
+    }
+
+    package func pauseAutocomplete() throws { try update { $0.paused = true } }
+
+    package func configureAutocomplete(_ choice: WritingChoice, libraries: Set<UUID>) throws {
+        guard ready(choice), !libraries.isEmpty else { throw SuggestionError.unavailable }
+        var grants: [UUID: LibraryRootIdentity] = [:]
+        for id in libraries {
+            if isOn(for: id), let previous = state.libraries[id] { grants[id] = previous }
+            else if let root = liveRoot(id) { grants[id] = root }
+            else { throw SuggestionError.folder }
+        }
+        let existingVoice = voiceChoice
+        try update {
+            $0.voiceChoice = existingVoice
+            $0.service = choice.kind.rawValue
+            $0.tool = choice.tool
+            $0.model = choice.model
+            $0.routing = choice.routing.rawValue
+            $0.paused = false
+            $0.libraries = grants
+        }
+    }
 
     public func setVoiceEnabled(_ enabled: Bool) throws {
-        guard !enabled || isReady else { throw SuggestionError.unavailable }
-        try update { $0.voiceEnabled = enabled }
+        guard !enabled || ready(state.voiceChoice ?? autocomplete) else { throw SuggestionError.unavailable }
+        let existing = voiceChoice
+        try update { $0.voiceChoice = existing; $0.voiceEnabled = enabled }
     }
 
     public var voiceInstructions: String { state.voiceInstructions ?? VoiceEdit.defaultInstructions }
@@ -103,11 +209,7 @@ public final class SuggestionService {
 
     /// Whether the chosen service has everything it needs.
     public var isReady: Bool {
-        switch kind {
-        case .openRouter: state.hasKey && state.model != nil && !changingKey
-        case .claude, .codex: kind.flatMap { external[$0] } != nil
-        case nil: false
-        }
+        ready(autocomplete)
     }
 
     public func isOn(for id: UUID) -> Bool {
@@ -115,13 +217,19 @@ public final class SuggestionService {
         return registeredRoot(id)?.matches(granted) ?? true
     }
 
-    public func isEnabled(for id: UUID) -> Bool { isReady && isOn(for: id) }
+    public func isEnabled(for id: UUID) -> Bool { !autocompletePaused && isReady && isOn(for: id) }
 
     private func update(_ edit: (inout State) -> Void) throws {
         var next = state
         edit(&next)
         // A different recipient needs its own opt-in, even if suggestions were already on.
-        if state.service != next.service || (kind == .openRouter && (state.model?.id != next.model?.id || !next.hasKey)) {
+        if next.voiceChoice == nil && (state.service != next.service || (kind == .openRouter && state.model?.id != next.model?.id)) {
+            next.voiceEnabled = nil
+        }
+        // Saving a key during voice setup must not resume automatic requests.
+        if state.hasKey && !next.hasKey && kind == .openRouter { next.paused = true }
+        if state.hasKey && !next.hasKey && voiceChoice?.kind == .openRouter {
+            next.voiceChoice = voiceChoice
             next.voiceEnabled = nil
         }
         guard next != state else { return }
@@ -129,8 +237,22 @@ public final class SuggestionService {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(next).write(to: file, options: .atomic)
         } catch { throw SuggestionError.storage }
+        let previousTools = activeTools
         state = next
         restart()
+        for (tool, helper) in previousTools where activeTools[tool] == nil {
+            Task { [weak self] in
+                if self?.activeTools[tool] == nil { await helper.stop() }
+            }
+        }
+    }
+
+    private var activeTools: [String: any SuggestionProvider] {
+        var tools: [String: any SuggestionProvider] = [:]
+        for choice in [autocompletePaused ? nil : autocomplete, voiceEnabled ? voiceChoice : nil] {
+            if let tool = choice?.tool, let helper = provider(choice) { tools[tool] = helper }
+        }
+        return tools
     }
 
     /// Drops anything in flight and forgets earlier problems.
@@ -142,9 +264,8 @@ public final class SuggestionService {
     }
 
     public func setKind(_ kind: SuggestionServiceKind?) async throws {
-        let previous = self.kind
-        try update { $0.service = kind?.rawValue }
-        if let previous, previous != kind { await external[previous]?.stop() }
+        guard kind != self.kind else { return }
+        try update { $0.service = kind?.rawValue; $0.tool = nil }
     }
 
     public func setModel(_ model: SuggestionModel) throws { try update { $0.model = model } }
@@ -168,9 +289,15 @@ public final class SuggestionService {
         restart()
         // Settings and Keychain have to agree, even if one of them fails.
         guard let key else {
+            let previous = state
             try update { $0.hasKey = false }
+            let removed = state
             do { try await keys.replace(with: nil) } catch {
-                try? update { $0.hasKey = true }
+                try? update {
+                    // Never roll back a concurrent preference change or library revocation.
+                    if $0 == removed { $0 = previous }
+                    else { $0.hasKey = previous.hasKey }
+                }
                 throw SuggestionError.keychain
             }
             return
@@ -188,27 +315,32 @@ public final class SuggestionService {
     }
 
     /// Fetches the public model list and picks a default the first time.
-    public func loadModels() async throws {
+    public func loadModels(selectDefault: Bool = true) async throws {
         guard !loadingModels else { return }
         loadingModels = true
         defer { loadingModels = false }
         let latest = try await client.models()
         models = latest
-        if let current = state.model {
-            // Prices and thinking controls change. Keep a model that left the list, so its error can explain why.
-            if let updated = latest.first(where: { $0.id == current.id }), updated != current { try setModel(updated) }
-        } else if let first = Self.recommendedModels.lazy.compactMap({ id in latest.first { $0.id == id } }).first {
-            try setModel(first)
+        // Refresh metadata without changing either recipient, even during voice-only setup.
+        try update { settings in
+            if let id = settings.model?.id {
+                if let updated = latest.first(where: { $0.id == id }) { settings.model = updated }
+            } else if selectDefault {
+                settings.model = Self.recommendedModels.lazy.compactMap { id in latest.first { $0.id == id } }.first
+            }
+            if let id = settings.voiceChoice?.model?.id, let updated = latest.first(where: { $0.id == id }) {
+                settings.voiceChoice?.model = updated
+            }
         }
     }
 
     // MARK: - Requests
 
     public func prepare(for id: UUID) {
-        guard isEnabled(for: id), !isPaused, let kind, let provider = external[kind] else { return }
+        guard isEnabled(for: id), !isPaused, let choice = autocomplete, let provider = provider(choice) else { return }
         Task {
             // Suggestions may have been turned off before this runs.
-            guard isEnabled(for: id), self.kind == kind else { return }
+            guard isEnabled(for: id), self.autocomplete == choice else { return }
             await provider.prepare()
         }
     }
@@ -244,14 +376,14 @@ public final class SuggestionService {
     /// Voice editing has its own opt-in, independent of automatic suggestions.
     public func voiceEdit(_ edit: VoiceEdit, for id: UUID, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
         let revision = generation
-        guard let root = registeredRoot(id), let kind else { throw SuggestionError.folder }
+        guard let root = registeredRoot(id) else { throw SuggestionError.folder }
         let allowed: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
             return !Task.isCancelled && revision == generation && voiceEnabled && noteAllowed() && liveRoot(id)?.matches(root) == true
         }
         guard allowed() else { throw CancellationError() }
         let token = UUID()
-        let task = Task { try await requestVoiceEdit(edit, kind: kind, allowed: allowed) }
+        let task = Task { try await requestVoiceEdit(edit, allowed: allowed) }
         active[token] = { task.cancel() }
         defer { active[token] = nil }
         let response = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
@@ -259,36 +391,36 @@ public final class SuggestionService {
         return response
     }
 
-    private func measured<T>(_ metric: UsageMetric, _ kind: SuggestionServiceKind, _ work: @MainActor () async throws -> T) async rethrows -> T {
+    private func measured<T>(_ metric: UsageMetric, _ choice: WritingChoice, _ work: @MainActor () async throws -> T) async rethrows -> T {
         guard let usage else { return try await work() }
-        let name = switch kind {
-        case .openRouter: "OpenRouter · " + (model?.id ?? "Default")
+        let name = switch choice.kind {
+        case .openRouter: "OpenRouter · " + (choice.model?.id ?? "Default")
         case .claude: "Claude Code"
         case .codex: "Codex"
         }
         return try await usage.measure(metric, provider: name, work)
     }
 
-    private func requestVoiceEdit(_ edit: VoiceEdit, kind: SuggestionServiceKind, allowed: @escaping @MainActor () -> Bool) async throws -> String {
-        guard allowed() else { throw CancellationError() }
+    private func requestVoiceEdit(_ edit: VoiceEdit, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard allowed(), let choice = voiceChoice else { throw CancellationError() }
         let system = VoiceEdit.system(instructions: voiceInstructions)
         let reply: String
-        switch kind {
+        switch choice.kind {
         case .openRouter:
             let key: String?
             do { key = try await keys.load() }
             catch is CancellationError { throw CancellationError() }
             catch { throw SuggestionError.keychain }
-            guard allowed(), let model else { throw CancellationError() }
+            guard allowed(), let model = choice.model else { throw CancellationError() }
             guard let key, Self.isValid(key) else {
                 try? update { $0.hasKey = false }
                 throw SuggestionError.key
             }
-            reply = try await measured(.voice, kind) { try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
-                                                                                                          model: model, routing: routing, key: key, tokens: 8192, timeout: 60)) }
+            reply = try await measured(.voice, choice) { try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
+                                                                                                            model: model, routing: choice.routing, key: key, tokens: 8192, timeout: 60)) }
         case .codex, .claude:
-            guard let provider = external[kind] as? any VoiceEditProvider else { throw SuggestionError.unavailable }
-            reply = try await measured(.voice, kind) { try await provider.edit(edit.prompt, system: system, allowed: allowed) }
+            guard let provider = provider(choice) as? any VoiceEditProvider else { throw SuggestionError.unavailable }
+            reply = try await measured(.voice, choice) { try await provider.edit(edit.prompt, system: system, allowed: allowed) }
         }
         guard allowed() else { throw CancellationError() }
         guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SuggestionError.noAnswer }
@@ -297,48 +429,53 @@ public final class SuggestionService {
 
     /// Sends sample text, never anything from a note.
     public func test() async throws {
+        guard let autocomplete else { throw SuggestionError.unavailable }
+        try await testAutocomplete(autocomplete)
+    }
+
+    package func testAutocomplete(_ choice: WritingChoice) async throws {
         let sample = SuggestionRequest(before: "# Moving day\n\nPack the kitchen first. The boxes are in the", after: "\n")
         let revision = generation
         do {
-            guard try await run(sample, allowed: { [weak self] in revision == self?.generation }) != nil else { throw SuggestionError.noAnswer }
-            if revision == generation { restart() }
+            guard try await run(sample, choice: choice, allowed: { [weak self] in revision == self?.generation }) != nil else { throw SuggestionError.noAnswer }
+            if revision == generation, choice == autocomplete { restart() }
         } catch let error as SuggestionError {
-            if revision == generation { problem = error }
+            if revision == generation, choice == autocomplete { problem = error }
             throw error
         }
     }
 
     /// Keeps hold of the request, so changing a setting stops it instead of only ignoring its answer.
-    private func run(_ request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
+    private func run(_ request: SuggestionRequest, choice: WritingChoice? = nil, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
         let id = UUID()
-        let task = Task { try await ask(request, allowed: allowed) }
+        guard let target = choice ?? autocomplete else { return nil }
+        let task = Task { try await ask(request, choice: target, allowed: allowed) }
         active[id] = { task.cancel() }
         defer { active[id] = nil }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
     /// Checks `allowed` after every wait that comes before sending.
-    private func ask(_ request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
-        switch kind {
+    private func ask(_ request: SuggestionRequest, choice: WritingChoice, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
+        switch choice.kind {
         case .openRouter:
             let key: String?
             do { key = try await keys.load() }
             catch is CancellationError { throw CancellationError() }
             catch { throw SuggestionError.keychain }
             try Task.checkCancellation()
-            guard allowed(), let model = state.model else { throw CancellationError() }
+            guard allowed(), let model = choice.model else { throw CancellationError() }
             guard let key, Self.isValid(key) else {
                 // Someone removed it in Keychain Access. Offer to paste it again.
                 try? update { $0.hasKey = false }
                 throw SuggestionError.key
             }
-            let reply = try await measured(.suggestions, .openRouter) { try await client.complete(OpenRouterClient.request(request, model: model, routing: routing, key: key)) }
+            let reply = try await measured(.suggestions, choice) { try await client.complete(OpenRouterClient.request(request, model: model, routing: choice.routing, key: key)) }
             return SuggestionText.clean(reply, for: request, isWord: isWord)
         case .claude, .codex:
-            guard let kind, let provider = external[kind] else { return nil }
-            let reply = try await measured(.suggestions, kind) { try await provider.reply(to: request, allowed: allowed) }
+            guard let provider = provider(choice) else { return nil }
+            let reply = try await measured(.suggestions, choice) { try await provider.reply(to: request, allowed: allowed) }
             return SuggestionText.clean(reply, for: request, isWord: isWord)
-        case nil: return nil
         }
     }
 }

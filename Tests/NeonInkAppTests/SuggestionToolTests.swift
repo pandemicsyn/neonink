@@ -31,8 +31,8 @@ final class SuggestionToolTests: XCTestCase {
         (try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? ""
     }
 
-    private func claude(_ reply: String, timeout: Duration = .seconds(10)) throws -> ClaudeCodeSuggestions {
-        try ClaudeCodeSuggestions(tool: tool("claude", title: "Claude Code", """
+    private func claude(_ reply: String, model: String = "haiku", timeout: Duration = .seconds(10)) throws -> ClaudeCodeSuggestions {
+        try ClaudeCodeSuggestions(model: model, tool: tool("claude", title: "Claude Code", """
         echo start >> "$LOG/starts"
         printf '%s\\n' "$@" > "$LOG/arguments"
         for arg in "$@"; do
@@ -46,8 +46,8 @@ final class SuggestionToolTests: XCTestCase {
         """), timeout: timeout)
     }
 
-    private func codex(turn: String, account: String = #"{"type":"chatgpt"}"#, provider: String = "openai", timeout: Duration = .seconds(10)) throws -> CodexSuggestions {
-        try CodexSuggestions(tool: tool("codex", title: "Codex", """
+    private func codex(turn: String, model: String = "gpt-6-luna", account: String = #"{"type":"chatgpt"}"#, provider: String = "openai", timeout: Duration = .seconds(10)) throws -> CodexSuggestions {
+        try CodexSuggestions(model: model, tool: tool("codex", title: "Codex", """
         echo start >> "$LOG/starts"
         while IFS= read -r line; do
           printf '%s\\n' "$line" >> "$LOG/input"
@@ -136,6 +136,18 @@ final class SuggestionToolTests: XCTestCase {
             } catch is CancellationError {}
         }
         XCTAssertTrue(log("starts").isEmpty)
+    }
+
+    func testChosenModelsReachTheWritingTools() async throws {
+        let claude = try claude(#"echo '{"type":"result","result":"ok"}'"#, model: "sonnet")
+        _ = try await claude.reply(to: request)
+        XCTAssertTrue(log("arguments").contains("--model\nsonnet"))
+        await claude.stop()
+
+        let codex = try codex(turn: codexAnswer, model: "gpt-6-sol")
+        _ = try await codex.edit("spoken", system: "instructions") { true }
+        XCTAssertTrue(log("input").contains(#""model":"gpt-6-sol""#))
+        await codex.stop()
     }
 
     func testVoiceEditsUseSeparateInstructionsFromPreparedSuggestions() async throws {

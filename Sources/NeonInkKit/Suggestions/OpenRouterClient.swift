@@ -15,7 +15,7 @@ public enum SuggestionError: LocalizedError, Equatable {
         case .notAllowed: "OpenRouter blocked this request. Check your key’s restrictions and your OpenRouter privacy settings."
         case .noAnswer: "No suggestion came back. Try again. If that doesn’t help, choose another service or model."
         case .unavailable: "The service couldn’t be reached. Suggestions will resume when it’s back."
-        case .storage: "Neon Ink couldn’t save Suggestions settings. Check your disk, then try again."
+        case .storage: "Neon Ink couldn’t save Writing settings. Check your disk, then try again."
         case .notInstalled(let name): "Neon Ink couldn’t find \(name). Install it, then try again."
         case .usageLimit(let name): "You’ve reached your usage limit in \(name). Suggestions will resume after it resets."
         case .folder: "Neon Ink can’t reach this library’s folder. Reconnect it, then try again."

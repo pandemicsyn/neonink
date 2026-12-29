@@ -1,5 +1,9 @@
 # Release notes
 
+## Unreleased
+
+**If you use voice editing**, your dictation shortcut (⌃⇧D by default) now starts **Write by Voice**. When you finish recording, your writing provider receives your transcript, full note, selection and cursor position. Press **⌃⇧E** to dictate locally, or turn off Write by Voice in **Settings → Writing** to restore your usual shortcut to local dictation.
+
 ## 1.0 beta 14
 
 **Updating from beta 12 or earlier?** Save any unfinished edits and [read what changes first](install.md#install-the-beta). You’ll start with an empty workspace and need to add your folders again. Your files stay where they are. If you’re already on beta 13, your libraries carry over.
