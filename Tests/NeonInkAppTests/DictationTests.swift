@@ -228,18 +228,18 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         XCTAssertTrue(attached)
         let view = try XCTUnwrap(sourceView(host))
         let writer = VoiceWriter(recipient: "Example") { request, _ in
-            XCTAssertTrue(request.prompt.contains("Sunlight"))
+            if !request.prompt.contains("Sunlight") { throw SuggestionError.unavailable }
             return #"{"edits":[{"find":"Sunlight","replace":"Daylight"}]}"#
         }
         voice.begin(input: Input(), provider: ScriptedSpeech(), writer: writer)
         _ = await waitUntil { voice.phase == .listening }
         voice.toggle()
-        _ = await waitUntil { voice.phase == .awaitingSend }
+        _ = await waitUntil { voice.phase == .retry }
         try "Sunlight".write(to: file, atomically: true, encoding: .utf8)
         _ = await editor.session.refreshFromDisk()
         let refreshed = await waitUntil {
             host.layoutSubtreeIfNeeded()
-            return view.string == "Sunlight" && voice.failure != nil
+            return view.string == "Sunlight" && voice.failure == VoiceEdit.Failure.changed.localizedDescription
         }
         XCTAssertTrue(refreshed)
         let original = try XCTUnwrap(editor.session.documentID)
@@ -257,7 +257,7 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         _ = await editor.flushPendingDraft()
     }
 
-    func testVoiceEditWaitsForConsentAndRetriesWithOneUndo() async throws {
+    func testVoiceEditSendsOnStopAndRetriesWithOneUndo() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Notes")
@@ -298,12 +298,11 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         voice.begin(input: Input(), provider: ScriptedSpeech(), writer: writer)
         _ = await waitUntil { voice.phase == .listening }
         XCTAssertEqual(voice.fallback, "snow")
-        voice.toggle()
-        _ = await waitUntil { voice.phase == .awaitingSend }
         XCTAssertEqual(sends, 0)
         XCTAssertEqual(editor.text, "Light snow fell.")
-        voice.send()
-        _ = await waitUntil { voice.failure != nil }
+        voice.toggle()
+        _ = await waitUntil { voice.phase == .retry }
+        XCTAssertEqual(sends, 1)
         XCTAssertEqual(editor.text, "Soft Light snow fell.")
         XCTAssertEqual(voice.fallback, "snow fell.")
         let undo = try XCTUnwrap(view.undoManager)

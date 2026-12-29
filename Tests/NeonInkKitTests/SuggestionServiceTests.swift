@@ -142,9 +142,17 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertFalse(saved.contains("differ"))
     }
 
-    func testVoiceEditNeedsFreshPermissionAndDoesNotEnableSuggestions() async throws {
+    func testVoiceOptInPersistsIndependentlyOfSuggestions() async throws {
         let service = try await ready()
         try service.setOn(false, for: library)
+        XCTAssertFalse(service.voiceEnabled)
+        let blocked = try VoiceEdit(note: "Note", selection: NSRange(location: 0, length: 0), transcript: "Add title")
+        do {
+            _ = try await service.voiceEdit(blocked, for: library) { true }
+            XCTFail("Sent without enabling voice editing")
+        } catch is CancellationError {}
+        try service.setVoiceEnabled(true)
+        XCTAssertTrue(self.service().voiceEnabled)
         try service.setVoiceInstructions("Use checklists.")
         XCTAssertEqual(self.service().voiceInstructions, "Use checklists.")
         let edit = try VoiceEdit(note: "One note", selection: NSRange(location: 0, length: 0), transcript: "Add a title")
@@ -164,6 +172,9 @@ final class SuggestionServiceTests: XCTestCase {
         try service.setVoiceInstructions(" ")
         XCTAssertEqual(self.service().voiceInstructions, VoiceEdit.defaultInstructions)
         XCTAssertEqual(messages.last?["content"], edit.prompt)
+        try await service.setKind(.codex)
+        try await service.setKind(.openRouter)
+        XCTAssertFalse(service.voiceEnabled)
         XCTAssertEqual((body["provider"] as? [String: String])?["data_collection"], "deny")
     }
 
@@ -243,6 +254,7 @@ final class SuggestionServiceTests: XCTestCase {
 
     func testDisablingServiceCancelsVoiceRequestInFlight() async throws {
         let service = try await ready()
+        try service.setVoiceEnabled(true)
         let edit = try VoiceEdit(note: "Note", selection: NSRange(location: 0, length: 0), transcript: "Add title")
         await router.intercept { @MainActor in
             try? await service.setKind(nil)

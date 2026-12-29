@@ -6,9 +6,8 @@ import Observation
 
 @MainActor @Observable
 final class EditorDictation {
-    enum Phase { case idle, preparing, listening, finishing, awaitingSend, editing }
+    enum Phase { case idle, preparing, listening, finishing, retry, editing }
     private(set) var writer: VoiceWriter?
-    private(set) var attempted = false
     private(set) var failure: String?
     private var pendingGeneration: UInt64?
     private var sameSession: Bool {
@@ -30,15 +29,14 @@ final class EditorDictation {
     }
 
     func send() {
-        guard phase == .awaitingSend, sameSession, let editor, var selected = writer,
+        guard phase == .retry, sameSession, let editor, var selected = writer,
               let document = editor.session.documentID, editor.store?.currentDocumentID == document,
               let view, let window = view.window, canRecord(in: window) else { return }
         if selected.serviceID != nil {
             guard let latest = editor.store?.voiceWriter(for: document) else { return }
             if latest.serviceID != selected.serviceID || latest.recipient != selected.recipient {
-                attempted = false
                 writer = latest
-                failure = "The writing service changed. Check the recipient before sending."
+                failure = "The writing service changed. Retry to use the new service."
                 return
             }
             // The same editing session can follow a rename. Recheck the current path.
@@ -116,7 +114,7 @@ final class EditorDictation {
         self.view = view
         self.editor = editor
         self.theme = theme
-        if sameSession, phase == .awaitingSend, keyMonitor == nil, let window = view.window {
+        if sameSession, phase == .retry, keyMonitor == nil, let window = view.window {
             installMonitor(in: view, window: window, key: nil, heldKey: nil)
         }
     }
@@ -145,7 +143,7 @@ final class EditorDictation {
     func toggle() {
         if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
         switch phase {
-        case .preparing, .finishing, .awaitingSend, .editing: cancel()
+        case .preparing, .finishing, .retry, .editing: cancel()
         case .listening:
             tailTask?.cancel()
             phase = .finishing
@@ -180,13 +178,13 @@ final class EditorDictation {
 
     func interrupt() {
         guard active else { return }
-        if sameSession, phase == .editing || phase == .awaitingSend {
+        if sameSession, phase == .editing || phase == .retry {
             run = UUID()
             task?.cancel()
             task = nil
             anchor?.stop()
             anchor = nil
-            phase = .awaitingSend
+            phase = .retry
             failure = VoiceEdit.Failure.changed.localizedDescription
             return
         }
@@ -216,7 +214,6 @@ final class EditorDictation {
         fallback = ""
         writer = nil
         pendingGeneration = nil
-        attempted = false
         failure = nil
         task = nil
         phase = .idle
@@ -279,7 +276,7 @@ final class EditorDictation {
                 (writer != nil || anchor.range != nil)
         }
         task = Task {
-            defer { if run == id && phase != .awaitingSend { clear() } }
+            defer { if run == id && phase != .retry && phase != .editing { clear() } }
             do {
                 try Task.checkCancellation()
                 guard valid(), canRecord(in: window) else { editorHidden(); return }
@@ -328,8 +325,10 @@ final class EditorDictation {
                     guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DictationFailure.empty }
                     microphone = nil
                     fallback = transcript
-                    phase = .awaitingSend
+                    phase = .retry
                     pendingGeneration = generation
+                    failure = "The edit wasn’t sent. Return to the note and try again."
+                    send()
                     return
                 }
                 guard let range = anchor.range else { throw DictationFailure.interrupted }
@@ -351,7 +350,6 @@ final class EditorDictation {
         let id = run
         let note = view.string
         let transcript = fallback
-        attempted = true
         phase = .editing
         failure = nil
         let current: @MainActor () -> Bool = { [weak self] in
@@ -374,7 +372,7 @@ final class EditorDictation {
                 guard run == id else { return }
                 failure = !current() ? VoiceEdit.Failure.changed.localizedDescription :
                     (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Suggestions and try again."
-                phase = .awaitingSend
+                phase = .retry
             }
         }
     }

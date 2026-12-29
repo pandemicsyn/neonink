@@ -28,6 +28,7 @@ public final class SuggestionService {
         var model: SuggestionModel?
         var routing: String?
         var voiceInstructions: String?
+        var voiceEnabled: Bool?
         /// Tied to the folder, so a different folder at the same path has to opt in again.
         var libraries: [UUID: LibraryRootIdentity] = [:]
     }
@@ -81,6 +82,13 @@ public final class SuggestionService {
     // MARK: - Settings
 
     public var kind: SuggestionServiceKind? { state.service.flatMap(SuggestionServiceKind.init) }
+    public var voiceEnabled: Bool { isReady && state.voiceEnabled == true }
+
+    public func setVoiceEnabled(_ enabled: Bool) throws {
+        guard !enabled || isReady else { throw SuggestionError.unavailable }
+        try update { $0.voiceEnabled = enabled }
+    }
+
     public var voiceInstructions: String { state.voiceInstructions ?? VoiceEdit.defaultInstructions }
 
     public func setVoiceInstructions(_ value: String) throws {
@@ -111,6 +119,10 @@ public final class SuggestionService {
     private func update(_ edit: (inout State) -> Void) throws {
         var next = state
         edit(&next)
+        // A different recipient needs its own opt-in, even if suggestions were already on.
+        if state.service != next.service || (kind == .openRouter && (state.model?.id != next.model?.id || !next.hasKey)) {
+            next.voiceEnabled = nil
+        }
         guard next != state else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -228,13 +240,13 @@ public final class SuggestionService {
         }
     }
 
-    /// Explicit, single-use consent in the editor is independent of automatic suggestions.
+    /// Voice editing has its own opt-in, independent of automatic suggestions.
     public func voiceEdit(_ edit: VoiceEdit, for id: UUID, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
         let revision = generation
         guard let root = registeredRoot(id), let kind else { throw SuggestionError.folder }
         let allowed: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
-            return !Task.isCancelled && revision == generation && isReady && noteAllowed() && liveRoot(id)?.matches(root) == true
+            return !Task.isCancelled && revision == generation && voiceEnabled && noteAllowed() && liveRoot(id)?.matches(root) == true
         }
         guard allowed() else { throw CancellationError() }
         let token = UUID()

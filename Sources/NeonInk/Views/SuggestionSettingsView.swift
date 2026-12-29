@@ -32,19 +32,17 @@ struct SuggestionSettingsView: View {
                     .accessibilityIdentifier("settings.suggestions.service")
                     if let kind = service.kind {
                         detail(kind.disclosure)
-                        detail("Edit by Voice uses this service even with automatic suggestions off. Choose Send after recording to share the transcript, full note and cursor position.")
                     }
                 }
                 if service.kind == .openRouter {
                     keyCard
                     if service.hasKey { modelCard }
                 }
+                voicePromptCard
                 if service.isReady {
                     connectionCard
                     librariesCard
                 }
-                voicePromptCard
-
             }.padding(24)
         }
         .task(id: service.kind == .openRouter && service.hasKey) {
@@ -58,7 +56,19 @@ struct SuggestionSettingsView: View {
 
     private var voicePromptCard: some View {
         card("Edit by Voice") {
-            detail("These system instructions go to your writing service with each voice edit. Neon Ink adds the rules for applying edits. Dictation and automatic suggestions are unchanged.")
+            Toggle("Enable Edit by Voice (⌃⇧E)", isOn: Binding(get: { service.voiceEnabled }, set: { enabled in
+                do {
+                    try service.setVoiceEnabled(enabled)
+                    message = nil
+                } catch { message = error.localizedDescription }
+            }))
+            .disabled(!service.isReady)
+            if let kind = service.kind, service.isReady {
+                detail("When you stop recording a voice edit, Neon Ink sends the transcript, full note and cursor position to \(kind.voiceRecipient(model: service.model)). Audio stays on this Mac. Changes apply immediately. Undo with ⌘Z.")
+            } else {
+                detail("Set up a writing service above to enable voice editing. Ordinary dictation stays on this Mac.")
+            }
+            Text("System prompt").fontWeight(.medium)
             TextEditor(text: Binding(get: { instructions ?? service.voiceInstructions }, set: { instructions = $0 }))
                 .font(.body).frame(height: 96).padding(6)
                 .background(.background, in: RoundedRectangle(cornerRadius: 6))

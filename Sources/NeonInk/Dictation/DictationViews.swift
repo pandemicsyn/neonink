@@ -76,7 +76,7 @@ struct DictationOverlay: View {
         let accent = voice.editing ? Color.purple : self.accent
         let cancel = voice.editing ? "Cancel Voice Edit" : "Cancel Dictation"
         VStack {
-            if let writer = voice.writer, voice.phase == .awaitingSend {
+            if let writer = voice.writer, voice.phase == .retry {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Edit by Voice", systemImage: "waveform").font(.headline).foregroundStyle(accent)
                     ScrollView {
@@ -86,12 +86,12 @@ struct DictationOverlay: View {
                     .frame(maxHeight: 90)
                     .fixedSize(horizontal: false, vertical: true)
                     if let failure = voice.failure { Text(failure).fontWeight(.medium) }
-                    Text("Send the transcript, full note and cursor position to \(writer.recipient)? Changes apply immediately. Undo with ⌘Z.")
+                    Text(writer.recipient)
                         .font(.callout).foregroundStyle(.primary.opacity(0.84)).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
                         Button("Cancel") { voice.cancel() }.keyboardShortcut(.cancelAction)
-                        Button(voice.attempted ? "Retry" : "Send") { voice.send() }
+                        Button("Retry") { voice.send() }
                             .disabled(!voice.available)
                             .buttonStyle(.borderedProminent).tint(accent)
                     }
@@ -124,7 +124,7 @@ struct DictationOverlay: View {
                             Color.clear.frame(width: 0, height: 24)
                         }
                         Text(voice.started, style: .timer).monospacedDigit().fixedSize().font(.caption)
-                        Button(voice.editing ? "Done" : "Insert") { voice.toggle() }.buttonStyle(.borderedProminent).tint(accent)
+                        Button(voice.editing ? "Apply" : "Insert") { voice.toggle() }.buttonStyle(.borderedProminent).tint(accent)
                     } else {
                         ProgressView().controlSize(.small)
                         Text(voice.phase == .preparing ? "Preparing…" : voice.phase == .editing ? "Editing…" : voice.editing ? "Transcribing…" : "Inserting…")

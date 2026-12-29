@@ -338,14 +338,16 @@ Both providers transcribe on your Mac. Neon Ink discards the audio and saves the
 
 ### Edit a note by voice
 
-Choose a writing service in **Settings → Suggestions**. You can leave automatic suggestions off for every library. Your speech model still runs on this Mac.
+In **Settings → Suggestions**, choose a writing service and turn on **Enable Edit by Voice**. You can leave automatic suggestions off. If you switch services or change your OpenRouter model, enable voice editing again for the new choice.
+
+When you finish a voice edit, Neon Ink sends the transcript, full note, selection and starting cursor position to your chosen service. Audio stays on your Mac. Ordinary dictation still works locally.
 
 To set a writing style, open **Settings → Suggestions → Edit by Voice**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Prompt**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. **Restore Default** resets the prompt.
 
 1. In **Live** or **Source**, place the cursor near the passage you mean or select some text.
 2. Press **⌃⇧E** or choose **Edit by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
-3. Press **⌃⇧E** again or click **Done**. If you use **Hold shortcut to talk**, release the keys. Check the transcript and the name of the service. Press **Escape** to cancel.
-4. Choose **Send** to share the transcript, this entire note, the selection and the starting cursor position with that service. Audio stays on your Mac. The service can edit several passages in this note. Changes save automatically. Press **⌘Z** once to undo the whole voice edit.
+3. Press **⌃⇧E** again or click **Apply**. If you use **Hold shortcut to talk**, release the keys. To cancel before sending, press **Escape** while recording.
+4. Neon Ink applies the changes and saves automatically. Press **⌘Z** once to undo the whole voice edit.
 
 If you type while the service is working, Neon Ink keeps your changes. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. Voice editing is unavailable for excluded notes and standalone files.
 
