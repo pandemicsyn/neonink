@@ -24,6 +24,12 @@ Click into a paragraph to see its Markdown while the rest of the page stays form
 
 ![A route diagram and checklist stay visible while the camera settings table is open for editing](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/live-preview/live-edit.png)
 
+## Write by voice
+
+In a library note, press **⌃⇧D** to [dictate at the cursor](docs/features.md#dictate-in-a-note). Apple Speech and the optional Parakeet model transcribe on your Mac.
+
+To ask for a change like “Turn the packing list into checkboxes,” enable [Edit by Voice](docs/features.md#edit-a-note-by-voice) in **Settings → Suggestions**. Press **⌃⇧E** to start and again to apply. Your writing service receives the transcript, full note and cursor position. Audio stays on your Mac. One **⌘Z** undoes the edit.
+
 ## Review what your agents write
 
 Connect your agent through MCP or [use the neonink CLI](docs/mcp.md#use-the-command-line) from a shell. Both use the same library permissions. Open your **Inbox** to review a submission, ask your agent about a passage or keep a highlight private.

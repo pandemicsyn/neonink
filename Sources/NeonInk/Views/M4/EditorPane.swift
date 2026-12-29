@@ -237,12 +237,15 @@ public struct EditorPane: View {
         }
         .background(colors.readerBackground.swiftUIColor)
         .overlay(alignment: .bottom) {
-            if let controller {
+            if let controller, state.conflict == nil {
                 DictationOverlay(voice: controller.dictation, accent: colors.accent.swiftUIColor)
             }
         }
+        // Switching to conflict review only removes the inner text view. Leaving
+        // the pane entirely must also discard any request retained for retry.
+        .onDisappear { controller?.dictation.cancel() }
         .onChange(of: themeSnapshot) { _, theme in
-            if let controller, let view = undoController.textView {
+            if state.conflict == nil, let controller, let view = undoController.textView {
                 controller.dictation.attach(view, editor: controller, theme: theme)
             }
         }

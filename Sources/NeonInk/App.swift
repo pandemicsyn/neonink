@@ -556,7 +556,10 @@ struct NeonInkCommands: Commands {
                 let voice = store.sourceEditor.dictation
                 Button(voice.title) { voice.toggle() }
                     .keyboardShortcut(KeyEquivalent(voice.shortcut.first ?? "d"), modifiers: [.control, .shift])
-                    .disabled(!voice.active && !voice.available)
+                    .disabled(voice.editing || (!voice.active && !voice.available))
+                Button(voice.editTitle) { voice.toggleEdit() }
+                    .keyboardShortcut("e", modifiers: [.control, .shift])
+                    .disabled(voice.active ? !voice.editing : !voice.available)
             }
             Divider()
             if let file = coordinator.files.key {

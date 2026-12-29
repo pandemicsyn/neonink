@@ -32,6 +32,16 @@ final class LiveFoldingInteractionTests: XCTestCase {
         return view
     }
 
+    func testVoiceEditAcrossFoldRevealsAndAppliesInOneStep() async throws {
+        let view = try await editor(source, saved: true)
+        XCTAssertFalse(try XCTUnwrap(view.foldFilter).hidden.isEmpty)
+        let edit = (range: NSRange(location: 0, length: source.utf16.count), text: "# Tasks\nsecret\n# B\nvisible\n# C\ndone")
+        XCTAssertTrue(EditorDictation.apply(edit, in: view) { view.string == source })
+        XCTAssertEqual(view.string, edit.text)
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, source)
+    }
+
     func testRawBreakAndCommentHeadingRemainInTheCorrectBody() async throws {
         let text = "<br>\n# First\n\nbody\n# %%hidden%%\nmore\n<br>\n# Last\nend"
         let view = try await editor(text, dialect: .init(hidesComments: true))

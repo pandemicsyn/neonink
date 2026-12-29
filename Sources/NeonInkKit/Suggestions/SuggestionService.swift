@@ -27,6 +27,8 @@ public final class SuggestionService {
         var hasKey = false
         var model: SuggestionModel?
         var routing: String?
+        var voiceInstructions: String?
+        var voiceEnabled: Bool?
         /// Tied to the folder, so a different folder at the same path has to opt in again.
         var libraries: [UUID: LibraryRootIdentity] = [:]
     }
@@ -40,7 +42,7 @@ public final class SuggestionService {
     private let liveRoot: (UUID) -> LibraryRootIdentity?
     private let isWord: (String) -> Bool
     private var generation = 0
-    @ObservationIgnored private var active: [UUID: Task<String?, any Error>] = [:]
+    @ObservationIgnored private var active: [UUID: () -> Void] = [:]
     private var resumesAt: ContinuousClock.Instant?
 
     /// The latest reason suggestions stopped, for Settings.
@@ -80,6 +82,20 @@ public final class SuggestionService {
     // MARK: - Settings
 
     public var kind: SuggestionServiceKind? { state.service.flatMap(SuggestionServiceKind.init) }
+    public var voiceEnabled: Bool { isReady && state.voiceEnabled == true }
+
+    public func setVoiceEnabled(_ enabled: Bool) throws {
+        guard !enabled || isReady else { throw SuggestionError.unavailable }
+        try update { $0.voiceEnabled = enabled }
+    }
+
+    public var voiceInstructions: String { state.voiceInstructions ?? VoiceEdit.defaultInstructions }
+
+    public func setVoiceInstructions(_ value: String) throws {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        try update { $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text }
+    }
+
     public var hasKey: Bool { state.hasKey }
     public var model: SuggestionModel? { state.model }
     public var routing: SuggestionRouting { state.routing.flatMap(SuggestionRouting.init) ?? .speed }
@@ -103,6 +119,10 @@ public final class SuggestionService {
     private func update(_ edit: (inout State) -> Void) throws {
         var next = state
         edit(&next)
+        // A different recipient needs its own opt-in, even if suggestions were already on.
+        if state.service != next.service || (kind == .openRouter && (state.model?.id != next.model?.id || !next.hasKey)) {
+            next.voiceEnabled = nil
+        }
         guard next != state else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -115,7 +135,7 @@ public final class SuggestionService {
     /// Drops anything in flight and forgets earlier problems.
     private func restart() {
         generation &+= 1
-        active.values.forEach { $0.cancel() }
+        active.values.forEach { $0() }
         problem = nil
         resumesAt = nil
     }
@@ -220,6 +240,50 @@ public final class SuggestionService {
         }
     }
 
+    /// Voice editing has its own opt-in, independent of automatic suggestions.
+    public func voiceEdit(_ edit: VoiceEdit, for id: UUID, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
+        let revision = generation
+        guard let root = registeredRoot(id), let kind else { throw SuggestionError.folder }
+        let allowed: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && revision == generation && voiceEnabled && noteAllowed() && liveRoot(id)?.matches(root) == true
+        }
+        guard allowed() else { throw CancellationError() }
+        let token = UUID()
+        let task = Task { try await requestVoiceEdit(edit, kind: kind, allowed: allowed) }
+        active[token] = { task.cancel() }
+        defer { active[token] = nil }
+        let response = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        guard allowed() else { throw CancellationError() }
+        return response
+    }
+
+    private func requestVoiceEdit(_ edit: VoiceEdit, kind: SuggestionServiceKind, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard allowed() else { throw CancellationError() }
+        let system = VoiceEdit.system(instructions: voiceInstructions)
+        let reply: String
+        switch kind {
+        case .openRouter:
+            let key: String?
+            do { key = try await keys.load() }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw SuggestionError.keychain }
+            guard allowed(), let model else { throw CancellationError() }
+            guard let key, Self.isValid(key) else {
+                try? update { $0.hasKey = false }
+                throw SuggestionError.key
+            }
+            reply = try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
+                                                                       model: model, routing: routing, key: key, tokens: 8192, timeout: 60))
+        case .codex, .claude:
+            guard let provider = external[kind] as? any VoiceEditProvider else { throw SuggestionError.unavailable }
+            reply = try await provider.edit(edit.prompt, system: system, allowed: allowed)
+        }
+        guard allowed() else { throw CancellationError() }
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SuggestionError.noAnswer }
+        return reply
+    }
+
     /// Sends sample text, never anything from a note.
     public func test() async throws {
         let sample = SuggestionRequest(before: "# Moving day\n\nPack the kitchen first. The boxes are in the", after: "\n")
@@ -237,7 +301,7 @@ public final class SuggestionService {
     private func run(_ request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
         let id = UUID()
         let task = Task { try await ask(request, allowed: allowed) }
-        active[id] = task
+        active[id] = { task.cancel() }
         defer { active[id] = nil }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }

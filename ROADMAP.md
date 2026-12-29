@@ -10,7 +10,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 [1.0 beta 11](docs/releases.md#10-beta-11) added [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
 
-**Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent) and refine these workflows on the Mac. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling) and [voice dictation and editing](#11-voice-dictation-and-editing).
+**Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent) and refine these workflows on the Mac. [Voice dictation and editing](#11-voice-dictation-and-editing) are ready for hands-on testing. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling).
 
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 
@@ -246,11 +246,24 @@ Speak a paragraph to add it where you started dictating, or tell an agent how to
 
 ### Phase 2. Edit the open note by voice
 
-- [ ] Offer a separate voice editing command. Let people choose a writing model independently of the transcription provider. Before sending anything to a remote model, explain that it receives the transcript, the open note and the cursor position.
-- [ ] Let the agent use the starting cursor position as a hint. It can format speech as Markdown or update several passages in the open note. Leave other notes untouched.
-- [ ] Apply the result directly with normal autosave. If the note changed while the agent worked, preserve those edits and keep the transcript available to retry.
+- [x] Offer a separate voice editing command. Let people choose a writing model independently of the transcription provider. Before sending anything to a remote model, explain that it receives the transcript, the open note and the cursor position.
+- [x] Let the agent use the starting cursor position as a hint. It can format speech as Markdown or update several passages in the open note. Leave other notes untouched.
+- [x] Apply the result directly with normal autosave. If the note changed while the agent worked, preserve those edits and keep the transcript available to retry.
 
-**Ready when** someone can dictate a paragraph offline after setup, then ask an agent to move a task to another section and mark it complete. One **⌘Z** undoes the entire agent edit. A second undoes the dictation. **⇧⌘Z** redoes each in turn.
+**Verified locally** with the full test suite. The [editor tests](Tests/NeonInkAppTests/DictationTests.swift) cover automatic submission after recording, retry after a note changes, autosave and separate undo and redo for dictation and voice edits. The [voice editing guide](docs/features.md#edit-a-note-by-voice) covers setup, sharing and custom instructions.
+
+**Still to test on a signed build** with a live microphone and writing service. Dictate a paragraph offline after setup, reconnect and ask the service to move a task to another section and mark it complete. Press **⌘Z** twice to undo the voice edit and dictation in turn, then **⇧⌘Z** twice to redo them.
+
+### Phase 3. Take meeting notes
+
+Start after more hands-on testing of dictation and voice editing.
+
+- [ ] Add **Record Meeting** to the microphone menu. Explain capture permissions and remind people to get participants’ consent. Show recording status, elapsed time, Pause and Stop while they write.
+- [ ] Capture the microphone and selected app or system audio separately on macOS. Handle device changes, suppress speaker echo and label local and remote turns with timestamps.
+- [ ] Transcribe on this Mac in short, pause-aware chunks. Share the speech model and give interactive dictation priority. Discard audio by default.
+- [ ] Save a local Markdown transcript. Offer an optional summary, decisions and action items using the meeting transcript and handwritten notes. Give meetings their own prompt and ask before sharing text with a writing service.
+
+**Ready when** someone can take notes during a call, pause and resume, then save a transcript with both sides of the conversation without using a remote service.
 
 ## Updates and What’s New in 1.0 beta 3
 

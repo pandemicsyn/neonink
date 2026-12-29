@@ -142,6 +142,42 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertFalse(saved.contains("differ"))
     }
 
+    func testVoiceOptInPersistsIndependentlyOfSuggestions() async throws {
+        let service = try await ready()
+        try service.setOn(false, for: library)
+        XCTAssertFalse(service.voiceEnabled)
+        let blocked = try VoiceEdit(note: "Note", selection: NSRange(location: 0, length: 0), transcript: "Add title")
+        do {
+            _ = try await service.voiceEdit(blocked, for: library) { true }
+            XCTFail("Sent without enabling voice editing")
+        } catch is CancellationError {}
+        try service.setVoiceEnabled(true)
+        XCTAssertTrue(self.service().voiceEnabled)
+        try service.setVoiceInstructions("Use checklists.")
+        XCTAssertEqual(self.service().voiceInstructions, "Use checklists.")
+        let edit = try VoiceEdit(note: "One note", selection: NSRange(location: 0, length: 0), transcript: "Add a title")
+        do {
+            _ = try await service.voiceEdit(edit, for: library) { false }
+            XCTFail("Sent after consent was withdrawn")
+        } catch is CancellationError {}
+        let count = await sentCount()
+        XCTAssertEqual(count, 0)
+        _ = try await service.voiceEdit(edit, for: library) { true }
+        XCTAssertFalse(service.isOn(for: library))
+        let requests = await router.requests
+        let data = try XCTUnwrap(requests.last?.httpBody)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.first?["content"], VoiceEdit.system(instructions: "Use checklists."))
+        try service.setVoiceInstructions(" ")
+        XCTAssertEqual(self.service().voiceInstructions, VoiceEdit.defaultInstructions)
+        XCTAssertEqual(messages.last?["content"], edit.prompt)
+        try await service.setKind(.codex)
+        try await service.setKind(.openRouter)
+        XCTAssertFalse(service.voiceEnabled)
+        XCTAssertEqual((body["provider"] as? [String: String])?["data_collection"], "deny")
+    }
+
     func testRoutingChoiceIsSentAndRemembered() async throws {
         let service = try await ready()
         func provider() async throws -> [String: String] {
@@ -214,6 +250,22 @@ final class SuggestionServiceTests: XCTestCase {
             try await service.replaceKey(with: "sk-or-new")
             XCTAssertNil(service.problem)
         }
+    }
+
+    func testDisablingServiceCancelsVoiceRequestInFlight() async throws {
+        let service = try await ready()
+        try service.setVoiceEnabled(true)
+        let edit = try VoiceEdit(note: "Note", selection: NSRange(location: 0, length: 0), transcript: "Add title")
+        await router.intercept { @MainActor in
+            try? await service.setKind(nil)
+            XCTAssertTrue(Task.isCancelled)
+        }
+        do {
+            _ = try await service.voiceEdit(edit, for: library) { true }
+            XCTFail("Used a reply after the service was disabled")
+        } catch is CancellationError {}
+        let count = await sentCount()
+        XCTAssertEqual(count, 1)
     }
 
     func testTurningALibraryOffDropsTheReplyInFlight() async throws {

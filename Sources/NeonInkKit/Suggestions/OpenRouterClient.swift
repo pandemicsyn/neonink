@@ -70,7 +70,7 @@ struct OpenRouterClient: Sendable {
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForResource = 15
+        configuration.timeoutIntervalForResource = request.timeoutInterval
         let session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (data, response) = try await session.data(for: request)
@@ -79,6 +79,12 @@ struct OpenRouterClient: Sendable {
     }
 
     static func request(_ request: SuggestionRequest, model: SuggestionModel, routing: SuggestionRouting, key: String) throws -> URLRequest {
+        try self.request(system: SuggestionPrompt.system, user: SuggestionPrompt.user(request), model: model,
+                         routing: routing, key: key, tokens: model.alwaysThinks ? 2000 : 120, timeout: 15)
+    }
+
+    static func request(system: String, user: String, model: SuggestionModel, routing: SuggestionRouting,
+                        key: String, tokens: Int, timeout: TimeInterval) throws -> URLRequest {
         // Skip companies that may keep the text.
         var provider = ["data_collection": "deny"]
         // A suggestion is a few words, so the first one matters more than how fast the rest follow.
@@ -87,11 +93,11 @@ struct OpenRouterClient: Sendable {
         var body: [String: Any] = [
             "model": model.id,
             "messages": [
-                ["role": "system", "content": SuggestionPrompt.system],
-                ["role": "user", "content": SuggestionPrompt.user(request)]
+                ["role": "system", "content": system],
+                ["role": "user", "content": user]
             ],
             "temperature": 0.2,
-            "max_tokens": model.alwaysThinks ? 2000 : 120,
+            "max_tokens": tokens,
             "provider": provider
         ]
         switch model.reasoning {
@@ -100,6 +106,7 @@ struct OpenRouterClient: Sendable {
         case nil: break
         }
         var result = URLRequest(url: base.appendingPathComponent("chat/completions"))
+        result.timeoutInterval = timeout
         result.httpMethod = "POST"
         result.setValue("application/json", forHTTPHeaderField: "Content-Type")
         result.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -153,7 +160,7 @@ struct OpenRouterClient: Sendable {
 
     /// The public catalog. It needs no key, so none is sent.
     func models(now: Date = Date()) async throws -> [SuggestionModel] {
-        let (data, status) = try await perform(URLRequest(url: Self.base.appendingPathComponent("models")))
+        let (data, status) = try await perform(URLRequest(url: Self.base.appendingPathComponent("models"), timeoutInterval: 15))
         guard status == 200, let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { throw SuggestionError.unavailable }
         let today = now.formatted(.iso8601.year().month().day())
         return catalog.data.compactMap { $0.value?.model(today: today) }

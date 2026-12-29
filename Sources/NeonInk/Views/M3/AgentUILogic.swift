@@ -43,7 +43,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
-        case .suggestions: "OpenRouter key AI model autocomplete complete type ahead writing Tab libraries"
+        case .suggestions: "OpenRouter key AI model autocomplete complete type ahead writing Tab libraries edit by voice dictation prompt"
         case .agents: "Codex Claude Code Cursor Desktop extension MCP server URL token replace port connect app access permissions libraries sharing exclusions reset Command Line Launch at Login Activity"
         }
     }
