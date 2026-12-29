@@ -556,12 +556,7 @@ struct NeonInkCommands: Commands {
         CommandGroup(after: .textEditing) {
             if coordinator.files.key == nil, store.noteDrafts.active == nil {
                 let voice = store.sourceEditor.dictation
-                Button(voice.title) { voice.toggle() }
-                    .keyboardShortcut(KeyEquivalent(voice.shortcut.first ?? "d"), modifiers: [.control, .shift])
-                    .disabled(voice.editing || (!voice.active && !voice.available))
-                Button(voice.editTitle) { voice.toggleEdit() }
-                    .keyboardShortcut("e", modifiers: [.control, .shift])
-                    .disabled(voice.active ? !voice.editing : !voice.available)
+                DictationActions(voice: voice, writeFirst: store.suggestionService.voiceEnabled, shortcuts: true)
             }
             Divider()
             if let file = coordinator.files.key {

@@ -2,233 +2,342 @@ import NeonInkCore
 import NeonInkKit
 import SwiftUI
 
+extension WritingChoice {
+    var recipient: String {
+        switch kind {
+        case .claude: "Anthropic via Claude Code (\(name))"
+        case .codex: "OpenAI via Codex (\(name))"
+        case .openRouter: "OpenRouter and the provider of \(name)"
+        }
+    }
+}
+
+enum WritingFeature: String, Identifiable {
+    case autocomplete = "Autocomplete"
+    case voice = "Write by Voice"
+    var id: String { rawValue }
+    var isVoice: Bool { self == .voice }
+}
+
 struct SuggestionSettingsView: View {
     let store: AppStore
-    @State private var key = ""
-    @State private var instructions: String?
-    @State private var message: String?
-    @State private var choosingModel = false
-    @State private var testing = false
-    @State private var testResult: String?
-
+    @State var editing: WritingFeature? = nil
+    @State private var options = false
+    @State private var error: String?
     private var service: SuggestionService { store.suggestionService }
+    private var speech: EditorDictation { store.sourceEditor.dictation }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Suggestions").font(.title2.bold())
-                detail("Pause while writing to see the next few words in gray. Press Tab to insert them or Escape to dismiss them. Your note changes only when you press Tab.")
-                if let message {
-                    Text(message).foregroundStyle(.red)
-                }
-                card("Service") {
-                    Picker("Get suggestions from", selection: Binding(get: { service.kind }, set: { kind in
-                        perform { try await service.setKind(kind) }
-                    })) {
-                        Text("Off").tag(SuggestionServiceKind?.none)
-                        ForEach(SuggestionServiceKind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Writing").font(.title2.bold())
+                Text("Choose how Neon Ink helps you write. Each feature works independently.").writingDetail()
+                if let error { Text(error).foregroundStyle(.red) }
+                feature(.autocomplete)
+                feature(.voice)
+                HStack(spacing: 12) {
+                    symbol("mic", .mint)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Dictation").font(.headline).accessibilityAddTraits(.isHeader)
+                        Text("\(speech.models.provider.rawValue) · ⌃⇧\(speech.commandShortcut(write: false, writeFirst: service.voiceEnabled).uppercased())").writingDetail()
+                        Text("Insert what you say. Dictation runs on this Mac and needs no AI provider.").writingDetail()
                     }
-                    .fixedSize()
-                    .accessibilityIdentifier("settings.suggestions.service")
-                    if let kind = service.kind {
-                        detail(kind.disclosure)
-                    }
-                }
-                if service.kind == .openRouter {
-                    keyCard
-                    if service.hasKey { modelCard }
-                }
-                voicePromptCard
-                if service.isReady {
-                    connectionCard
-                    librariesCard
-                }
+                    Spacer()
+                    Button("Options…") { options = true }
+                        .popover(isPresented: $options) {
+                            DictationSettings(writeFirst: service.voiceEnabled, voice: speech, models: speech.models).disabled(speech.active)
+                        }
+                }.writingCard()
             }.padding(24)
         }
-        .task(id: service.kind == .openRouter && service.hasKey) {
-            if service.kind == .openRouter, service.hasKey, service.models.isEmpty { loadModels() }
-        }
-        .onChange(of: service.model) { testResult = nil }
-        .onChange(of: service.routing) { testResult = nil }
-        .onChange(of: service.kind) { testResult = nil }
-        .onDisappear { key = "" }
     }
 
-    private var voicePromptCard: some View {
-        card("Edit by Voice") {
-            Toggle("Enable Edit by Voice (⌃⇧E)", isOn: Binding(get: { service.voiceEnabled }, set: { enabled in
-                do {
-                    try service.setVoiceEnabled(enabled)
-                    message = nil
-                } catch { message = error.localizedDescription }
-            }))
-            .disabled(!service.isReady)
-            if let kind = service.kind, service.isReady {
-                detail("When you stop recording a voice edit, Neon Ink sends the transcript, full note and cursor position to \(kind.voiceRecipient(model: service.model)). Audio stays on this Mac. Changes apply immediately. Undo with ⌘Z.")
-            } else {
-                detail("Set up a writing service above to enable voice editing. Ordinary dictation stays on this Mac.")
-            }
-            Text("System prompt").fontWeight(.medium)
-            TextEditor(text: Binding(get: { instructions ?? service.voiceInstructions }, set: { instructions = $0 }))
-                .font(.body).frame(height: 96).padding(6)
-                .background(.background, in: RoundedRectangle(cornerRadius: 6))
-                .accessibilityLabel("Voice editing system prompt")
-            HStack {
-                Button("Restore Default") { saveInstructions("") }
-                    .disabled(instructions == nil && service.voiceInstructions == VoiceEdit.defaultInstructions)
-                Spacer()
-                Button("Save Prompt") { if let instructions { saveInstructions(instructions) } }
-                    .disabled(instructions == nil || instructions == service.voiceInstructions)
-            }
-        }
+    private func symbol(_ icon: String, _ color: Color) -> some View {
+        Image(systemName: icon).font(.title3).foregroundStyle(color).frame(width: 34, height: 34)
+            .background(color.opacity(0.13), in: .rect(cornerRadius: 9)).accessibilityHidden(true)
     }
 
-    private func saveInstructions(_ value: String) {
-        do {
-            try service.setVoiceInstructions(value)
-            instructions = nil
-            message = nil
-        } catch { message = error.localizedDescription }
-    }
-
-    private var keyCard: some View {
-        card("OpenRouter API key") {
-            if service.hasKey {
-                HStack {
-                    Label(service.changingKey ? "Updating Keychain…" : "Saved in Keychain", systemImage: "key")
-                    Spacer()
-                    Button("Remove Key", role: .destructive) { changeKey(nil) }
-                }
-            } else {
-                HStack {
-                    SecureField("Paste your OpenRouter API key", text: $key)
-                        .onSubmit { if !key.isEmpty { changeKey(key) } }
-                    Button("Save in Keychain") { changeKey(key) }.disabled(key.isEmpty)
-                }
-                detail("OpenRouter charges your account for each request, even if you don’t use the suggestion. You can set a spending limit on the key.")
-                Link("Get a key from OpenRouter", destination: URL(string: "https://openrouter.ai/settings/keys")!)
-            }
-        }.disabled(service.changingKey)
-    }
-
-    private var modelCard: some View {
-        card("Model") {
-            HStack {
-                if let model = service.model {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(model.name).fontWeight(.medium)
-                        if let note = model.note { detail(note) }
+    private func feature(_ feature: WritingFeature) -> some View {
+        let voice = feature.isVoice
+        let choice = voice ? service.voiceChoice : service.autocomplete
+        let count = store.libraries.filter { service.isOn(for: $0.id) }.count
+        let enabled = voice ? service.voiceEnabled : !service.autocompletePaused && service.isReady && count > 0
+        let expanded = editing == feature
+        let accent = voice ? Color.purple : .cyan
+        return VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 12) {
+                symbol(voice ? "waveform" : "text.append", accent)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(feature.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                    if let choice {
+                        let scope = voice ? "Default · ⌃⇧\(speech.shortcut.uppercased())" : (count == 1 ? "1 library" : "\(count) libraries")
+                        Text("\(choice.kind.title) · \(choice.name) · \(enabled ? scope : "Off")").writingDetail()
+                    } else {
+                        Text(voice ? "Talk naturally to write or edit your note." : "See the next few words as you type.").writingDetail()
                     }
-                } else {
-                    Text(service.loadingModels ? "Loading models…" : "No model chosen").foregroundStyle(.secondary)
                 }
                 Spacer()
-                if service.models.isEmpty, !service.loadingModels {
-                    Button("Load Models") { loadModels() }
+                Button(expanded ? "Close" : (choice == nil ? "Set Up…" : "Edit…")) {
+                    error = nil
+                    editing = expanded ? nil : feature
+                }.accessibilityLabel("\(expanded ? "Close" : "Configure") \(feature.rawValue)")
+                if !expanded, choice != nil {
+                    Toggle(feature.rawValue, isOn: Binding(get: { enabled }, set: { value in
+                        error = nil
+                        if value { editing = feature; return }
+                        do {
+                            if voice { try service.setVoiceEnabled(false) } else { try service.pauseAutocomplete() }
+                        } catch { self.error = error.localizedDescription }
+                    })).labelsHidden().toggleStyle(.switch)
+                }
+            }
+            if !voice, let problem = service.problem { Text(problem.localizedDescription).writingDetail() }
+            if expanded {
+                WritingSetup(store: store, feature: feature, choice: choice) { editing = nil }
+            } else if choice == nil {
+                WritingExample(voice: voice, accent: accent)
+            }
+        }.writingCard()
+    }
+}
+
+private extension View {
+    func writingDetail() -> some View {
+        foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    func writingNotice() -> some View {
+        font(.callout).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(11).background(.background.opacity(0.65), in: .rect(cornerRadius: 8))
+    }
+
+    func writingCard() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 12))
+    }
+}
+
+private struct WritingExample: View {
+    let voice: Bool
+    let accent: Color
+    @State private var applied = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        HStack {
+            if voice {
+                Image(systemName: applied ? "checkmark.square" : "waveform").foregroundStyle(accent)
+                Text(applied ? "Book the train" : "“Mark the train booking as done.”")
+                    .foregroundStyle(applied ? accent : .primary)
+            } else {
+                Text("Meet me at \(Text("the station at noon.").foregroundStyle(applied ? accent : .secondary))")
+            }
+            Spacer()
+            Button(applied ? "Reset" : (voice ? "Preview Edit" : "Try Tab")) {
+                withAnimation(reduced ? nil : .easeOut(duration: 0.18)) { applied.toggle() }
+            }.buttonStyle(.link)
+        }.padding(11).background(.background.opacity(0.65), in: .rect(cornerRadius: 8))
+    }
+}
+
+private struct WritingSetup: View {
+    let store: AppStore
+    let feature: WritingFeature
+    let close: () -> Void
+    @State private var draft: WritingChoice?
+    @State private var selected: Set<UUID>
+    @State private var prompt: String
+    @State private var key = ""
+    @State private var picking = false
+    @State private var removing = false
+    @State private var message: String?
+    @State private var testing = false
+    private var service: SuggestionService { store.suggestionService }
+    private var voice: Bool { feature.isVoice }
+    private var ids: [UUID] { store.libraries.map(\.id) }
+
+    init(store: AppStore, feature: WritingFeature, choice: WritingChoice?, close: @escaping () -> Void) {
+        self.store = store
+        self.feature = feature
+        self.close = close
+        _draft = State(initialValue: choice)
+        _prompt = State(initialValue: store.suggestionService.voiceInstructions)
+        _selected = State(initialValue: Set(store.libraries.map(\.id).filter {
+            store.suggestionService.preselectLibraries ? !store.offlineLibraryIDs.contains($0) : store.suggestionService.isOn(for: $0)
+        }))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            LabeledContent("Provider") {
+                Picker("Provider", selection: Binding(get: { draft?.kind }, set: { kind in
+                    draft = kind.map { WritingChoice(kind: $0) }
+                    key = ""
+                    message = nil
+                })) {
+                    Text("Choose a provider…").tag(SuggestionServiceKind?.none)
+                    ForEach(SuggestionServiceKind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }.labelsHidden().accessibilityIdentifier("settings.suggestions.service")
+            }
+            if let choice = draft {
+                if choice.kind == .openRouter {
+                    router
                 } else {
-                    Button("Choose Model…") { choosingModel = true }
-                        .disabled(service.models.isEmpty)
-                        .popover(isPresented: $choosingModel, arrowEdge: .bottom) {
-                            SuggestionModelPicker(models: service.models, selected: service.model?.id) { model in
-                                choosingModel = false
-                                perform { try service.setModel(model) }
+                    Text(choice.kind == .claude ? "Uses your Claude Code sign-in. Plan limits apply." : "Uses your ChatGPT sign-in through Codex. Plan limits apply.").writingDetail()
+                    LabeledContent("Model") {
+                        Picker("Model", selection: Binding(get: { choice.tool }, set: { draft?.tool = $0 })) {
+                            ForEach(WritingChoice.options(choice.kind), id: \.self) { tool in
+                                Text(WritingChoice(kind: choice.kind, tool: tool).name).tag(Optional(tool))
+                            }
+                        }.labelsHidden()
+                    }
+                }
+                if choice.kind != .openRouter || (service.hasKey && choice.model != nil) {
+                    controls(choice)
+                }
+            } else {
+                Text("Choose Claude Code or Codex to use your existing sign-in, or OpenRouter to use an API key.").writingDetail()
+            }
+            if let message { Text(message).writingDetail() }
+        }
+        .disabled(testing || service.changingKey)
+        .onDisappear { key = "" }
+        .onChange(of: draft) { old, new in
+            // A catalog refresh can change prices without changing the user's selection.
+            if old?.kind != new?.kind || old?.model?.id != new?.model?.id || old?.routing != new?.routing || old?.tool != new?.tool {
+                message = nil
+            }
+        }
+        .onChange(of: service.models) { _, models in
+            if let id = draft?.model?.id, let updated = models.first(where: { $0.id == id }) { draft?.model = updated }
+        }
+        .onChange(of: ids) { old, new in
+            selected.formIntersection(new)
+            if service.preselectLibraries { selected.formUnion(Set(new).subtracting(old).subtracting(store.offlineLibraryIDs)) }
+        }
+        .onChange(of: draft?.kind == .openRouter && service.hasKey, initial: true) { _, needsCatalog in
+            // The public catalog is shared. Switching setup cards must not cancel its download.
+            if needsCatalog, service.models.isEmpty { Task { await loadModels() } }
+        }
+    }
+
+    @ViewBuilder private var router: some View {
+        Text("OpenRouter charges for each request, even if you dismiss the answer. Both writing features share the same API key.").writingDetail()
+        if service.hasKey {
+            HStack {
+                Label("Saved in Keychain", systemImage: "key")
+                Spacer()
+                Button("Remove Key…") { removing = true }
+                    .confirmationDialog("Remove the OpenRouter key for both features?", isPresented: $removing) {
+                        Button("Remove Key", role: .destructive) { changeKey(nil) }
+                    }
+            }
+            HStack {
+                Text("Model")
+                Spacer()
+                if service.loadingModels { ProgressView().controlSize(.small) }
+                else if service.models.isEmpty { Button("Load Models") { message = nil; Task { await loadModels() } } }
+                else {
+                    Button(draft?.model?.name ?? "Choose Model…") { picking = true }
+                        .lineLimit(1)
+                        .popover(isPresented: $picking) {
+                            SuggestionModelPicker(models: service.models, selected: draft?.model?.id, voice: voice) {
+                                draft?.model = $0
+                                picking = false
                             }
                         }
                 }
             }
-            Picker("Prioritize", selection: Binding(get: { service.routing }, set: { routing in
-                perform { try service.setRouting(routing) }
-            })) {
-                ForEach(SuggestionRouting.allCases, id: \.self) { Text($0.title).tag($0) }
+            if let model = draft?.model, !service.models.isEmpty, !service.models.contains(where: { $0.id == model.id }) {
+                Text("This model is no longer listed. Choose another model.").writingDetail()
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
-            .accessibilityIdentifier("settings.suggestions.routing")
-            detail(service.routing.explanation)
-        }
-    }
-
-    private var connectionCard: some View {
-        card("Connection") {
+            if draft?.model != nil {
+                Picker("Prioritize", selection: Binding(get: { draft?.routing ?? .speed }, set: { draft?.routing = $0 })) {
+                    ForEach(SuggestionRouting.allCases, id: \.self) { Text($0.title).tag($0) }
+                }.pickerStyle(.segmented).fixedSize()
+                Text((draft?.routing ?? .speed).explanation).writingDetail()
+            }
+        } else {
             HStack {
-                if let problem = service.problem {
-                    Label(problem.localizedDescription, systemImage: "exclamationmark.triangle")
-                } else {
-                    Text(testResult ?? "Send a sample sentence to check that suggestions work.").foregroundStyle(.secondary)
+                SecureField("Paste your OpenRouter API key", text: $key)
+                    .onSubmit { if !key.isEmpty { changeKey(key) } }
+                Button("Save in Keychain") { changeKey(key) }.disabled(key.isEmpty)
+            }
+            Link("Get a key from OpenRouter", destination: URL(string: "https://openrouter.ai/settings/keys")!)
+        }
+    }
+
+    @ViewBuilder private func controls(_ choice: WritingChoice) -> some View {
+        if voice {
+            DisclosureGroup("Editing instructions") {
+                TextEditor(text: $prompt).frame(height: 84).padding(6).accessibilityLabel("Editing instructions")
+                Button("Restore Default") { prompt = VoiceEdit.defaultInstructions }
+            }
+            Text("Write by Voice becomes the default for ⌃⇧\(store.sourceEditor.dictation.shortcut.uppercased()). Press ⌃⇧E for local dictation.").fixedSize(horizontal: false, vertical: true)
+            Text("When you finish recording, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(choice.recipient). Audio stays on your Mac. Undo changes with ⌘Z.").foregroundStyle(.secondary).writingNotice()
+        } else {
+            Text(choice.kind.disclosure + " Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
+            if store.libraries.isEmpty {
+                Button("Add Library…") { store.presentAddLibraryPanel() }
+            } else {
+                Text("Enable in these libraries").fontWeight(.medium)
+                ForEach(store.libraries) { library in
+                    let id = library.id
+                    Toggle(library.displayName, isOn: Binding(get: { selected.contains(id) }, set: { on in
+                        if on { selected.insert(id) } else { selected.remove(id) }
+                    })).disabled(store.offlineLibraryIDs.contains(id) && !selected.contains(id))
+                        .help(library.rootPath)
                 }
-                Spacer()
-                Button(testing ? "Testing…" : "Test") { test() }.disabled(testing)
+            }
+        }
+        HStack {
+            Button("Cancel", action: close)
+            Spacer()
+            if !voice {
+                Button(testing ? "Testing…" : "Test") {
+                    message = nil
+                    testing = true
+                    Task {
+                        defer { testing = false }
+                        do { try await service.testAutocomplete(choice); message = "The service answered the sample sentence." }
+                        catch is CancellationError {}
+                        catch { message = error.localizedDescription }
+                    }
+                }.help("Send a sample sentence to this model.")
+            }
+            if !voice, selected.isEmpty {
+                Text("Choose a library to enable Autocomplete.").writingDetail()
+            } else {
+                let active = voice ? service.voiceEnabled : service.isReady && !service.autocompletePaused && ids.contains(where: service.isOn)
+                Button(active ? "Save Changes" : "Enable \(feature.rawValue)") {
+                    do {
+                        if voice { try service.configureVoice(choice, instructions: prompt) }
+                        else { try service.configureAutocomplete(choice, libraries: selected) }
+                        close()
+                    } catch { message = error.localizedDescription }
+                }.buttonStyle(.borderedProminent)
+                    .disabled(choice.kind == .openRouter && !service.models.isEmpty && !service.models.contains { $0.id == choice.model?.id })
             }
         }
     }
 
-    private var librariesCard: some View {
-        card("Libraries") {
-            detail("Choose where to use suggestions. New libraries start with them off. Text from notes you exclude from a library is never sent.")
-            ForEach(store.libraries) { library in
-                Toggle(isOn: Binding(get: { service.isOn(for: library.id) }, set: { value in
-                    perform { try service.setOn(value, for: library.id) }
-                })) {
-                    VStack(alignment: .leading) {
-                        Text("Suggest text in \(library.displayName)").fontWeight(.medium)
-                        detail(library.rootPath)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .toggleStyle(.switch)
-                .disabled(store.offlineLibraryIDs.contains(library.id) && !service.isOn(for: library.id))
-                if library.id != store.libraries.last?.id { Divider() }
+    private func loadModels() async {
+        do { try await service.loadModels(selectDefault: false) }
+        catch {
+            if message == nil, draft?.kind == .openRouter, service.hasKey, !Task.isCancelled {
+                message = "Couldn’t load OpenRouter models. Check your connection and try again."
             }
-        }
-    }
-
-    private func card(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 10, content: content)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-                .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 10))
-        }
-    }
-
-    private func detail(_ text: String) -> some View {
-        Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        Task {
-            do {
-                try await action()
-                message = nil
-            } catch { message = error.localizedDescription }
         }
     }
 
     private func changeKey(_ value: String?) {
+        message = nil
         key = ""
-        perform { try await service.replaceKey(with: value) }
-    }
-
-    private func loadModels() {
         Task {
-            do {
-                try await service.loadModels()
-                message = nil
-            } catch { message = "Neon Ink couldn’t load the list of models. Check your connection, then choose Load Models." }
-        }
-    }
-
-    private func test() {
-        testing = true
-        testResult = nil
-        Task {
-            let start = ContinuousClock.now
-            do {
-                try await service.test()
-                let seconds = Double((ContinuousClock.now - start) / .milliseconds(1)) / 1000
-                testResult = "Working. The test took \(seconds.formatted(.number.precision(.fractionLength(1)))) seconds."
-            } catch {} // The service keeps the problem and shows it here.
-            testing = false
+            do { try await service.replaceKey(with: value) }
+            catch { message = error.localizedDescription }
         }
     }
 }
@@ -247,8 +356,8 @@ extension SuggestionServiceKind {
         let sent = "When you pause, Neon Ink sends up to 1,000 characters before the insertion point and 500 after it"
         return switch self {
         case .openRouter: "\(sent) to OpenRouter, which passes them to a company running your model. Neon Ink asks OpenRouter to skip companies that may store the text."
-        case .claude: "\(sent) to Anthropic through Claude Code on this Mac. It uses the account you’re signed in with there, so suggestions count toward your plan’s limits."
-        case .codex: "\(sent) to OpenAI through Codex on this Mac. It uses the ChatGPT account you’re signed in with there, so suggestions count toward your plan’s limits."
+        case .claude: "\(sent) to Anthropic through Claude Code on this Mac."
+        case .codex: "\(sent) to OpenAI through Codex on this Mac."
         }
     }
 }
@@ -281,6 +390,7 @@ private extension SuggestionModel {
 private struct SuggestionModelPicker: View {
     let models: [SuggestionModel]
     let selected: String?
+    let voice: Bool
     let choose: (SuggestionModel) -> Void
     @State private var query = ""
 
@@ -300,7 +410,7 @@ private struct SuggestionModelPicker: View {
                 .textFieldStyle(.roundedBorder)
                 .padding(12)
             List {
-                if query.isEmpty {
+                if query.isEmpty, !voice {
                     Section("Recommended for suggestions") { ForEach(recommended) { row($0) } }
                     Section("All models") { ForEach(matches) { row($0) } }
                 } else {
@@ -319,7 +429,7 @@ private struct SuggestionModelPicker: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.name)
-                    if let note = model.note { Text(note).font(.callout).foregroundStyle(.secondary) }
+                    if !voice, let note = model.note { Text(note).font(.callout).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 if model.id == selected { Image(systemName: "checkmark").accessibilityLabel("Selected") }

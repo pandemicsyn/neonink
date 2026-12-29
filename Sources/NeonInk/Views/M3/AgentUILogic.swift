@@ -23,7 +23,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "Appearance"
         case .privacy: "Privacy"
         case .research: "Research"
-        case .suggestions: "Suggestions"
+        case .suggestions: "Writing"
         case .agents: "Agents"
         }
     }
@@ -35,7 +35,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "paintpalette"
         case .privacy: "hand.raised"
         case .research: "globe"
-        case .suggestions: "character.cursor.ibeam"
+        case .suggestions: "pencil"
         case .agents: "dot.radiowaves.left.and.right"
         }
     }
@@ -47,7 +47,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
-        case .suggestions: "OpenRouter key AI model autocomplete complete type ahead writing Tab libraries edit by voice dictation prompt"
+        case .suggestions: "suggestions write by voice OpenRouter key AI model autocomplete complete type ahead writing Tab libraries edit by voice dictation prompt"
         case .agents: "Codex Claude Code Cursor Desktop extension MCP server URL token replace port connect app access permissions libraries sharing exclusions reset Command Line Launch at Login Activity"
         }
     }
@@ -64,7 +64,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case "appearance", "themes", "general", "icon", "app icon": .appearance
         case "privacy", "html", "reports", "privacy & reports": .privacy
         case "research", "exa": .research
-        case "suggestions", "openrouter": .suggestions
+        case "writing", "suggestions", "openrouter": .suggestions
         case "agents", "agent", "mcp": .agents
         default: nil
         }

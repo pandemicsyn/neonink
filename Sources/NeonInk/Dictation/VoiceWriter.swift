@@ -8,35 +8,24 @@ struct VoiceWriter {
     let send: (VoiceEdit, @escaping @MainActor () -> Bool) async throws -> String
 }
 
-extension SuggestionServiceKind {
-    func voiceRecipient(model: SuggestionModel?) -> String {
-        switch self {
-        case .claude: "Anthropic via Claude Code (Haiku)"
-        case .codex: "OpenAI via Codex (GPT-6 Luna)"
-        case .openRouter: "OpenRouter and the provider of \(model?.name ?? "your model")"
-        }
-    }
-}
-
 extension AppStore {
     func voiceWriter(for document: DocumentID) -> VoiceWriter? {
         let service = suggestionService
-        guard service.voiceEnabled, let kind = service.kind else {
-            showBanner("Turn on Edit by Voice in Settings → Suggestions first.", kind: .warning)
+        guard service.voiceEnabled, let choice = service.voiceChoice else {
+            showBanner("Turn on Write by Voice in Settings → Writing first.", kind: .warning)
             return nil
         }
-        let model = service.model
-        let recipient = kind.voiceRecipient(model: model)
+        let recipient = choice.recipient
         let permitted: @MainActor () -> Bool = { [weak self] in
             guard let self, let library = library(for: document.libraryID), !offlineLibraryIDs.contains(document.libraryID),
                   !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
-            return service.kind == kind && (kind != .openRouter || service.model?.id == model?.id) && service.voiceEnabled
+            return service.voiceChoice == choice && service.voiceEnabled
         }
         guard permitted() else {
             showBanner("Voice editing is unavailable for excluded or offline notes.", kind: .warning)
             return nil
         }
-        let serviceID = kind == .openRouter ? model?.id : kind.rawValue
+        let serviceID = choice.model?.id ?? choice.tool
         return VoiceWriter(serviceID: serviceID, recipient: recipient) { request, current in
             try await service.voiceEdit(request, for: document.libraryID) { current() && permitted() }
         }

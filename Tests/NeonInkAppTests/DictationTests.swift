@@ -386,12 +386,28 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         _ = await editor.flushPendingDraft()
     }
 
+    func testWriteByVoiceTakesTheConfiguredShortcutOnlyWhileEnabled() {
+        let voice = EditorDictation()
+        XCTAssertEqual(voice.commandShortcut(write: false, writeFirst: false), voice.shortcut)
+        XCTAssertEqual(voice.commandShortcut(write: true, writeFirst: true), voice.shortcut)
+        XCTAssertEqual(voice.commandShortcut(write: false, writeFirst: true), "e")
+        XCTAssertEqual(voice.commandShortcut(write: true, writeFirst: false), "e")
+        XCTAssertEqual(voice.commandTitle(write: true), "Write by Voice…")
+        XCTAssertEqual(voice.commandTitle(write: false), "Dictate on This Mac")
+    }
+
     func testShortcutRequiresConfiguredLetterAndExactModifiers() throws {
         func event(_ modifiers: NSEvent.ModifierFlags, _ key: String) throws -> NSEvent {
             try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                                            windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key,
                                            isARepeat: false, keyCode: 2))
         }
+        let voice = EditorDictation()
+        let primary = try event([.control, .shift], voice.shortcut.uppercased())
+        let local = try event([.control, .shift], "E")
+        XCTAssertEqual(voice.recordingKey(primary, write: true, writeFirst: true), primary.keyCode)
+        XCTAssertEqual(voice.recordingKey(local, write: false, writeFirst: true), local.keyCode)
+        XCTAssertNil(voice.recordingKey(primary, write: false, writeFirst: true))
         XCTAssertTrue(try EditorDictation.matches(event([.control, .shift], "D"), shortcut: "d"))
         XCTAssertFalse(try EditorDictation.matches(event([.control, .shift, .option], "D"), shortcut: "d"))
         XCTAssertFalse(try EditorDictation.matches(event([], "\r"), shortcut: "d"))

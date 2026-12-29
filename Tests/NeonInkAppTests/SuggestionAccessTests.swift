@@ -149,15 +149,15 @@ final class SuggestionAccessTests: XCTestCase {
 
     func testSettingsFitTheMinimumWidthInEveryState() async throws {
         let width: CGFloat = 840 - 195 - 1
-        func check(_ name: String) throws {
-            let controller = NSHostingController(rootView: SuggestionSettingsView(store: store).frame(width: width, height: 900))
+        func check(_ name: String, editing: WritingFeature? = nil) throws {
+            let controller = NSHostingController(rootView: SuggestionSettingsView(store: store, editing: editing).frame(width: width, height: 900))
             let window = NSWindow(contentViewController: controller)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: .aqua)
             defer { window.close() }
             controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 900)
             controller.view.layoutSubtreeIfNeeded()
-            let content = NSHostingController(rootView: SuggestionSettingsView(store: store))
+            let content = NSHostingController(rootView: SuggestionSettingsView(store: store, editing: editing))
             XCTAssertLessThanOrEqual(content.sizeThatFits(in: NSSize(width: width, height: 900)).width, width, name)
             guard let shots = ProcessInfo.processInfo.environment["NEONINK_SUGGESTION_SNAPSHOTS"] else { return }
             let image = try XCTUnwrap(controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds))
@@ -166,11 +166,15 @@ final class SuggestionAccessTests: XCTestCase {
         }
         try check("off")
         try await store.suggestionService.setKind(.openRouter)
-        try check("no-key")
+        try check("no-key", editing: .autocomplete)
         try await turnOn()
-        try check("ready")
+        try check("ready", editing: .autocomplete)
+        try store.suggestionService.setVoiceEnabled(true)
+        try check("voice-router", editing: .voice)
         store.suggestionService = service(external: [.claude: ClaudeCodeSuggestions(), .codex: CodexSuggestions()])
         try await store.suggestionService.setKind(.claude)
-        try check("claude")
+        try check("claude", editing: .autocomplete)
+        try store.suggestionService.configureVoice(WritingChoice(kind: .codex), instructions: "")
+        try check("voice-codex", editing: .voice)
     }
 }

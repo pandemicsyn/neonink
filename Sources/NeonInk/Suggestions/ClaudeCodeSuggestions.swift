@@ -4,13 +4,14 @@ import NeonInkKit
 /// Asks the Claude Code someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// Each process answers once, so notes never share a conversation. One waits ready while you type.
 actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
-    private static let baseArguments = [
+    private let model: String
+    private var baseArguments: [String] { [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--model", "haiku", "--effort", "low",
+        "--model", model, "--effort", "low",
         // No tools, connected servers, personal settings or saved conversation.
         "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"
-    ]
-    private static let arguments = baseArguments + ["--system-prompt", SuggestionPrompt.system]
+    ] }
+    private var arguments: [String] { baseArguments + ["--system-prompt", SuggestionPrompt.system] }
 
     private let tool: CommandLineTool
     private let timeout: Duration
@@ -18,15 +19,16 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
     private var ready: JSONLineProcess?
     private var expiry: Task<Void, Never>?
 
-    init(tool: CommandLineTool = CommandLineTool(command: "claude", title: "Claude Code"),
+    init(model: String = "haiku", tool: CommandLineTool = CommandLineTool(command: "claude", title: "Claude Code"),
          timeout: Duration = .seconds(15), idleLimit: Duration = .seconds(120)) {
+        self.model = model
         self.tool = tool
         self.timeout = timeout
         self.idleLimit = idleLimit
     }
 
     func prepare() {
-        if ready?.isRunning != true { ready = try? tool.start(Self.arguments) }
+        if ready?.isRunning != true { ready = try? tool.start(arguments) }
         expiry?.cancel()
         expiry = Task { [weak self, idleLimit] in
             do { try await Task.sleep(for: idleLimit) } catch { return }
@@ -49,7 +51,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
 
     func reply(to request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         let process: JSONLineProcess
-        if let ready, ready.isRunning { process = ready } else { process = try tool.start(Self.arguments) }
+        if let ready, ready.isRunning { process = ready } else { process = try tool.start(arguments) }
         ready = nil
         return try await send(SuggestionPrompt.user(request), to: process, within: timeout, allowed: allowed)
     }
@@ -65,7 +67,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
         try Data(system.utf8).write(to: file)
         guard await allowed() else { throw CancellationError() }
         try Task.checkCancellation()
-        let process = try tool.start(Self.baseArguments + ["--system-prompt-file", file.path])
+        let process = try tool.start(baseArguments + ["--system-prompt-file", file.path])
         return try await send(prompt, to: process, within: .seconds(60), allowed: allowed)
     }
 

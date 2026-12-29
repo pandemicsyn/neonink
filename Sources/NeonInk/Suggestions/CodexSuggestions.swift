@@ -5,7 +5,7 @@ import Synchronization
 /// Asks the Codex someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// One background server answers, with a fresh, unsaved thread for each request.
 actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
-    private static let model = "gpt-6-luna"
+    private let model: String
     private static let modelProvider = "openai"
 
     private let tool: CommandLineTool
@@ -38,8 +38,9 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         func set() { flag.withLock { $0 = true } }
     }
 
-    init(tool: CommandLineTool = CommandLineTool(command: "codex", title: "Codex"),
+    init(model: String = "gpt-6-luna", tool: CommandLineTool = CommandLineTool(command: "codex", title: "Codex"),
          timeout: Duration = .seconds(15), idleLimit: Duration = .seconds(120)) {
+        self.model = model
         self.tool = tool
         self.timeout = timeout
         self.idleLimit = idleLimit
@@ -155,7 +156,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         guard await allowed() else { throw CancellationError() }
         try Task.checkCancellation()
         let started: Started = try await call("thread/start", [
-            "model": Self.model, "modelProvider": Self.modelProvider, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
+            "model": model, "modelProvider": Self.modelProvider, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
             "baseInstructions": system, "developerInstructions": "", "config": config
         ])
         // Settings says who receives the text, so a setup that sends it elsewhere can’t be used.
