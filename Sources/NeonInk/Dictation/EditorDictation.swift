@@ -25,12 +25,37 @@ final class EditorDictation {
     private var theme: ResolvedThemeSnapshot?
     private var task: Task<Void, Never>?
     private var keyMonitor: Any?
+    private var windowObservers: [NSObjectProtocol] = []
     private var microphone: (any DictationInput)?
     private var anchor: EditorAttachmentController.InsertionAnchor?
     private var preview: EditorSuggestionController?
     private var run = UUID()
     var active: Bool { phase != .idle }
-    var available: Bool { editor?.canInsertAttachment == true && view != nil }
+    var available: Bool {
+        guard !settings, let editor, let store = editor.store else { return false }
+        return view != nil && editor.canInsertAttachment && store.noteDrafts.active == nil && !store.researchCoversReader
+    }
+
+    /// Check AppKit focus at invocation and again after asynchronous permission and model setup.
+    private func canRecord(in window: NSWindow) -> Bool {
+        available && view?.window === window && view?.researchCovered == false &&
+            window.isKeyWindow && window.isVisible && !window.isMiniaturized && window.attachedSheet == nil
+    }
+
+    private func observeWindow(_ window: NSWindow) {
+        let events = [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+                      NSWindow.willMiniaturizeNotification, NSWindow.willBeginSheetNotification]
+        windowObservers = events.map { event in
+            NotificationCenter.default.addObserver(forName: event, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    // A system permission prompt can temporarily take focus during setup.
+                    if event == NSWindow.didResignKeyNotification, self?.phase == .preparing { return }
+                    self?.editorHidden()
+                }
+            }
+        }
+    }
+
     var title: String { active ? (phase == .listening ? "Stop Dictation" : "Cancel Dictation") : "Start Dictation" }
 
     func attach(_ view: MarkdownSourceTextView, editor: AppEditorController, theme: ResolvedThemeSnapshot) {
@@ -59,14 +84,14 @@ final class EditorDictation {
         case .listening:
             phase = .finishing
             microphone?.stop()
-        case .idle: begin(input: DictationMicrophone(), provider: models.makeProvider())
+        case .idle: begin(input: DictationMicrophone())
         }
     }
 
-    func resignedActive() {
-        guard phase == .listening else { return }
+    func editorHidden() {
+        guard phase == .listening || phase == .preparing else { return }
         cancel()
-        editor?.store?.showBanner("Dictation stopped when you left Neon Ink. No text was inserted.", kind: .warning)
+        editor?.store?.showBanner("Dictation stopped when you left the editor. No text was inserted.", kind: .warning)
     }
 
     func interrupt() {
@@ -85,6 +110,8 @@ final class EditorDictation {
         run = UUID()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
+        windowObservers.removeAll()
         microphone?.stop()
         microphone = nil
         anchor?.stop()
@@ -97,8 +124,8 @@ final class EditorDictation {
         phase = .idle
     }
 
-    func begin(input: any DictationInput, provider: any TranscriptionProvider) {
-        guard !active, available, let editor, let theme, let view, view.isEditable, let window = view.window,
+    func begin(input: any DictationInput, provider suppliedProvider: (any TranscriptionProvider)? = nil) {
+        guard !active, available, let editor, let theme, let view, view.isEditable, let window = view.window, canRecord(in: window),
               let document = editor.session.documentID, let store = editor.store,
               !view.hasMarkedText(), view.selectedRanges.count == 1,
               window.makeFirstResponder(view) else { return }
@@ -131,8 +158,9 @@ final class EditorDictation {
             return event
         }
         phase = .preparing
+        observeWindow(window)
         func valid() -> Bool {
-            run == id && available && view.window === window && view.isEditable &&
+            run == id && editor.canInsertAttachment && view.window === window && view.isEditable &&
                 editor.session.documentID == document && store.currentDocumentID == document &&
                 editor.session.sessionGeneration == generation && editor.session.undoResetRevision == revision &&
                 anchor.range != nil
@@ -140,12 +168,21 @@ final class EditorDictation {
         task = Task {
             defer { if run == id { clear() } }
             do {
-                try await input.authorize()
                 try Task.checkCancellation()
+                guard valid(), canRecord(in: window) else { editorHidden(); return }
+                try await input.authorize()
+                // AppKit can restore the key window just after the permission reply.
+                for _ in 0..<20 {
+                    if window.isKeyWindow || !window.isVisible || window.attachedSheet != nil { break }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                try Task.checkCancellation()
+                guard valid(), canRecord(in: window) else { editorHidden(); return }
+                let provider = suppliedProvider ?? models.makeProvider()
                 let format = try await provider.prepare()
                 try Task.checkCancellation()
                 guard valid() else { throw DictationFailure.interrupted }
-                guard window.isKeyWindow else {
+                guard canRecord(in: window) else {
                     store.showBanner("Return to the note and start dictation again.", kind: .warning)
                     return
                 }
@@ -153,6 +190,7 @@ final class EditorDictation {
                 microphone = input
                 let frames = try input.start(format: format) { value in
                     guard self.run == id, self.phase == .listening else { return }
+                    guard self.canRecord(in: window) else { self.editorHidden(); return }
                     guard valid() else { self.interrupt(); return }
                     self.levels = Array(self.levels.dropFirst()) + [value]
                 }

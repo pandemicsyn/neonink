@@ -330,6 +330,7 @@ struct NeonInkApp: App {
             store.openWhatsNew()
         }
         delegate.onLastWindowClosed = {
+            store.sourceEditor.dictation.editorHidden()
             store.noteDrafts.park()
             if store.needsWorkspaceDraftFlush {
                 quitCoordinator.scheduleWindowCloseDraftFlush(

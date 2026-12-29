@@ -327,7 +327,7 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 Open a Markdown note in a library and switch to **Live** or **Source**. Place the cursor where you want to write, or select the words you want to replace.
 
 1. Press **⌃⇧D** or choose **Start Dictation** from the microphone menu or **Edit**. Allow microphone access the first time.
-2. Wait for the microphone and timer, then speak. The colored words are a preview. Press **Escape** in the editor to cancel. Switching apps while the microphone is on cancels dictation too.
+2. Wait for the microphone and timer, then speak. The colored words are a preview. Press **Escape** in the editor to cancel. Leaving the editor for another window, a new note or another app also cancels recording.
 3. Press the shortcut again or click **Insert**. The text goes where you started. **⌘Z** undoes the whole dictation.
 
 Open the microphone menu and choose **Dictation Settings** to change the shortcut or turn on **Hold shortcut to talk**. With that option on, release the keys to insert.

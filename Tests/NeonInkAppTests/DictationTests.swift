@@ -8,14 +8,22 @@ import XCTest
 final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     private final class Panel: NSPanel {
         var focused = true
+        override var isVisible: Bool { true }
         override var isKeyWindow: Bool { focused }
     }
 
     private final class Input: DictationInput {
         let pair = SpeechFrames.makeStream()
-        func authorize() async throws {}
+        var authorized = false
+        var stopped = false
+        var permissionReply: (() -> Void)?
+        func authorize() async throws {
+            authorized = true
+            permissionReply?()
+        }
+
         func start(format: AVAudioFormat, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames { pair.stream }
-        func stop() { pair.continuation.finish() }
+        func stop() { stopped = true; pair.continuation.finish() }
     }
 
     private struct ScriptedSpeech: TranscriptionProvider {
@@ -25,6 +33,81 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
             for try await _ in frames {}
             return "snow fell."
         }
+    }
+
+    func testRecordingRequiresAnUncoveredKeyEditor() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        _ = try writeUTF8("Light", to: "Sky.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let store = try makeStore(appSupportDir: workspace, libraries: [library]).store
+        let editor = store.sourceEditor
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 550), styleMask: .titled, backing: .buffered, defer: false)
+        panel.contentView = host
+        defer { panel.contentView = nil }
+        let voice = editor.dictation
+        store.openDocument(DocumentID(libraryID: library.id, relativePath: "Sky.md"))
+        await flushDocumentWork(store)
+        let attached = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return voice.available && sourceView(host)?.livePreview != nil
+        }
+        XCTAssertTrue(attached)
+        let view = try XCTUnwrap(sourceView(host))
+        let blocked = Input()
+        panel.focused = false
+        voice.begin(input: blocked, provider: ScriptedSpeech())
+        XCTAssertFalse(voice.active)
+        panel.focused = true
+        voice.settings = true
+        voice.begin(input: blocked, provider: ScriptedSpeech())
+        XCTAssertFalse(voice.active)
+        voice.settings = false
+        view.researchCovered = true
+        voice.begin(input: blocked, provider: ScriptedSpeech())
+        XCTAssertFalse(voice.active)
+        view.researchCovered = false
+        XCTAssertFalse(blocked.authorized)
+        for event in [NSWindow.didResignKeyNotification, NSWindow.willCloseNotification,
+                      NSWindow.willMiniaturizeNotification, NSWindow.willBeginSheetNotification] {
+            let input = Input()
+            voice.begin(input: input, provider: ScriptedSpeech())
+            let recording = await waitUntil { voice.phase == .listening }
+            XCTAssertTrue(recording)
+            NotificationCenter.default.post(name: event, object: panel)
+            XCTAssertTrue(input.stopped)
+            XCTAssertFalse(voice.active)
+            XCTAssertNil(view.dictationPreview)
+            XCTAssertEqual(editor.text, "Light")
+        }
+
+        let permission = Input()
+        permission.permissionReply = {
+            panel.focused = false
+            Task { @MainActor in
+                await Task.yield()
+                panel.focused = true
+            }
+        }
+        voice.begin(input: permission, provider: ScriptedSpeech())
+        let restored = await waitUntil { voice.phase == .listening }
+        XCTAssertTrue(restored)
+        voice.cancel()
+        let draftInput = Input()
+        voice.begin(input: draftInput, provider: ScriptedSpeech())
+        let started = await waitUntil { voice.phase == .listening }
+        XCTAssertTrue(started)
+        store.noteDrafts.active = NoteDraft(NoteBuffer(id: UUID(), text: "Draft"))
+        let stopped = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return draftInput.stopped
+        }
+        XCTAssertTrue(stopped)
+        XCTAssertFalse(voice.available)
+        XCTAssertFalse(voice.active)
+        XCTAssertEqual(editor.text, "Light")
     }
 
     func testLiveAndSourcePreviewCancellationAndUndo() async throws {
@@ -66,9 +149,13 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         view.insertText("Soft ", replacementRange: NSRange(location: 0, length: 0))
         voice.toggle()
         panel.focused = false
+        store.noteDrafts.active = NoteDraft(NoteBuffer(id: UUID(), text: "Draft"))
         let done = await waitUntil { !voice.active }
         XCTAssertTrue(done)
         XCTAssertEqual(editor.text, "Soft Light snow fell.")
+        XCTAssertEqual(store.noteDrafts.active?.buffer.text, "Draft")
+        store.noteDrafts.active = nil
+        _ = await waitUntil { host.layoutSubtreeIfNeeded(); return !view.researchCovered }
         let undo = try XCTUnwrap(view.undoManager)
         undo.undo()
         XCTAssertEqual(editor.text, "Soft Light")

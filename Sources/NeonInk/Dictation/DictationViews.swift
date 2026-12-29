@@ -14,7 +14,7 @@ struct DictationMenu: View {
         }
         .help("Dictation (⌃⇧\(voice.shortcut.uppercased()))")
         .popover(isPresented: $voice.settings) {
-            DictationSettings(voice: voice, models: voice.models)
+            DictationSettings(voice: voice, models: voice.models).disabled(voice.active)
         }
     }
 }
@@ -109,7 +109,7 @@ struct DictationOverlay: View {
         .padding(.bottom, 24)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voice.active)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            voice.resignedActive()
+            if voice.phase == .listening { voice.editorHidden() }
         }
     }
 }
