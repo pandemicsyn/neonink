@@ -78,7 +78,12 @@ struct OpenRouterClient: Sendable {
         return (data, http.statusCode)
     }
 
-    static func request(_ request: SuggestionRequest, model: SuggestionModel, key: String) throws -> URLRequest {
+    static func request(_ request: SuggestionRequest, model: SuggestionModel, routing: SuggestionRouting, key: String) throws -> URLRequest {
+        // Skip companies that may keep the text.
+        var provider = ["data_collection": "deny"]
+        // A suggestion is a few words, so the first one matters more than how fast the rest follow.
+        // Leaving this out gives OpenRouter’s own balance of price, speed and reliability.
+        if routing == .speed { provider["sort"] = "latency" }
         var body: [String: Any] = [
             "model": model.id,
             "messages": [
@@ -87,8 +92,7 @@ struct OpenRouterClient: Sendable {
             ],
             "temperature": 0.2,
             "max_tokens": model.alwaysThinks ? 2000 : 120,
-            // Skip companies that may keep the text, and prefer whichever answers first.
-            "provider": ["data_collection": "deny", "sort": "latency"]
+            "provider": provider
         ]
         switch model.reasoning {
         case .off: body["reasoning"] = ["enabled": false]

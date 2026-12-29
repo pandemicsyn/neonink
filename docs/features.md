@@ -329,7 +329,7 @@ Pause for a second in Live or Source to see the next few words in gray. Press **
 Suggestions are off until you set them up in **Settings → Suggestions**.
 
 1. Choose a service.
-   - **OpenRouter** uses your own API key and charges your OpenRouter account. Pick from the text models in its catalog. Models that always think before answering can be too slow to help.
+   - **OpenRouter** uses your own API key and charges your OpenRouter account. Pick from the text models in its catalog. Models that always think before answering can be too slow to help. **Speed** prefers providers that start answering soonest and can cost more. **Balanced** also weighs price and reliability, or follows the default order in your OpenRouter account if you set one.
    - **Claude Code** uses the copy on this Mac and the account you’re signed in with. It runs Haiku. Suggestions count toward your plan’s limits.
    - **Codex** uses the copy on this Mac and the ChatGPT account you’re signed in with. It runs GPT-6 Luna. Suggestions count toward your plan’s limits.
 2. Choose **Test** to send a sample sentence and see how long an answer takes.

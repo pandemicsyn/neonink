@@ -11,6 +11,11 @@ public enum SuggestionServiceKind: String, Codable, CaseIterable, Sendable {
     case openRouter, claude, codex
 }
 
+/// How OpenRouter picks between the companies that run a model.
+public enum SuggestionRouting: String, CaseIterable, Sendable {
+    case balanced, speed
+}
+
 /// Decides whether, where and how to ask for suggestions. Everything is off until someone
 /// chooses a service and turns on a library.
 @MainActor
@@ -21,6 +26,7 @@ public final class SuggestionService {
         var service: String?
         var hasKey = false
         var model: SuggestionModel?
+        var routing: String?
         /// Tied to the folder, so a different folder at the same path has to opt in again.
         var libraries: [UUID: LibraryRootIdentity] = [:]
     }
@@ -76,6 +82,7 @@ public final class SuggestionService {
     public var kind: SuggestionServiceKind? { state.service.flatMap(SuggestionServiceKind.init) }
     public var hasKey: Bool { state.hasKey }
     public var model: SuggestionModel? { state.model }
+    public var routing: SuggestionRouting { state.routing.flatMap(SuggestionRouting.init) ?? .speed }
 
     /// Whether the chosen service has everything it needs.
     public var isReady: Bool {
@@ -120,6 +127,8 @@ public final class SuggestionService {
     }
 
     public func setModel(_ model: SuggestionModel) throws { try update { $0.model = model } }
+
+    public func setRouting(_ routing: SuggestionRouting) throws { try update { $0.routing = routing.rawValue } }
 
     public func setOn(_ on: Bool, for id: UUID) throws {
         guard on else { return try update { $0.libraries[id] = nil } }
@@ -248,7 +257,7 @@ public final class SuggestionService {
                 try? update { $0.hasKey = false }
                 throw SuggestionError.key
             }
-            let reply = try await client.complete(OpenRouterClient.request(request, model: model, key: key))
+            let reply = try await client.complete(OpenRouterClient.request(request, model: model, routing: routing, key: key))
             return SuggestionText.clean(reply, for: request, isWord: isWord)
         case .claude, .codex:
             guard let kind, let provider = external[kind] else { return nil }

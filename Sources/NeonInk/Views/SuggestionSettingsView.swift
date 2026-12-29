@@ -45,6 +45,7 @@ struct SuggestionSettingsView: View {
             if service.kind == .openRouter, service.hasKey, service.models.isEmpty { loadModels() }
         }
         .onChange(of: service.model) { testResult = nil }
+        .onChange(of: service.routing) { testResult = nil }
         .onChange(of: service.kind) { testResult = nil }
         .onDisappear { key = "" }
     }
@@ -94,6 +95,15 @@ struct SuggestionSettingsView: View {
                         }
                 }
             }
+            Picker("Prioritize", selection: Binding(get: { service.routing }, set: { routing in
+                perform { try service.setRouting(routing) }
+            })) {
+                ForEach(SuggestionRouting.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .accessibilityIdentifier("settings.suggestions.routing")
+            detail(service.routing.explanation)
         }
     }
 
@@ -198,6 +208,22 @@ extension SuggestionServiceKind {
         case .openRouter: "\(sent) to OpenRouter, which passes them to a company running your model. Neon Ink asks OpenRouter to skip companies that may store the text."
         case .claude: "\(sent) to Anthropic through Claude Code on this Mac. It uses the account you’re signed in with there, so suggestions count toward your plan’s limits."
         case .codex: "\(sent) to OpenAI through Codex on this Mac. It uses the ChatGPT account you’re signed in with there, so suggestions count toward your plan’s limits."
+        }
+    }
+}
+
+private extension SuggestionRouting {
+    var title: String {
+        switch self {
+        case .balanced: "Balanced"
+        case .speed: "Speed"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .balanced: "OpenRouter weighs price, speed and reliability when it chooses a provider for this model."
+        case .speed: "OpenRouter prefers providers that start answering soonest. They can cost more."
         }
     }
 }

@@ -142,6 +142,24 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertFalse(saved.contains("differ"))
     }
 
+    func testRoutingChoiceIsSentAndRemembered() async throws {
+        let service = try await ready()
+        func provider() async throws -> [String: String] {
+            _ = await service.suggest(request, for: library)
+            let last = await router.requests.last
+            let data = try XCTUnwrap(last?.httpBody)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return try XCTUnwrap(body["provider"] as? [String: String])
+        }
+        XCTAssertEqual(service.routing, .speed)
+        var sent = try await provider()
+        XCTAssertEqual(sent, ["data_collection": "deny", "sort": "latency"])
+        try service.setRouting(.balanced)
+        sent = try await provider()
+        XCTAssertEqual(sent, ["data_collection": "deny"], "OpenRouter balances when no order is given")
+        XCTAssertEqual(self.service().routing, .balanced)
+    }
+
     func testModelListSkipsModelsThatCannotSuggest() async throws {
         let service = try await ready()
         XCTAssertEqual(service.models.map(\.id), ["anthropic/claude-haiku-5.5", "a/thinker", "a/plain"])
