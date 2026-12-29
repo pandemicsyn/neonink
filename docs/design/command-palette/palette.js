@@ -608,10 +608,14 @@ function listModel() {
           heads.filter((t) => match(t, q.slice(1))).map((t) => item('head:' + t, t, 'heading', { do: 'Jump' }))
         );
       }
-      add(
-        'My commands',
-        saved.filter((it) => matches(it, str))
-      );
+      // Match what the person named the command before applying aliases like “Paper” → “theme”.
+      if (!q.startsWith('?')) {
+        const exact = (it) => it.name.toLowerCase() === raw.toLowerCase();
+        add(
+          'My commands',
+          saved.filter((it) => matches(it, raw)).sort((a, b) => Number(exact(b)) - Number(exact(a)))
+        );
+      }
       if (ask) {
         add('Ask', [
           item('askQuery', 'Ask my notes…', 'ask', {
@@ -1201,7 +1205,8 @@ function remember() {
     local: v.local,
     summary: formats[v.format][0] + ' → ' + (notes[v.dest]?.title || 'New note'),
   });
-  openQuick(name);
+  // Keep the new command selected even when a note has the same name.
+  openQuick('>' + name);
 }
 function applyVoice() {
   const v = view;
@@ -1323,7 +1328,7 @@ function askPage() {
   const composer = `<div class="composer">
     <div class="askText"><textarea id="prompt" rows="${docked ? 3 : 2}" aria-label="Ask about your notes" placeholder="${chat.length ? 'Ask a follow-up…' : 'What would you like to know?'}" maxlength="480">${esc(v.q)}</textarea>
     <div class="line">${sourcesBar()}${spacer}${button('send', 'Ask Codex ' + ic('arrow'), 'primary', '', ready ? '' : 'disabled')}</div></div>
-    <div class="notice">${any ? 'Only your question and checked excerpts would go to Codex. Uses your plan.' : 'Choose a passage to ask a question.'}</div></div>`;
+    <div class="notice">${any ? 'Codex would see this question and the excerpts you chose. Earlier messages stay here. Uses your plan.' : 'Choose a passage to ask a question.'}</div></div>`;
   const last = chat.at(-1);
   const hasRefs = last?.refs.length;
   const example = last?.q === question ? follow : question;
