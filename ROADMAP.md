@@ -202,10 +202,10 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
 
 ### Connect an agent
 
-- [ ] Offer **Connect Claude Desktop** in Settings. Open a desktop extension that uses the bundled helper. Keep credentials in Keychain and let people finish setup without a terminal, manual token copying or editing a configuration file.
-  - [Helper tests](script/claude-desktop-qa.md) passed with a packaged extension and a Developer ID signature using temporary credentials. We still need to install the extension in Claude Desktop and check pairing, updates and revocation with Keychain in a signed release.
+- [ ] Let people connect Claude Desktop from **Settings → Agents**. Open a desktop extension that uses the bundled helper and keeps credentials in Keychain. People can finish setup without a terminal, manual token copying or editing a configuration file.
+  - [Helper tests](script/claude-desktop-qa.md) cover packaging, pairing, separate workspaces and revocation with temporary credentials. A Developer ID helper passed the earlier pairing checks. We still need to check installation, Keychain prompts, updates and revocation in Claude Desktop with a signed release.
 - [ ] Simplify setup for Codex and other clients. Show what each connection can access, verify it and explain how to pause or revoke access. Keep new libraries private and research spending a separate choice.
-  - Setup checks, rejected tokens, pause, token replacement and separate research consent pass automated tests against the local server. Codex 0.180.0 lists every tool through the bundled helper and Claude Code 2.1.358 connects over HTTP. We checked the Cursor settings file. Connecting in Cursor still needs a hands-on check.
+  - Automated checks cover rejected tokens, pause, revocation, token replacement and separate research consent. Codex lists every tool after installation and after a port change through both the app server and CLI. Claude Code 2.1.358 accepts the local setup and replacement commands. We checked the Cursor settings file and ran the Grok Bot command with a test library. The signed Codex install sheet, Cursor and Grok Bot’s **This computer** connector still need hands-on checks.
 
 **Ready when** a cleanup across 100 notes leaves a quiet Inbox. Two explicit requests surface just those two notes. In a library with automatic requests enabled, repeated saves to one note leave one pending item. A new Claude Desktop connection sees only shared libraries, respects read-only access and stops working when revoked.
 

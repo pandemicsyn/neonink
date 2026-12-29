@@ -1,62 +1,133 @@
 # Connect an agent to Neon Ink
 
-You can close the reader window while an agent updates a plan or submits an HTML file for review. Neon Ink stays in the menu bar while the MCP server is enabled. **Quit Neon Ink** closes the local endpoint and disconnects agents. If you’re new to Neon Ink, [install the app and open the sample libraries](install.md) first.
+Ask your agent to find the notes from your last trip, turn a few ideas into a weekend plan and send it to your **Inbox**. You can leave a comment beside Saturday’s walk and ask the agent to move it to Sunday. You choose which libraries it can read and where it can make changes.
+
+If you’re new to Neon Ink, [try a review with the Field Notes sample library](install.md#try-your-first-review).
 
 ## Set up access
 
-> **Does your sidebar say Recently Changed?** In that version, turn on the server in **Settings → Agents**, choose your client under **Connect an agent app** and follow the example in the app. Each edit an agent saves through Neon Ink goes to your **Inbox** automatically. The steps below cover the newer **Changes** view, optional review requests and the Claude Desktop extension.
+Open **Settings → Agents**. Under **Apps**, choose **Set Up…** beside your app. Turn on the server if prompted. You can start with nothing shared, then [choose a library](#choose-what-to-share) when you’re ready.
 
-Open **Settings → Agents**. Check **Library access** first. Every client gets the same permissions, including the [Claude Desktop extension](#claude-desktop). You can connect with nothing shared. New libraries start **Off**. Connecting leaves your library choices and [research spending](#on-demand-web-research) unchanged. **Pause** stops access for all clients. You can still check which permissions will apply when you resume.
+Keep Neon Ink running while your agent works. Every connection uses the same server on this Mac, including the [command line](#use-the-command-line). You can close the reader window and leave Neon Ink in the menu bar.
 
-Choose **Manage…** beside a library or **Agent Access…** in its sidebar menu. The menu also shows what agents can do there now. If a different folder has taken the shared folder’s place, agent access is blocked. The menu and **Settings → Agents** explain why. **Preview files and comments** shows example paths and counts shared threads without granting access. **Exclusions…** lets you edit the rules and return to the same choice. Saving exclusions affects existing permissions immediately. Choose **Read Only** to consult documents or **Read & Write** to also allow edits, replies and review requests. With **Read & Write**, turn on **Send every agent edit to Inbox** if you want a review request for every changed save through Neon Ink. Check the proposed change, then save. Only you can resolve threads or approve revisions.
+> If your version shows **Connect an agent app** instead of **Apps**, follow the setup steps in that panel. Versions with **Recently Changed** in the sidebar send every agent edit to **Inbox** automatically.
 
-For Claude Desktop, use [Connect Claude Desktop…](#claude-desktop). For other apps, open **Connect an agent app**, choose your client and turn on or resume the server. Choose **Codex app** if you open Codex from the Dock, or **Codex in Terminal** if you start it from the command line. Neon Ink creates a shared token in Keychain if needed.
+### Codex
 
-1. Choose **Copy Example**. Add the entry to your client’s settings. Keep your other servers.
-   - [Codex](https://developers.openai.com/codex/mcp/) uses `~/.codex/config.toml` by default.
-   - [Claude Code](https://code.claude.com/docs/en/mcp) reads `.mcp.json` at the root of your trusted project.
-   - [Cursor](https://cursor.com/docs/context/mcp) reads `.cursor/mcp.json` in your trusted project.
-   - **Generic stdio** suits other apps that start a local command. Adapt the variable syntax to your client’s MCP settings.
-   - **Generic HTTP** suits apps that support MCP 2026-07-28 over HTTP.
-2. For **Generic HTTP**, skip to the next step. Otherwise, choose **Copy Command** and paste it into Terminal. **Wait before pressing Return.** The command reads your clipboard when it runs.
-3. Choose **Copy Token** in Neon Ink. If you pasted the command, press Return in Terminal within a minute. Copy the token again if you copied something else or the minute passed. Keep it out of chat, configuration files and shell history.
-   - **Codex in Terminal** and **Claude Code** use the token in this Terminal session. Start the client in this window and close the session when you’re done.
-   - **Codex app**, **Cursor** and **Generic stdio** use the helper inside Neon Ink to save a copy in Keychain. Look for `saved_token` in Terminal, then quit and reopen the app. You can skip [installing the command-line tool](#use-the-command-line). A token in `NEON_INK_MCP_TOKEN` takes precedence.
-   - **Generic HTTP** skips the Terminal command. Supply `NEON_INK_MCP_TOKEN` in the environment that launches the client, then restart it.
-4. If the app offers **Check Connection**, choose it. Ask the agent to run `list_libraries`. Compare the names and permissions with **Library access**. With nothing shared, expect an empty list. A successful request shows someone used the shared token. The client supplies its own name, so another app can report the same name. Choose **Check Again** to watch for a fresh request.
+One [plugin](https://developers.openai.com/plugins/build/plugins) works for the Mac app and the command line when they use the same Codex profile. Choose the way you’d like to install it.
 
-The Codex, Cursor and Generic stdio examples run `neonink mcp`, the helper inside your copy of Neon Ink. It connects clients that use older MCP versions and has the same access as any client with the shared token. If you move Neon Ink or change the port, copy the example again. If you connected Codex over HTTP before, replace that entry. When setup says a client uses an older MCP version, switch it to one of these examples.
+- **In the app**, choose **Open in Codex**. Review the plugin and choose **Connect**. If ChatGPT handles Codex links on your Mac, the plugin opens there.
+- **In a local Codex chat**, paste the text from **Copy Prompt**. You can read it first under **Options → View Prompt**. It includes the install command and leaves out your token and library names.
+- **In Terminal**, choose **Options → Terminal Command → Copy Command** and run it on this Mac.
 
-Under **Advanced**, check the server URL and port, launch behavior and activity. Neon Ink serves [MCP 2026-07-28 over Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) on `http://127.0.0.1:7483/mcp` by default. If the port is busy, choose another from 1024 to 65535. Choose **Copy URL** or copy the updated example. Configure the endpoint with an `Authorization: Bearer <token>` header.
+After connecting, try asking “What all can you do with Neon Ink?” You can also ask Codex to show which libraries you’ve shared or preview a weekend packing list without saving it. You don’t need a project to get started.
 
-The server starts **Off**. These controls apply to operations through Neon Ink. Other tools with filesystem access can still read or edit files directly.
+Codex keeps a copy of the plugin. Repeat setup if you change the port, still see old prompts or have trouble connecting after a Neon Ink update.
+
+If you already have a working Neon Ink connection in Codex, you can keep it. A manual entry can take precedence over the plugin. If your version of Codex doesn’t support plugins, choose [Manual Setup](#manual-setup).
 
 ### Claude Desktop
 
-1. Install Claude Desktop and open your signed copy of Neon Ink from Applications. In **Settings → Agents**, choose **Connect Claude Desktop…**.
-2. Check the libraries and permissions. You can connect with nothing shared. If access is off or paused, choose **Start Server and Connect** to resume access for all agents. No library permissions change.
-3. Review the extension in Claude and confirm installation. **Paired** means Neon Ink has prepared access. Only Claude can confirm installation. If your organization [restricts local extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), ask your administrator and choose **Disconnect** in Neon Ink while you wait.
-4. Ask Claude to run `list_libraries` using Neon Ink. Compare the result with **Settings → Agents**. Choose **Manage…** beside a library to share it. Research permissions and spending limits still apply.
+1. Open Neon Ink from Applications. In **Settings → Agents**, choose **Set Up…** beside **Claude Desktop**.
+2. Review the libraries and choose **Connect**. If the server is off or paused, **Start Server and Connect** restores access for all connected apps.
+3. Review the extension in Claude. If you trust the source, choose **Install**. **Paired** means Neon Ink has prepared the connection. Only Claude can confirm installation.
+4. Ask Claude, “Which libraries can you see through Neon Ink?” Compare the answer with **Library access**.
 
-Keep Neon Ink running. After a pause or quit, resume the server or reopen Neon Ink. Check whether an interrupted edit was saved before trying again. The extension follows port changes automatically. If Claude asks you to reconnect, choose **Reconnect…** in Neon Ink to install the extension again.
+If your organization [restricts extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop#h_17d0fb22f8), check with your administrator. You can choose **Disconnect** in Neon Ink while you wait. For the **Code** tab, use [Claude Code setup](#claude-code-cursor-and-other-apps).
 
-Claude keeps the helper that came with the extension, so updating Neon Ink leaves it unchanged. If Claude stops connecting after an update, choose **Reconnect…** to install the current one.
+#### Why does Claude show a warning?
 
-**Disconnect** removes the extension’s access. You can also remove the extension in Claude. **Replace Token** changes the token for other clients and leaves the extension paired. **Revoke & Turn Off** disconnects everyone. If you previously set up a manual bridge, retire that configuration and replace its token. Disconnecting the extension alone leaves clients using that token connected.
+Neon Ink prepares a [custom extension](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop#h_398d7e5a26) on your Mac. Claude may tell you that Anthropic hasn’t verified the developer. Anthropic reviews extensions in its [directory](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop#h_df27ba7397). This copy comes directly from Neon Ink.
 
-The extension contains Neon Ink’s signed helper, an icon and a manifest. It holds no credentials or notes. Neon Ink and the helper keep their separate copies of the pairing secret in Keychain on this Mac. Any process running as you that can launch the paired helper can use the same shared libraries. Your regular `neonink` commands use separate credentials. Content Claude reads through the helper can be sent to Claude’s service.
+The warning is about running software on your Mac. As [item 7 in Anthropic’s safety guide](https://support.claude.com/en/articles/13364135-use-claude-cowork-safely#h_c8a5213df8:~:text=Local%20MCP%20servers%20bundled%20with%20plugins%20and%20desktop%20extensions) explains, a local extension runs with your Mac account’s permissions. Only install it if you started setup in a copy of Neon Ink you trust.
 
-The **Code** tab in Claude Desktop uses the **Claude Code** snippet instead and connects without a bridge.
+Neon Ink checks your library permissions for each request. Installing the extension leaves private libraries off. Notes Claude reads through the extension can be sent to Claude’s service.
+
+#### Why does Claude ask before reading a note?
+
+Claude can start with **Needs approval** even for read-only tools. You choose when Claude asks. Neon Ink still checks which libraries you’ve shared and where you allow edits.
+
+For fewer prompts in **Manual** mode, open the Neon Ink extension in Claude and find **Tool permissions**. Choose **Always allow** beside **Read-only tools** to let Claude search and read shared notes and comments without asking each time. You can also allow individual tools and leave edits on **Needs approval**.
+
+In **Auto** mode, **Needs approval** can still let a tool run without asking you. If you want to review each edit first, use **Manual** mode or choose **Always ask** for that tool if available. See [how Claude checks with you](https://support.claude.com/en/articles/13345190-get-started-with-claude-cowork#h_c274f6c9b5).
+
+#### If Claude stops connecting
+
+Make sure the server is running. The extension follows port changes automatically. Claude keeps its own copy of the helper, so after a Neon Ink update you may need to choose **Manage… → Reconnect** beside Claude Desktop to install the latest copy.
+
+### Claude Code, Cursor and other apps
+
+- For [Claude Code](https://code.claude.com/docs/en/mcp), choose **Copy Command** and run it in Terminal from your project. If Claude Code says `neonink` already exists, choose **Options → Replace Existing Connection**. Copy and run that command from the same project. It replaces only that project’s local `neonink` entry, including any custom settings you added to it.
+- For [Cursor](https://cursor.com/docs/context/mcp), choose **Copy Configuration**. Add the `neonink` entry under `mcpServers` in `.cursor/mcp.json` in your project. Keep your other servers.
+- For another app that can run a local command, choose **Other MCP app → Set Up… → Copy Configuration**. Paste the entry into the app’s MCP settings. If it asks for a server URL instead, see [Connect over HTTP](#connect-over-http).
+
+These options use a [saved sign-in](#why-neon-ink-uses-keychain). The command or configuration contains no token. Restart your app if needed. If you move Neon Ink or change the port, repeat setup.
+
+### Grok Bot
+
+In **Settings → Agents**, choose **Set Up…** beside **Grok Bot**, then **Copy Command**. In [Grok Bot](https://docs.grok.com/grok-bot/computer-and-apps) on your Mac, open **Connect apps → Add a custom connector**.
+
+1. Name it **Neon Ink**. Set **Type** to **Command** and **Run on** to **This computer** so it can reach Neon Ink on your Mac.
+2. Paste the path into **Command**. In **Arguments**, enter `mcp`. If you use a different port, enter all the arguments shown in Neon Ink.
+3. Choose **Add plugin**.
+
+The command gives Grok Bot the same note and review tools as HTTP and uses your saved sign-in. You can leave the URL and header fields alone. If **This computer** is unavailable, check [Grok Bot’s settings for your Mac](https://docs.grok.com/grok-bot/troubleshooting) under **Settings → Computer → Your computer**.
+
+### Connect over HTTP
+
+For an app on this Mac that accepts [MCP over HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http), choose **Other MCP app → Set Up… → Options → HTTP Setup**. Choose **Copy Configuration** once and paste it into the app’s private MCP settings. The preview hides the token. The [private copy](#manual-setup) includes the URL and the full `Authorization` header, ready to use.
+
+A URL alone won’t work. If the app can’t send a header, try the local command. A connector running in the cloud can’t reach Neon Ink on your Mac.
+
+### Manual setup
+
+If you prefer to manage the connection yourself, choose **Options → Manual Setup → Copy Configuration**. Keep your other entries.
+
+- **Codex** uses your personal `~/.codex/config.toml`.
+- **Cursor** uses your personal `~/.cursor/mcp.json`.
+- **Claude Code** can use the connection in [all your projects](https://code.claude.com/docs/en/mcp#user-scope) when you add `neonink` under the top-level `mcpServers` in your personal `~/.claude.json`. Keep the token out of your project’s `.mcp.json`. To connect just one project, use [Copy Command](#claude-code-cursor-and-other-apps).
+
+Both **Manual Setup** and **HTTP Setup** include the token in a single copy. Anyone with that copy on this Mac can use your shared libraries. Keep it out of chats, shared project files and version control. Neon Ink clears its copy from the clipboard after one minute. The token you pasted stays valid until you [replace or revoke it](#control-or-stop-access).
+
+### Sign-in and connection checks
+
+Ask your app, “Use Neon Ink to list my shared libraries.” This checks the connection without opening a note. If you haven’t shared a library yet, the list will be empty.
+
+Where available, choose **Options → Check Connection** before asking. This shows whether a request reached Neon Ink. **Activity** shows the name the app supplied. Some apps leave it out or use a generic name. You don’t need to install a skill to see requests.
+
+#### Why Neon Ink uses Keychain
+
+Other apps on your Mac can reach the server’s address. Neon Ink checks a private code called a token before it shares anything. It keeps the token in your Mac’s Keychain so you can quit and reopen the app without setting up every connection again.
+
+For the Codex plugin and local commands, Neon Ink signs in a small program called a helper. It saves a copy of the token in Keychain for this port. That keeps the token out of the setup prompt. You don’t need to install the command-line tool. **Any app that can run a signed-in helper can use the libraries you share.** The Claude Desktop extension has its own helper and a separate sign-in. It uses the same library permissions.
+
+#### If macOS asks for your password
+
+A [Keychain prompt](https://support.apple.com/guide/keychain-access/if-youre-asked-for-access-to-your-keychain-kyca1243/mac) means an app is asking macOS to use a saved sign-in. Check which app is asking. If you don’t recognize the request, choose **Deny**. Never paste your Mac password into a chat or an agent’s settings.
+
+You usually won’t need to enter a password each time. If you allowed access just once, macOS can ask again. If prompts keep coming back, make sure your login keychain is unlocked and reopen Neon Ink from Applications. If an app still can’t connect, repeat its setup from that copy. For Claude Desktop, use **Reconnect**.
+
+### Choose what to share
+
+New libraries start **Off**. All connected apps, including Claude Desktop, share the same permissions. These controls apply to [what agents can do through Neon Ink](#what-agents-can-access).
+
+1. Choose **Manage…** beside a library or **Agent Access…** in its sidebar menu.
+2. Choose **Preview files and comments** to see example paths and a count of shared threads before you grant access. **Exclusions…** lets you leave files out. Changes to exclusions take effect as soon as you save them.
+3. Choose **Read Only** to let agents consult documents or **Read & Write** to also allow edits, replies and review requests. Check the proposed change, then save.
+
+With **Read & Write**, turn on **Send every agent edit to Inbox** if you want a review request for every changed save through Neon Ink. Only you can resolve threads or approve revisions.
+
+If a different folder takes the shared folder’s place, Neon Ink blocks agent access. Check **Settings → Agents** or the library’s sidebar menu to see why.
 
 ## Use the command line
 
 An agent with shell access can use the same tools without configuring an MCP client. Keep Neon Ink running and enable the server and library permissions as described above.
 
 1. Open **Settings → Agents → Command Line** and choose **Install neonink**. This adds a link in `~/.local/bin` or repairs a link to a previous Neon Ink installation. It leaves unrelated files alone. Add that folder to your shell’s PATH with `export PATH="$HOME/.local/bin:$PATH"`. If you changed the server port, set `NEON_INK_MCP_PORT` to the same number.
-2. Type `pbpaste | neonink auth login` in Terminal and wait. In **Connect an agent app**, choose **Copy Token**, then press Return in Terminal within a minute. The CLI checks the token with Neon Ink and saves a separate copy in your login keychain for this port. Any process that can run the authenticated helper can use your shared libraries.
+2. Choose **Save Sign-In**. Neon Ink checks the connection and saves the sign-in in Keychain for this port. If you already set up the Codex plugin or a local command on this port, you can skip this step.
 3. Run `neonink doctor` to check the connection and `neonink libraries --json` to see the shared libraries. Use an unambiguous library name or its UUID followed by a colon and a relative path.
 
-For automation, `NEON_INK_MCP_TOKEN` takes precedence over the saved token. Keep it out of shell history and version control. Run `neonink auth logout` to forget the saved copy for this port. To cut off existing clients, revoke the server token in Settings. To remove the command, remove the link at `~/.local/bin/neonink`.
+For automation, `NEON_INK_MCP_TOKEN` takes precedence over the saved token. Keep it out of shell history and version control. Run `neonink auth logout` to forget the helper’s sign-in for this port. Choose **Save Sign-In** once to reconnect apps that rely on it. Existing copies of the token still work until you [replace or revoke it](#control-or-stop-access). To remove the command, remove the link at `~/.local/bin/neonink`.
 
 ### Give an agent the skill
 
@@ -117,9 +188,11 @@ Open your **Inbox** with the [keyboard shortcut](accessibility.md#reader-shortcu
 
 ## Control or stop access
 
-- **Close the reader** to keep working in the background. **Pause MCP Server** stops all clients until you resume or relaunch and keeps your permissions. Turn the server off to keep it off across launches.
+- **Close the reader** to keep working in the background. **Pause** stops access until you resume or reopen Neon Ink. Your permissions stay saved. To keep the server off across launches, choose **Server Settings…** and turn off **Run the MCP server**.
 - **Turn off a library** to remove it for every client. Removing or reconnecting a library also clears its grant. A folder whose identity changes needs a new grant.
-- Under **Connect an agent app → Replace or revoke access**, **Replace Token…** disconnects clients using the old token and keeps Claude Desktop paired. Update the token in each authorized client. **Revoke & Turn Off…** stops everyone, disconnects the extension and deletes the token from Keychain. If Keychain reports an error, choose **Revoke Again** once it’s accessible. The server can be off while the token still exists. **Copy Token** uses a local clipboard and clears the token after one minute if it is still there.
+- **Disconnect** under **Claude Desktop → Manage…** ends the extension’s pairing. You can also remove the extension in Claude. A separate manual connection still works with the general token.
+- **Replace Token…** in **Server Settings…** cuts off every copy of the general token. Claude Desktop stays paired. Choose **Command Line… → Save Sign-In** to reconnect apps using the helper. For manual connections, copy a fresh configuration into each app you want to keep.
+- **Revoke & Turn Off…** stops everyone, disconnects the extension and removes the server token from Keychain. If removal fails, unlock your keychain and choose **Revoke Again**. Copies saved in other apps will no longer work once revocation succeeds.
 - **Launch at Login** is optional in the installed app. Check System Settings if macOS requires approval.
 - **Activity** shows recent requests and active subscriptions in this app session. Entries distinguish previews from saved edits, new review requests from duplicates and tool errors from successful HTTP exchanges. Client names are self-reported. The log keeps up to 100 entries in memory and omits arguments, file contents, comment bodies and tokens.
 
@@ -133,6 +206,8 @@ Each library starts **Off**. While the server is running, every connected client
 | **Read Only** | List and search Markdown and HTML documents, read saved source, see revisions and backlinks, read Markdown sections and read shared comments, including resolved threads. |
 | **Read & Write** | All of the above, plus preview or save new documents, update a Markdown section, replace an HTML file, reply to a shared thread and request review of a saved revision. |
 
+With **Read Only**, an agent can find notes by tag. With **Read & Write**, it can also add a tag such as `#Travel/Iceland` while editing a Markdown section. To move, rename or delete a file, use Neon Ink or Finder. The agent tools don’t offer those actions.
+
 **What you share.** The catalog includes the library name, ID and grant. Document results can include relative paths, titles, sizes, modification dates, revisions, tags, aliases, links and excerpts. A [shared thread](#shared-comments) includes the quoted text, messages and resolution status. Its quote may still contain text removed from the current file. Archived threads stay hidden until you restore them.
 
 **What stays private.** MCP skips hidden files and folders, including items hidden in Finder, as well as excluded paths, packages and symbolic links. It does not expose library root paths, private notes, favorites, unsaved changes, reading history, saved comparisons, approval records, Inbox status, caches or credentials. Neon Ink saves Markdown files automatically. Clients with access to that library can read saved changes and shared comments. Private recovery copies stay on this Mac.
@@ -143,7 +218,9 @@ These settings govern Neon Ink’s MCP server. A client with separate filesystem
 
 ## HTTP and notifications
 
-Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. It needs no session bootstrap. Clients that start with the older `initialize` handshake can run `neonink mcp` over stdio, which forwards tool calls to this endpoint.
+In **Settings → Agents → Server Settings…**, you can check the URL and port. The default is `http://127.0.0.1:7483/mcp`. If the port is busy, choose another from 1024 to 65535. HTTP clients send `Authorization: Bearer <token>`.
+
+Neon Ink serves one endpoint on IPv4 loopback. It checks the host, origin and bearer token. Each POST contains one JSON-RPC request with protocol metadata and returns either a JSON response or a request-scoped server-sent event stream. It needs no session bootstrap. Clients that start with the older `initialize` handshake can run `neonink mcp` over stdio. The command forwards the same tool calls to this endpoint. Live change notifications require HTTP. See [how connections work](architecture.md#agent-connections) for the sign-in and transport details.
 
 To verify the endpoint directly, run the following command in a shell where the token is already available. Adjust the port if you changed it.
 
@@ -226,7 +303,7 @@ Metadata uses the same 2 MiB input limit as a document read. A title can take up
 
 To let an agent search the web with `research_web`, grant **Read Only** or **Read & Write**, then open **Settings → Research**. [Saving an Exa key](features.md#use-exa-for-previews) turns on Exa by default for current and future libraries. Agent spending starts off in each library. Find the shared library, make sure **Use Exa** is on and turn on **Let agents spend my Exa credits**.
 
-Every connected client shares this permission, including the paired Claude Desktop extension and clients with **Read Only** access. Replacing the token doesn’t turn it off. Sharing a library or connecting a client doesn’t turn it on. **Settings → Agents** marks libraries with **Exa spending on**, and you see the same notice before you connect Claude Desktop or another app. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
+Every connected client shares this permission, including the paired Claude Desktop extension and clients with **Read Only** access. Replacing the token doesn’t turn it off. Sharing a library or connecting a client doesn’t turn it on. Check the switch in **Settings → Research** to see where spending is allowed. Agents can include note text in searches without asking each time. To stop paid searches while keeping library access, turn off the spending switch.
 
 If a drive goes offline, agents lose access until the same folder returns at the same location. Choosing **Reconnect Folder…** turns off agent access and spending for that library, even if you pick the original folder. Share it again and turn on spending separately if you still want both.
 
@@ -425,7 +502,9 @@ A successful call returns `library_id`, canonical `path`, `format`, the verified
 
 ## Errors
 
-Check the endpoint and port if the connection fails. If authentication fails, check the bearer header and replace any stale token. The protocol version and request metadata must match the current specification.
+If an app can’t connect, first check that the server is running in **Settings → Agents**. Try [listing your shared libraries](#sign-in-and-connection-checks) before repeating an edit. If you’re seeing a prompt, see [Claude’s extension warning](#why-does-claude-show-a-warning) or [macOS Keychain access](#if-macos-asks-for-your-password).
+
+For a direct HTTP connection, check the port, authorization header and [protocol version](#http-and-notifications). If you’ve replaced the token, copy a fresh configuration into the client’s private settings.
 
 A failed tool call sets `isError` to `true` and returns a structured error. A revision conflict includes the current revision so the agent can reread the file. When the file is unavailable or another write is in progress, a conflict can omit `current_revision`.
 

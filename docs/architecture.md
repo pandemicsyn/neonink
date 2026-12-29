@@ -12,6 +12,8 @@ Neon Ink targets macOS 27.0 and opens multiple directories in place. Each direct
 | NeonInkDocuments | Library records, document IDs, contained path resolution, bounded source and byte revisions |
 | NeonInkRendering | Markdown rendering, live previews, Mermaid diagrams and isolated HTML previews on macOS |
 | NeonInkMCP | Local Streamable HTTP server and MCP tools for agent access |
+| NeonInkDesktop | Keychain storage, Claude Desktop pairing and the stdio bridge |
+| NeonInkCLI | The `neonink` command bundled with the app and used by local clients |
 | Local SQLite index | Disposable, rebuildable FTS5 index for titles, headings, text search, outgoing links and backlinks |
 | Isolated HTML preview | Non-persistent `WKWebView` with an app-wide JavaScript setting, fail-closed remote blocking and a private `WKContentWorld` bridge for passage selection and highlights |
 
@@ -149,7 +151,7 @@ Launch validates the whole workspace before restoring it. A missing registry sta
 
 Library removal commits the removed ID in `pendingLibraryRemovals` alongside the updated library list. Launch retries unfinished cleanup only for those IDs and clears each marker after the durable stores succeed. An empty or incomplete list alone never authorizes deleting local work.
 
-The MCP bearer token lives in the macOS Keychain. Mac app access stays independent of MCP grants. Local reading, annotation, baseline comparison, human approval and Markdown editing operate on private libraries with no MCP grant. Removing a library leaves the source folder intact, revokes any MCP grant and permanently clears its local records, drafts, private notes, shared comments, baselines, revision approvals, queued submissions and index rows.
+Mac app access stays independent of [agent connections](#agent-connections) and library grants. Local reading, annotation, baseline comparison, human approval and Markdown editing operate on private libraries with no MCP grant. Removing a library leaves the source folder intact, revokes any MCP grant and permanently clears its local records, drafts, private notes, shared comments, baselines, revision approvals, queued submissions and index rows.
 
 ## Writing suggestions
 
@@ -171,11 +173,56 @@ The app stores the Exa key in Keychain separately from the MCP token. Library pe
 
 The app owns one MCP server across all reader windows. The server is off by default. Closing the last window never quits the app, so an enabled server keeps running and stays available in the menu bar. Pause, token changes and Quit close open HTTP and subscription streams. Launch at login is a separate choice for an installed app.
 
-SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. `neonink mcp` lets clients that still use the `initialize` handshake connect over stdio. It forwards tool requests to the same endpoint with the shared token, so every server check still applies. Grant changes affect the next read. Only shared catalog changes wake subscribers. Shared comment activity and revision approvals emit no subscription events.
+SwiftNIO listens only on IPv4 loopback. Requests pass through host, origin and bearer-token checks before the [Swift MCP SDK](https://github.com/modelcontextprotocol/swift-sdk) handles the stateless `2026-07-28` protocol. Each POST supplies its own protocol metadata. A `subscriptions/listen` POST can stay open to receive server-sent events about changes to `neonink://libraries`. Grant changes affect the next read. Only shared catalog changes wake subscribers. Shared comment activity and revision approvals emit no subscription events.
 
 A pending write rechecks endpoint lifetime when taking the document lock and again before the atomic rename. The review queue rechecks endpoint lifetime and current grants after acquiring its lock. Shared comment reads and agent replies recheck endpoint lifetime, grants, root filesystem identity, exclusions and canonical on-disk paths before querying or committing.
 
 The app and MCP tools use the same grant store, write locks, review queue and shared comment store. MCP reads use the live filesystem within each authorized root. The reader maintains its separate rebuildable search index. A review request wakes the app in process and persists outside the library so an interrupted scan can resume on relaunch. See the [setup and transport guide](mcp.md).
+
+### Agent connections
+
+All note and review tools run in Neon Ink. The app binds to `127.0.0.1` on the selected port, normally 7483. The address stays on loopback even if the port changes. A cloud connector can’t call it directly. The local command needs the app and server running too. Help and `neonink skill` work offline.
+
+| How the client connects | What runs on the Mac | How it authenticates |
+| --- | --- | --- |
+| Codex plugin | Codex launches the plugin’s copy of `neonink mcp`. The app and CLI can share a Codex profile. | Saved helper sign-in for the port |
+| Claude Code, Cursor, Grok Bot and other local commands | The client launches `neonink mcp` from the Mac app. Grok Bot calls this a custom connector on **This computer**. | Same helper sign-in |
+| Terminal | `neonink` sends a request directly to the local server. Installing the optional link only puts the command on the shell’s path. | Same helper sign-in or an explicit token |
+| Claude Desktop extension | Claude launches its own copy of `neonink desktop-stdio`. | Separate pairing for this workspace |
+| Direct HTTP | The client calls `/mcp` itself. | General token in the `Authorization` header |
+
+Both stdio entry points use `DesktopBridge`. It accepts clients that start with `initialize`, answers `ping` locally and forwards `server/discover`, `tools/list` and `tools/call` over authenticated HTTP. The tool catalog and library checks are the same on both paths. The bridge doesn’t forward subscriptions. A successful handshake alone can’t confirm access. Check with `list_libraries`.
+
+#### What the token protects
+
+Loopback keeps other computers out. It still lets local processes send requests. A process that only knows the URL can’t read notes through the server. Each request needs a valid bearer token. The server then checks the requested operation against the library’s grant and exclusions.
+
+A program running as the user can invoke a signed-in helper and use those same grants without seeing the token. That’s the trade-off behind setup with a single prompt or command. The helper authenticates its request to Neon Ink. It doesn’t authenticate the program that launched it. A program with independent filesystem access can also bypass the Neon Ink tools entirely.
+
+**Activity** uses the name in `io.modelcontextprotocol/clientInfo`. For a local command the bridge falls back to the name from `initialize`, then to “MCP client”. The extension reports “Claude Desktop” and the CLI reports “neonink-cli”. These names help diagnose connections. They can’t prove which app made a request or support per-app permissions. Clients of the same workspace share its general token, apart from the paired extension. Revoking just one of those installs would require separately issued credentials and a way to revoke each one.
+
+The server uses a local bearer token. It doesn’t implement [MCP’s optional OAuth flow](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). OAuth would require an authorization server, client authorization and a token lifecycle. It could support separate grants. Clients would still need to protect the credentials they receive.
+
+#### Where sign-ins live
+
+[Keychain](https://developer.apple.com/documentation/security/keychain-services) lets the app and helper reconnect across launches without storing credentials in a library, the workspace state file or an installation prompt. The app and helper each own their Keychain items. macOS uses [code signing requirements](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/AboutCS/AboutCS.html) to recognize the owner across updates. A locked keychain, a one-time approval or a change in signing identity can lead to another prompt. If Keychain is unavailable, the installed app has no plaintext fallback.
+
+- **Server.** `KeychainMCPTokenStore` stores the general token under `com.neonink.mcp.http.bearer-token` with an account derived from the canonical state path. `AgentServerModel` loads it when starting the listener. The listener checks requests in memory. Explicit sign-in and private copy actions can read Keychain again.
+- **Local commands.** After checking the helper’s signature and the running process’s audit token, the app passes the credential over standard input to `neonink auth login`. The helper verifies it with `list_libraries` before saving it under `app.neonink.NeonInk.cli` for `127.0.0.1:<port>`. The bridge looks it up for each forwarded request so a new login or logout takes effect without a restart. An explicit `NEON_INK_MCP_TOKEN` takes precedence.
+- **Manual configuration.** **Copy Configuration** in **Manual Setup** or **HTTP Setup** inserts the actual token into the helper environment or HTTP header. The preview uses a fixed mask. The clipboard item is marked concealed and local to this Mac. Neon Ink clears it after a minute if the clipboard hasn’t changed. Pasted settings and clipboard history can retain a copy.
+- **Claude Desktop.** The app and the extension helper keep separate Keychain copies of a pairing secret. The app publishes only the listener port and a fresh nonce in `desktop-endpoint.json`. Both sides derive a bearer token for that listener from the secret, port and nonce. The pairing survives a port change or general token replacement. **Disconnect** removes this pairing. [Revoking all access](mcp.md#control-or-stop-access) also invalidates the general token.
+
+Local command sign-in runs separately from server changes. Closing setup, pausing, changing the port, replacing or revoking the token, or quitting cancels a pending sign-in. Neon Ink stops the helper if it waits more than a minute for Keychain. A sign-in that already finished stays in Keychain until you replace it or run `neonink auth logout`.
+
+#### What the installers receive
+
+`CodexPlugin` prepares a [local plugin](https://developers.openai.com/plugins/build/plugins) under `~/Library/Application Support/NeonInk/Codex`. **Open in Codex**, **Copy Prompt** and the Terminal command all point to that marketplace. Codex installs the plugin. Neon Ink leaves existing Codex settings alone. The plugin contains a verified helper and the selected port. Repeat setup if the port changes.
+
+`ClaudeDesktop` builds a [custom extension](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop#h_398d7e5a26) with a manifest, an icon and a verified helper. The default workspace needs no configuration. For another workspace, `NEON_INK_DESKTOP_WORKSPACE` supplies an opaque identifier so the helper can find the matching endpoint and Keychain account without exposing the workspace path. Neither package contains notes or credentials.
+
+Apple code signing identifies the executable. Anthropic reviews extensions in its directory separately. Neon Ink generates the `.mcpb` locally without a separate archive signature. Claude can display a developer verification warning even when the bundled helper passes Neon Ink’s signature checks. See [what Claude’s warning means](mcp.md#why-does-claude-show-a-warning).
+
+After installation, Claude groups tools using the [annotations](https://modelcontextprotocol.io/specification/2026-07-28/schema#toolannotations) in `tools/list`. `MCPToolCatalog` marks ten tools with `readOnlyHint`. Writing documents, requesting review, replying to comments and running web research all have side effects. The [extension manifest](https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md#tools-and-prompts) has no setting to preapprove tools. Claude controls [when it asks for permission](mcp.md#why-does-claude-ask-before-reading-a-note). Neon Ink enforces library grants on every tool call.
 
 ## Library boundaries
 
