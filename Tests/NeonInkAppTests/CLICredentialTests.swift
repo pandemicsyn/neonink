@@ -59,6 +59,8 @@ final class CLICredentialTests: XCTestCase {
         XCTAssertEqual(port, 7483)
         XCTAssertEqual(token, "synthetic")
         XCTAssertEqual(try Credentials.connection(environment: ["NEON_INK_MCP_TOKEN": "synthetic", "NEON_INK_MCP_PORT": "8123"]).0, 8123)
+        XCTAssertEqual(try Credentials.connection(port: 9999, environment: ["NEON_INK_MCP_TOKEN": "synthetic", "NEON_INK_MCP_PORT": "8123"]).0, 9999)
+        XCTAssertThrowsError(try Credentials.connection(port: 80, environment: ["NEON_INK_MCP_TOKEN": "synthetic"]))
         for port in ["", "80", "65536", "synthetic"] {
             XCTAssertThrowsError(try Credentials.connection(environment: ["NEON_INK_MCP_TOKEN": "synthetic", "NEON_INK_MCP_PORT": port]))
         }
@@ -74,7 +76,11 @@ final class CLICredentialTests: XCTestCase {
         XCTAssertEqual(query[kSecAttrSynchronizable] as? Bool, false)
         for port in [7483, 8123] {
             let query = Credentials.key(port)
-            XCTAssertEqual(query[kSecAttrService] as? String, "app.neonink.NeonInk.cli")
+            #if DEBUG
+                XCTAssertEqual(query[kSecAttrService] as? String, "app.neonink.NeonInk.cli.debug")
+            #else
+                XCTAssertEqual(query[kSecAttrService] as? String, "app.neonink.NeonInk.cli")
+            #endif
             XCTAssertEqual(query[kSecAttrAccount] as? String, "127.0.0.1:\(port)", "Each port has its own token")
         }
         let attributes = Credentials.tokenAttributes("synthetic")

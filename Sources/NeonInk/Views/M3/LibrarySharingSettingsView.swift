@@ -14,12 +14,6 @@ public enum LibrarySharingViewLogic {
         return grantStatus.effectiveLevel
     }
 
-    static func reach(spending: Bool) -> String {
-        let access = "This includes Claude Desktop and any app with the shared token. Replacing the token doesn’t change library access."
-        guard spending else { return access }
-        return access + " Agents can also spend your Exa credits here, even with Read Only access. Change this in Settings → Research."
-    }
-
     public static func folderUnavailable(
         grantStatus: MCPGrantStatus,
         isOffline: Bool
@@ -151,10 +145,8 @@ struct LibrarySharingSettingsView: View {
                             .disabled(request.unavailable)
                     }
                     if selectedLevel != .off {
-                        Text(LibrarySharingViewLogic.reach(
-                            spending: store.allowsAgentSpending(in: library.id)
-                        ))
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text("This permission applies to every connected app.")
+                            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 5) {

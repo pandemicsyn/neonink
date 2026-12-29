@@ -2,6 +2,40 @@ import CryptoKit
 import Foundation
 import NeonInkDocuments
 
+/// Claude launches a copy of the helper outside the app. Give it an opaque
+/// workspace ID so it can find the matching endpoint and Keychain account
+/// without putting a user path or a credential in the extension.
+package struct DesktopWorkspace: Sendable {
+    private static let variable = "NEON_INK_DESKTOP_WORKSPACE"
+    private let identifier: String?
+
+    package init(state: URL) {
+        let store = KeychainMCPTokenStore(stateURL: state)
+        let standard = KeychainMCPTokenStore(stateURL: DesktopEndpoint.defaultState)
+        identifier = store.account == standard.account ? nil : store.account
+    }
+
+    package init(environment: [String: String]) throws {
+        identifier = environment[Self.variable]
+        if let identifier, identifier.wholeMatch(of: /state-[a-f0-9]{64}/) == nil {
+            throw MCPTokenStoreError.invalidStateURL
+        }
+    }
+
+    package var environment: [String: String] {
+        identifier.map { [Self.variable: $0] } ?? [:]
+    }
+
+    /// Keep existing installs on the original endpoint. Alternate workspaces
+    /// share only the port and launch nonce at this location.
+    package var state: URL {
+        let standard = DesktopEndpoint.defaultState
+        guard let identifier else { return standard }
+        return standard.deletingLastPathComponent()
+            .appendingPathComponent("Desktop/\(identifier)/state.json")
+    }
+}
+
 /// Public rendezvous information. A stale listener can never collect the
 /// Keychain secret or a bearer usable after a restart, even on the same port.
 public struct DesktopEndpoint: Codable, Sendable {
@@ -72,7 +106,8 @@ public struct DesktopEndpoint: Codable, Sendable {
                                              backend: usesQAKeychain ? SecurityKeychainBackend() : QAFileBackend(state: URL(fileURLWithPath: file)))
             }
         #endif
-        return KeychainMCPTokenStore(stateURL: defaultState, purpose: .desktopHelper)
+        let workspace = try DesktopWorkspace(environment: ProcessInfo.processInfo.environment)
+        return KeychainMCPTokenStore(stateURL: workspace.state, purpose: .desktopHelper)
     }
 
     public static func connection() throws -> (Int, String) {

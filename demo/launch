@@ -2,12 +2,23 @@
 # Give each run fresh files and a separate library list for editing tests.
 set -eu
 cd "$(dirname "$0")/.."
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--agents" ]; }; then
+    echo "Usage: demo/launch [--agents]" >&2
+    exit 2
+fi
 mkdir -p .build
 session=$(mktemp -d "$PWD/.build/aurora.XXXXXXXX")
 printf 'Demo session: %s\n' "$session"
 cp -R "demo/Field Notes" demo/Studio demo/Journal "$session/"
 script/build --product NeonInk
-exec .build/debug/NeonInk --state-path "$session/state.json" \
+binary=.build/debug/NeonInk
+if [ "$#" -eq 1 ]; then
+    script/build --product NeonInkCLI
+    python3 -B script/demo_app.py "$session"
+    binary="$session/Neon Ink Dev.app/Contents/MacOS/NeonInk"
+    set -- --open-settings agents
+fi
+exec "$binary" "$@" --state-path "$session/state.json" \
     --add-library "$session/Field Notes" \
     --add-library "$session/Studio" \
     --add-library "$session/Journal"

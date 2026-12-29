@@ -4,8 +4,8 @@ import Security
 
 enum Credentials {
     /// Used by `neonink mcp` for each request, so a new login works without restarting the client.
-    static func connection(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> (Int, String) {
-        guard let port = Int(environment["NEON_INK_MCP_PORT"] ?? "7483"), (1024...65535).contains(port) else {
+    static func connection(port explicitPort: Int? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> (Int, String) {
+        guard let port = explicitPort ?? Int(environment["NEON_INK_MCP_PORT"] ?? "7483"), (1024...65535).contains(port) else {
             throw Failure("Set NEON_INK_MCP_PORT to an integer from 1024 to 65535.")
         }
         return try (port, token(port: port, login: false, environment: environment))
@@ -19,7 +19,7 @@ enum Credentials {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound {
-            throw Failure("Copy the token in Settings → Agents, then run pbpaste | neonink auth login.", "access_denied")
+            throw Failure("In Neon Ink, open Settings → Agents → Command Line and choose Save Sign-In.", "access_denied")
         }
         guard status == errSecSuccess, let data = result as? Data, let token = String(data: data, encoding: .utf8) else {
             throw Failure("Can’t read the CLI token. Check access to your login keychain.", "access_denied")
@@ -34,9 +34,15 @@ enum Credentials {
     }
 
     static func key(_ port: Int) -> [CFString: Any] {
-        [
+        // A development helper can use the same port as a released app.
+        #if DEBUG
+            let service = "app.neonink.NeonInk.cli.debug"
+        #else
+            let service = "app.neonink.NeonInk.cli"
+        #endif
+        return [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "app.neonink.NeonInk.cli",
+            kSecAttrService: service,
             kSecAttrAccount: "127.0.0.1:\(port)",
             kSecAttrSynchronizable: false
         ]
@@ -114,7 +120,7 @@ struct Client {
         catch URLError.cannotConnectToHost { throw Failure("Can’t reach Neon Ink on port \(port). Check Settings → Agents and confirm the server is running.", "service_unavailable") }
         catch { throw Failure("Connection interrupted. The result is unknown. Check whether the operation completed before retrying.", "outcome_unknown") }
         let status = (response as? HTTPURLResponse)?.statusCode
-        if status == 401 || status == 403 { throw Failure("Check the token in Settings → Agents and sign in again.", "access_denied") }
+        if status == 401 || status == 403 { throw Failure("Choose Save Sign-In in Settings → Agents → Command Line. If you set NEON_INK_MCP_TOKEN, check that it’s current.", "access_denied") }
         if status == 413 { throw Failure("Reduce the request size.", "payload_too_large") }
         guard let rpc = try? JSONSerialization.jsonObject(with: data) as? Object else {
             throw Failure("Unexpected response from the local server. Check the port and app version.", "service_unavailable")

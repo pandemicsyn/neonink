@@ -47,6 +47,18 @@ final class MCPClientConfigurationTests: XCTestCase {
         XCTAssertEqual(headers["Authorization"], "Bearer ${NEON_INK_MCP_TOKEN}")
     }
 
+    func testLocalSetupUsesTheSavedLoginAndOnlySetsThePort() throws {
+        let path = "/Users/sam/My \"Apps\" \\ é/Neon Ink.app/Contents/Helpers/neonink"
+        let snippet = MCPClientConfiguration.localSnippet(port: 43123, helper: path)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(snippet.utf8)) as? [String: Any])
+        let servers = try XCTUnwrap(root["mcpServers"] as? [String: [String: Any]])
+        let server = try XCTUnwrap(servers["neonink"])
+        XCTAssertEqual(server["command"] as? String, path)
+        XCTAssertEqual(server["args"] as? [String], ["mcp"])
+        XCTAssertEqual(server["env"] as? [String: String], ["NEON_INK_MCP_PORT": "43123"])
+        XCTAssertFalse(snippet.contains("TOKEN"))
+    }
+
     func testHelperSnippetsAreValidJSONAndEscapePaths() throws {
         let path = "/Users/sam/My \"Apps\" \\ é/Neon Ink.app/Contents/Helpers/neonink"
         for (client, token) in [(MCPClientConfiguration.cursor, "${env:NEON_INK_MCP_TOKEN}"), (.stdio, "${NEON_INK_MCP_TOKEN}")] {
@@ -59,6 +71,50 @@ final class MCPClientConfigurationTests: XCTestCase {
         }
         XCTAssertTrue(MCPClientConfiguration.codex.snippet(port: 43123, helper: path)
             .contains(#"command = "/Users/sam/My \"Apps\" \\ é/Neon Ink.app/Contents/Helpers/neonink""#))
+    }
+
+    func testLocalConfigurationOnlyNeedsCommandAndArgumentsOnDefaultPort() throws {
+        let snippet = MCPClientConfiguration.localSnippet(port: MCPServerConfiguration.defaultPort, helper: helper)
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(snippet.utf8)) as? [String: Any])
+        let servers = try XCTUnwrap(root["mcpServers"] as? [String: [String: Any]])
+        let server = try XCTUnwrap(servers["neonink"])
+        XCTAssertEqual(Set(server.keys), ["command", "args"])
+        XCTAssertEqual(server["command"] as? String, helper)
+        XCTAssertEqual(server["args"] as? [String], ["mcp"])
+    }
+
+    func testPrivateHTTPConfigurationOnlyUsesTheAuthorizationHeaderForCredentials() throws {
+        let token = "synthetic-bearer_for-PRIVATE-settings"
+        let text = MCPClientConfiguration.generic.privateConfiguration(port: 43123, helper: "", token: token)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        XCTAssertEqual(object["url"] as? String, "http://127.0.0.1:43123/mcp")
+        XCTAssertEqual(object["headers"] as? [String: String], ["Authorization": "Bearer \(token)"])
+        XCTAssertFalse(text.contains("NEON_INK_MCP_TOKEN"))
+        XCTAssertFalse(text.contains("\\/"))
+    }
+
+    func testAllManualCopiesMatchTheirMaskedPreviewAndNeedNoSubstitution() throws {
+        let token = "synthetic_test_token_00000000000000000000000"
+        for client in MCPClientConfiguration.allCases {
+            let preview = client.maskedConfiguration(port: 43123, helper: helper)
+            let copy = client.privateConfiguration(port: 43123, helper: helper, token: token)
+            XCTAssertEqual(copy.components(separatedBy: token).count, 2, client.rawValue)
+            XCTAssertEqual(copy.replacingOccurrences(of: token, with: "••••••••"), preview)
+            XCTAssertFalse(copy.contains("${"))
+            XCTAssertFalse(copy.contains("••••"))
+            if client == .codex || client == .codexApp {
+                XCTAssertTrue(copy.contains("NEON_INK_MCP_TOKEN = \"\(token)\""))
+                XCTAssertFalse(copy.contains("env_vars"))
+                continue
+            }
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(copy.utf8)) as? [String: Any])
+            let server = (root["mcpServers"] as? [String: [String: Any]])?["neonink"] ?? root
+            if client.usesHelper {
+                XCTAssertEqual((server["env"] as? [String: String])?["NEON_INK_MCP_TOKEN"], token)
+            } else {
+                XCTAssertEqual((server["headers"] as? [String: String])?["Authorization"], "Bearer " + token)
+            }
+        }
     }
 
     func testGenericSnippetIsValidJSONWithLoopbackEndpointAndBearerPlaceholder() throws {
