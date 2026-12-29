@@ -564,6 +564,8 @@ public final class MarkdownSourceTextView: NSTextView {
         return accepted
     }
 
+    private(set) var selectionAtMouseDown: NSRange?
+
     override public func mouseDown(with event: NSEvent) {
         // The caret may not have moved, so reveal its line even without a selection change.
         defer {
@@ -574,6 +576,8 @@ public final class MarkdownSourceTextView: NSTextView {
         if event.clickCount == 1, flags.isEmpty || (flags == .command && onOpenLink != nil),
            livePreview?.handleClick(at: convert(event.locationInWindow, from: nil),
                                     openLink: flags == .command ? onOpenLink : nil, download: onOpenLink) == true { return }
+        selectionAtMouseDown = selectedRange()
+        defer { selectionAtMouseDown = nil }
         super.mouseDown(with: event)
     }
 
@@ -1631,6 +1635,9 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         private func applyExternalSelection(
             _ selection: EditorSelection, in text: String, to textView: MarkdownSourceTextView
         ) {
+            // AppKit moves the caret on mouse-down but publishes the selection on mouse-up.
+            // A SwiftUI update during tracking can echo the old caret and reveal the wrong line.
+            guard selection.nsRange != textView.selectionAtMouseDown else { return }
             let currentRange = textView.selectedRange()
             // Clamping scans the text, so skip it when the caret is already in place.
             guard currentRange != selection.nsRange else { return }
