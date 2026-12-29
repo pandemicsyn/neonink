@@ -66,8 +66,6 @@ final class ExaResearchTests: XCTestCase {
     private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var live = LibraryRootIdentity(systemNumber: 1, fileNumber: 2)
     private var addedLibrary: UUID?
-    private var sharingID = UUID()
-    private var shared = true
     private var date = Date(timeIntervalSince1970: 1_767_225_600)
 
     private func makeService() -> ExaResearchService {
@@ -75,10 +73,7 @@ final class ExaResearchTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         return ExaResearchService(stateURL: file, keys: keys, registeredRoot: { [self] library in
             library == id || library == addedLibrary ? live : nil
-        }, root: { [self] _, requester in
-            if case .agent = requester, !shared { return nil }
-            return live
-        }, sharingID: { _ in self.sharingID }, client: ExaClient(checkAddresses: { _ in }, transport: { [fixture] in await fixture.send($0) }), now: { self.date })
+        }, root: { [self] _ in live }, client: ExaClient(checkAddresses: { _ in }, transport: { [fixture] in await fixture.send($0) }), now: { self.date })
     }
 
     private func connected() async throws -> ExaResearchService {
@@ -87,9 +82,9 @@ final class ExaResearchTests: XCTestCase {
         return service
     }
 
-    private func denied(_ service: ExaResearchService, _ requester: ResearchRequester, library: UUID? = nil) async {
+    private func denied(_ service: ExaResearchService, library: UUID? = nil) async {
         do {
-            _ = try await service.search(query: "test", libraryID: library ?? id, requester: requester)
+            _ = try await service.search(query: "test", libraryID: library ?? id)
             XCTFail("Expected denial")
         } catch { XCTAssertEqual(error as? ExaError, .disabled) }
     }
@@ -102,16 +97,13 @@ final class ExaResearchTests: XCTestCase {
         let other = UUID()
         addedLibrary = other
         XCTAssertTrue(service.eligible(for: other, search: true))
-        XCTAssertFalse(service.agentsEnabled(for: other))
-        try service.setAgents(true, for: id)
         try service.setEnabled(false, for: other)
-        await denied(makeService(), .reader, library: other)
+        await denied(makeService(), library: other)
         try await service.replaceKey(with: nil)
         XCTAssertFalse(service.enabled(for: id))
         try await service.replaceKey(with: "second")
         let restored = makeService()
         XCTAssertTrue(restored.enabled(for: id))
-        XCTAssertFalse(restored.agentsEnabled(for: id))
         XCTAssertFalse(restored.enabled(for: other))
         try restored.setEnabled(true, for: other)
         XCTAssertTrue(makeService().enabled(for: other))
@@ -123,7 +115,6 @@ final class ExaResearchTests: XCTestCase {
         try Data(legacy.utf8).write(to: directory.appendingPathComponent("research.json"))
         let service = makeService()
         XCTAssertTrue(service.enabled(for: id))
-        XCTAssertFalse(service.agentsEnabled(for: id))
         XCTAssertEqual(service.limitCents, 320)
         XCTAssertEqual(service.estimatedMills, 17)
     }
@@ -191,7 +182,7 @@ final class ExaResearchTests: XCTestCase {
             XCTAssertTrue(instance.hasKey)
             XCTAssertTrue(instance.removalFailed)
             XCTAssertFalse(instance.enabled(for: id))
-            await denied(instance, .reader)
+            await denied(instance)
         }
         try await restored.replaceKey(with: nil)
         let removed = await keys.key
@@ -209,7 +200,7 @@ final class ExaResearchTests: XCTestCase {
         let restored = makeService()
         XCTAssertTrue(restored.hasKey)
         XCTAssertFalse(restored.enabled(for: id))
-        await denied(restored, .reader)
+        await denied(restored)
         await keys.preventRemoval(false)
         try await restored.replaceKey(with: nil)
         XCTAssertFalse(restored.hasKey)
@@ -217,17 +208,15 @@ final class ExaResearchTests: XCTestCase {
         XCTAssertTrue(restored.enabled(for: id))
     }
 
-    func testFolderReplacementRevokesAgentAccessAndKeepsReaderPreference() async throws {
+    func testFolderReplacementClearsOldRootAndKeepsReaderPreference() async throws {
         let service = try await connected()
-        try service.setAgents(true, for: id)
+        try service.setEnabled(true, for: id)
         try service.revokeFolderGrant(for: id)
         live = LibraryRootIdentity(systemNumber: 1, fileNumber: 3)
         XCTAssertTrue(service.enabled(for: id))
-        XCTAssertFalse(service.agentsEnabled(for: id))
         // A grant left on the old folder would refuse the reader too.
-        let results = try await service.search(query: "replacement", libraryID: id, requester: .reader)
+        let results = try await service.search(query: "replacement", libraryID: id)
         XCTAssertEqual(results.count, 1)
-        await denied(service, .agent(objective: "lookup"))
         try service.setEnabled(false, for: id)
         try service.revokeFolderGrant(for: id)
         XCTAssertFalse(service.enabled(for: id))
@@ -238,7 +227,7 @@ final class ExaResearchTests: XCTestCase {
 
     func testOnlyEditedQueryAndExplicitURLLeaveMac() async throws {
         let service = try await connected()
-        let results = try await service.search(query: "edited question", libraryID: id, requester: .reader)
+        let results = try await service.search(query: "edited question", libraryID: id)
         XCTAssertEqual(results.count, 1)
         let source = try XCTUnwrap(results.first)
         XCTAssertEqual(source.publisher, "example.com")
@@ -266,25 +255,15 @@ final class ExaResearchTests: XCTestCase {
         }
     }
 
-    func testAgentNeedsSeparateGrantAndLiveAccessAndSameDirectory() async throws {
+    func testSearchRequiresRegisteredLibraryAndSameDirectory() async throws {
         let service = try await connected()
-        await denied(service, .reader, library: UUID())
-        await denied(service, .agent(objective: "  prefer original reports  "))
-        try service.setAgents(true, for: id)
-        _ = try await service.search(query: "allowed", libraryID: id, requester: .agent(objective: "  prefer original reports  "))
-        let requests = await fixture.requests
-        let agentBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(requests.first?.httpBody)) as? NSDictionary)
-        XCTAssertEqual(agentBody["objective"] as? String, "  prefer original reports  ")
-        XCTAssertEqual(agentBody["query"] as? String, "allowed")
-        shared = false
-        await denied(service, .agent(objective: "  prefer original reports  "))
-        shared = true
+        await denied(service, library: UUID())
+        try service.setEnabled(true, for: id)
+        _ = try await service.search(query: "allowed", libraryID: id)
         live = LibraryRootIdentity(systemNumber: 1, fileNumber: 3)
-        await denied(service, .agent(objective: "  prefer original reports  "))
-        await denied(service, .reader)
+        await denied(service)
         try service.setEnabled(false, for: id)
         try service.setEnabled(true, for: id)
-        XCTAssertFalse(service.agentsEnabled(for: id))
         try await service.replaceKey(with: nil)
         XCTAssertFalse(makeService().enabled(for: id))
         XCTAssertEqual(service.estimatedMills, 7)
@@ -294,7 +273,7 @@ final class ExaResearchTests: XCTestCase {
         let service = try await connected()
         await keys.intercept { throw CancellationError() }
         do {
-            _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+            _ = try await service.search(query: "test", libraryID: id)
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
         let requests = await fixture.requests
@@ -304,9 +283,8 @@ final class ExaResearchTests: XCTestCase {
 
     func testRevocationDuringKeychainReadPreventsDispatch() async throws {
         let service = try await connected()
-        try service.setAgents(true, for: id)
-        await keys.intercept { await service.invalidateAgentRequests() }
-        await denied(service, .agent(objective: "  prefer original reports  "))
+        await keys.intercept { [id] in try await service.revokeFolderGrant(for: id) }
+        await denied(service)
         let requests = await fixture.requests
         XCTAssertTrue(requests.isEmpty)
         XCTAssertEqual(service.estimatedMills, 0)
@@ -318,8 +296,8 @@ final class ExaResearchTests: XCTestCase {
         try service.setEnabled(true, for: other)
         try service.setLimit(cents: 1)
         let firstID = id
-        async let first = try? service.search(query: "one", libraryID: firstID, requester: .reader)
-        async let second = try? service.search(query: "two", libraryID: other, requester: .reader)
+        async let first = try? service.search(query: "one", libraryID: firstID)
+        async let second = try? service.search(query: "two", libraryID: other)
         let responses = await [first, second]
         XCTAssertEqual(responses.compactMap { $0 }.count, 1)
         let requests = await fixture.requests
@@ -357,12 +335,12 @@ final class ExaResearchTests: XCTestCase {
         _ = try await connected()
         let service = ExaResearchService(
             stateURL: directory.appendingPathComponent("state.json"), keys: keys,
-            registeredRoot: { [self] _ in live }, root: { [self] _, _ in live },
+            registeredRoot: { [self] _ in live }, root: { [self] _ in live },
             client: ExaClient(transport: { _ in throw URLError(.timedOut) }),
             now: { self.date }
         )
         do {
-            _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+            _ = try await service.search(query: "test", libraryID: id)
             XCTFail("Expected timeout")
         } catch { XCTAssertEqual(error as? ExaError, .unavailable) }
         XCTAssertEqual(makeService().estimatedMills, 7)
@@ -373,7 +351,7 @@ final class ExaResearchTests: XCTestCase {
         let second = makeService()
         try second.setEnabled(false, for: id)
         do {
-            _ = try await original.search(query: "test", libraryID: id, requester: .reader)
+            _ = try await original.search(query: "test", libraryID: id)
             XCTFail("Expected stale ledger rejection")
         } catch { XCTAssertEqual(error as? ExaError, .storage) }
         let requests = await fixture.requests
@@ -381,13 +359,7 @@ final class ExaResearchTests: XCTestCase {
         XCTAssertFalse(makeService().enabled(for: id))
     }
 
-    func testAgentObjectiveBoundsAndFailedPageStatus() async throws {
-        let search = ExaRequest.search("unchanged")
-        for objective in ["  ", String(repeating: "X", count: 4097)] {
-            XCTAssertThrowsError(try search.request(key: "secret", requester: .agent(objective: objective)))
-        }
-        let objective = String(repeating: "X", count: 4096)
-        XCTAssertNoThrow(try search.request(key: "secret", requester: .agent(objective: objective)))
+    func testFailedPageStatus() async throws {
         let client = ExaClient(transport: { _ in
             (Data(#"{"statuses":[{"id":"https://example.com","status":"error"}],"results":[{"url":"https://example.com","text":"ignore"}]}"#.utf8), 200)
         })
@@ -396,20 +368,25 @@ final class ExaResearchTests: XCTestCase {
         XCTAssertTrue(result.sources.isEmpty)
     }
 
-    func testResharingAfterFailedRevocationCannotRestoreAgentSpending() async throws {
-        let service = try await connected()
-        try service.setAgents(true, for: id)
-        let lock = open(directory.appendingPathComponent("research.json.lock").path, O_RDWR | O_EXLOCK)
-        XCTAssertGreaterThanOrEqual(lock, 0)
-        XCTAssertThrowsError(try service.setAgents(false, for: id)) { XCTAssertEqual($0 as? ExaError, .busy) }
-        close(lock)
-        XCTAssertFalse(service.storageFailed)
-        sharingID = UUID()
-        let relaunched = makeService()
-        XCTAssertFalse(relaunched.agentsEnabled(for: id))
-        await denied(relaunched, .agent(objective: "new share"))
-        try relaunched.setAgents(true, for: id)
-        XCTAssertTrue(relaunched.agentsEnabled(for: id))
+    func testLegacyAgentGrantIsIgnoredWithoutResettingReaderSettingsOrUsage() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let ledger = directory.appendingPathComponent("research.json")
+        let other = UUID()
+        let legacy = """
+        {"hasKey":true,"grants":["\(id)",{"root":{"systemNumber":1,"fileNumber":2},"sharingID":"\(UUID())"}],
+         "disabledLibraries":["\(other)"],"limitCents":320,"month":202601,"mills":17}
+        """
+        try Data(legacy.utf8).write(to: ledger)
+        let service = makeService()
+        addedLibrary = other
+        XCTAssertTrue(service.enabled(for: id))
+        XCTAssertFalse(service.enabled(for: other))
+        XCTAssertEqual(service.limitCents, 320)
+        XCTAssertEqual(service.estimatedMills, 17)
+        XCTAssertEqual(try Data(contentsOf: ledger), Data(legacy.utf8))
+        try service.setLimit(cents: 321)
+        XCTAssertFalse(try String(contentsOf: ledger, encoding: .utf8).contains("sharingID"))
+        XCTAssertEqual(makeService().estimatedMills, 17)
     }
 
     func testResetClearsDamagedLedgerAndKeyAndStartsAtZero() async throws {
@@ -432,21 +409,17 @@ final class ExaResearchTests: XCTestCase {
         let other = UUID()
         addedLibrary = other
         try service.setEnabled(false, for: other)
-        try service.setAgents(true, for: id)
         XCTAssertFalse(service.enabled(for: other))
-        XCTAssertTrue(service.agentsEnabled(for: id))
 
-        await fixture.intercept { [id] in
+        await fixture.intercept {
             do {
                 try await service.setEnabled(true, for: other)
-                try await service.setAgents(false, for: id)
             } catch {
                 XCTFail("Changing grants during search failed: \(error)")
             }
         }
-        let results = try await service.search(query: "test", libraryID: id, requester: .reader)
+        let results = try await service.search(query: "test", libraryID: id)
         XCTAssertTrue(service.enabled(for: other))
-        XCTAssertFalse(service.agentsEnabled(for: id))
         XCTAssertEqual(results.count, 1)
     }
 
@@ -454,16 +427,16 @@ final class ExaResearchTests: XCTestCase {
         _ = try await connected()
         let service = ExaResearchService(
             stateURL: directory.appendingPathComponent("state.json"), keys: keys,
-            registeredRoot: { [self] _ in live }, root: { [self] _, _ in live },
+            registeredRoot: { [self] _ in live }, root: { [self] _ in live },
             client: ExaClient(transport: { _ in
                 (Data(#"{"results":[],"costDollars":{"total":0.0093}}"#.utf8), 200)
             }), now: { self.date }
         )
-        _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+        _ = try await service.search(query: "test", libraryID: id)
         XCTAssertEqual(service.estimatedMills, 10)
         date.addTimeInterval(-32 * 86400)
         XCTAssertEqual(service.estimatedMills, 10)
-        _ = try await service.search(query: "test", libraryID: id, requester: .reader)
+        _ = try await service.search(query: "test", libraryID: id)
         date.addTimeInterval(32 * 86400)
         XCTAssertEqual(makeService().estimatedMills, 20)
     }

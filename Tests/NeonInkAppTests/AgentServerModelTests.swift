@@ -120,133 +120,6 @@ final class AgentServerModelTests: XCTestCase {
         func replace(with key: String?) { self.key = key }
     }
 
-    private func spendingFixture() async throws -> (AppStore, UUID, URL) {
-        let (store, defaults, tokens) = try fixture()
-        store.researchService = ExaResearchService(
-            stateURL: store.persistence.fileURL, keys: ResearchKeys(),
-            registeredRoot: { [weak store] id in store?.library(for: id)?.rootIdentity },
-            sharingID: { [access = store.mcpAccessStore] id in try? access.sharingID(for: id) },
-            root: { [weak store] id, _ in store?.library(for: id)?.rootIdentity }
-        )
-        let research = store.researchService
-        store.agentServer = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
-            Endpoint(token: token, observer: observer, fail: false)
-        }
-        let server = store.agentServer
-        let folder = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("Notes")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let id = try XCTUnwrap(store.addLibrary(url: folder)).id
-        try await research.replaceKey(with: "example-key")
-        await server.setEnabled(true)
-        await store.lastMonitoringTask?.value
-        return (store, id, folder)
-    }
-
-    func testSpendingFollowsTheOriginalFolderButExplicitReconnectTurnsItOff() async throws {
-        let (store, id, folder) = try await spendingFixture()
-        let moved = folder.deletingLastPathComponent().appendingPathComponent("Moved")
-        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
-        try store.researchService.setAgents(true, for: id)
-        let online = store.agentResearchDetail(for: id)
-
-        try FileManager.default.moveItem(at: folder, to: moved)
-        store.refreshMCPAccessState()
-        XCTAssertEqual(store.mcpGrantStatus(for: id), .inactiveRootUnavailable(configuredLevel: .readOnly))
-        XCTAssertTrue(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentResearchDetail(for: id).contains("folder is offline"))
-        XCTAssertTrue(store.agentResearchDetail(for: id).contains("Reconnect Folder turns off"))
-
-        // A different folder at the same path must not display the original spending grant.
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        store.refreshMCPAccessState()
-        XCTAssertEqual(store.mcpGrantStatus(for: id), .invalidatedRootMismatch(configuredLevel: .readOnly))
-        XCTAssertFalse(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("Share this library"))
-        try FileManager.default.removeItem(at: folder)
-
-        try FileManager.default.moveItem(at: moved, to: folder)
-        store.refreshMCPAccessState()
-        XCTAssertEqual(store.agentResearchDetail(for: id), online)
-        XCTAssertTrue(store.allowsAgentSpending(in: id))
-
-        try FileManager.default.moveItem(at: folder, to: moved)
-        store.reconnectLibrary(id: id, to: moved)
-        await store.lastMonitoringTask?.value
-        XCTAssertEqual(store.library(for: id)?.rootPath, LibraryFileSystem.canonicalDirectoryURL(for: moved).path)
-        XCTAssertEqual(store.mcpGrantStatus(for: id), .off)
-        XCTAssertFalse(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("Share this library"))
-        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
-        XCTAssertFalse(store.researchService.agentsEnabled(for: id))
-    }
-
-    func testResearchDetailsFollowConsentWithoutChangingTheAgentsSummary() async throws {
-        let (store, id, _) = try await spendingFixture()
-        let research = store.researchService
-        let server = store.agentServer
-
-        // A saved key and a shared library don't let agents spend.
-        XCTAssertTrue(store.setMCPAccessLevel(.readOnly, for: id))
-        XCTAssertTrue(research.enabled(for: id))
-        XCTAssertTrue(!store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("If you turn this on"))
-
-        let beforeSpending = store.agentSharingScope
-        try research.setAgents(true, for: id)
-        XCTAssertTrue(store.allowsAgentSpending(in: id))
-        let on = store.agentResearchDetail(for: id)
-        XCTAssertTrue(on.contains("note text to Exa"))
-        XCTAssertTrue(on.contains("even with Read Only access"))
-        XCTAssertEqual(store.agentSharingScope, beforeSpending)
-
-        await server.rotateToken()
-        XCTAssertEqual(store.agentResearchDetail(for: id), on)
-        await server.setPaused(true)
-        XCTAssertTrue(store.agentResearchDetail(for: id).contains("until the agent server is running"))
-        XCTAssertEqual(store.agentSharingScope.access, "Agents can’t access your libraries through Neon Ink.")
-        XCTAssertNil(store.agentSharingScope.label)
-        await server.setPaused(false)
-        XCTAssertEqual(store.agentResearchDetail(for: id), on)
-        XCTAssertEqual(store.agentSharingScope, beforeSpending)
-
-        try research.setLimit(cents: 0)
-        XCTAssertTrue(store.agentResearchDetail(for: id).contains("exceed this month’s limit."))
-        XCTAssertEqual(store.agentSharingScope, beforeSpending)
-        XCTAssertEqual(store.agentSharingScope.label, "1 library shared")
-        try research.setLimit(cents: 500)
-        XCTAssertEqual(store.agentResearchDetail(for: id), on)
-
-        XCTAssertTrue(store.setMCPAccessLevel(.off, for: id))
-        XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: id))
-        XCTAssertTrue(!store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("If you turn this on"))
-
-        // A disconnected folder keeps the choice for later. Unreadable permissions block everything.
-        try research.setAgents(true, for: id)
-        store.offlineLibraryIDs.insert(id)
-        XCTAssertTrue(store.agentReachableLibraries.isEmpty)
-        XCTAssertTrue(store.agentResearchDetail(for: id).contains("folder is offline"))
-        XCTAssertEqual(store.agentSharingScope.label, "No libraries available")
-        store.offlineLibraryIDs.remove(id)
-        XCTAssertEqual(store.agentResearchDetail(for: id), on)
-        let access = store.mcpAccessStore.accessFileURL
-        let grants = try Data(contentsOf: access)
-        try Data("broken".utf8).write(to: access)
-        store.refreshMCPAccessState()
-        XCTAssertNotNil(store.mcpAccessStoreErrorMessage)
-        XCTAssertFalse(store.allowsAgentSpending(in: id))
-        XCTAssertTrue(store.agentResearchDetail(for: id).hasPrefix("Share this library"))
-        try grants.write(to: access)
-        store.refreshMCPAccessState()
-        XCTAssertEqual(store.agentResearchDetail(for: id), on)
-
-        // Another process changed the saved settings, so research stops.
-        try Data("broken".utf8).write(to: store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent("research.json"))
-        XCTAssertThrowsError(try research.setLimit(cents: 100))
-        XCTAssertTrue(!store.allowsAgentSpending(in: id))
-        XCTAssertTrue(research.storageFailed)
-    }
-
     func testHelperUsesTheCurrentPortAndOnlyAnAppCanConfirmSetup() async throws {
         let (store, defaults, tokens) = try fixture()
         let installed = try XCTUnwrap(URL(string: "codex://plugins/neonink"))
@@ -541,8 +414,7 @@ final class AgentServerModelTests: XCTestCase {
         store.researchService = ExaResearchService(
             stateURL: store.persistence.fileURL, keys: ResearchKeys(),
             registeredRoot: { [weak store] id in store?.library(for: id)?.rootIdentity },
-            sharingID: { [access = store.mcpAccessStore] id in try? access.sharingID(for: id) },
-            root: { [weak store] id, _ in store?.library(for: id)?.rootIdentity }
+            root: { [weak store] id in store?.library(for: id)?.rootIdentity }
         )
         let research = store.researchService
         try await research.replaceKey(with: "example-key")
@@ -565,13 +437,7 @@ final class AgentServerModelTests: XCTestCase {
                 XCTAssertTrue(store.setMCPAccessLevel(name == "Reference" ? .readOnly : .readWrite, for: library.id))
             }
         }
-        // Allow spending in one shared library and leave the other off, so a change either way shows.
         await store.lastMonitoringTask?.value
-        try research.setAgents(true, for: XCTUnwrap(store.libraries.first { $0.displayName == "Reference" }).id)
-        func spending() -> [String] {
-            store.libraries.filter { research.agentsEnabled(for: $0.id) }.map(\.displayName)
-        }
-        XCTAssertEqual(spending(), ["Reference"])
         let grants = store.mcpGrantStatusesByLibrary
         await model.setPort(8591)
         await model.setEnabled(true)
@@ -610,7 +476,6 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertEqual(store.mcpGrantStatusesByLibrary, grants)
         XCTAssertEqual(research.limitCents, 123)
         XCTAssertTrue(research.hasKey)
-        XCTAssertEqual(spending(), ["Reference"])
 
         let retired = try XCTUnwrap(endpoints.last)
         await model.rotateToken()
@@ -638,7 +503,7 @@ final class AgentServerModelTests: XCTestCase {
         let (store, defaults, tokens) = try fixture()
         store.researchService = ExaResearchService(
             stateURL: store.persistence.fileURL, keys: ResearchKeys(), registeredRoot: { _ in nil },
-            sharingID: { _ in nil }, root: { _, _ in nil }
+            root: { _ in nil }
         )
         let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
             Endpoint(token: token, observer: observer, fail: false)

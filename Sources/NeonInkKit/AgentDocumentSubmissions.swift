@@ -71,27 +71,10 @@ package struct AgentDocumentSubmissions: Sendable {
         do {
             let outcome: ReviewOutcome
             if changed {
-                try checkLifetime()
-                beforeAutomaticReview?()
-                if try !refreshedWriteGrant(library).automaticReview {
-                    outcome = .quiet
-                } else {
-                    do {
-                        let submission = try submit(
-                            library: library, path: result.path, expectedRevision: result.revision,
-                            metadata: metadata, automatic: true
-                        )
-                        outcome = .queued(canonicalPath: submission.canonicalPath)
-                    } catch let cancellation as CancellationError {
-                        throw cancellation
-                    } catch let accessError as MCPAccessError {
-                        throw accessError
-                    } catch MCPReadError.staleRevision {
-                        outcome = .stale
-                    } catch {
-                        outcome = .failed
-                    }
-                }
+                outcome = try reviewSavedRevision(
+                    library: library, path: result.path, revision: result.revision,
+                    metadata: metadata, beforeAutomaticReview: beforeAutomaticReview
+                )
             } else {
                 outcome = result.preview || !result.applied ? .preview : .unchanged
             }
@@ -101,6 +84,32 @@ package struct AgentDocumentSubmissions: Sendable {
             return (result, outcome)
         } catch let error as MCPAccessError where changed {
             throw SavedWriteAccessError(cause: error)
+        }
+    }
+
+    /// A path-only move keeps its revision. Only newly saved link repairs
+    /// use the same optional Inbox policy as other content edits.
+    package func reviewSavedRevision(
+        library: LibraryRecord, path: String, revision: String, metadata: ReviewSubmissionMetadata?,
+        beforeAutomaticReview: (@Sendable () -> Void)? = nil
+    ) throws -> ReviewOutcome {
+        try checkLifetime()
+        beforeAutomaticReview?()
+        guard try refreshedWriteGrant(library).automaticReview else { return .quiet }
+        do {
+            let submission = try submit(
+                library: library, path: path, expectedRevision: revision,
+                metadata: metadata, automatic: true
+            )
+            return .queued(canonicalPath: submission.canonicalPath)
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch let accessError as MCPAccessError {
+            throw accessError
+        } catch MCPReadError.staleRevision {
+            return .stale
+        } catch {
+            return .failed
         }
     }
 
@@ -117,7 +126,7 @@ package struct AgentDocumentSubmissions: Sendable {
         try checkLifetime()
         let grant = try accessStore.writeGrant(libraryID: library.id)
         guard LibraryScopeID(grant.library) == LibraryScopeID(library) else { throw MCPAccessError.accessDenied }
-        return grant
+        return (grant.library, grant.automaticReview)
     }
 
     package func requestReview(

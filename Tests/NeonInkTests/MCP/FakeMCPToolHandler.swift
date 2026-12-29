@@ -15,6 +15,7 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
         var readDocument: [MCPReadDocumentRequest] = []
         var getBacklinks: [MCPGetBacklinksRequest] = []
         var createDocument: [MCPCreateDocumentRequest] = []
+        var moveDocument: [MCPMoveDocumentRequest] = []
         var updateSection: [MCPUpdateSectionRequest] = []
         var replaceReport: [MCPReplaceReportRequest] = []
         var requestReview: [MCPRequestReviewRequest] = []
@@ -112,11 +113,6 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             ],
             truncated: false
         )
-    }
-
-    func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse {
-        try throwIfInjected()
-        return MCPResearchResponse([])
     }
 
     func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {
@@ -224,6 +220,12 @@ final class FakeMCPToolHandler: MCPToolHandler, Sendable {
             diff: "--- /dev/null\n+++ \(request.path)\n+\(request.content)\n",
             byteCount: request.content.utf8.count
         )
+    }
+
+    func moveDocument(_ request: MCPMoveDocumentRequest) async throws -> MCPMoveDocumentResponse {
+        state.withLock { $0.moveDocument.append(request) }
+        try throwIfInjected()
+        return MCPMoveDocumentResponse(request: request, previewID: Self.sampleRevisionB, linkChanges: [], skippedCount: 0)
     }
 
     func updateSection(_ request: MCPUpdateSectionRequest) async throws -> MCPWriteResponse {

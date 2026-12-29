@@ -2,7 +2,7 @@ import Foundation
 
 /// Only the parts of a library registration that affect its scope. A reading position
 /// update must not start another directory walk or invalidate a permission choice.
-public struct LibraryScopeID: Hashable, Sendable {
+public struct LibraryScopeID: Encodable, Hashable, Sendable {
     public let id: UUID
     public let rootPath: String
     public let rootIdentity: LibraryRootIdentity?

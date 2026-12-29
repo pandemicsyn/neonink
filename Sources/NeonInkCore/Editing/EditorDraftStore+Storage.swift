@@ -370,23 +370,62 @@ extension EditorDraftStore {
     /// A beta key can mix normalization forms anywhere in the path. Discover those keys
     /// once per library, on its first potentially ambiguous lookup, without decoding draft bodies.
     nonisolated func betaSlotIndex(for libraryID: UUID, inDirectoryFD dirFD: Int32) throws -> [DocumentID: Set<String>] {
-        struct Header: Decodable { let documentID: DocumentID }
         var index: [DocumentID: Set<String>] = [:]
         for name in try Self.listEntryNames(inDirectoryFD: dirFD, checkCancellation: false)
             where Self.parseCanonicalDraftFileName(name) == libraryID {
-            let fd = Darwin.openat(dirFD, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-            guard fd >= 0 else { continue }
-            defer { Darwin.close(fd) }
-            var info = stat()
-            guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
-                  info.st_size > 0, info.st_size <= Int64(maxDraftFileBytes),
-                  case .success(let data) = Self.readBoundedData(from: fd, maxBytes: maxDraftFileBytes),
-                  let id = try? JSONDecoder().decode(Header.self, from: data).documentID,
-                  id.libraryID == libraryID, Self.isValidRelativePath(id.relativePath),
+            guard let id = draftHeader(named: name, in: dirFD), id.libraryID == libraryID,
                   Self.betaFileName(for: id) == name, Self.draftFileName(for: id) != name else { continue }
             index[id, default: []].insert(name)
         }
         return index
+    }
+
+    private nonisolated func draftHeader(named name: String, in directory: Int32) -> DocumentID? {
+        struct Header: Decodable { let documentID: DocumentID }
+        let fd = Darwin.openat(directory, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0, info.st_size <= Int64(maxDraftFileBytes),
+              case .success(let data) = Self.readBoundedData(from: fd, maxBytes: maxDraftFileBytes),
+              let id = try? JSONDecoder().decode(Header.self, from: data).documentID,
+              Self.isValidRelativePath(id.relativePath) else { return nil }
+        return id
+    }
+
+    /// Draft slot names are hashes of the exact path. Inspect only IDs to
+    /// recognize older keys and other spellings without migrating any drafts.
+    package nonisolated func requireNoMoveDrafts(
+        for ids: [DocumentID], in library: UUID?, matching matches: (DocumentID) -> Bool
+    ) throws {
+        switch Self.openSafeDirectory(atPath: draftsDirectoryURL.path) {
+        case .missing: return
+        case .opened(let fd):
+            defer { close(fd) }
+            let names = try Self.listEntryNames(inDirectoryFD: fd, checkCancellation: true)
+            for name in names {
+                if Self.isSafeCycleJournalFileName(name) {
+                    guard let journal = Self.readAndValidateCycleJournal(inDirectoryFD: fd, fileName: name, directoryEntries: names),
+                          !journal.entries.contains(where: { matches($0.oldDocumentID) || matches($0.newDocumentID) }) else {
+                        throw ItemOperationError.changed
+                    }
+                } else if let owner = Self.parseCanonicalDraftFileName(name), library == nil || library == owner,
+                          let id = draftHeader(named: name, in: fd), id.libraryID == owner, matches(id) {
+                    throw ItemOperationError.changed
+                }
+            }
+            // Fail closed even for an unreadable or corrupt exact slot.
+            for id in ids { try requireNoDraft(id) }
+        default: throw ItemOperationError.changed
+        }
+    }
+
+    nonisolated func checkMoveDrafts(_ paths: NoteMovePaths) throws {
+        let ids = paths.affected.map { DocumentID(libraryID: paths.libraryID, relativePath: $0) }
+        try requireNoMoveDrafts(for: ids, in: paths.libraryID) { id in
+            id.libraryID == paths.libraryID && paths.contains(id.relativePath)
+        }
     }
 
     nonisolated static func mayHaveBetaSlot(_ path: String) -> Bool {

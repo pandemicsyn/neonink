@@ -95,15 +95,6 @@ final class NeonInkMCPToolsTests: XCTestCase {
         XCTAssertNil(fake.recordedCalls.search.last?.libraryID)
         XCTAssertEqual(fake.recordedCalls.search.last?.limit, 10)
 
-        let researchResult = try await callTool(name: "research_web", arguments: [
-            "library_id": .string(sampleLibraryID.uuidString),
-            "query": .string("rollback guidance"),
-            "objective": .string("Find official documentation.")
-        ])
-        let research = try assertSuccessPayloadMatchesStructured(researchResult)
-        XCTAssertEqual(research["sources"], .array([]))
-        XCTAssertEqual(research["warning"]?.stringValue?.contains("Untrusted web content"), true)
-
         let metadataResult = try await callTool(name: "get_metadata", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
             "path": .string("plans/migration.md")
@@ -213,6 +204,27 @@ final class NeonInkMCPToolsTests: XCTestCase {
             "preview": .bool(false)
         ])
         XCTAssertEqual(fake.recordedCalls.replaceReport.last?.preview, false)
+
+        var move: [String: MCP.Value] = [
+            "library_id": .string(sampleLibraryID.uuidString),
+            "path": .string("plans/migration.md"), "destination_path": .string("notes/launch.md"),
+            "expected_revision": .string(sampleRevision)
+        ]
+        let movePreview = try await callTool(name: "move_document", arguments: move)
+        let proposal = try assertSuccessPayloadMatchesStructured(movePreview)
+        XCTAssertEqual(proposal["preview"]?.boolValue, true)
+        XCTAssertEqual(proposal["applied"]?.boolValue, false)
+        XCTAssertEqual(fake.recordedCalls.moveDocument.last?.allowUnrepairedLinks, false)
+        move["preview"] = .bool(false)
+        move["preview_id"] = .string(try XCTUnwrap(proposal["preview_id"]?.stringValue))
+        move["allow_unrepaired_links"] = .bool(true)
+        move["meta"] = .object(["title": .string("Launch")])
+        let moveCommit = try await callTool(name: "move_document", arguments: move)
+        let moved = try assertSuccessPayloadMatchesStructured(moveCommit)
+        XCTAssertEqual(moved["applied"]?.boolValue, true)
+        XCTAssertEqual(moved["destination_path"]?.stringValue, "notes/launch.md")
+        XCTAssertEqual(fake.recordedCalls.moveDocument.last?.meta?.title, "Launch")
+        XCTAssertEqual(fake.recordedCalls.moveDocument.last?.allowUnrepairedLinks, true)
 
         let reviewResult = try await callTool(name: "request_review", arguments: [
             "library_id": .string(sampleLibraryID.uuidString),
@@ -469,12 +481,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             XCTAssertTrue(result.isError, tool.name)
             let error = try XCTUnwrap(decodeToolPayloadText(result)["error"]?.objectValue)
             XCTAssertEqual(error["code"]?.stringValue, "invalid_arguments", tool.name)
-            XCTAssertEqual(
-                error["message"]?.stringValue,
-                tool.name == "research_web"
-                    ? "Web research accepts only library_id, query and objective."
-                    : "Unknown argument: 'alpha'."
-            )
+            XCTAssertEqual(error["message"]?.stringValue, "Unknown argument: 'alpha'.")
         }
     }
 
@@ -896,6 +903,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
             func readSection(_: MCPReadSectionRequest) async throws -> MCPReadSectionResponse { throw unimplemented() }
             func getBacklinks(_: MCPGetBacklinksRequest) async throws -> MCPGetBacklinksResponse { throw unimplemented() }
             func createDocument(_: MCPCreateDocumentRequest) async throws -> MCPWriteResponse { throw unimplemented() }
+            func moveDocument(_: MCPMoveDocumentRequest) async throws -> MCPMoveDocumentResponse { throw unimplemented() }
             func updateSection(_: MCPUpdateSectionRequest) async throws -> MCPWriteResponse { throw unimplemented() }
             func replaceReport(_: MCPReplaceReportRequest) async throws -> MCPWriteResponse { throw unimplemented() }
             func requestReview(_: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse { throw unimplemented() }

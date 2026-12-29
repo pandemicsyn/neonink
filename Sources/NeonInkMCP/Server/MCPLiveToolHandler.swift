@@ -1,7 +1,6 @@
 import Foundation
 import NeonInkCore
 import struct NeonInkKit.AgentDocumentSubmissions
-import struct NeonInkKit.ResearchSource
 import NeonInkLinks
 
 /// Maps MCP requests and responses to authorized reads, agent submissions and shared feedback.
@@ -10,18 +9,18 @@ import NeonInkLinks
 /// returning sensitive results), keeps all storage derived from `stateURL` outside user
 /// libraries, and exposes only sanitized metadata and error messages.
 public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
-    public typealias AgentSearch = @Sendable (_ query: String, _ objective: String, _ libraryID: UUID) async throws -> [ResearchSource]
-
     public let stateURL: URL
     public let limits: MCPInputLimits
 
     private let accessStore: MCPAccessStore
     private let reviewQueue: MCPReviewQueue
     private let commentStore: SharedCommentStore
-    private let agentSearch: AgentSearch?
     private let writeLimits: MCPWriteLimits
     private let feedbackLimits: MCPFeedbackLimits
     private let onFeedbackChange: (@Sendable (DocumentID) -> Void)?
+    /// Moving changes path-keyed state in the open app. A detached file-only
+    /// handler cannot safely assume that the editor and history are idle.
+    package var coordinateMove: (@MainActor @Sendable (MCPDocumentMovePlan) async throws -> LinkImpact.MoveResult?)?
     var lifetime: MCPServiceLifetime?
     var beforeReadReauthorizationForTesting: (@Sendable () throws -> Void)?
     var beforeWriteDisclosureForTesting: (@Sendable () throws -> Void)?
@@ -32,14 +31,12 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         accessStore: MCPAccessStore,
         reviewQueue: MCPReviewQueue,
         commentStore: SharedCommentStore? = nil,
-        agentSearch: AgentSearch? = nil,
         limits: MCPInputLimits = .default,
         onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
         let standardizedStateURL = accessStore.stateURL.standardizedFileURL
         self.stateURL = standardizedStateURL
         self.limits = limits
-        self.agentSearch = agentSearch
         self.accessStore = accessStore
         self.reviewQueue = reviewQueue
         self.commentStore = commentStore ?? SharedCommentStore(stateURL: standardizedStateURL)
@@ -54,7 +51,6 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
     public init(
         stateURL: URL,
         commentStore: SharedCommentStore? = nil,
-        agentSearch: AgentSearch? = nil,
         limits: MCPInputLimits = .default,
         onFeedbackChange: (@Sendable (DocumentID) -> Void)? = nil
     ) {
@@ -63,7 +59,6 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
             accessStore: MCPAccessStore(stateURL: standardized),
             reviewQueue: MCPReviewQueue(stateURL: standardized),
             commentStore: commentStore,
-            agentSearch: agentSearch,
             limits: limits,
             onFeedbackChange: onFeedbackChange
         )
@@ -259,33 +254,6 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         )
     }
 
-    public func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse {
-        let library = try execute { try accessStore.authorizeRead(libraryID: libraryID) }
-        try Task.checkCancellation()
-        // The shared service checks the separate agent spending grant and budget on each call.
-        // Never forward provider errors, even if they happen to be MCP errors.
-        let response: MCPResearchResponse?
-        do {
-            let results = try await agentSearch?(query, objective, libraryID)
-            response = results.map(MCPResearchResponse.init)
-        } catch let error as CancellationError {
-            throw error
-        } catch {
-            response = nil
-        }
-        return try execute {
-            try Task.checkCancellation()
-            _ = try refreshedReadLibrary(library)
-            guard let response else {
-                throw MCPToolExecutionError(
-                    code: .serviceUnavailable,
-                    message: "Web research unavailable. Ask the user to check Exa, agent spending permission and budget. Do not retry automatically."
-                )
-            }
-            return response
-        }
-    }
-
     public func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse {
         try withReadScope(request.libraryID) { library in
             func noteURL(_ path: String) -> URL? {
@@ -453,6 +421,76 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
         )
     }
 
+    public func moveDocument(_ request: MCPMoveDocumentRequest) async throws -> MCPMoveDocumentResponse {
+        let grant = try execute { try accessStore.writeGrant(libraryID: request.libraryID) }
+        let authorize: @Sendable () throws -> LibraryRecord = {
+            try Task.checkCancellation()
+            try lifetime?.check()
+            let live = try accessStore.writeGrant(libraryID: request.libraryID)
+            guard LibraryScopeID(live.library) == LibraryScopeID(grant.library), live.sharingID == grant.sharingID else {
+                throw MCPAccessError.accessDenied
+            }
+            return live.library
+        }
+
+        let move: MCPDocumentMovePlan
+        let outcome: LinkImpact.MoveResult?
+        do {
+            guard let coordinateMove else {
+                throw MCPToolExecutionError(code: .serviceUnavailable, message: "Open the library in Neon Ink before moving a note.")
+            }
+            move = try MCPDocumentMovePlan(
+                request: request, library: grant.library, sharingID: grant.sharingID, limits: limits,
+                stateURL: stateURL, queue: reviewQueue, reauthorize: authorize
+            )
+            _ = try authorize()
+            outcome = try await coordinateMove(move)
+            guard request.preview == (outcome == nil) else { throw ItemOperationError.changed }
+        } catch {
+            // Recheck even on stale reads before returning a current revision.
+            return try execute(libraryIDForConflictCheck: request.libraryID, requireWriteForConflictCheck: true, existingPath: request.path) {
+                _ = try authorize()
+                switch error {
+                case is MCPToolExecutionError, is CancellationError, is MCPReadError, is MCPWriteError, is MCPAccessError:
+                    throw error
+                case ItemOperationError.invalid, ItemOperationError.unsafeItem:
+                    throw MCPToolExecutionError(code: .invalidPath, message: "Use valid Markdown paths in the same shared library and keep the extension.")
+                case ItemOperationError.occupied:
+                    throw MCPToolExecutionError(code: .conflict, message: "Choose an unused destination path.")
+                case ItemOperationError.unavailable:
+                    throw MCPToolExecutionError(code: .accessDenied, message: "Check file and folder permissions in Neon Ink.")
+                default:
+                    throw MCPToolExecutionError(code: .conflict, message: "The move is no longer available. Check Neon Ink for changes, then preview again.")
+                }
+            }
+        }
+
+        return try execute {
+            do {
+                var repairs = [MCPMoveDocumentResponse.Repair]()
+                for save in outcome?.savedRepairs ?? [] {
+                    let library = try authorize()
+                    let review = try submissions.reviewSavedRevision(
+                        library: library, path: save.path, revision: save.revision, metadata: request.meta
+                    )
+                    let (path, queued, warning) = Self.reviewStatus(review, path: save.path)
+                    repairs.append(.init(path: path, resultingRevision: save.revision, reviewQueued: queued == true, reviewWarning: warning))
+                }
+                try beforeWriteDisclosureForTesting?()
+                _ = try authorize()
+                return MCPMoveDocumentResponse(
+                    request: request, previewID: move.previewID, linkChanges: move.changes,
+                    skippedCount: move.impact.skippedItems.count, repairs: repairs, remainingRepairs: outcome?.remaining ?? []
+                )
+            } catch let error as MCPAccessError where !request.preview {
+                throw MCPToolExecutionError(
+                    code: Self.mapAccessError(error).code,
+                    message: "The note moved. Access changed before Neon Ink could return details. Don’t repeat the move."
+                )
+            }
+        }
+    }
+
     public func updateSection(_ request: MCPUpdateSectionRequest) async throws -> MCPWriteResponse {
         let revision = try execute { try MCPMarkdownSectionParser.sectionRevision(request.sectionID) }
         return try applyWrite(
@@ -503,13 +541,7 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 beforeDisclosure: beforeWriteDisclosureForTesting,
                 beforeAutomaticReview: beforeAutoReviewSubmitForTesting
             )
-            let (responsePath, reviewQueued, reviewWarning): (String, Bool?, String?) = switch review {
-            case .preview: (result.path, nil, nil)
-            case .unchanged, .quiet: (result.path, false, nil)
-            case .queued(let canonicalPath): (canonicalPath, true, nil)
-            case .stale: (result.path, false, Self.staleAutomaticReviewWarning)
-            case .failed: (result.path, false, Self.automaticReviewEnqueueFailureWarning)
-            }
+            let (responsePath, reviewQueued, reviewWarning) = Self.reviewStatus(review, path: result.path)
             return MCPWriteResponse(
                 libraryID: result.libraryID,
                 path: responsePath,
@@ -523,6 +555,16 @@ public struct MCPLiveToolHandler: MCPToolHandler, Sendable {
                 reviewQueued: reviewQueued,
                 reviewWarning: reviewWarning
             )
+        }
+    }
+
+    private static func reviewStatus(_ review: AgentDocumentSubmissions.ReviewOutcome, path: String) -> (String, Bool?, String?) {
+        switch review {
+        case .preview: (path, nil, nil)
+        case .unchanged, .quiet: (path, false, nil)
+        case .queued(let canonicalPath): (canonicalPath, true, nil)
+        case .stale: (path, false, staleAutomaticReviewWarning)
+        case .failed: (path, false, automaticReviewEnqueueFailureWarning)
         }
     }
 

@@ -239,13 +239,13 @@ final class MCPServerProtocolTests: XCTestCase {
             "list_documents",
             "list_tags",
             "search",
-            "research_web",
             "get_metadata",
             "get_outline",
             "read_document",
             "read_section",
             "get_backlinks",
             "create_document",
+            "move_document",
             "update_section",
             "replace_report",
             "request_review",
@@ -261,6 +261,7 @@ final class MCPServerProtocolTests: XCTestCase {
 
         let writeTools: Set<String> = [
             "create_document",
+            "move_document",
             "update_section",
             "replace_report",
             "request_review",
@@ -272,12 +273,12 @@ final class MCPServerProtocolTests: XCTestCase {
             "list_documents": ["library_id"],
             "list_tags": [],
             "search": ["query"],
-            "research_web": ["library_id", "query", "objective"],
             "get_metadata": ["library_id", "path"],
             "get_outline": ["library_id", "path"],
             "read_document": ["library_id", "path"],
             "read_section": ["library_id", "path", "section_id"],
             "get_backlinks": ["library_id", "path"],
+            "move_document": ["library_id", "path", "destination_path", "expected_revision"],
             "create_document": ["library_id", "path", "content"],
             "update_section": ["library_id", "path", "section_id", "content"],
             "replace_report": ["library_id", "path", "expected_revision", "content"],
@@ -285,10 +286,10 @@ final class MCPServerProtocolTests: XCTestCase {
             "get_comments": ["library_id", "path"],
             "reply_to_comment": ["library_id", "path", "expected_revision", "thread_id", "body"]
         ]
-        // Repeating any of these can spend credits, conflict or add content again.
+        // Repeating any of these can conflict or add content again.
         let nonIdempotentTools: Set<String> = [
-            "research_web",
             "create_document",
+            "move_document",
             "update_section",
             "replace_report",
             "reply_to_comment"
@@ -304,14 +305,14 @@ final class MCPServerProtocolTests: XCTestCase {
             let annotations = try XCTUnwrap(obj["annotations"]?.objectValue)
             XCTAssertEqual(
                 annotations["readOnlyHint"]?.boolValue,
-                !writeTools.contains(name) && name != "research_web",
+                !writeTools.contains(name),
                 "Unexpected readOnlyHint for tool '\(name)'"
             )
             if name == "replace_report" || name == "request_review" {
                 let description = try XCTUnwrap(obj["description"]?.stringValue)
                 XCTAssertTrue(description.contains("HTML file"))
             }
-            let expectedDestructive = name == "update_section" || name == "replace_report"
+            let expectedDestructive = name == "move_document" || name == "update_section" || name == "replace_report"
             XCTAssertEqual(
                 annotations["destructiveHint"]?.boolValue,
                 expectedDestructive,
@@ -319,23 +320,15 @@ final class MCPServerProtocolTests: XCTestCase {
             )
             XCTAssertEqual(
                 annotations["idempotentHint"]?.boolValue,
-                name == "request_review" || (!writeTools.contains(name) && name != "research_web"),
+                name == "request_review" || !writeTools.contains(name),
                 "Unexpected idempotentHint for tool '\(name)'"
             )
-            XCTAssertEqual(annotations["openWorldHint"]?.boolValue, name == "research_web")
+            XCTAssertEqual(annotations["openWorldHint"]?.boolValue, false)
             XCTAssertEqual(
                 annotations["idempotentHint"]?.boolValue,
                 !nonIdempotentTools.contains(name),
                 "Unexpected idempotentHint for tool '\(name)'"
             )
-            if name == "research_web" {
-                XCTAssertTrue(schema["required"]?.arrayValue?.contains(.string("objective")) == true)
-                XCTAssertEqual(
-                    schema["properties"]?.objectValue?["objective"]?.objectValue?["description"]?.stringValue,
-                    "Goal for this search turn; say which documents should rank first, which should be excluded, and what specific facts or figures to pull from them."
-                )
-            }
-
             let properties = try XCTUnwrap(schema["properties"]?.objectValue)
             let requiredNames = Set((schema["required"]?.arrayValue ?? []).compactMap(\.stringValue))
             XCTAssertEqual(requiredNames, expectedRequired[name], "Unexpected required arguments for tool '\(name)'")
@@ -350,7 +343,7 @@ final class MCPServerProtocolTests: XCTestCase {
             }
             for (propName, propValue) in properties {
                 let propObj = try XCTUnwrap(propValue.objectValue)
-                if ["path", "path_prefix", "query", "section_id", "content", "body"].contains(propName) {
+                if ["path", "destination_path", "path_prefix", "query", "section_id", "content", "body"].contains(propName) {
                     XCTAssertNil(
                         propObj["maxLength"],
                         "UTF-8-byte-bounded property '\(name).\(propName)' must not advertise code-point maxLength."
@@ -360,7 +353,7 @@ final class MCPServerProtocolTests: XCTestCase {
                         desc.contains("UTF-8 bytes"),
                         "Property '\(name).\(propName)' description should document UTF-8 byte limit: \(desc)"
                     )
-                } else if propName == "expected_revision" {
+                } else if propName == "expected_revision" || propName == "preview_id" {
                     XCTAssertEqual(propObj["minLength"]?.intValue, 64)
                     XCTAssertEqual(propObj["maxLength"]?.intValue, 64)
                     XCTAssertEqual(propObj["pattern"]?.stringValue, "^[0-9a-f]{64}$")
@@ -452,6 +445,7 @@ final class MCPServerProtocolTests: XCTestCase {
 
         let metaEnabledTools: Set<String> = [
             "create_document",
+            "move_document",
             "update_section",
             "replace_report",
             "request_review"

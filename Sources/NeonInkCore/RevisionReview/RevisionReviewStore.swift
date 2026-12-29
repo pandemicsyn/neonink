@@ -308,6 +308,12 @@ public actor RevisionReviewStore {
         return state.libraries[libKey]?.documents[documentID.relativePath] != nil
     }
 
+    package func hasHistoryAtDestination(_ paths: NoteMovePaths) -> Bool {
+        refreshForRead()
+        let key = state.libraryKey(for: paths.libraryID)
+        return state.libraries[key]?.documents.keys.contains(where: paths.occupiesDestination) == true
+    }
+
     /// Returns metadata for the pinned review baseline of `documentID`, if one is set.
     ///
     /// Verifies the retained bytes on demand, including same-size edits made after launch.

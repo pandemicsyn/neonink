@@ -11,8 +11,7 @@ private actor SearchSpy: WorkspaceResearch {
     private var released = false
     private var paused: CheckedContinuation<Void, Never>?
 
-    func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] {
-        guard case .reader = requester else { throw CocoaError(.userCancelled) }
+    func search(query: String, libraryID: UUID) async throws -> [ResearchSource] {
         queries.append(query)
         libraries.append(libraryID)
         if query == "first", queries.count == 1, !released { await withCheckedContinuation { paused = $0 } }

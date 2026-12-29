@@ -38,7 +38,7 @@ Ask an agent to send its plan to your **Inbox**. Select a paragraph, leave a sha
 
 When the agent replies, compare the revision, check the new steps and resolve the thread.
 
-[Connect an app](docs/mcp.md#set-up-access) in **Settings → Agents** or [use the command line](docs/mcp.md#use-the-command-line). Both use the same local MCP server. Libraries start private. Choose **Read Only** for reference notes or **Read & Write** where you’d like help with revisions. [Check what agents can access](docs/mcp.md#what-agents-can-access).
+[Connect an app](docs/mcp.md#set-up-access) in **Settings → Agents** or [use the command line](docs/mcp.md#use-the-command-line). Both use the same local MCP server. Libraries start private. Choose **Read Only** for reference notes or **Read & Write** where you’d like help with revisions. You can also ask for a [preview of a move or rename](docs/mcp.md#move-or-rename-a-note) and see which links would change. [Check what agents can access](docs/mcp.md#what-agents-can-access).
 
 ## Make it yours
 
@@ -51,7 +51,7 @@ When the agent replies, compare the revision, check the new steps and resolve th
 
 Click the bookmark in the toolbar to [save a web page as Markdown](docs/features.md#collect-a-web-page). You can collect articles on your Mac without an account.
 
-With your own Exa key, [search from a passage and cite a source](docs/features.md#find-sources-for-a-passage). Saving a key turns on Exa by default for all current and future libraries. You can [turn it off](docs/features.md#use-exa-for-previews) for individual libraries. [Agents need separate permission](docs/mcp.md#on-demand-web-research) to spend credits in each library.
+With your own Exa key, [search from a passage and cite a source](docs/features.md#find-sources-for-a-passage). Saving a key turns on Exa by default for all current and future libraries. You can [turn it off](docs/features.md#use-exa-for-previews) for individual libraries. Neon Ink keeps your Exa key and research tools private to the app.
 
 ![“Why do auroras glow green” selected in an Iceland field note beside Exa results from the Canadian Space Agency, Natural History Museum and NASA](https://raw.githubusercontent.com/pandemicsyn/neonink/pr-assets/m8/research-live.png)
 

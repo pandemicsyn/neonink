@@ -38,7 +38,7 @@ struct ResearchSettingsView: View {
                                     }
                                 }
                             } message: {
-                                Text("This removes the Exa key, turns off research for all libraries and agents, and clears the spending estimate. The monthly limit will be zero. If library settings can’t be recovered, saving a new key turns on Exa for all libraries. Charges from Exa still apply.")
+                                Text("This removes the Exa key, turns off research for all libraries, and clears the spending estimate. The monthly limit will be zero. If library settings can’t be recovered, saving a new key turns on Exa for all libraries. Charges from Exa still apply.")
                             }
                     } else if service.hasKey {
                         HStack {
@@ -78,10 +78,10 @@ struct ResearchSettingsView: View {
                         }
                         if spent >= budget { Text("Paid requests are paused.").fontWeight(.medium) }
                     }
-                    detail("This Mac shares one limit across libraries and agents. We count at least $0.007 per search and $0.001 per preview, even if the request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
+                    detail("This Mac shares one limit across libraries. We count at least $0.007 per search and $0.001 per preview, even if the request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
                 }.disabled(service.storageFailed)
                 card("Libraries") {
-                    detail("With a saved key, Exa is on for all current and future libraries unless you turn it off here. Agents need separate permission to spend credits.")
+                    detail("With a saved key, Exa is on for all current and future libraries unless you turn it off here.")
                     ForEach(store.libraries) { library in
                         libraryRow(library)
                         if library.id != store.libraries.last?.id { Divider() }
@@ -104,15 +104,6 @@ struct ResearchSettingsView: View {
                 detail(library.rootPath)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.toggleStyle(.switch)
-        if service.enabled(for: id) {
-            let shared = store.mcpAccessLevel(for: id) != .off
-            Toggle("Let agents spend my Exa credits", isOn: Binding(get: { service.agentsEnabled(for: id) }, set: { value in
-                apply { try service.setAgents(value, for: id) }
-            }))
-            .accessibilityLabel("Let agents spend my Exa credits in \(library.displayName)")
-            .disabled(!shared && !service.agentsEnabled(for: id))
-            detail(store.agentResearchDetail(for: id))
-        }
     }
 
     private func card(_ title: String, @ViewBuilder content: () -> some View) -> some View {

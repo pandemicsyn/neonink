@@ -261,11 +261,10 @@ extension AppStore {
     /// `MCPReviewQueue` so in-process review submissions wake the inbox directly without retaining
     /// the `AppStore` instance.
     func makeMCPToolHandler() -> MCPLiveToolHandler {
-        MCPLiveToolHandler(
+        var handler = MCPLiveToolHandler(
             accessStore: mcpAccessStore,
             reviewQueue: mcpReviewQueue,
             commentStore: sharedCommentStore,
-            agentSearch: researchService.agentSearch,
             onFeedbackChange: { [weak self] documentID in
                 Task { @MainActor [weak self] in
                     guard let self, self.currentDocumentID == documentID else { return }
@@ -273,14 +272,10 @@ extension AppStore {
                 }
             }
         )
-    }
-}
-
-extension WorkspaceResearch {
-    /// The MCP handler cannot request a reader search or preview an arbitrary URL.
-    var agentSearch: MCPLiveToolHandler.AgentSearch {
-        { query, objective, libraryID in
-            try await self.search(query: query, libraryID: libraryID, requester: .agent(objective: objective))
+        handler.coordinateMove = { [weak self] move in
+            guard let self else { throw CancellationError() }
+            return try await self.coordinateAgentMove(move)
         }
+        return handler
     }
 }

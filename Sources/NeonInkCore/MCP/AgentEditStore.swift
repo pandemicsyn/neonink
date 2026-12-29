@@ -4,7 +4,7 @@ import Foundation
 /// Local history of committed agent edits. Attribution is supplied by the client.
 public struct AgentEdit: Codable, Identifiable, Equatable, Sendable {
     public enum Operation: String, Codable, Sendable {
-        case create, update
+        case create, update, move
     }
 
     public let id: UUID
@@ -12,6 +12,7 @@ public struct AgentEdit: Codable, Identifiable, Equatable, Sendable {
     public let path: String
     public let operation: Operation
     public let previousRevision: String?
+    public internal(set) var previousPath: String?
     public let resultingRevision: String
     public let timestamp: Date
     public let metadata: ReviewSubmissionMetadata?
@@ -87,10 +88,26 @@ public struct AgentEditStore: Sendable {
         if let identity = result.filesystemIdentity, let version = result.fileVersion {
             record.savedFile = .init(fileNumber: identity.fileNumber, version: version)
         }
+        try append(record, in: library)
+    }
+
+    func appendMove(_ request: MCPMoveDocumentRequest, source: DocumentSnapshot, in library: LibraryRecord) throws {
+        var record = AgentEdit(
+            id: UUID(), libraryID: library.id, path: request.destinationPath, operation: .move,
+            previousRevision: request.expectedRevision, previousPath: request.path,
+            resultingRevision: request.expectedRevision, timestamp: Date(), metadata: request.meta
+        )
+        if let identity = source.filesystemIdentity, let version = source.fileVersion {
+            record.savedFile = .init(fileNumber: identity.fileNumber, version: version)
+        }
+        try append(record, in: library)
+    }
+
+    private func append(_ record: AgentEdit, in library: LibraryRecord) throws {
         try update { records in
             // Removal and folder replacement save the registration, then clear records under this lock.
             // Checking here keeps a delayed writer from restoring the old folder's history.
-            guard result.libraryID == library.id, try access.isRegistered(library) else { return false }
+            guard record.libraryID == library.id, try access.isRegistered(library) else { return false }
             records.append(record)
             return true
         }

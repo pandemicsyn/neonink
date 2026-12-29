@@ -3,13 +3,6 @@ import Foundation
 import NeonInkCore
 import Observation
 
-private extension ResearchRequester {
-    var isReader: Bool {
-        if case .reader = self { return true }
-        return false
-    }
-}
-
 public protocol ExaKeyStore: Sendable {
     func load() async throws -> String?
     func replace(with key: String?) async throws
@@ -22,7 +15,6 @@ public protocol ExaKeyStore: Sendable {
 public final class ExaResearchService: WorkspaceResearch {
     private struct Grant: Codable {
         let root: LibraryRootIdentity
-        var sharingID: UUID?
     }
 
     private struct State: Codable {
@@ -44,38 +36,30 @@ public final class ExaResearchService: WorkspaceResearch {
     private let client: ExaClient
     private let now: () -> Date
     private let registeredRoot: (UUID) -> LibraryRootIdentity?
-    private let root: (UUID, ResearchRequester) -> LibraryRootIdentity?
-    private let sharingID: (UUID) -> UUID?
+    private let root: (UUID) -> LibraryRootIdentity?
     private var generation = 0
     private var libraryVersions: [UUID: Int] = [:]
-    private var agentVersions: [UUID: Int] = [:]
-    private var agentGeneration = 0
-
-    public func invalidateAgentRequests() { agentGeneration += 1 }
     public private(set) var storageFailed = false
     public private(set) var changingKey = false
 
     public convenience init(
         stateURL: URL, keys: any ExaKeyStore,
         registeredRoot: @escaping (UUID) -> LibraryRootIdentity?,
-        sharingID: @escaping (UUID) -> UUID?,
-        root: @escaping (UUID, ResearchRequester) -> LibraryRootIdentity?
+        root: @escaping (UUID) -> LibraryRootIdentity?
     ) {
-        self.init(stateURL: stateURL, keys: keys, registeredRoot: registeredRoot, root: root, sharingID: sharingID, client: ExaClient(), now: Date.init)
+        self.init(stateURL: stateURL, keys: keys, registeredRoot: registeredRoot, root: root, client: ExaClient(), now: Date.init)
     }
 
     init(
         stateURL: URL, keys: any ExaKeyStore,
         registeredRoot: @escaping (UUID) -> LibraryRootIdentity?,
-        root: @escaping (UUID, ResearchRequester) -> LibraryRootIdentity?,
-        sharingID: @escaping (UUID) -> UUID? = { _ in nil },
+        root: @escaping (UUID) -> LibraryRootIdentity?,
         client: ExaClient, now: @escaping () -> Date
     ) {
         file = stateURL.deletingLastPathComponent().appendingPathComponent("research.json")
         self.keys = keys
         self.registeredRoot = registeredRoot
         self.root = root
-        self.sharingID = sharingID
         self.client = client
         self.now = now
         do {
@@ -113,16 +97,6 @@ public final class ExaResearchService: WorkspaceResearch {
     }
 
     public func enabled(for id: UUID) -> Bool { readerGrant(for: id) != nil }
-    public func agentsEnabled(for id: UUID) -> Bool {
-        guard state.grants[id]?.sharingID != nil else { return false }
-        return agentsEnabled(for: id, sharingID: sharingID(id))
-    }
-
-    /// Compares with a sharing ID the caller already loaded, for display. Requests check the saved one.
-    package func agentsEnabled(for id: UUID, sharingID: UUID?) -> Bool {
-        guard let saved = state.grants[id]?.sharingID else { return false }
-        return saved == sharingID
-    }
 
     private func acquireLock(suffix: String) throws -> Int32 {
         do {
@@ -169,7 +143,7 @@ public final class ExaResearchService: WorkspaceResearch {
     public func setEnabled(_ enabled: Bool, for id: UUID) throws {
         guard enabled || self.enabled(for: id) else { return }
         if enabled {
-            guard state.hasKey, !changingKey, let identity = root(id, .reader) else { throw ExaError.disabled }
+            guard state.hasKey, !changingKey, let identity = root(id) else { throw ExaError.disabled }
             if state.grants[id]?.root.matches(identity) == true { return }
             try update {
                 $0.disabledLibraries?.remove(id)
@@ -188,19 +162,6 @@ public final class ExaResearchService: WorkspaceResearch {
     public func revokeFolderGrant(for id: UUID) throws {
         libraryVersions[id, default: 0] += 1
         if state.grants[id] != nil { try update { $0.grants[id] = nil } }
-    }
-
-    public func setAgents(_ enabled: Bool, for id: UUID) throws {
-        guard var grant = readerGrant(for: id) else { return }
-        let period = enabled ? sharingID(id) : nil
-        if enabled {
-            guard period != nil, hasKey, !changingKey, let identity = root(id, .reader),
-                  grant.root.matches(identity) else { throw ExaError.disabled }
-        }
-        guard grant.sharingID != period else { return }
-        grant.sharingID = period
-        try update { $0.grants[id] = grant }
-        agentVersions[id, default: 0] += 1
     }
 
     public func reset() async throws {
@@ -251,28 +212,24 @@ public final class ExaResearchService: WorkspaceResearch {
             && estimatedMills + (search ? ExaRequest.searchMills : ExaRequest.previewMills) <= limitCents * 10
     }
 
-    private func authorize(_ id: UUID, _ requester: ResearchRequester) throws -> LibraryRootIdentity {
+    private func authorize(_ id: UUID) throws -> LibraryRootIdentity {
         guard !storageFailed else { throw ExaError.storage }
         guard !changingKey, let grant = readerGrant(for: id),
-              requester.isReader || agentsEnabled(for: id),
-              let identity = root(id, requester), grant.root.matches(identity) else { throw ExaError.disabled }
+              let identity = root(id), grant.root.matches(identity) else { throw ExaError.disabled }
         return identity
     }
 
-    private func run(_ operation: ExaRequest, id: UUID, requester: ResearchRequester) async throws -> [ResearchSource] {
-        let initialRoot = try authorize(id, requester)
+    private func run(_ operation: ExaRequest, id: UUID) async throws -> [ResearchSource] {
+        let initialRoot = try authorize(id)
         guard estimatedMills + operation.mills <= limitCents * 10 else { throw ExaError.budget }
         let version = generation
-        let server = agentGeneration
         let libraryVersion = libraryVersions[id]
-        let agentVersion = agentVersions[id]
         func reauthorize() throws {
             try Task.checkCancellation()
-            guard generation == version, libraryVersion == libraryVersions[id],
-                  requester.isReader || (server == agentGeneration && agentVersion == agentVersions[id]) else {
+            guard generation == version, libraryVersion == libraryVersions[id] else {
                 throw ExaError.disabled
             }
-            guard try initialRoot.matches(authorize(id, requester)) else { throw ExaError.disabled }
+            guard try initialRoot.matches(authorize(id)) else { throw ExaError.disabled }
         }
         try Task.checkCancellation()
         if case let .preview(url) = operation {
@@ -290,7 +247,7 @@ public final class ExaResearchService: WorkspaceResearch {
         catch { throw ExaError.key }
         guard let key, Self.valid(key) else { throw ExaError.key }
         try reauthorize()
-        let request = try operation.request(key: key, requester: requester)
+        let request = try operation.request(key: key)
         let period = month
         let estimate = (state.month >= period ? state.mills : 0) + operation.mills
         guard estimate <= limitCents * 10 else { throw ExaError.budget }
@@ -314,12 +271,12 @@ public final class ExaResearchService: WorkspaceResearch {
         return sources
     }
 
-    public func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] {
-        try await run(.search(query), id: libraryID, requester: requester)
+    public func search(query: String, libraryID: UUID) async throws -> [ResearchSource] {
+        try await run(.search(query), id: libraryID)
     }
 
     public func preview(url: URL, libraryID: UUID) async throws -> ResearchSource {
-        guard let source = try await run(.preview(url), id: libraryID, requester: .reader).first,
+        guard let source = try await run(.preview(url), id: libraryID).first,
               !source.excerpts.isEmpty else { throw ExaError.unavailable }
         return source
     }
