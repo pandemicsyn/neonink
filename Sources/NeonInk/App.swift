@@ -407,6 +407,7 @@ struct NeonInkApp: App {
         delegate.onWillTerminate = {
             store.saveImmediately()
             store.shutdownMonitoring()
+            store.usage.finish()
         }
         store.themes.updateSystemColorScheme(AppStore.detectSystemAppearance())
         coordinator.startAgentServiceOnce {

@@ -78,6 +78,8 @@ struct NeonInkSettingsView: View {
             PrivacySettingsView()
         case .research:
             ResearchSettingsView(store: store)
+        case .usage:
+            UsageSettingsView(history: store.usage)
         case .suggestions:
             SuggestionSettingsView(store: store)
         case .agents:

@@ -543,7 +543,7 @@ final class AgentUILogicTests: XCTestCase {
     }
 
     func testSettingsLaunchArguments() {
-        XCTAssertEqual(NeonInkSettingsTab.allCases, [.reading, .appearance, .privacy, .agents, .research, .suggestions])
+        XCTAssertEqual(NeonInkSettingsTab.allCases, [.reading, .appearance, .privacy, .agents, .research, .suggestions, .usage])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("autocomplete") }, [.suggestions])
         XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("Exa budget") }, [.research])
         XCTAssertEqual(NeonInkSettingsTab.privacy.title, "Privacy")

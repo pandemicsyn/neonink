@@ -5,7 +5,7 @@ import NeonInkKit
 extension AppStore {
     func makeSuggestionService() -> SuggestionService {
         let file = persistence.fileURL
-        return SuggestionService(
+        let service = SuggestionService(
             stateURL: file, keys: APIKeychain(service: "com.neonink.suggestions.openrouter", label: "Neon Ink OpenRouter API key", file: file),
             external: [.claude: ClaudeCodeSuggestions(), .codex: CodexSuggestions()],
             registeredRoot: { [weak self] in self?.library(for: $0)?.rootIdentity },
@@ -17,6 +17,8 @@ extension AppStore {
             },
             isWord: { NSSpellChecker.shared.checkSpelling(of: $0, startingAt: 0).length == 0 }
         )
+        service.usage = usage
+        return service
     }
 
     /// Excluded notes never leave the Mac, even in a library with suggestions turned on.
@@ -45,7 +47,7 @@ extension AppStore {
     private func suggestionSource(in library: UUID, allowed: @escaping @MainActor () -> Bool) -> EditorSuggestionSource? {
         guard allowed() else { return nil }
         let service = suggestionService
-        return EditorSuggestionSource(id: library, prepare: { if allowed() { service.prepare(for: library) } },
+        return EditorSuggestionSource(usage: usage, id: library, prepare: { if allowed() { service.prepare(for: library) } },
                                       suggest: { await service.suggest($0, for: library, noteAllowed: allowed) })
     }
 }

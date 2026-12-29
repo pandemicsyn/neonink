@@ -23,6 +23,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
     private var turns: [String: Turn] = [:]
 
     private struct Turn {
+        let meter = RequestMeter.current
         var id: String?
         var text = ""
         /// The answer can arrive before anything is waiting for it.
@@ -87,6 +88,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
             guard await allowed() else { throw CancellationError() }
             try Task.checkCancellation()
             turns[thread] = Turn()
+            RequestMeter.current?.sent()
             let begun: Begun = try await call("turn/start", [
                 "threadId": thread, "effort": "low", "input": [["type": "text", "text": prompt]]
             ], cancellation)
@@ -324,6 +326,22 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         }
         guard let thread = message.params?.threadId, turns[thread] != nil else { return }
         switch method {
+        case "thread/tokenUsage/updated":
+            struct Update: Decodable {
+                struct Params: Decodable {
+                    struct Usage: Decodable {
+                        struct Total: Decodable { let totalTokens: Int }
+                        let total: Total
+                    }
+
+                    let tokenUsage: Usage
+                }
+
+                let params: Params
+            }
+            if let update = try? JSONDecoder().decode(Update.self, from: line) {
+                turns[thread]?.meter?.report(tokens: update.params.tokenUsage.total.totalTokens)
+            }
         case "item/agentMessage/delta": turns[thread]?.text += message.params?.delta ?? ""
         case "turn/completed":
             // Each thread is new and holds one turn, so this is always the answer to its request.

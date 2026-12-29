@@ -383,6 +383,7 @@ struct ReaderContainerView: View {
                 store.readerContainerWidth = newWidth
             }
         }
+        .modifier(ReadingActivity(store: store))
         .task(id: store.loadedDocument?.id) {
             await store.presentDefaultMarkdownMode()
         }
@@ -779,6 +780,7 @@ struct ReaderContainerView: View {
                 controller: store.sourceEditor
             )
             .environment(\.completionSource, store.completionSource(for: store.currentDocumentID))
+            .environment(\.writingHistory, store.usage)
             .environment(\.suggestionSource, store.suggestionSource(for: store.currentDocumentID))
             .task(id: citationID) {
                 if let citationID { await store.insertPendingCitation(id: citationID) }

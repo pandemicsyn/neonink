@@ -65,7 +65,7 @@ extension AppStore {
 
     func makeResearchService() -> ExaResearchService {
         let file = persistence.fileURL
-        return ExaResearchService(stateURL: file, keys: APIKeychain(service: "com.neonink.research.exa", label: "Neon Ink Exa API key", file: file), registeredRoot: { [weak self] id in
+        let service = ExaResearchService(stateURL: file, keys: APIKeychain(service: "com.neonink.research.exa", label: "Neon Ink Exa API key", file: file), registeredRoot: { [weak self] id in
             self?.library(for: id)?.rootIdentity
         }, sharingID: { [mcpAccessStore] id in
             try? mcpAccessStore.sharingID(for: id)
@@ -80,5 +80,7 @@ extension AppStore {
             }
             return live
         }
+        service.usage = usage
+        return service
     }
 }

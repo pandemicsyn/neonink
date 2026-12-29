@@ -261,6 +261,7 @@ public final class AppStore {
     // MARK: - M3 MCP Access & Library Sharing UI State
 
     @ObservationIgnored lazy var researchService = makeResearchService()
+    @ObservationIgnored lazy var usage = UsageHistory(stateURL: persistence.fileURL)
     @ObservationIgnored lazy var suggestionService = makeSuggestionService()
     @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
     @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
@@ -2886,6 +2887,7 @@ public final class AppStore {
         ) { [weak self] result, loadToken in
             guard let self else { return }
             let loaded = result.document
+            if isSwitchingDocument { self.usage.record([.opens: 1]) }
             self.currentDocumentReviewState = result.reviewState
             self.currentDocumentComparison = result.comparison
             await self.presentDocument(loaded, token: loadToken, reloading: false, priorRemap: nil)

@@ -265,6 +265,19 @@ Start after more hands-on testing of dictation and voice editing.
 
 **Ready when** someone can take notes during a call, pause and resume, then save a transcript with both sides of the conversation without using a remote service.
 
+## 12. Usage and Year in Review
+
+### Local usage history
+
+- [x] Show daily totals for writing, reading, suggestions, dictation, voice edits and research in **Settings → Usage**. Offer 7 days, 30 days and the current year.
+- [x] Separate reported OpenRouter charges and estimated Exa costs from subscription request and token counts. Keep totals on this Mac, outside libraries. Let people pause tracking or clear history independently of budgets.
+- [x] Batch typing counts off the save path and check editor latency with tracking on and off.
+
+### Year in Review
+
+- [ ] Turn saved daily totals into a private annual retrospective with writing days, streaks, busiest days, dictation time and suggestion acceptance. Handle partial years and gaps without assuming inactivity.
+- [ ] Offer a shareable card with a preview and a choice of statistics. Keep sharing optional, support Reduce Motion and provide a readable text summary.
+
 ## Updates and What’s New in 1.0 beta 3
 
 - [x] Randomize automatic checks between 60 and 90 minutes in signed betas.

@@ -76,8 +76,15 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
             try Task.checkCancellation()
             // Stopping the process also drops text it hasn’t read.
             try process.send(["type": "user", "message": ["role": "user", "content": prompt]])
+            RequestMeter.current?.sent()
             for await line in process.lines {
                 guard let message = try? JSONDecoder().decode(Message.self, from: line), message.type == "result" else { continue }
+                if let meter = RequestMeter.current,
+                   let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                   let usage = object["usage"] as? [String: Any] {
+                    let counts = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].compactMap { usage[$0] as? Int }
+                    if !counts.isEmpty, counts.allSatisfy({ (0...1_000_000_000).contains($0) }) { meter.report(tokens: counts.reduce(0, +)) }
+                }
                 let text = message.result ?? ""
                 if message.is_error == true { throw Self.problem(text) }
                 return text

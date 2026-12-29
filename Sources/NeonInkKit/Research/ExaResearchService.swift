@@ -37,6 +37,7 @@ public final class ExaResearchService: WorkspaceResearch {
     }
 
     private var state = State()
+    @ObservationIgnored package var usage: UsageHistory?
     private let file: URL
     private var lastSaved: Data?
     private let keys: any ExaKeyStore
@@ -298,7 +299,14 @@ public final class ExaResearchService: WorkspaceResearch {
             $0.mills = estimate
         }
         let reservedMonth = state.month
+        let metric: UsageMetric = switch operation { case .search: .searches; case .preview: .previews }
+        var cost = operation.mills
+        let epoch = usage?.epoch
+        defer {
+            if let usage, usage.epoch == epoch { usage.record([metric: 1, .nanoDollars: cost * 1_000_000], provider: "Exa") }
+        }
         let (sources, reported) = try await client.perform(request)
+        cost = max(cost, reported)
         if reported > operation.mills, state.month == reservedMonth {
             try update { $0.mills = min(10_000_000, $0.mills + reported - operation.mills) }
         }

@@ -140,6 +140,7 @@ extension AppStore {
                 await finishNewNoteTitle()
                 guard !permit.isRevoked else { return }
                 let file = try await createUntitled(in: location.directory, permit: permit)
+                usage.record([.notes: 1])
                 guard !permit.isRevoked else { return }
                 newNotePermit = nil
                 let id = DocumentID(libraryID: library.id, relativePath: file.path)

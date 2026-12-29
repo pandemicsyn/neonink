@@ -80,6 +80,24 @@ final class SuggestionToolTests: XCTestCase {
         } catch { return error as? SuggestionError }
     }
 
+    func testSubscriptionMetersOnlyCountTokensForTheirOwnRequest() async throws {
+        let updates = """
+        echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'$t'","tokenUsage":{"total":{"totalTokens":25}}}}'
+        echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"other","tokenUsage":{"total":{"totalTokens":200}}}}'
+        """
+        let codex = try codex(turn: updates + "\n" + codexAnswer)
+        let claude = try claude(#"echo '{"type":"result","result":"ok","usage":{"input_tokens":10,"output_tokens":6,"cache_read_input_tokens":13,"cache_creation_input_tokens":1}}'"#)
+        for (provider, expected) in [(codex as any SuggestionProvider, 25), (claude as any SuggestionProvider, 30)] {
+            let meter = RequestMeter()
+            _ = try await RequestMeter.$current.withValue(meter) { try await provider.reply(to: request) }
+            let reading = meter.reading.withLock { $0 }
+            XCTAssertTrue(reading.sent)
+            XCTAssertEqual(reading.tokens, expected)
+            XCTAssertNil(reading.dollars)
+        }
+        await codex.stop()
+    }
+
     func testRevokedVoiceEditNeverStartsATool() async throws {
         let providers: [any VoiceEditProvider] = [try claude("exit 1"), try codex(turn: codexAnswer)]
         for provider in providers {
