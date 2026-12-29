@@ -12,7 +12,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 [1.0 beta 11](docs/releases.md#10-beta-11) added [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
 
-**Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent) and refine these workflows on the Mac. [Voice dictation and editing](#11-voice-dictation-and-editing) are ready for hands-on testing. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling).
+**Up next** we’ll expand [Quick Open with ⌘K](#13-quick-open-and-saved-commands) and check [Claude Desktop and Cursor setup](#connect-an-agent). [Voice dictation and editing](#11-voice-dictation-and-editing) are ready for hands-on testing. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling).
 
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 
@@ -275,6 +275,33 @@ Start after more hands-on testing of dictation and voice editing.
 
 - [ ] Turn saved daily totals into a private annual retrospective with writing days, streaks, busiest days, dictation time and suggestion acceptance. Handle partial years and gaps without assuming inactivity.
 - [ ] Offer a shareable card with a preview and a choice of statistics. Keep sharing optional, support Reduce Motion and provide a readable text summary.
+
+## 13. Quick Open and saved commands
+
+Press **⌘K** to find a note, act on a passage or change how you read. Once you’ve done something worth repeating, give it a name. Try the [two interactive studies](docs/design/command-palette/README.md) or follow the [milestone on GitHub](https://github.com/pandemicsyn/neonink/milestone/1).
+
+### Find notes, actions and settings
+
+- [ ] Keep Quick Open fast and local. Put familiar files first, distinguish matching names by library and path, and show recent notes and a few useful actions at rest. Let people narrow to commands with `>` and jump to headings with `#`. Preserve scope, text search, offline states and ⌘Return for Finder.
+- [ ] Reveal actions for a result with the keyboard or a click. Offer a local preview, link insertion, adding a thought and catching up on a change where available. Preserve the current paragraph and unsaved work. Reading a change leaves review decisions alone.
+- [ ] Open a specific settings pane by name or everyday phrasing. Preview text size and theme, apply explicitly or restore the previous view with Escape. Explain why a writing tool is unavailable. Keep sharing and account changes in Settings.
+
+### Ask about notes and work with selected words
+
+- [ ] Offer an optional **Utility model** in Writing settings for explicit questions and transformations. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
+- [ ] Ask a question with `?` or **Ask my notes**. Find passages locally, let people inspect and exclude excerpts, and show a short answer with links back to the evidence. Support follow-ups, missing evidence and copying or inserting the answer. Recheck the sources and access before each request.
+- [ ] Turn selected words into a checklist locally or preview a rewrite using only those words and the request. Capture a fresh voice memo on this Mac, keep its words or format just the transcript. Preview the destination and the change. Let people cancel, retry or undo without losing newer edits.
+
+### Save a command for next time
+
+- [ ] Name, find, edit, duplicate and delete a command. Let people add a shortcut, check for conflicts and run the same command from ⌘K. Save the steps, instructions and destination rule on this Mac, outside libraries. Leave audio, previous inputs, answers and credentials out.
+- [ ] Combine a selection, current note or new dictation with a format and optional source link, date or tag. Preview the result as a note or as Markdown. Support the current note, a chosen note, a new note, a private draft, the clipboard or choosing each time. Check identities, permissions and revisions again before applying.
+- [ ] Try **Clip to research** and **Pick up tomorrow** locally. Use **Challenge this plan**, **Check my feedback**, **Draft a bug report**, **Draft Friday’s update** and **Wrap up a meeting** to test optional model steps. Keep private annotations private. Only a person can resolve or approve. A spoken recap is separate from [recording a meeting](#phase-3-take-meeting-notes).
+- [ ] Save a temporary reading setup for type, size, theme and sidebar visibility. Restore the previous view in the same window when reading ends.
+
+**Ready when** a person can find the right file among duplicates, preview a setting and cancel, ask about two chosen passages, follow a citation, then reuse a command on a different note. Verify the narrow MacBook layout, keyboard and VoiceOver paths, light and dark themes, changes on disk, revoked access, cancellation and Undo. With every service off, local commands must still work.
+
+**Further exploration** includes resuming at the last edit, revisiting an answer when its sources change, filing a drop and moving a long conversation into the inspector. The studies compare layouts and examples. They describe proposals until the corresponding checks above pass.
 
 ## Updates and What’s New in 1.0 beta 3
 
