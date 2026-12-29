@@ -35,6 +35,9 @@ final class SuggestionToolTests: XCTestCase {
         try ClaudeCodeSuggestions(tool: tool("claude", title: "Claude Code", """
         echo start >> "$LOG/starts"
         printf '%s\\n' "$@" > "$LOG/arguments"
+        for arg in "$@"; do
+          if [ -f "$arg" ]; then cat "$arg" > "$LOG/system"; fi
+        done
         env > "$LOG/environment"
         pwd > "$LOG/folder"
         IFS= read -r line || exit 0
@@ -80,15 +83,17 @@ final class SuggestionToolTests: XCTestCase {
     func testVoiceEditsUseSeparateInstructionsFromPreparedSuggestions() async throws {
         let codex = try codex(turn: codexAnswer)
         await codex.prepare()
-        _ = try await codex.edit("spoken command") { true }
+        let system = VoiceEdit.system(instructions: "Prefer checklists.")
+        _ = try await codex.edit("spoken command", system: system) { true }
         let input = log("input")
-        XCTAssertTrue(input.contains("Edit one Markdown note"))
+        XCTAssertTrue(input.contains("Prefer checklists."))
         XCTAssertTrue(input.contains("spoken command"))
         XCTAssertTrue(input.contains(#""threadId":"t2""#))
         await codex.stop()
         let claude = try claude(#"echo '{"type":"result","result":"ok"}'"#)
-        _ = try await claude.edit("private voice command") { true }
-        XCTAssertTrue(log("arguments").contains("Edit one Markdown note"))
+        _ = try await claude.edit("private voice command", system: system) { true }
+        XCTAssertEqual(log("system"), system)
+        XCTAssertFalse(log("arguments").contains("Prefer checklists."))
         XCTAssertFalse(log("arguments").contains("private voice command"))
         XCTAssertTrue(log("input").contains("private voice command"))
     }

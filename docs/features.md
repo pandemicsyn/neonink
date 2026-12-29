@@ -340,6 +340,8 @@ Both providers transcribe on your Mac. Neon Ink discards the audio and saves the
 
 Choose a writing service in **Settings → Suggestions**. You can leave automatic suggestions off for every library. Your speech model still runs on this Mac.
 
+To set a writing style, open **Settings → Suggestions → Edit by Voice**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Prompt**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. **Restore Default** resets the prompt.
+
 1. In **Live** or **Source**, place the cursor near the passage you mean or select some text.
 2. Press **⌃⇧E** or choose **Edit by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
 3. Press **⌃⇧E** again or click **Done**. If you use **Hold shortcut to talk**, release the keys. Check the transcript and the name of the service. Press **Escape** to cancel.

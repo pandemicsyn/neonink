@@ -56,10 +56,10 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         return try await answer(within: timeout) { try await self.ask(SuggestionPrompt.user(request), on: self.takeThread(), allowed: allowed) }
     }
 
-    func edit(_ prompt: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+    func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         extendLife()
         return try await answer(within: .seconds(60)) {
-            try await self.ask(prompt, on: self.startThread(system: VoiceEdit.system), allowed: allowed)
+            try await self.ask(prompt, on: self.startThread(system: system), allowed: allowed)
         }
     }
 

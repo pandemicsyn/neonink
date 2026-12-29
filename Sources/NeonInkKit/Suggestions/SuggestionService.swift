@@ -27,6 +27,7 @@ public final class SuggestionService {
         var hasKey = false
         var model: SuggestionModel?
         var routing: String?
+        var voiceInstructions: String?
         /// Tied to the folder, so a different folder at the same path has to opt in again.
         var libraries: [UUID: LibraryRootIdentity] = [:]
     }
@@ -80,6 +81,13 @@ public final class SuggestionService {
     // MARK: - Settings
 
     public var kind: SuggestionServiceKind? { state.service.flatMap(SuggestionServiceKind.init) }
+    public var voiceInstructions: String { state.voiceInstructions ?? VoiceEdit.defaultInstructions }
+
+    public func setVoiceInstructions(_ value: String) throws {
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        try update { $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text }
+    }
+
     public var hasKey: Bool { state.hasKey }
     public var model: SuggestionModel? { state.model }
     public var routing: SuggestionRouting { state.routing.flatMap(SuggestionRouting.init) ?? .speed }
@@ -229,6 +237,7 @@ public final class SuggestionService {
             return !Task.isCancelled && revision == generation && isReady && noteAllowed() && liveRoot(id)?.matches(root) == true
         }
         guard allowed() else { throw CancellationError() }
+        let system = VoiceEdit.system(instructions: voiceInstructions)
         let reply: String
         switch kind {
         case .openRouter:
@@ -238,11 +247,11 @@ public final class SuggestionService {
             catch { throw SuggestionError.keychain }
             guard let key, Self.isValid(key), let model else { throw SuggestionError.key }
             guard allowed() else { throw CancellationError() }
-            reply = try await client.complete(OpenRouterClient.request(system: VoiceEdit.system, user: edit.prompt,
+            reply = try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
                                                                        model: model, routing: routing, key: key, tokens: 8192, timeout: 60))
         case .codex, .claude:
             guard let provider = external[kind] as? any VoiceEditProvider else { throw SuggestionError.unavailable }
-            reply = try await provider.edit(edit.prompt, allowed: allowed)
+            reply = try await provider.edit(edit.prompt, system: system, allowed: allowed)
         }
         guard allowed() else { throw CancellationError() }
         guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SuggestionError.noAnswer }

@@ -5,6 +5,7 @@ import SwiftUI
 struct SuggestionSettingsView: View {
     let store: AppStore
     @State private var key = ""
+    @State private var instructions: String?
     @State private var message: String?
     @State private var choosingModel = false
     @State private var testing = false
@@ -42,6 +43,8 @@ struct SuggestionSettingsView: View {
                     connectionCard
                     librariesCard
                 }
+                voicePromptCard
+
             }.padding(24)
         }
         .task(id: service.kind == .openRouter && service.hasKey) {
@@ -51,6 +54,31 @@ struct SuggestionSettingsView: View {
         .onChange(of: service.routing) { testResult = nil }
         .onChange(of: service.kind) { testResult = nil }
         .onDisappear { key = "" }
+    }
+
+    private var voicePromptCard: some View {
+        card("Edit by Voice") {
+            detail("These system instructions go to your writing service with each voice edit. Neon Ink adds the rules for applying edits. Dictation and automatic suggestions are unchanged.")
+            TextEditor(text: Binding(get: { instructions ?? service.voiceInstructions }, set: { instructions = $0 }))
+                .font(.body).frame(height: 96).padding(6)
+                .background(.background, in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel("Voice editing system prompt")
+            HStack {
+                Button("Restore Default") { saveInstructions("") }
+                    .disabled(instructions == nil && service.voiceInstructions == VoiceEdit.defaultInstructions)
+                Spacer()
+                Button("Save Prompt") { if let instructions { saveInstructions(instructions) } }
+                    .disabled(instructions == nil || instructions == service.voiceInstructions)
+            }
+        }
+    }
+
+    private func saveInstructions(_ value: String) {
+        do {
+            try service.setVoiceInstructions(value)
+            instructions = nil
+            message = nil
+        } catch { message = error.localizedDescription }
     }
 
     private var keyCard: some View {

@@ -53,8 +53,14 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
         return try await send(SuggestionPrompt.user(request), to: process, within: timeout, allowed: allowed)
     }
 
-    func edit(_ prompt: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
-        let process = try tool.start(Array(Self.arguments.dropLast()) + [VoiceEdit.system])
+    func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        // Custom instructions can contain private vocabulary. Keep them out of process arguments.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("instructions.txt")
+        try Data(system.utf8).write(to: file)
+        let process = try tool.start(Array(Self.arguments.dropLast(2)) + ["--system-prompt-file", file.path])
         return try await send(prompt, to: process, within: .seconds(60), allowed: allowed)
     }
 
