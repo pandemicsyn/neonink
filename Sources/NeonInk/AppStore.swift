@@ -2790,6 +2790,8 @@ public final class AppStore {
         return !Task.isCancelled && monitoringGeneration == generation
     }
 
+    @ObservationIgnored private var pendingUsageOpen = false
+
     private func beginDocumentLoad(_ request: DocumentOpenRequest) {
         let docID = request.id
         let recordHistory = request.recordHistory
@@ -2802,6 +2804,7 @@ public final class AppStore {
         flushReadingPositions(leavingDocument: true)
 
         let isSwitchingDocument = (currentDocumentID != docID)
+        if isSwitchingDocument { pendingUsageOpen = true }
         // Web content can't be drawn into a picture, so HTML pages skip the handoff.
         if isSwitchingDocument, loadedDocument != nil, !presentationMode.isIsolatedHTML, isReaderSettled {
             readerHandoff.begin { [weak self] in self?.isReaderSettled ?? true }
@@ -2887,7 +2890,6 @@ public final class AppStore {
         ) { [weak self] result, loadToken in
             guard let self else { return }
             let loaded = result.document
-            if isSwitchingDocument { self.usage.record([.opens: 1]) }
             self.currentDocumentReviewState = result.reviewState
             self.currentDocumentComparison = result.comparison
             await self.presentDocument(loaded, token: loadToken, reloading: false, priorRemap: nil)
@@ -2979,6 +2981,10 @@ public final class AppStore {
     }
 
     private func presentDocument(_ loaded: LoadedDocument, token: UInt64, reloading: Bool, priorRemap: PendingReloadAnchorRemap?) async {
+        if pendingUsageOpen {
+            pendingUsageOpen = false
+            usage.record([.opens: 1])
+        }
         presentationState.applyLoadedDocument(loaded)
         if presentationMode.isIsolatedHTML { find.close() }
         sourceEditor.documentDidLoad()

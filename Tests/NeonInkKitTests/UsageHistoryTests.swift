@@ -74,6 +74,53 @@ final class UsageHistoryTests: XCTestCase {
         XCTAssertFalse(history.failed)
     }
 
+    func testPauseRetainsFailedFlushWithoutCountingNewActivity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("usage.sqlite")
+        try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+        let history = UsageHistory(stateURL: root.appendingPathComponent("state.json"))
+        history.typed(12)
+        history.setEnabled(false)
+        history.typed(7)
+        _ = await history.rows(from: .now)
+        XCTAssertTrue(history.failed)
+        try FileManager.default.removeItem(at: database)
+        for _ in 0..<10 where history.failed {
+            try await Task.sleep(for: .milliseconds(10))
+            _ = await history.rows(from: .now)
+        }
+        let rows = await history.rows(from: .now)
+        XCTAssertEqual(rows.first?.value, 12)
+        XCTAssertFalse(history.failed)
+        XCTAssertFalse(history.enabled)
+    }
+
+    func testClearRepairsCorruptionAndKeepsPauseChoice() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("usage.sqlite")
+        let state = root.appendingPathComponent("state.json")
+        let history = UsageHistory(stateURL: state)
+        history.setEnabled(false)
+        try Data("broken database".utf8).write(to: database)
+        _ = await history.rows(from: .now)
+        XCTAssertTrue(history.failed)
+        await history.clear()
+        _ = await history.rows(from: .now)
+        XCTAssertFalse(history.failed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: database.path))
+        XCTAssertFalse(UsageHistory(stateURL: state).enabled)
+        try FileManager.default.removeItem(at: database.appendingPathExtension("disabled"))
+        history.setEnabled(true)
+        XCTAssertTrue(history.enabled)
+        history.typed(4)
+        XCTAssertTrue(history.needsFlush)
+        await history.finish()
+        let recovered = await UsageHistory(stateURL: state).rows(from: .now)
+        XCTAssertEqual(recovered.first?.value, 4)
+    }
+
     func testOnlyAmbiguousFailuresMayHaveCostMoney() async {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

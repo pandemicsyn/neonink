@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Observation
 import os
@@ -47,7 +48,9 @@ package final class UsageHistory {
     private var settingsFailed = false
     private var clearFailed = false
     package var failed: Bool { writeFailed || readFailed || settingsFailed || clearFailed }
-    @ObservationIgnored private(set) var epoch = 0
+    @ObservationIgnored package private(set) var epoch = 0
+    // A pause invalidates ongoing requests but preserves already counted activity.
+    @ObservationIgnored private var clearGeneration = 0
     private struct Bucket: Hashable, Sendable {
         let day: Int
         let provider: String
@@ -87,11 +90,14 @@ package final class UsageHistory {
         pending = [:]
     }
 
-    package func finish() {
+    @ObservationIgnored private var outstanding = 0
+    package var needsFlush: Bool { timer != nil || outstanding > 0 }
+
+    package func finish() async {
         flush()
-        let done = DispatchSemaphore(value: 0)
-        queue.async { done.signal() }
-        _ = done.wait(timeout: .now() + .milliseconds(100))
+        await withCheckedContinuation { done in
+            queue.async { done.resume() }
+        }
     }
 
     package init(stateURL: URL) {
@@ -104,7 +110,7 @@ package final class UsageHistory {
         flush()
         let marker = file.appendingPathExtension("disabled")
         do {
-            if value { try FileManager.default.removeItem(at: marker) }
+            if value { try UsageDatabase.removeIfPresent(marker) }
             else {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try Data().write(to: marker, options: .atomic)
@@ -148,7 +154,8 @@ package final class UsageHistory {
     }
 
     private func persist(_ values: [Bucket: Int]) {
-        let generation = epoch
+        outstanding += 1
+        let generation = clearGeneration
         queue.async { [file, weak self] in
             do {
                 try UsageDatabase.access(file) { db in
@@ -167,12 +174,16 @@ package final class UsageHistory {
                     try UsageDatabase.execute(db, "COMMIT")
                 }
                 Task { @MainActor [weak self] in
-                    guard let self, epoch == generation else { return }
+                    guard let self else { return }
+                    outstanding -= 1
+                    guard clearGeneration == generation else { return }
                     writeFailed = false
                 }
             } catch {
                 Task { @MainActor [weak self] in
-                    guard let self, epoch == generation, enabled else { return }
+                    guard let self else { return }
+                    outstanding -= 1
+                    guard clearGeneration == generation else { return }
                     writeFailed = true
                     pending.merge(values, uniquingKeysWith: +)
                     scheduleFlush()
@@ -186,14 +197,23 @@ package final class UsageHistory {
         pending = [:]
         flush()
         epoch += 1
+        clearGeneration += 1
+        outstanding += 1
+        defer { outstanding -= 1 }
         let cleared: Bool = await withCheckedContinuation { continuation in
             queue.async { [file] in
-                let result: Void? = try? UsageDatabase.access(file) { try UsageDatabase.execute($0, "DELETE FROM totals") }
-                continuation.resume(returning: result != nil)
+                // Every connection is scoped to this serial queue. Removal also
+                // works when SQLite cannot open a damaged database.
+                do {
+                    for suffix in ["-wal", "-shm", "-journal", ""] {
+                        try UsageDatabase.removeIfPresent(URL(fileURLWithPath: file.path + suffix))
+                    }
+                    continuation.resume(returning: true)
+                } catch { continuation.resume(returning: false) }
             }
         }
         clearFailed = !cleared
-        if cleared { writeFailed = false }
+        if cleared { writeFailed = false; readFailed = false }
     }
 
     package func rows(from start: Date, through end: Date = .now) async -> [UsageRow] {
@@ -201,6 +221,10 @@ package final class UsageHistory {
         let first = Self.day(start), last = Self.day(end)
         let rows: [UsageRow]? = await withCheckedContinuation { continuation in
             queue.async { [file] in
+                if !FileManager.default.fileExists(atPath: file.path) {
+                    continuation.resume(returning: [])
+                    return
+                }
                 continuation.resume(returning: try? UsageDatabase.access(file) { db in
                     var stmt: OpaquePointer?
                     let sql = "SELECT day, provider, metric, value FROM totals WHERE day BETWEEN \(first) AND \(last)"
@@ -228,6 +252,11 @@ package final class UsageHistory {
 
 private enum UsageDatabase {
     struct Failure: Error {}
+
+    static func removeIfPresent(_ file: URL) throws {
+        if unlink(file.path) != 0, errno != ENOENT { throw Failure() }
+    }
+
     static func access<T>(_ file: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         var connection: OpaquePointer?

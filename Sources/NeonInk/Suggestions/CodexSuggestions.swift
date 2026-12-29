@@ -88,7 +88,6 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
             guard await allowed() else { throw CancellationError() }
             try Task.checkCancellation()
             turns[thread] = Turn()
-            RequestMeter.current?.sent()
             let begun: Begun = try await call("turn/start", [
                 "threadId": thread, "effort": "low", "input": [["type": "text", "text": prompt]]
             ], cancellation)
@@ -259,8 +258,12 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         guard let server else { throw SuggestionError.unavailable }
         nextID += 1
         let id = nextID
+        let meter = method == "turn/start" ? RequestMeter.current : nil
         try server.send(["id": id, "method": method, "params": params]) { [weak self] in
-            guard cancellation?.isSet == true else { return true }
+            guard cancellation?.isSet == true else {
+                meter?.sent()
+                return true
+            }
             // It was never sent, so no reply is coming.
             Task { await self?.withdraw(id) }
             return false

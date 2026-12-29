@@ -377,7 +377,7 @@ struct NeonInkApp: App {
                     store.agentServer.prepareToQuit()
                     let needsLibraryCleanup = store.hasPendingLibraryRemovalCleanup
                     let busy = store.agentServer.isBusy || store.agentServer.isStopping
-                    return AppLifecyclePolicy.shouldDeferTermination(
+                    return store.usage.needsFlush || AppLifecyclePolicy.shouldDeferTermination(
                         hasPendingLibraryRemovalCleanup: needsLibraryCleanup,
                         agentServerIsRunning: store.agentServer.isRunning,
                         agentServerIsBusy: busy
@@ -395,6 +395,7 @@ struct NeonInkApp: App {
                         : nil
                     await shutdownTask?.value
                     await libraryTask?.value
+                    await store.usage.finish()
                 },
                 reply: { shouldTerminate in
                     if !shouldTerminate { coordinator.files.quitting = false }
@@ -407,7 +408,6 @@ struct NeonInkApp: App {
         delegate.onWillTerminate = {
             store.saveImmediately()
             store.shutdownMonitoring()
-            store.usage.finish()
         }
         store.themes.updateSystemColorScheme(AppStore.detectSystemAppearance())
         coordinator.startAgentServiceOnce {

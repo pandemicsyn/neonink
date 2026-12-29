@@ -15,6 +15,7 @@ struct UsageSettingsView: View {
     }
 
     @State private var period = Period.week
+    @State private var loadedPeriod: Period?
     @State private var rows: [UsageRow] = []
     @State private var confirming = false
     @State private var now = Date.now
@@ -32,8 +33,8 @@ struct UsageSettingsView: View {
                         ForEach(Period.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
-                if history.failed { Text("Neon Ink couldn’t read or update all usage data. Check available disk space.").foregroundStyle(.secondary) }
-                if rows.isEmpty {
+                if history.failed { Text("Neon Ink couldn’t read or update all usage data. Check available disk space.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if loadedPeriod != period { ProgressView() } else if rows.isEmpty {
                     ContentUnavailableView("No activity for this period", systemImage: "chart.bar",
                                            description: Text(history.enabled ? "Totals appear as you read, write and use services on this Mac." : "Usage tracking is off."))
                 } else {
@@ -66,6 +67,7 @@ struct UsageSettingsView: View {
                 let date = Date.now
                 let result = await history.rows(from: period.start(date), through: date)
                 guard !Task.isCancelled else { return }
+                loadedPeriod = period
                 now = date
                 rows = result
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
@@ -100,9 +102,9 @@ struct UsageSettingsView: View {
                 }
             }
             Text("Includes reported OpenRouter costs and Exa estimates. Subscription fees are excluded. Token counts include only reported usage.")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if total(.unpriced) > 0 {
-                Text("OpenRouter requests missing a price: \(total(.unpriced)). The total may be low.").foregroundStyle(.secondary)
+                Text("OpenRouter requests missing a price: \(total(.unpriced)). The total may be low.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(16).background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 12))
     }
@@ -121,6 +123,10 @@ struct UsageSettingsView: View {
         }
     }
 
+    private func duration(_ metric: UsageMetric) -> String {
+        Duration.seconds(total(metric)).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+    }
+
     private var activity: some View {
         let days = Set(rows.filter { [.words, .notes, .accepted, .recordings, .edits].contains($0.metric) }.map(\.day)).count
         let shown = total(.shown)
@@ -131,12 +137,12 @@ struct UsageSettingsView: View {
             LabeledContent("Words typed (estimated)", value: total(.words).formatted())
             LabeledContent("Notes created", value: total(.notes).formatted())
             LabeledContent("Documents opened", value: total(.opens).formatted())
-            LabeledContent("Active reading", value: Duration.seconds(total(.readingSeconds)).formatted())
+            LabeledContent("Active reading", value: duration(.readingSeconds))
             Divider()
             LabeledContent("Suggestion requests", value: total(.suggestions).formatted())
             LabeledContent("Suggestions accepted", value: "\(total(.accepted)) of \(shown) shown · \(rate)")
             LabeledContent("Words accepted", value: total(.acceptedWords).formatted())
-            LabeledContent("Recordings", value: "\(total(.recordings)) · \(Duration.seconds(total(.seconds)).formatted())")
+            LabeledContent("Recordings", value: "\(total(.recordings)) · \(duration(.seconds))")
             LabeledContent("Words transcribed", value: total(.spokenWords).formatted())
             LabeledContent("Voice edits applied", value: "\(total(.edits)) of \(total(.voice)) requests")
             Divider()

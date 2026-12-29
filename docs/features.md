@@ -374,7 +374,7 @@ Open **Settings → Usage** and choose **7 days**, **30 days** or **This year**.
 
 **Estimated spend** combines OpenRouter charges reported to Neon Ink with Exa’s local research estimate. A cancelled request can still cost money even if Neon Ink never receives its price. Check your provider’s bill for the final amount. Claude Code and Codex show requests and any token counts they report. Local transcription has no per-minute charge.
 
-**Activity** separates estimated words typed from words accepted with Tab and words transcribed. A voice edit counts as applied when it changes the note. Undo leaves activity totals unchanged. Reading time is an estimate that pauses when the reader loses focus or you’re idle.
+**Activity** separates estimated words typed from words accepted with Tab and words transcribed. A voice edit counts as applied when it changes the note. Undo leaves activity totals unchanged. Reading time includes Read and Live modes. It skips ten-second intervals with edits and pauses when the reader loses focus or you’re idle.
 
 Neon Ink keeps daily totals on this Mac, outside your libraries. Usage history contains no document names, text, prompts or audio. Turn off **Keep usage history on this Mac** to stop counting. Choose **Clear History…** to remove all periods. This leaves your research budget and provider accounts unchanged.
 

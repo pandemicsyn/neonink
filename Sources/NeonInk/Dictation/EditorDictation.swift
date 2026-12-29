@@ -356,6 +356,8 @@ final class EditorDictation {
         let id = run
         let note = view.string
         let transcript = fallback
+        let usage = editor?.store?.usage
+        let epoch = usage?.epoch
         phase = .editing
         failure = nil
         let current: @MainActor () -> Bool = { [weak self] in
@@ -373,7 +375,7 @@ final class EditorDictation {
                 guard Self.apply(edit, in: view, current: current) else {
                     throw VoiceEdit.Failure.changed
                 }
-                editor?.store?.usage.record([.edits: 1])
+                if let usage, usage.epoch == epoch { usage.record([.edits: 1]) }
                 clear()
             } catch {
                 guard run == id else { return }

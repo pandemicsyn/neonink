@@ -20,13 +20,14 @@ struct ReadingActivity: ViewModifier {
 
     func body(content: Content) -> some View {
         let document = store.isPresentingWhatsNew || store.noteDrafts.active != nil ? nil : store.loadedDocument?.id
-        let reading = document != nil && store.sourceEditor.mode == .read && activity == .key && store.usage.enabled
+        let reading = document != nil && store.sourceEditor.mode != .source && activity == .key && store.usage.enabled
         content
             .task(id: reading) {
                 guard reading else { return }
                 while !Task.isCancelled {
+                    let sequence = store.sourceEditor.session.localEditSequence
                     do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                    guard !Task.isCancelled, NSApp.isActive,
+                    guard !Task.isCancelled, NSApp.isActive, sequence == store.sourceEditor.session.localEditSequence,
                           [CGEventType.mouseMoved, .scrollWheel, .keyDown, .leftMouseDown].contains(where: { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 120 }) else { continue }
                     store.usage.record([.readingSeconds: 10])
                 }
