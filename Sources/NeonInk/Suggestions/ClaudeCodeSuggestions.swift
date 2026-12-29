@@ -1,0 +1,77 @@
+import Foundation
+import NeonInkKit
+
+/// Asks the Claude Code someone already installed and signed in to. Neon Ink never sees the sign-in.
+/// Each process answers once, so notes never share a conversation. One waits ready while you type.
+actor ClaudeCodeSuggestions: SuggestionProvider {
+    private static let arguments = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--model", "haiku", "--effort", "low",
+        // No tools, connected servers, personal settings or saved conversation.
+        "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
+        "--system-prompt", SuggestionPrompt.system
+    ]
+
+    private let tool: CommandLineTool
+    private let timeout: Duration
+    private let idleLimit: Duration
+    private var ready: JSONLineProcess?
+    private var expiry: Task<Void, Never>?
+
+    init(tool: CommandLineTool = CommandLineTool(command: "claude", title: "Claude Code"),
+         timeout: Duration = .seconds(15), idleLimit: Duration = .seconds(120)) {
+        self.tool = tool
+        self.timeout = timeout
+        self.idleLimit = idleLimit
+    }
+
+    func prepare() {
+        if ready?.isRunning != true { ready = try? tool.start(Self.arguments) }
+        expiry?.cancel()
+        expiry = Task { [weak self, idleLimit] in
+            do { try await Task.sleep(for: idleLimit) } catch { return }
+            await self?.stop()
+        }
+    }
+
+    func stop() {
+        expiry?.cancel()
+        ready?.stop()
+        ready = nil
+    }
+
+    private struct Message: Decodable {
+        let type: String
+        let is_error: Bool?
+        let result: String?
+    }
+
+    func reply(to request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        let process: JSONLineProcess
+        if let ready, ready.isRunning { process = ready } else { process = try tool.start(Self.arguments) }
+        ready = nil
+        defer { process.stop() }
+        return try await answer(within: timeout) {
+            guard await allowed() else { throw CancellationError() }
+            try Task.checkCancellation()
+            // Stopping the process also drops text it hasn’t read.
+            try process.send(["type": "user", "message": ["role": "user", "content": SuggestionPrompt.user(request)]])
+            for await line in process.lines {
+                guard let message = try? JSONDecoder().decode(Message.self, from: line), message.type == "result" else { continue }
+                let text = message.result ?? ""
+                if message.is_error == true { throw Self.problem(text) }
+                return text
+            }
+            try Task.checkCancellation()
+            throw SuggestionError.unavailable
+        }
+    }
+
+    private static func problem(_ text: String) -> SuggestionError {
+        func mentions(_ words: String...) -> Bool { words.contains { text.localizedCaseInsensitiveContains($0) } }
+        if mentions("/login", "logged in", "log in", "authenticat", "401") { return .signedOut("Claude Code") }
+        if mentions("usage limit", "hit your limit", "limit reached", "credit balance") { return .usageLimit("Claude Code") }
+        if mentions("429", "overloaded", "529") { return .busy }
+        return .unavailable
+    }
+}
