@@ -1,11 +1,33 @@
 import AppKit
 import AVFoundation
 import NeonInkCore
+import NeonInkKit
 import Observation
 
 @MainActor @Observable
 final class EditorDictation {
-    enum Phase { case idle, preparing, listening, finishing }
+    enum Phase { case idle, preparing, listening, finishing, awaitingSend, editing }
+    private(set) var writer: VoiceWriter?
+    private(set) var failure: String?
+    private var sendEdit: (() -> Void)?
+    var editing: Bool { writer != nil }
+    var editTitle: String { editing ? (phase == .listening ? "Stop Recording" : "Cancel Voice Edit") : "Edit by Voice…" }
+
+    func toggleEdit() {
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        if active {
+            if editing { toggle() }
+            return
+        }
+        guard let editor, let document = editor.session.documentID, let writer = editor.store?.voiceWriter(for: document) else { return }
+        begin(input: DictationMicrophone(), writer: writer)
+    }
+
+    func send() {
+        guard phase == .awaitingSend else { return }
+        sendEdit?()
+    }
+
     private(set) var phase = Phase.idle
     private(set) var levels = Array(repeating: 0.0, count: 19)
     private(set) var started = Date.now
@@ -56,7 +78,7 @@ final class EditorDictation {
         }
     }
 
-    var title: String { active ? (phase == .listening ? "Stop Dictation" : "Cancel Dictation") : "Start Dictation" }
+    var title: String { active && !editing ? (phase == .listening ? "Stop Dictation" : "Cancel Dictation") : "Start Dictation" }
 
     func attach(_ view: MarkdownSourceTextView, editor: AppEditorController, theme: ResolvedThemeSnapshot) {
         if self.view !== view { cancel() }
@@ -80,7 +102,7 @@ final class EditorDictation {
     func toggle() {
         if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
         switch phase {
-        case .preparing, .finishing: cancel()
+        case .preparing, .finishing, .awaitingSend, .editing: cancel()
         case .listening:
             phase = .finishing
             microphone?.stop()
@@ -120,11 +142,14 @@ final class EditorDictation {
         preview = nil
         view?.dictationPreview = nil
         fallback = ""
+        writer = nil
+        sendEdit = nil
+        failure = nil
         task = nil
         phase = .idle
     }
 
-    func begin(input: any DictationInput, provider suppliedProvider: (any TranscriptionProvider)? = nil) {
+    func begin(input: any DictationInput, provider suppliedProvider: (any TranscriptionProvider)? = nil, writer: VoiceWriter? = nil) {
         guard !active, available, let editor, let theme, let view, view.isEditable, let window = view.window, canRecord(in: window),
               let document = editor.session.documentID, let store = editor.store,
               !view.hasMarkedText(), view.selectedRanges.count == 1,
@@ -132,6 +157,7 @@ final class EditorDictation {
         let revision = editor.session.undoResetRevision
         let generation = editor.session.sessionGeneration
         let id = UUID()
+        self.writer = writer
         run = id
         let anchor = EditorAttachmentController.InsertionAnchor(view, range: view.selectedRange())
         self.anchor = anchor
@@ -140,7 +166,7 @@ final class EditorDictation {
         self.preview = preview
         view.dictationPreview = preview
         let event = NSApp.currentEvent
-        let key = event.flatMap { Self.matches($0, shortcut: shortcut) ? $0.keyCode : nil }
+        let key = event.flatMap { Self.matches($0, shortcut: writer == nil ? shortcut : "e") ? $0.keyCode : nil }
         let heldKey = hold ? key : nil
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
@@ -152,21 +178,22 @@ final class EditorDictation {
             }
             if event.type == .keyDown, event.isARepeat, event.keyCode == key { return nil }
             if event.type == .keyUp, event.keyCode == heldKey {
-                if self.phase != .finishing { self.toggle() }
+                if self.phase == .preparing || self.phase == .listening { self.toggle() }
                 return nil
             }
             return event
         }
         phase = .preparing
         observeWindow(window)
-        func valid() -> Bool {
-            run == id && editor.canInsertAttachment && view.window === window && view.isEditable &&
+        let valid: @MainActor () -> Bool = { [weak self, weak editor, weak store, weak view, weak window] in
+            guard let self, let editor, let store, let view, let window else { return false }
+            return run == id && editor.canInsertAttachment && view.window === window && view.isEditable &&
                 editor.session.documentID == document && store.currentDocumentID == document &&
                 editor.session.sessionGeneration == generation && editor.session.undoResetRevision == revision &&
-                anchor.range != nil
+                (writer != nil || anchor.range != nil)
         }
         task = Task {
-            defer { if run == id { clear() } }
+            defer { if run == id && phase != .awaitingSend { clear() } }
             do {
                 try Task.checkCancellation()
                 guard valid(), canRecord(in: window) else { editorHidden(); return }
@@ -199,11 +226,34 @@ final class EditorDictation {
                 phase = .listening
                 let transcript = try await provider.transcribe(frames) { partial in
                     guard valid(), !view.hasMarkedText(), let range = anchor.range else { return }
+                    if writer != nil { self.fallback = partial; return }
                     let text = Self.spaced(partial, in: view.string, range: range)
                     self.fallback = preview.previewDictation(text, range: range) ? "" : String(text.suffix(140))
                 }
                 try Task.checkCancellation()
-                guard phase == .finishing, valid(), !view.hasMarkedText(), let range = anchor.range else { throw DictationFailure.interrupted }
+                guard phase == .finishing, valid(), !view.hasMarkedText() else { throw DictationFailure.interrupted }
+                if writer != nil {
+                    guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DictationFailure.empty }
+                    microphone = nil
+                    fallback = transcript
+                    phase = .awaitingSend
+                    sendEdit = { [weak self = self, weak view = view, weak window = window] in
+                        guard let self, let view, let window, valid(), self.canRecord(in: window) else { return }
+                        guard let selected = self.writer else { return }
+                        if selected.serviceID != nil {
+                            guard let latest = self.editor?.store?.voiceWriter(for: document) else { return }
+                            if latest.serviceID != selected.serviceID || latest.recipient != selected.recipient {
+                                self.writer = latest
+                                self.failure = "The writing service changed. Check the recipient before sending."
+                                return
+                            }
+                        }
+                        let range = anchor.range ?? NSRange(location: view.selectedRange().location, length: 0)
+                        self.submit(selected, in: view, range: range, valid: valid)
+                    }
+                    return
+                }
+                guard let range = anchor.range else { throw DictationFailure.interrupted }
                 let text = Self.spaced(transcript, in: view.string, range: range)
                 guard !text.isEmpty else { throw DictationFailure.empty }
                 preview.close()
@@ -215,6 +265,44 @@ final class EditorDictation {
                 }
             }
         }
+    }
+
+    private func submit(_ writer: VoiceWriter, in view: MarkdownSourceTextView, range: NSRange,
+                        valid: @escaping @MainActor () -> Bool) {
+        let id = run
+        let note = view.string
+        let transcript = fallback
+        phase = .editing
+        failure = nil
+        let current: @MainActor () -> Bool = { [weak self] in
+            guard let self, valid(), available, !view.hasMarkedText(), let editor else { return false }
+            return note.utf8.elementsEqual(view.string.utf8) && note.utf8.elementsEqual(editor.text.utf8)
+        }
+        task = Task {
+            do {
+                let request = try VoiceEdit(note: note, selection: range, transcript: transcript)
+                guard current() else { throw VoiceEdit.Failure.changed }
+                let reply = try await writer.send(request, current)
+                try Task.checkCancellation()
+                guard current() else { throw VoiceEdit.Failure.changed }
+                let edit = try request.replacement(for: reply)
+                guard Self.apply(edit, in: view, current: current) else {
+                    throw VoiceEdit.Failure.changed
+                }
+                clear()
+            } catch {
+                guard run == id else { return }
+                failure = !current() ? VoiceEdit.Failure.changed.localizedDescription :
+                    (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Suggestions and try again."
+                phase = .awaitingSend
+            }
+        }
+    }
+
+    static func apply(_ edit: (range: NSRange, text: String), in view: MarkdownSourceTextView, current: () -> Bool) -> Bool {
+        // A single undoable edit can span folded passages between the requested changes.
+        view.foldFilter?.reveal(edit.range, editing: true)
+        return current() && view.insertPlainLFText(edit.text, replacing: edit.range, actionName: "Edit by Voice")
     }
 
     static func spaced(_ transcript: String, in source: String, range: NSRange) -> String {

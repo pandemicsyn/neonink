@@ -6,7 +6,9 @@ struct DictationMenu: View {
     var body: some View {
         Menu {
             Button(voice.title) { voice.toggle() }
-                .disabled(!voice.active && !voice.available)
+                .disabled(voice.editing || (!voice.active && !voice.available))
+            Button(voice.editTitle) { voice.toggleEdit() }
+                .disabled(voice.active ? !voice.editing : !voice.available)
             Button("Dictation Settings…") { voice.settings = true }
                 .disabled(voice.active)
         } label: {
@@ -71,15 +73,42 @@ struct DictationOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let accent = voice.editing ? Color.purple : self.accent
+        let cancel = voice.editing ? "Cancel Voice Edit" : "Cancel Dictation"
         VStack {
-            if voice.active {
+            if let writer = voice.writer, voice.phase == .awaitingSend {
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("Edit by Voice", systemImage: "waveform").font(.headline).foregroundStyle(accent)
+                    ScrollView {
+                        Text(voice.fallback).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: 90)
+                    .fixedSize(horizontal: false, vertical: true)
+                    if let failure = voice.failure { Text(failure).fontWeight(.medium) }
+                    Text("Send the transcript, full note and cursor position to \(writer.recipient)? Changes apply immediately. Undo with ⌘Z.")
+                        .font(.callout).foregroundStyle(.primary.opacity(0.84)).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { voice.cancel() }
+                        Button(voice.failure == nil ? "Send" : "Retry") { voice.send() }
+                            .buttonStyle(.borderedProminent).tint(accent)
+                    }
+                }
+                .padding(14).frame(maxWidth: 380)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.4)))
+                .shadow(color: accent.opacity(0.14), radius: 9).padding(.horizontal, 12)
+            } else if voice.active {
                 if !voice.fallback.isEmpty {
                     Text(voice.fallback).lineLimit(3).truncationMode(.head)
+                        .foregroundStyle(voice.editing ? accent : Color.primary)
+                        .shadow(color: accent.opacity(0.22), radius: 4)
                         .padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                 }
                 HStack(spacing: 10) {
-                    Button("Cancel Dictation", systemImage: "xmark") { voice.cancel() }
-                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("Cancel Dictation (Esc)")
+                    Button(cancel, systemImage: "xmark") { voice.cancel() }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).help("\(cancel) (Esc)")
                     if voice.phase == .listening {
                         Image(systemName: "mic.fill").foregroundStyle(accent).accessibilityLabel("Listening")
                         ViewThatFits {
@@ -94,10 +123,10 @@ struct DictationOverlay: View {
                             Color.clear.frame(width: 0, height: 24)
                         }
                         Text(voice.started, style: .timer).monospacedDigit().fixedSize().font(.caption)
-                        Button("Insert") { voice.toggle() }.buttonStyle(.borderedProminent).tint(accent)
+                        Button(voice.editing ? "Done" : "Insert") { voice.toggle() }.buttonStyle(.borderedProminent).tint(accent)
                     } else {
                         ProgressView().controlSize(.small)
-                        Text(voice.phase == .preparing ? "Preparing…" : "Inserting…")
+                        Text(voice.phase == .preparing ? "Preparing…" : voice.phase == .editing ? "Editing…" : voice.editing ? "Transcribing…" : "Inserting…")
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 8)

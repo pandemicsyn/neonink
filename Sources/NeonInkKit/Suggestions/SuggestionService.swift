@@ -220,6 +220,35 @@ public final class SuggestionService {
         }
     }
 
+    /// Explicit, single-use consent in the editor is independent of automatic suggestions.
+    public func voiceEdit(_ edit: VoiceEdit, for id: UUID, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
+        let revision = generation
+        guard let root = registeredRoot(id), let kind else { throw SuggestionError.folder }
+        let allowed: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && revision == generation && isReady && noteAllowed() && liveRoot(id)?.matches(root) == true
+        }
+        guard allowed() else { throw CancellationError() }
+        let reply: String
+        switch kind {
+        case .openRouter:
+            let key: String?
+            do { key = try await keys.load() }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw SuggestionError.keychain }
+            guard let key, Self.isValid(key), let model else { throw SuggestionError.key }
+            guard allowed() else { throw CancellationError() }
+            reply = try await client.complete(OpenRouterClient.request(system: VoiceEdit.system, user: edit.prompt,
+                                                                       model: model, routing: routing, key: key, tokens: 8192, timeout: 60))
+        case .codex, .claude:
+            guard let provider = external[kind] as? any VoiceEditProvider else { throw SuggestionError.unavailable }
+            reply = try await provider.edit(edit.prompt, allowed: allowed)
+        }
+        guard allowed() else { throw CancellationError() }
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SuggestionError.noAnswer }
+        return reply
+    }
+
     /// Sends sample text, never anything from a note.
     public func test() async throws {
         let sample = SuggestionRequest(before: "# Moving day\n\nPack the kitchen first. The boxes are in the", after: "\n")

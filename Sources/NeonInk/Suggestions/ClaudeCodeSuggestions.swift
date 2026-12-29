@@ -3,7 +3,7 @@ import NeonInkKit
 
 /// Asks the Claude Code someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// Each process answers once, so notes never share a conversation. One waits ready while you type.
-actor ClaudeCodeSuggestions: SuggestionProvider {
+actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
     private static let arguments = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         "--model", "haiku", "--effort", "low",
@@ -50,12 +50,22 @@ actor ClaudeCodeSuggestions: SuggestionProvider {
         let process: JSONLineProcess
         if let ready, ready.isRunning { process = ready } else { process = try tool.start(Self.arguments) }
         ready = nil
+        return try await send(SuggestionPrompt.user(request), to: process, within: timeout, allowed: allowed)
+    }
+
+    func edit(_ prompt: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        let process = try tool.start(Array(Self.arguments.dropLast()) + [VoiceEdit.system])
+        return try await send(prompt, to: process, within: .seconds(60), allowed: allowed)
+    }
+
+    private func send(_ prompt: String, to process: JSONLineProcess, within timeout: Duration,
+                      allowed: @escaping @MainActor () -> Bool) async throws -> String {
         defer { process.stop() }
         return try await answer(within: timeout) {
             guard await allowed() else { throw CancellationError() }
             try Task.checkCancellation()
             // Stopping the process also drops text it hasn’t read.
-            try process.send(["type": "user", "message": ["role": "user", "content": SuggestionPrompt.user(request)]])
+            try process.send(["type": "user", "message": ["role": "user", "content": prompt]])
             for await line in process.lines {
                 guard let message = try? JSONDecoder().decode(Message.self, from: line), message.type == "result" else { continue }
                 let text = message.result ?? ""

@@ -336,6 +336,17 @@ Open the microphone menu and choose **Dictation Settings** to change the shortcu
 
 Both providers transcribe on your Mac. Neon Ink discards the audio and saves the inserted text like any other edit. Dictation works without a writing suggestions account.
 
+### Edit a note by voice
+
+Choose a writing service in **Settings → Suggestions**. You can leave automatic suggestions off for every library. Your speech model still runs on this Mac.
+
+1. In **Live** or **Source**, place the cursor near the passage you mean or select some text.
+2. Press **⌃⇧E** or choose **Edit by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
+3. Press **⌃⇧E** again or click **Done**. If you use **Hold shortcut to talk**, release the keys. Check the transcript and the name of the service. Press **Escape** to cancel.
+4. Choose **Send** to share the transcript, this entire note, the selection and the starting cursor position with that service. Audio stays on your Mac. The service can edit several passages in this note. Changes save automatically. Press **⌘Z** once to undo the whole voice edit.
+
+If you type while the service is working, Neon Ink keeps your changes. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. Voice editing is unavailable for excluded notes and standalone files.
+
 ### Get suggestions while you write
 
 Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears in a small box beside the line. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.

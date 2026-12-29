@@ -77,6 +77,22 @@ final class SuggestionToolTests: XCTestCase {
         } catch { return error as? SuggestionError }
     }
 
+    func testVoiceEditsUseSeparateInstructionsFromPreparedSuggestions() async throws {
+        let codex = try codex(turn: codexAnswer)
+        await codex.prepare()
+        _ = try await codex.edit("spoken command") { true }
+        let input = log("input")
+        XCTAssertTrue(input.contains("Edit one Markdown note"))
+        XCTAssertTrue(input.contains("spoken command"))
+        XCTAssertTrue(input.contains(#""threadId":"t2""#))
+        await codex.stop()
+        let claude = try claude(#"echo '{"type":"result","result":"ok"}'"#)
+        _ = try await claude.edit("private voice command") { true }
+        XCTAssertTrue(log("arguments").contains("Edit one Markdown note"))
+        XCTAssertFalse(log("arguments").contains("private voice command"))
+        XCTAssertTrue(log("input").contains("private voice command"))
+    }
+
     func testClaudeAnswersFromAPreparedProcessWithNothingPersonalTurnedOn() async throws {
         let provider = try claude(#"echo '{"type":"system"}'; echo 'noise'; echo '{"type":"result","is_error":false,"result":"<fill> stop here</fill>"}'"#)
         await provider.prepare()

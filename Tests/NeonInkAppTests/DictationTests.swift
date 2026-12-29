@@ -1,6 +1,7 @@
 import AVFoundation
 @testable import NeonInk
 import NeonInkCore
+import NeonInkKit
 import SwiftUI
 import XCTest
 
@@ -108,6 +109,73 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         XCTAssertFalse(voice.available)
         XCTAssertFalse(voice.active)
         XCTAssertEqual(editor.text, "Light")
+    }
+
+    func testVoiceEditWaitsForConsentAndRetriesWithOneUndo() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let file = try writeUTF8("Light", to: "Sky.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let store = try makeStore(appSupportDir: workspace, libraries: [library]).store
+        let editor = store.sourceEditor
+        editor.session.startAutosaving()
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 550), styleMask: .titled, backing: .buffered, defer: false)
+        panel.contentView = host
+        defer { panel.contentView = nil }
+        let voice = editor.dictation
+        store.openDocument(DocumentID(libraryID: library.id, relativePath: "Sky.md"))
+        await flushDocumentWork(store)
+        let attached = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return voice.available && sourceView(host)?.livePreview != nil
+        }
+        XCTAssertTrue(attached)
+        let view = try XCTUnwrap(sourceView(host))
+        view.setSelectedRange(NSRange(location: 5, length: 0))
+        voice.begin(input: Input(), provider: ScriptedSpeech())
+        _ = await waitUntil { voice.phase == .listening }
+        voice.toggle()
+        _ = await waitUntil { !voice.active }
+        XCTAssertEqual(editor.text, "Light snow fell.")
+        var sends = 0
+        let writer = VoiceWriter(recipient: "Example") { request, current in
+            sends += 1
+            XCTAssertTrue(request.prompt.contains("snow fell."))
+            if sends == 1 {
+                view.insertText("Soft ", replacementRange: NSRange(location: 0, length: 0))
+                XCTAssertFalse(current())
+            }
+            return #"{"edits":[{"find":"Light","replace":"**Light**"},{"find":"fell.","replace":"fell!"}]}"#
+        }
+        voice.begin(input: Input(), provider: ScriptedSpeech(), writer: writer)
+        _ = await waitUntil { voice.phase == .listening }
+        XCTAssertEqual(voice.fallback, "snow")
+        voice.toggle()
+        _ = await waitUntil { voice.phase == .awaitingSend }
+        XCTAssertEqual(sends, 0)
+        XCTAssertEqual(editor.text, "Light snow fell.")
+        voice.send()
+        _ = await waitUntil { voice.failure != nil }
+        XCTAssertEqual(editor.text, "Soft Light snow fell.")
+        XCTAssertEqual(voice.fallback, "snow fell.")
+        let undo = try XCTUnwrap(view.undoManager)
+        undo.undo()
+        voice.send()
+        _ = await waitUntil { !voice.active }
+        XCTAssertEqual(sends, 2)
+        XCTAssertEqual(editor.text, "**Light** snow fell!")
+        undo.undo()
+        XCTAssertEqual(editor.text, "Light snow fell.")
+        undo.undo()
+        XCTAssertEqual(editor.text, "Light")
+        undo.redo()
+        undo.redo()
+        XCTAssertEqual(editor.text, "**Light** snow fell!")
+        let saved = await waitUntil { (try? String(contentsOf: file, encoding: .utf8)) == "**Light** snow fell!" }
+        XCTAssertTrue(saved)
+        _ = await editor.flushPendingDraft()
     }
 
     func testLiveAndSourcePreviewCancellationAndUndo() async throws {

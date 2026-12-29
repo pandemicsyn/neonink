@@ -29,7 +29,10 @@ struct SuggestionSettingsView: View {
                     }
                     .fixedSize()
                     .accessibilityIdentifier("settings.suggestions.service")
-                    if let kind = service.kind { detail(kind.disclosure) }
+                    if let kind = service.kind {
+                        detail(kind.disclosure)
+                        detail("Edit by Voice uses this service even with automatic suggestions off. Choose Send after recording to share the transcript, full note and cursor position.")
+                    }
                 }
                 if service.kind == .openRouter {
                     keyCard

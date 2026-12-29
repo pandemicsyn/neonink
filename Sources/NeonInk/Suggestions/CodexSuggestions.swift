@@ -4,7 +4,7 @@ import Synchronization
 
 /// Asks the Codex someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// One background server answers, with a fresh, unsaved thread for each request.
-actor CodexSuggestions: SuggestionProvider {
+actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
     private static let model = "gpt-6-luna"
     private static let modelProvider = "openai"
 
@@ -53,7 +53,14 @@ actor CodexSuggestions: SuggestionProvider {
 
     func reply(to request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         extendLife()
-        return try await answer(within: timeout) { try await self.ask(request, on: self.takeThread(), allowed: allowed) }
+        return try await answer(within: timeout) { try await self.ask(SuggestionPrompt.user(request), on: self.takeThread(), allowed: allowed) }
+    }
+
+    func edit(_ prompt: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        extendLife()
+        return try await answer(within: .seconds(60)) {
+            try await self.ask(prompt, on: self.startThread(system: VoiceEdit.system), allowed: allowed)
+        }
     }
 
     /// Someone may have signed in or installed Codex since getting ready failed, so that failure gets one more try.
@@ -67,7 +74,7 @@ actor CodexSuggestions: SuggestionProvider {
         return try await fresh.value
     }
 
-    private func ask(_ request: SuggestionRequest, on thread: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+    private func ask(_ prompt: String, on thread: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         let cancellation = Cancellation()
         defer {
             turns[thread] = nil
@@ -79,7 +86,7 @@ actor CodexSuggestions: SuggestionProvider {
             try Task.checkCancellation()
             turns[thread] = Turn()
             let begun: Begun = try await call("turn/start", [
-                "threadId": thread, "effort": "low", "input": [["type": "text", "text": SuggestionPrompt.user(request)]]
+                "threadId": thread, "effort": "low", "input": [["type": "text", "text": prompt]]
             ], cancellation)
             guard let turn = turns[thread] else { throw SuggestionError.unavailable }
             if let result = turn.result {
@@ -131,7 +138,7 @@ actor CodexSuggestions: SuggestionProvider {
         return task
     }
 
-    private func startThread() async throws -> String {
+    private func startThread(system: String = SuggestionPrompt.system) async throws -> String {
         let servers = try await connect().value
         let off = ["shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "image_generation", "hooks", "memories", "skills", "goals"]
         var config: [String: Any] = [
@@ -144,7 +151,7 @@ actor CodexSuggestions: SuggestionProvider {
         for name in off { config["features.\(name)"] = false }
         let started: Started = try await call("thread/start", [
             "model": Self.model, "modelProvider": Self.modelProvider, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
-            "baseInstructions": SuggestionPrompt.system, "developerInstructions": "", "config": config
+            "baseInstructions": system, "developerInstructions": "", "config": config
         ])
         // Settings says who receives the text, so a setup that sends it elsewhere can’t be used.
         guard started.modelProvider == Self.modelProvider else {

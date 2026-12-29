@@ -142,6 +142,27 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertFalse(saved.contains("differ"))
     }
 
+    func testVoiceEditNeedsFreshPermissionAndDoesNotEnableSuggestions() async throws {
+        let service = try await ready()
+        try service.setOn(false, for: library)
+        let edit = try VoiceEdit(note: "One note", selection: NSRange(location: 0, length: 0), transcript: "Add a title")
+        do {
+            _ = try await service.voiceEdit(edit, for: library) { false }
+            XCTFail("Sent after consent was withdrawn")
+        } catch is CancellationError {}
+        let count = await sentCount()
+        XCTAssertEqual(count, 0)
+        _ = try await service.voiceEdit(edit, for: library) { true }
+        XCTAssertFalse(service.isOn(for: library))
+        let requests = await router.requests
+        let data = try XCTUnwrap(requests.last?.httpBody)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+        XCTAssertEqual(messages.first?["content"], VoiceEdit.system)
+        XCTAssertEqual(messages.last?["content"], edit.prompt)
+        XCTAssertEqual((body["provider"] as? [String: String])?["data_collection"], "deny")
+    }
+
     func testRoutingChoiceIsSentAndRemembered() async throws {
         let service = try await ready()
         func provider() async throws -> [String: String] {
