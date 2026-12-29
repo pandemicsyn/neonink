@@ -1,21 +1,26 @@
 import AppKit
 @testable import NeonInk
+import NeonInkDesktop
 import Security
-import Synchronization
 import XCTest
 
 final class ClaudeDesktopTests: XCTestCase {
     func testAvailabilityAndRecoveryPrecedence() throws {
-        func reason(_ path: String = "/Applications/Neon Ink.app", profile: Bool = true, test: Bool = false,
-                    signed: Bool = true, helper: Bool = true, verified: Bool = true, claude: Bool = true) -> DesktopAvailability.Block? {
-            DesktopAvailability(app: URL(fileURLWithPath: path),
-                                userApplications: URL(fileURLWithPath: "/Users/test/Applications"),
-                                defaultProfile: profile, testBuild: test, signed: signed,
-                                hasHelper: helper, verifiedHelper: verified, hasClaude: claude).block
+        func reason(_ path: String = "/Applications/Neon Ink.app", test: Bool = false,
+                    signed: Bool = true, helper: Bool = true, verified: Bool = true, claude: Bool = true) -> AgentSetupAvailability.Block? {
+            AgentSetupAvailability(app: URL(fileURLWithPath: path),
+                                   userApplications: URL(fileURLWithPath: "/Users/test/Applications"),
+                                   build: test ? .unpackaged : .installed, signed: signed,
+                                   hasHelper: helper, verifiedHelper: verified, hasClaude: claude).claudeBlock
         }
+        let mac = AgentSetupAvailability(
+            app: URL(filePath: "/Applications/Neon Ink.app"), userApplications: URL(filePath: "/Users/test/Applications"),
+            build: .installed, signed: true, hasHelper: true, verifiedHelper: true, hasClaude: false
+        )
+        XCTAssertNil(mac.helperBlock, "The other clients have no dependency on Claude Desktop.")
+        XCTAssertEqual(mac.claudeBlock, .missingClaude)
         XCTAssertNil(reason())
         XCTAssertNil(reason("/Users/test/Applications/Neon Ink.app"))
-        XCTAssertEqual(reason("/Volumes/Disk/Neon Ink.app", profile: false, test: true), .profile)
         for path in ["/Volumes/Disk/Neon Ink.app", "/private/AppTranslocation/Neon Ink.app", "/tmp/.build/debug/NeonInk",
                      "/Applications/.build/Neon Ink.app", "/Applications/AppTranslocation/Neon Ink.app", "/Applications-old/Neon Ink.app"] {
             XCTAssertEqual(reason(path, signed: false, helper: false, claude: false), .location)
@@ -25,11 +30,11 @@ final class ClaudeDesktopTests: XCTestCase {
         XCTAssertEqual(reason(helper: false, verified: false, claude: false), .missingHelper)
         XCTAssertEqual(reason(verified: false, claude: false), .invalidHelper)
         XCTAssertEqual(reason(claude: false), .missingClaude)
-        let blocks: [DesktopAvailability.Block] = [.profile, .location, .testBuild, .unsigned, .missingHelper, .invalidHelper, .missingClaude]
+        let blocks: [AgentSetupAvailability.Block] = [.location, .testBuild, .unsigned, .missingHelper, .invalidHelper, .missingClaude]
         let messages = try blocks.map { try XCTUnwrap($0.errorDescription) }
         XCTAssertEqual(Set(messages).count, blocks.count)
         // Match the action itself. A period in neonink.app isn’t a second sentence.
-        let recoveries = ["Open Neon Ink with your usual profile", "Move it to Applications", "Install the Mac app",
+        let recoveries = ["Move it to Applications", "Open the installed Mac app",
                           "Install a signed copy", "Reinstall Neon Ink", "Reinstall Neon Ink", "Install it, then return to Settings"]
         for (message, recovery) in zip(messages, recoveries) { XCTAssertTrue(message.contains(recovery), message) }
         XCTAssertEqual(messages.count, recoveries.count)
@@ -42,13 +47,13 @@ final class ClaudeDesktopTests: XCTestCase {
         try binary.write(to: helper)
         defer { try? FileManager.default.removeItem(at: helper) }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let icon = try XCTUnwrap(ClaudeDesktop.pngIcon(root.appendingPathComponent("Sources/NeonInk/AppIcons/Neon.icns")))
+        let icon = try XCTUnwrap(AgentHelper.pngIcon(root.appendingPathComponent("Sources/NeonInk/AppIcons/Neon.icns")))
         XCTAssertTrue(icon.starts(with: [137, 80, 78, 71]))
         XCTAssertEqual(NSBitmapImageRep(data: icon)?.pixelsWide, 512)
         XCTAssertEqual(NSBitmapImageRep(data: icon)?.pixelsHigh, 512)
         var checked: URL?
         XCTAssertThrowsError(try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: icon) { checked = $0; return false }) {
-            XCTAssertEqual($0 as? DesktopAvailability.Block, .invalidHelper)
+            XCTAssertEqual($0 as? AgentSetupAvailability.Block, .invalidHelper)
         }
         XCTAssertNotEqual(checked, helper, "Check the copy that goes into the extension.")
         XCTAssertFalse(try FileManager.default.fileExists(atPath: XCTUnwrap(checked).path))
@@ -58,10 +63,10 @@ final class ClaudeDesktopTests: XCTestCase {
         if let destination = ProcessInfo.processInfo.environment["NEONINK_QA_ARCHIVE"] {
             try FileManager.default.copyItem(at: package, to: URL(fileURLWithPath: destination))
         }
-        func unzip(_ arguments: [String]) throws -> Data {
+        func unzip(_ arguments: [String], from archive: URL = package) throws -> Data {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            process.arguments = [arguments[0], package.path] + arguments.dropFirst()
+            process.arguments = [arguments[0], archive.path] + arguments.dropFirst()
             let output = Pipe()
             process.standardOutput = output
             try process.run()
@@ -79,11 +84,19 @@ final class ClaudeDesktopTests: XCTestCase {
         let data = try unzip(["-p", "manifest.json"])
         typealias Object = [String: Any]
         let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? Object)
-        XCTAssertEqual(Set(manifest.keys), ["manifest_version", "name", "display_name", "version", "description", "author", "compatibility", "icon", "tools_generated", "server"])
+        XCTAssertEqual(Set(manifest.keys), ["manifest_version", "name", "display_name", "version", "description", "long_description",
+                                            "homepage", "documentation", "author", "compatibility", "icon", "tools_generated", "server"])
         XCTAssertEqual(manifest["name"] as? String, "neonink")
         XCTAssertEqual(manifest["display_name"] as? String, "Neon Ink")
         XCTAssertEqual(manifest["author"] as? [String: String], ["name": "Neon Ink", "url": "https://neonink.app/"])
-        XCTAssertEqual(manifest["description"] as? String, "Read and revise notes in libraries you share in Neon Ink.")
+        let introduction = try XCTUnwrap(manifest["description"] as? String)
+        let description = try XCTUnwrap(manifest["long_description"] as? String)
+        XCTAssertEqual(introduction, AgentPluginCopy.claude.introduction)
+        XCTAssertFalse(description.contains(introduction))
+        XCTAssertTrue(description.contains("Claude"))
+        XCTAssertFalse(description.contains("Codex"))
+        XCTAssertTrue(description.contains("Inbox"))
+        XCTAssertEqual(manifest["documentation"] as? String, "https://neonink.app/mcp/")
         XCTAssertEqual(manifest["manifest_version"] as? String, "0.3")
         XCTAssertEqual(manifest["version"] as? String, "1.2.3")
         XCTAssertEqual(manifest["icon"] as? String, "icon.png")
@@ -100,6 +113,21 @@ final class ClaudeDesktopTests: XCTestCase {
         for forbidden in ["Bearer", "TOKEN", "token", "Keychain", "Authorization", "127.0.0.1", "npx"] {
             XCTAssertFalse(data.contains(Data(forbidden.utf8)))
         }
+
+        let state = helper.deletingLastPathComponent().appendingPathComponent("Sample Session/state.json")
+        let workspace = DesktopWorkspace(state: state)
+        let alternate = try ClaudeDesktop.archive(helper: helper, version: "1.2.3", icon: icon, workspace: workspace) { _ in true }
+        defer { try? FileManager.default.removeItem(at: alternate.deletingLastPathComponent()) }
+        let alternateData = try unzip(["-p", "manifest.json"], from: alternate)
+        let alternateManifest = try XCTUnwrap(JSONSerialization.jsonObject(with: alternateData) as? Object)
+        let alternateServer = try XCTUnwrap(alternateManifest["server"] as? Object)
+        let configuration = try XCTUnwrap(alternateServer["mcp_config"] as? Object)
+        let environment = try XCTUnwrap(configuration["env"] as? [String: String])
+        XCTAssertEqual(environment, workspace.environment)
+        XCTAssertFalse(alternateData.contains(Data("Sample Session".utf8)))
+        XCTAssertFalse(alternateData.contains(Data("token".utf8)))
+        let launched = try DesktopWorkspace(environment: environment)
+        XCTAssertEqual(DesktopEndpoint.location(state: launched.state), ClaudeDesktop.live(state: state).endpointFile)
     }
 
     func testSymlinkInsideInstalledDirectoryCannotPointAtBuildFolder() throws {
@@ -112,8 +140,8 @@ final class ClaudeDesktopTests: XCTestCase {
         try files.createDirectory(at: applications, withIntermediateDirectories: true)
         try files.createDirectory(at: target, withIntermediateDirectories: true)
         try files.createSymbolicLink(at: link, withDestinationURL: target)
-        let status = DesktopAvailability(app: link, userApplications: applications, defaultProfile: true, testBuild: false, signed: true, hasHelper: true, verifiedHelper: true, hasClaude: true)
-        XCTAssertEqual(status.block, .location)
+        let status = AgentSetupAvailability(app: link, userApplications: applications, build: .installed, signed: true, hasHelper: true, verifiedHelper: true, hasClaude: true)
+        XCTAssertEqual(status.claudeBlock, .location)
     }
 
     private func requirement(_ expression: String) throws -> SecRequirement {
@@ -134,16 +162,32 @@ final class ClaudeDesktopTests: XCTestCase {
         try pipe.fileHandleForReading.close()
         let writerFD = pipe.fileHandleForWriting.fileDescriptor
         let apple = try requirement("anchor apple")
-        XCTAssertTrue(ClaudeDesktop.verifiedChild(child, requirement: apple))
-        XCTAssertFalse(ClaudeDesktop.verifiedChild(child, requirement: try requirement("identifier \"neonink\"")))
-        XCTAssertThrowsError(try ClaudeDesktop.completePairing(child, writer: pipe.fileHandleForWriting, secret: "test", requirement: apple)) {
-            XCTAssertFalse($0 is DesktopAvailability.Block)
+        XCTAssertTrue(AgentHelper.verifiedChild(child, requirement: apple))
+        XCTAssertFalse(AgentHelper.verifiedChild(child, requirement: try requirement("identifier \"neonink\"")))
+        XCTAssertThrowsError(try AgentHelper.deliverCredential(child, writer: pipe.fileHandleForWriting, secret: "test", requirement: apple)) {
+            XCTAssertFalse($0 is AgentSetupAvailability.Block)
         }
         XCTAssertFalse(child.isRunning)
         let descriptorState = fcntl(writerFD, F_GETFD)
         let descriptorError = errno
         XCTAssertEqual(descriptorState, -1)
         XCTAssertEqual(descriptorError, EBADF)
+    }
+
+    func testStalledHelperIsStoppedAfterTimeout() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["5"]
+        let input = Pipe()
+        child.standardInput = input
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+        XCTAssertThrowsError(try AgentHelper.deliverCredential(
+            child, writer: input.fileHandleForWriting, secret: "test", requirement: requirement("anchor apple"),
+            timeout: .milliseconds(100)
+        )) { XCTAssertEqual($0 as? AgentHelper.Failure, .timedOut) }
+        XCTAssertFalse(child.isRunning)
+        XCTAssertEqual(child.terminationReason, .uncaughtSignal)
     }
 
     func testUnverifiedChildThatIgnoresTerminationNeverReceivesTheSecret() throws {
@@ -158,9 +202,9 @@ final class ClaudeDesktopTests: XCTestCase {
         XCTAssertEqual(output.fileHandleForReading.availableData, Data("ready\n".utf8))
         // Keep the read end here. Reading the child’s copy could miss a secret it never got to save.
         let secret = Pipe()
-        XCTAssertThrowsError(try ClaudeDesktop.completePairing(
+        XCTAssertThrowsError(try AgentHelper.deliverCredential(
             child, writer: secret.fileHandleForWriting, secret: "test", requirement: requirement("identifier \"neonink\"")
-        )) { XCTAssertEqual($0 as? DesktopAvailability.Block, .invalidHelper) }
+        )) { XCTAssertEqual($0 as? AgentSetupAvailability.Block, .invalidHelper) }
         XCTAssertFalse(child.isRunning)
         XCTAssertEqual(child.terminationReason, .uncaughtSignal)
         // Zero means the pipe is empty and closed. Without O_NONBLOCK, an open writer would hang the test.
@@ -180,34 +224,34 @@ final class ClaudeDesktopTests: XCTestCase {
         child.standardOutput = output
         let done = expectation(description: "Closed stdout ends the bridge")
         child.terminationHandler = { _ in done.fulfill() }
-        // First prove the bridge runs. A write can fill the pipe of a helper that already exited.
-        let replied = expectation(description: "The bridge answers a ping")
-        let reply = Mutex(Data())
-        output.fileHandleForReading.readabilityHandler = { handle in
-            let bytes = handle.availableData
-            let finished = reply.withLock { data in
-                data.append(bytes)
-                return data.last == 10
-            }
-            if finished || bytes.isEmpty {
-                handle.readabilityHandler = nil
-                replied.fulfill()
-            }
-        }
         try child.run()
         defer { if child.isRunning { child.terminate() } }
         func ping(_ id: Int) throws {
             try input.fileHandleForWriting.write(contentsOf: Data("{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\(id)}\n".utf8))
         }
         try ping(1)
-        wait(for: [replied], timeout: 5)
-        output.fileHandleForReading.readabilityHandler = nil
-        let answer = try XCTUnwrap(JSONSerialization.jsonObject(with: reply.withLock { $0 }) as? [String: Any])
+        // Read synchronously so no asynchronous reader can hold the pipe open
+        // after close. The second ping must encounter a pipe with no readers.
+        let reader = output.fileHandleForReading
+        let deadline = ContinuousClock.now + .seconds(5)
+        var reply = Data()
+        while reply.last != 10 {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { throw POSIXError(.ETIMEDOUT) }
+            var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&descriptor, 1, Int32((remaining / .milliseconds(1)).rounded(.up)))
+            if ready < 0, errno == EINTR { continue }
+            guard ready > 0 else { throw POSIXError(ready == 0 ? .ETIMEDOUT : .EIO) }
+            let chunk = reader.availableData
+            guard !chunk.isEmpty else { return XCTFail("The bridge closed before replying.") }
+            reply.append(chunk)
+        }
+        let answer = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? [String: Any])
         XCTAssertEqual(answer["id"] as? Int, 1)
         XCTAssertNotNil(answer["result"])
         XCTAssertTrue(child.isRunning)
 
-        try output.fileHandleForReading.close()
+        try reader.close()
         try ping(2)
         wait(for: [done], timeout: 5)
         guard !child.isRunning else { return }

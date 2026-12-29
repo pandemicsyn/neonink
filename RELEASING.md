@@ -31,7 +31,11 @@ The default uses the current working tree and ad hoc signing. Repeating a versio
 replaces its local artifacts. Use this for local testing only. Drag **Neon Ink**
 to **Applications**, eject the image and open the installed app.
 
-In the signed app, install the CLI from Settings → Agents → Command Line. Check `neonink skill` offline. With a synthetic shared library, verify `pbpaste | neonink auth login`, `neonink doctor` and `neonink auth logout` through the installed link.
+In the signed app, install the CLI from Settings → Agents → Command Line. Check `neonink skill` offline. With a synthetic shared library, choose **Save Sign-In**. Verify `neonink doctor` and `neonink auth logout` through the installed link. Check the manual `pbpaste | neonink auth login` fallback as well. In a clean Codex profile, use **Open in Codex**, review the local plugin, install it and compare `list_libraries` with **Library access** in both the app and CLI. Check **Copy Prompt** in another clean profile. Confirm neither the prompt nor the plugin contains a token or library names.
+
+In a test Grok Bot account, add a custom connector with **Type → Command** and **Run on → This computer**. Use **Copy Command** and the displayed arguments. Check `list_libraries` on the default port and again after changing the port and repeating setup. For **Other MCP app → HTTP Setup**, check that the preview masks the token and a single **Copy Configuration** works in private settings. Keep the copy out of logs and screenshots.
+
+For Claude Desktop, follow the [signed app and update checks](script/claude-desktop-qa.md#signed-app-and-claude) with a clean test account. Record [Claude’s installer warning and macOS Keychain prompts](script/claude-desktop-qa.md#tell-the-prompts-apart) separately. Check both plugin descriptions in their host apps.
 
 To check the command-line helper without installing, copy the app to a temporary
 folder and run `"./Neon Ink.app/Contents/Helpers/neonink" --help` there. Open a

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import release_macos as release
+import demo_app
 
 SYSTEM_LIBRARIES = """neonink:
 \t/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation (compatibility version 300.0.0, current version 1.0.0)
@@ -499,6 +500,10 @@ class BuildAppPackagingTests(unittest.TestCase):
         welcome.mkdir(parents=True)
         for name in release.WELCOME_ASSETS:
             (welcome / name).write_bytes(b"resource")
+        agents = self.root / "Sources/NeonInk/AgentIcons"
+        agents.mkdir(parents=True)
+        for name in release.AGENT_ICONS:
+            (agents / name).write_bytes(b"resource")
         icons = self.root / "Sources/NeonInk/AppIcons"
         icons.mkdir(parents=True)
         for name in release.APP_ICONS:
@@ -704,6 +709,42 @@ class BuildAppPackagingTests(unittest.TestCase):
         icons = Path(__file__).resolve().parents[1] / "Sources/NeonInk/AppIcons"
         self.assertCountEqual(release.APP_ICONS, [path.name for path in icons.glob("*.icns")])
 
+    def test_packages_every_agent_icon_and_license(self):
+        icons = Path(__file__).resolve().parents[1] / "Sources/NeonInk/AgentIcons"
+        self.assertCountEqual(release.AGENT_ICONS, [
+            path.name for path in icons.iterdir() if not path.name.startswith(".")
+        ])
+
+    def test_demo_pins_helper_without_claiming_links_or_replacing_an_existing_app(self):
+        (self.root / ".build/debug").symlink_to(self.binary_dir)
+        session = self.root / ".build/aurora.demo123"
+        session.mkdir()
+        with patch.dict(os.environ, {"SENTRY_DSN": "https://key@example.invalid/1"}), \
+                patch.object(demo_app.subprocess, "check_output", return_value="CDHash=" + "a" * 40 + "\n"):
+            app = demo_app.stage_demo(session)
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], "app.neonink.dev.aurora.demo123")
+        self.assertEqual(info["NeonInkHelperCDHash"], "a" * 40)
+        self.assertEqual((app / "Contents/Helpers/neonink").read_bytes(), b"cli")
+        for key in ("CFBundleURLTypes", "CFBundleDocumentTypes", "UTImportedTypeDeclarations",
+                    "UTExportedTypeDeclarations", "SUFeedURL", *release.SENTRY_KEYS):
+            self.assertNotIn(key, info)
+        self.assertEqual(self.commands[-2][-3:-1], ("--identifier", info["CFBundleIdentifier"]))
+        self.assertEqual(self.commands[-1][:4], ("codesign", "--verify", "--strict", "--deep"))
+        with self.assertRaises(FileExistsError):
+            demo_app.stage_demo(session)
+
+    def test_demo_rejects_other_locations_and_missing_helper_identity(self):
+        with self.assertRaises(ValueError):
+            demo_app.stage_demo(self.root)
+        (self.root / ".build/debug").symlink_to(self.binary_dir)
+        session = self.root / ".build/aurora.demo123"
+        session.mkdir()
+        with patch.object(demo_app.subprocess, "check_output", return_value="CDHash=invalid"), \
+                self.assertRaisesRegex(RuntimeError, "bundled demo helper"):
+            demo_app.stage_demo(session)
+        self.assertEqual(list(session.iterdir()), [])
+
     def test_packages_every_welcome_asset(self):
         welcome = Path(__file__).resolve().parents[1] / "Sources/NeonInk/Welcome"
         self.assertCountEqual(release.WELCOME_ASSETS, [
@@ -720,6 +761,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             ("releases.md", resources / "releases.md", False),
             *((name, resources / name, False) for name in release.APP_ICONS),
             *((name, resources / "Welcome" / name, False) for name in release.WELCOME_ASSETS),
+            *((name, resources / "AgentIcons" / name, False) for name in release.AGENT_ICONS),
             ("Sparkle-LICENSE", resources / "Licenses/Sparkle-LICENSE", False),
             ("swift-nio-LICENSE", resources / "Licenses/swift-nio-LICENSE", False),
             ("swift-nio-NOTICE", resources / "Licenses/swift-nio-NOTICE", False),

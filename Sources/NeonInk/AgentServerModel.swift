@@ -34,6 +34,7 @@ final class AgentServerModel {
     private let preferencesKey: String
     private let tokens: any MCPTokenStore
     private let desktop: ClaudeDesktop
+    private let helper: AgentHelper
     private let endpointFile: URL
     private var publishedDesktopEndpoint = false
     private(set) var desktopPaired: Bool
@@ -41,11 +42,21 @@ final class AgentServerModel {
     private(set) var revocationPending: Bool
     private let makeService: Factory
     private var service: (any AgentEndpoint)?
+    #if DEBUG
+        // A locally signed demo can have a different identity after every build.
+        // Reuse the listener's credential only for setup while that listener is live.
+        @ObservationIgnored var isDemo = AgentHelper.isDemo
+        @ObservationIgnored private var demoToken: String?
+    #else
+        private let demoToken: String? = nil
+    #endif
     private var stopping: Task<Void, Never>?
+    @ObservationIgnored private var helperSignIn: Task<URL?, Error>?
     @ObservationIgnored private var waitingTransitions: [CheckedContinuation<Void, Never>] = []
     private var generation = 0
     private var didStart = false
     private var terminating = false
+    private let setupPasteboard: NSPasteboard
     private var copiedTokenChange: Int?
 
     private(set) var enabled: Bool
@@ -58,6 +69,7 @@ final class AgentServerModel {
     private(set) var launchAtLoginMessage: String?
     private(set) var changingLoginItem = false
     var isStopping: Bool { stopping != nil }
+    var hasPendingWork: Bool { isBusy || isStopping || helperSignIn != nil }
     /// Agents can reach shared libraries only while this is true.
     var isServing: Bool { enabled && isRunning && !isPaused }
     private(set) var errorMessage: String?
@@ -87,10 +99,10 @@ final class AgentServerModel {
     var setupRequirement: String? {
         if isBusy { return "Updating the server…" }
         if revocationPending { return "Choose Revoke Again before starting the server." }
-        if !enabled { return "Turn on the server above. Neon Ink creates a token in Keychain if needed." }
-        if isPaused { return "Choose Resume above to restore access for all clients." }
+        if !enabled { return "Turn on the server to connect an app." }
+        if isPaused { return "Resume the server to restore access for all connected apps." }
         if !hasToken { return "Unlock Keychain and retry, or create a token." }
-        if !isRunning { return "Check the server error above and try again." }
+        if !isRunning { return "Check the server settings and try again." }
         return nil
     }
 
@@ -105,7 +117,8 @@ final class AgentServerModel {
     }
 
     private func observeSetup(_ observation: MCPSetupObservation?, client: String?) {
-        guard case .waiting(let since, _) = setupCheck else { return }
+        // Signing in probes list_libraries. That request is not an app connection.
+        guard client != "neonink-cli", case .waiting(let since, _) = setupCheck else { return }
         switch observation {
         case .rejected(let started) where started >= since:
             setupCheck = .waiting(since: since, problem: .token)
@@ -135,6 +148,8 @@ final class AgentServerModel {
         defaults: UserDefaults = .standard,
         tokens: (any MCPTokenStore)? = nil,
         desktop: ClaudeDesktop? = nil,
+        helper: AgentHelper? = nil,
+        setupPasteboard: NSPasteboard = .general,
         makeService: @escaping Factory = { handler, token, desktopToken, observer in
             MCPHTTPService(handler: handler, token: token, desktopToken: desktopToken, onEvent: observer)
         }
@@ -147,12 +162,15 @@ final class AgentServerModel {
         self.defaults = defaults
         self.preferencesKey = key
         self.tokens = tokens ?? KeychainMCPTokenStore(stateURL: file)
-        self.desktop = desktop ?? .live(state: file)
+        let connector = desktop ?? ClaudeDesktop.live(state: file)
+        self.desktop = connector
+        self.helper = helper ?? .live()
+        self.setupPasteboard = setupPasteboard
         let cleanup = preferences?["desktopCleanupNeeded"] as? Bool ?? false
         self.desktopCleanupNeeded = cleanup
         self.desktopPaired = !cleanup && preferences?["desktopPaired"] as? Bool == true
         self.revocationPending = preferences?["revocationPending"] as? Bool ?? false
-        self.endpointFile = DesktopEndpoint.location(state: file)
+        self.endpointFile = connector.endpointFile ?? DesktopEndpoint.location(state: file)
         self.makeService = makeService
         self.enabled = preferences?["enabled"] as? Bool ?? false
         self.hasToken = preferences?["hasToken"] as? Bool ?? false
@@ -237,6 +255,48 @@ final class AgentServerModel {
         }
     }
 
+    private func finishTransition() {
+        if waitingTransitions.isEmpty {
+            isBusy = false
+        } else {
+            waitingTransitions.removeFirst().resume()
+        }
+    }
+
+    /// Sign-in can wait for Keychain. Never make a server change wait behind it.
+    func signInHelper(port expected: Int, forCodex: Bool) async throws -> URL? {
+        guard helperSignIn == nil, setupRequirement == nil, !terminating,
+              port == expected, !Task.isCancelled else { throw AgentHelper.Failure.changed }
+        let current = generation
+        let task = Task.detached { [helper] in
+            try Task.checkCancellation()
+            let link = try helper.prepare(expected, forCodex)
+            guard let token = await self.tokenForUserAction() else { throw AgentHelper.Failure.credentials }
+            try Task.checkCancellation()
+            do {
+                try helper.signIn(expected, token)
+            } catch let block as AgentSetupAvailability.Block {
+                throw block
+            } catch let error as AgentHelper.Failure {
+                throw error
+            } catch {
+                throw AgentHelper.Failure.credentials
+            }
+            return link
+        }
+        helperSignIn = task
+        defer { helperSignIn = nil }
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: {
+            task.cancel()
+        }
+        guard !task.isCancelled, !Task.isCancelled else { throw AgentHelper.Failure.changed }
+        let link = try result.get()
+        guard current == generation, setupRequirement == nil, !terminating else { throw AgentHelper.Failure.changed }
+        return link
+    }
+
     /// Retire existing connections before changing any credentials. Keychain
     /// calls can prompt, so they never run on the UI thread.
     private func transition(
@@ -245,6 +305,7 @@ final class AgentServerModel {
         change: () -> Void
     ) async {
         guard !terminating else { return }
+        helperSignIn?.cancel()
         // The menu and Settings can issue actions concurrently. In particular,
         // a confirmed revocation must not get dropped while a bind is pending.
         if isBusy {
@@ -252,13 +313,7 @@ final class AgentServerModel {
         } else {
             isBusy = true
         }
-        defer {
-            if waitingTransitions.isEmpty {
-                isBusy = false
-            } else {
-                waitingTransitions.removeFirst().resume()
-            }
-        }
+        defer { finishTransition() }
         guard !terminating else { return }
         errorMessage = nil
         if desktopCleanupNeeded && action == .pair {
@@ -278,7 +333,7 @@ final class AgentServerModel {
             do {
                 openExtension = try await desktop.prepare()
             } catch {
-                errorMessage = (error as? DesktopAvailability.Block)?.localizedDescription ?? (error as? ClaudeDesktop.SetupError ?? .archive).localizedDescription
+                errorMessage = (error as? AgentSetupAvailability.Block)?.localizedDescription ?? (error as? ClaudeDesktop.SetupError ?? .archive).localizedDescription
                 return
             }
             guard !terminating else { return }
@@ -287,6 +342,7 @@ final class AgentServerModel {
         }
         change()
         savePreferences()
+        let pairingToken = action == .pair || action == .disconnect ? demoToken : nil
         await stopListening()
         if action == .rotate || action == .revoke { clearTokenCopy() }
         guard !terminating else { return }
@@ -311,6 +367,7 @@ final class AgentServerModel {
             guard action == .rotate || (enabled && !isPaused) else { return }
             token = try await Task.detached { [tokens] () throws -> String? in
                 if action == .rotate { return try tokens.replace() }
+                if let pairingToken { return pairingToken }
                 if let saved = try tokens.load() { return saved }
                 return action == .createIfMissing || action == .pair ? try tokens.replace() : nil
             }.value
@@ -326,7 +383,7 @@ final class AgentServerModel {
 
         guard !terminating, enabled, !isPaused, let store else { return }
         guard let token else {
-            errorMessage = "The saved token is missing. Generate a new token to start the server."
+            errorMessage = "The saved token is missing. Choose Retry to create a new one."
             return
         }
 
@@ -351,7 +408,7 @@ final class AgentServerModel {
                 bearer = endpoint.bearer(secret: secret)
             } catch {
                 if action == .pair { await forgetDesktop() }
-                errorMessage = (error as? DesktopAvailability.Block)?.localizedDescription ?? ClaudeDesktop.SetupError.keychain.localizedDescription
+                errorMessage = (error as? AgentSetupAvailability.Block)?.localizedDescription ?? ClaudeDesktop.SetupError.keychain.localizedDescription
             }
         }
         guard !terminating else {
@@ -396,6 +453,9 @@ final class AgentServerModel {
             _ = try await next.start(port: port)
             guard generation == current else { return }
             isRunning = true
+            #if DEBUG
+                if isDemo { demoToken = token }
+            #endif
         } catch {
             guard generation == current else { return }
             await stopListening()
@@ -404,6 +464,9 @@ final class AgentServerModel {
     }
 
     private func stopListening() async {
+        #if DEBUG
+            demoToken = nil
+        #endif
         setupCheck = .idle
         generation += 1
         if publishedDesktopEndpoint {
@@ -427,12 +490,15 @@ final class AgentServerModel {
 
     func prepareToQuit() {
         terminating = true
+        helperSignIn?.cancel()
         clearTokenCopy()
     }
 
     func shutdown() async {
         prepareToQuit()
         await stopListening()
+        // The worker must reap its child before the app can exit.
+        _ = await helperSignIn?.result
     }
 
     func librariesChanged() {
@@ -455,31 +521,63 @@ final class AgentServerModel {
         activity.removeAll()
     }
 
+    /// For commands, prompts and configurations that contain no credentials.
+    func copySetupText(_ text: String) -> Bool {
+        setupPasteboard.clearContents()
+        return setupPasteboard.setString(text, forType: .string)
+    }
+
     func copyToken() async -> Bool {
-        guard !isBusy, !terminating else { return false }
+        guard let token = await tokenForUserAction() else { return false }
+        return copySecret(token)
+    }
+
+    /// Build the private copy here so SwiftUI never sees the credential.
+    func copyConfiguration(for client: MCPClientConfiguration, helper: String) async -> Bool {
+        guard !client.usesHelper || !helper.isEmpty, setupRequirement == nil,
+              let token = await tokenForUserAction(), setupRequirement == nil else { return false }
+        return copySecret(client.privateConfiguration(port: port, helper: helper, token: token))
+    }
+
+    private func setupToken() async throws -> String? {
+        if let demoToken { return demoToken }
+        // A synchronous Keychain read can outlive the sheet. A cancelled consumer
+        // stops waiting immediately and discards any result that arrives later.
+        let reads = AsyncStream<Result<String?, Error>> { [tokens] continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.yield(Result { try tokens.load() })
+                continuation.finish()
+            }
+        }
+        var iterator = reads.makeAsyncIterator()
+        guard let result = await iterator.next() else { throw CancellationError() }
+        return try result.get()
+    }
+
+    private func tokenForUserAction() async -> String? {
+        guard !isBusy, !terminating, !Task.isCancelled else { return nil }
         let current = generation
         let token: String?
         do {
-            token = try await Task.detached { [tokens] in try tokens.load() }.value
+            token = try await setupToken()
         } catch {
             // A cancelled Keychain prompt is a copy error, not a server error.
-            return false
+            return nil
         }
-        guard current == generation, !isBusy, !terminating else { return false }
+        guard current == generation, !isBusy, !terminating, !Task.isCancelled else { return nil }
         guard let token else {
-            hasToken = false
-            savePreferences()
-            clearTokenCopy()
-            if isRunning {
-                errorMessage = "The token is missing from Keychain. Create a new token to restart the server."
-                await stopListening()
-            }
-            return false
+            await missingToken()
+            return nil
         }
-        let board = NSPasteboard.general
+        return token
+    }
+
+    private func copySecret(_ text: String) -> Bool {
+        let board = setupPasteboard
         board.prepareForNewContents(with: .currentHostOnly)
-        board.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
-        guard board.setString(token, forType: .string) else { return false }
+        let item = NSPasteboardItem()
+        guard item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")),
+              item.setString(text, forType: .string), board.writeObjects([item]) else { return false }
         let change = board.changeCount
         copiedTokenChange = change
         Task { [weak self] in
@@ -489,10 +587,20 @@ final class AgentServerModel {
         return true
     }
 
+    private func missingToken() async {
+        hasToken = false
+        savePreferences()
+        clearTokenCopy()
+        if isRunning {
+            errorMessage = "The token is missing from Keychain. Choose Retry to create a new one."
+            await stopListening()
+        }
+    }
+
     private func clearTokenCopy() {
         guard let copiedTokenChange else { return }
-        if NSPasteboard.general.changeCount == copiedTokenChange {
-            NSPasteboard.general.clearContents()
+        if setupPasteboard.changeCount == copiedTokenChange {
+            setupPasteboard.clearContents()
         }
         self.copiedTokenChange = nil
     }

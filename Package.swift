@@ -84,7 +84,7 @@ let package = Package(
                 .product(name: "SentrySPM", package: "sentry-cocoa"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")
             ],
-            resources: [.copy("AppIcons"), .copy("Welcome")]
+            resources: [.copy("AgentIcons"), .copy("AppIcons"), .copy("Welcome")]
         ),
         .testTarget(
             name: "NeonInkTests",

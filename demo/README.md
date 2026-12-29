@@ -27,3 +27,11 @@ Start with [One night, two peaks](Field%20Notes/Iceland/Shoot-Plan.md). It conne
 From the repository root, run `./demo/launch` on a Mac set up to build Neon Ink. It copies the three libraries into a new directory under `.build/` and launches the source build with a separate state file. The terminal prints the session path. Use those copies for edits or file changes.
 
 To test reopening the same session, quit Neon Ink and run `.build/debug/NeonInk --state-path "/path/to/session/state.json"` with the printed path. Running `./demo/launch` again starts fresh. The copies are disposable and may disappear when you clean the build directory.
+
+## Test agent setup
+
+Run `./demo/launch --agents` to open **Settings → Agents** with fresh copies of all three libraries and a matching helper. Turn on the server and share a sample library. For a second session, choose a free port in **Server Settings…** before you turn it on.
+
+Each session has its own library permissions, server token and Claude Desktop pairing. Local commands share a saved sign-in for each port across development builds. Release builds use separate command sign-ins. The demo still opens your real apps. Setting up Codex or Claude Desktop can replace an existing plugin or extension in that app. You can repeat setup from your installed copy of Neon Ink to switch back.
+
+To resume, open **Neon Ink Dev.app** in the session folder. A different locally signed build can trigger another macOS Keychain prompt. See [how to check a demo connection](../script/claude-desktop-qa.md#local-demo-with-the-bundled-helper) and [how sign-ins work](../docs/architecture.md#where-sign-ins-live).
