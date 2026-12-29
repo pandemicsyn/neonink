@@ -15,8 +15,8 @@ package enum CitationPlacement {
         // A probe alone can hide a heading, list marker or fence. Check the
         // original line first, including a caret before the indentation.
         let line = source[source.lineRange(for: caret..<caret)].prefix { !$0.isNewline }
-        if let first = line.firstIndex(where: { !$0.isWhitespace }), caret <= first {
-            guard allows(NSRange(first..<source.index(after: first), in: source), in: source, replacing: true) else { return false }
+        if line.contains(where: { !$0.isWhitespace }), !allows(selection, in: source, replacing: true) {
+            return false
         }
         var probe = source
         probe.insert("x", at: caret)
@@ -25,7 +25,7 @@ package enum CitationPlacement {
 
     package static func allows(_ selection: NSRange, in source: String, replacing: Bool = false) -> Bool {
         guard source.utf8.count <= DocumentSource.defaultMaxRenderBytes,
-              let bounds = Range(selection, in: source), !bounds.isEmpty,
+              let bounds = Range(selection, in: source), replacing || !bounds.isEmpty,
               !source[bounds].contains(where: \.isNewline) else { return false }
         let start = MarkdownMetadata.frontmatterRange(in: source)?.upperBound ?? source.startIndex
         guard bounds.lowerBound >= start else { return false }
@@ -58,7 +58,7 @@ package enum CitationPlacement {
                 let content = marker.output.utf8.count + 1
                 let markerColumn = raw.prefix(while: { $0 == " " }).count + 1
                 textColumn = !replacing && column == markerColumn ? content : column
-                guard textColumn >= content, end > textColumn else { return false }
+                guard textColumn >= content, replacing || end > textColumn else { return false }
                 paragraph = prose
             }
             for child in paragraph.children {

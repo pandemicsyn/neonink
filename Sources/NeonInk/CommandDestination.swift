@@ -210,7 +210,8 @@ struct CommandDestination {
             try await recheck(in: store)
             guard !editor.hasUnpersistedBuffer, !editor.session.hasActiveConflict, !editor.session.hasUnsavedChanges,
                   !store.hasPendingReaderOpen, store.noteDrafts.active == nil else { throw Failure.currentEdit }
-            if store.currentDocumentID != id || store.loadedDocument?.id != id || store.isPresentingWhatsNew || store.researchCoversReader {
+            if store.researchCoversReader { store.closeResearch(restore: false) }
+            if store.currentDocumentID != id || store.loadedDocument?.id != id || store.isPresentingWhatsNew {
                 store.startDocumentOpen(DocumentOpenRequest(id: id))
                 await store.loadTask?.value
             }

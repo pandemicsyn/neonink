@@ -197,6 +197,12 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         for block in ["# Title", "  ## Chapter", "- Buy film", "1. Pack", "> quote", "~~~\ncode\n~~~", "---\ntags:\n  - a\n---\nBody"] {
             XCTAssertFalse(CitationPlacement.allowsLink(start, in: block), block)
         }
+        for (block, marker) in [("# Title", "#"), ("- Buy film", "-"), ("1. Pack", "1."), ("~~~\nexample\n~~~", "~~~"), ("---", "---")] {
+            for offset in 1...marker.utf16.count {
+                XCTAssertFalse(CitationPlacement.allowsLink(NSRange(location: offset, length: 0), in: block), "\(block) at \(offset)")
+            }
+        }
+        XCTAssertTrue(CitationPlacement.allowsLink(NSRange(location: 2, length: 0), in: "- Buy film"))
         let bullet = "- Buy film"
         XCTAssertFalse(CitationPlacement.allowsLink(NSRange(location: 0, length: bullet.utf16.count), in: bullet))
         XCTAssertTrue(CitationPlacement.allowsLink(NSRange(location: 2, length: 8), in: bullet))
@@ -225,6 +231,39 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         store.sourceEditor.selection = EditorSelection(NSRange(location: 0, length: 0))
         XCTAssertEqual(target.markdownLink(for: try XCTUnwrap(CommandSelection(store))),
                        #"[Walk \[1\] (+)](../Trips/Walk%20%5B1%5D%20%28%2B%29.md)"#)
+    }
+
+    func testQuickOpenRevealsTheSameNoteUnderResearchBeforeOpeningOrAppending() async throws {
+        let (store, id, _) = try fixture("First\n\nLast")
+        defer { store.shutdownMonitoring() }
+        let window = mount(store)
+        defer { window.contentView = nil }
+        await openFromStore(id, in: store)
+        for append in [false, true] {
+            let ready = await waitUntil {
+                window.contentView?.layoutSubtreeIfNeeded()
+                return store.sourceEditor.readingPosition.view != nil && store.sourceEditor.canInsertAttachment
+            }
+            XCTAssertTrue(ready)
+            store.readerContainerWidth = 510
+            let view = try XCTUnwrap(store.sourceEditor.readingPosition.view)
+            view.setSelectedRange(NSRange(location: 1, length: 2))
+            store.researchSelection()
+            XCTAssertTrue(store.researchCoversReader)
+            XCTAssertFalse(QuickOpenStore.canShowHeadings(in: store))
+            if append {
+                let preview = try await CommandDestination.preview(id, in: store)
+                try await preview.append("More", in: store)
+                XCTAssertEqual(view.string, "First\n\nLast\n\nMore\n")
+                view.undoManager?.undo()
+                _ = await store.sourceEditor.flushPendingDraft()
+            } else {
+                store.openQuickOpenResult(id)
+                await store.loadTask?.value
+            }
+            XCTAssertFalse(store.researchCoversReader)
+            XCTAssertEqual(store.currentDocumentID, id)
+        }
     }
 
     func testAppendKeepsTheCurrentParagraphAndNeverOverwritesANewerEdit() async throws {
