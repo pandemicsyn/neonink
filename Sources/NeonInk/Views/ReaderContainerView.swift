@@ -358,6 +358,9 @@ struct ReaderContainerView: View {
                     .id(ObjectIdentifier(research))
             }
         }
+        .onChange(of: store.noteDrafts.active != nil || store.researchCoversReader) { _, covered in
+            if covered { store.sourceEditor.dictation.editorHidden() }
+        }
         .opacity(store.noteDrafts.active == nil ? 1 : 0)
         .disabled(store.noteDrafts.active != nil)
         .accessibilityHidden(store.noteDrafts.active != nil)

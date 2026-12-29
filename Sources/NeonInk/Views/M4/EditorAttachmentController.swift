@@ -186,7 +186,7 @@ final class EditorAttachmentController {
 
     /// Observe only for the duration of a copy. Never replace newly typed text if
     /// an edit intersects the selection that was going to be replaced.
-    @MainActor private final class InsertionAnchor {
+    @MainActor final class InsertionAnchor {
         var range: NSRange?
         private var observer: NSObjectProtocol?
 

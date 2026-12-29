@@ -14,6 +14,7 @@ let package = Package(
         .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
     dependencies: [
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.8", traits: []),
         .package(url: "https://github.com/jpsim/Yams.git", exact: "6.4.1"),
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
         .package(url: "https://github.com/apple/swift-nio.git", exact: "2.106.1"),
@@ -78,6 +79,7 @@ let package = Package(
                 "NeonInkKit",
                 "NeonInkMCP",
                 "NeonInkRendering",
+                .product(name: "FluidAudio", package: "FluidAudio"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "SentrySPM", package: "sentry-cocoa"),
                 .product(name: "MarkdownKit", package: "MarkdownKit")

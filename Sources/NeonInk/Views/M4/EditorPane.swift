@@ -196,6 +196,7 @@ public struct EditorPane: View {
                     controller?.readingPosition.attach(view)
                     modelHint.attach(view)
                     if let controller {
+                        controller.dictation.attach(view, editor: controller, theme: themeSnapshot)
                         view.attachments = .editor(controller, undo: undoController)
                     } else if standalone {
                         view.attachments = .standalone(view)
@@ -214,6 +215,7 @@ public struct EditorPane: View {
                     undoController.textView?.folding?.detach()
                     undoController.textView?.folding = nil
                     undoController.textView?.attachments = nil
+                    controller?.dictation.detach(undoController.textView)
                     controller?.readingPosition.detach(undoController.textView)
                 }
 
@@ -234,6 +236,19 @@ public struct EditorPane: View {
             }
         }
         .background(colors.readerBackground.swiftUIColor)
+        .overlay(alignment: .bottom) {
+            if let controller {
+                DictationOverlay(voice: controller.dictation, accent: colors.accent.swiftUIColor)
+            }
+        }
+        .onChange(of: themeSnapshot) { _, theme in
+            if let controller, let view = undoController.textView {
+                controller.dictation.attach(view, editor: controller, theme: theme)
+            }
+        }
+        .onChange(of: state.isEditable) { _, editable in
+            if !editable { controller?.dictation.interrupt() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSScrollView.didEndLiveScrollNotification)) { event in
             guard let scroll = event.object as? NSScrollView, scroll === undoController.textView?.enclosingScrollView else { return }
             controller?.readingPosition.flush()
@@ -246,6 +261,7 @@ public struct EditorPane: View {
             view.performFindPanelAction(sender)
         }
         .onChange(of: state.documentID) { _, newDocumentID in
+            controller?.dictation.cancel()
             pendingCommand = nil
             modelHint.reset()
             undoController.resetIfNeeded(
@@ -256,6 +272,7 @@ public struct EditorPane: View {
             )
         }
         .onChange(of: state.undoResetRevision) { _, newRevision in
+            controller?.dictation.interrupt()
             pendingCommand = nil
             undoController.resetIfNeeded(
                 documentID: state.documentID,
