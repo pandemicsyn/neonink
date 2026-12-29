@@ -776,6 +776,7 @@ struct ReaderContainerView: View {
                 controller: store.sourceEditor
             )
             .environment(\.completionSource, store.completionSource(for: store.currentDocumentID))
+            .environment(\.suggestionSource, store.suggestionSource(for: store.currentDocumentID))
             .task(id: citationID) {
                 if let citationID { await store.insertPendingCitation(id: citationID) }
             }

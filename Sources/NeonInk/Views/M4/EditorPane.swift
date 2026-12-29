@@ -166,6 +166,7 @@ public struct EditorPane: View {
                     onUseDiskVersion: actions.onUseDiskVersion
                 )
                 .environment(\.completionSource, nil)
+                .environment(\.suggestionSource, nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 newNoteName

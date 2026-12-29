@@ -1,0 +1,176 @@
+import AppKit
+@testable import NeonInk
+import NeonInkCore
+@testable import NeonInkKit
+import SwiftUI
+import XCTest
+
+private actor Keys: SuggestionKeyStore {
+    var key: String?
+    func load() -> String? { key }
+    func replace(with key: String?) { self.key = key }
+}
+
+private actor Sent {
+    private(set) var count = 0
+    func add() { count += 1 }
+}
+
+/// Which notes may send text, and whether Settings explains it in the space it has.
+@MainActor
+final class SuggestionAccessTests: XCTestCase {
+    private var root: URL!
+    private var store: AppStore!
+    private var library: LibraryRecord!
+    private let sent = Sent()
+    private let request = SuggestionRequest(before: "If they differ,", after: "")
+
+    override func setUp() async throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("NeonInkTests-\(UUID().uuidString)")
+        let folder = root.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("state.json")), autoLaunchRestore: false)
+        library = LibraryRecord(displayName: "Notes", rootPath: folder.path, exclusions: ["Private.md", "Journal/"],
+                                rootIdentity: LibraryRootIdentity.capture(at: folder))
+        store.libraries = [library]
+        store.suggestionService = service(external: [:])
+    }
+
+    override func tearDown() async throws {
+        store.shutdownMonitoring()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private func service(external: [SuggestionServiceKind: any SuggestionProvider]) -> SuggestionService {
+        SuggestionService(stateURL: root.appendingPathComponent("state.json"), keys: Keys(), external: external,
+                          registeredRoot: { [weak self] in self?.store.library(for: $0)?.rootIdentity },
+                          liveRoot: { [weak self] in self?.store.library(for: $0).flatMap { LibraryRootIdentity.capture(at: $0.rootURL) } },
+                          client: OpenRouterClient { [sent] request in
+                              if request.httpMethod != "POST" {
+                                  return (Data(#"{"data":[{"id":"anthropic/claude-haiku-5.5","name":"Anthropic: Claude Haiku 5.5","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"pricing":{"prompt":"0.0000001","completion":"0.0000005"}}]}"#.utf8), 200)
+                              }
+                              await sent.add()
+                              return (Data(#"{"choices":[{"message":{"content":"<fill> stop</fill>"}}]}"#.utf8), 200)
+                          })
+    }
+
+    private func turnOn() async throws {
+        try await store.suggestionService.setKind(.openRouter)
+        try await store.suggestionService.replaceKey(with: "sk-or-test")
+        try await store.suggestionService.loadModels()
+        try store.suggestionService.setOn(true, for: library.id)
+    }
+
+    private func note(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+
+    func testOnlyIncludedNotesInAnEnabledLibraryGetSuggestions() async throws {
+        XCTAssertNil(store.suggestionSource(for: note("Plan.md")))
+        try await turnOn()
+        let source = try XCTUnwrap(store.suggestionSource(for: note("Plan.md")))
+        let reply = await source.suggest(request)
+        XCTAssertEqual(reply, " stop")
+        for path in ["Private.md", "Journal/Monday.md"] { XCTAssertNil(store.suggestionSource(for: note(path)), path) }
+        XCTAssertNil(store.suggestionSource(for: DocumentID?.none))
+
+        // Excluding the note while it’s open stops the source the editor already holds.
+        library.exclusions.append("Plan.md")
+        store.libraries = [library]
+        let blocked = await source.suggest(request)
+        XCTAssertNil(blocked)
+        let count = await sent.count
+        XCTAssertEqual(count, 1)
+    }
+
+    func testDraftsFollowTheNameAndFolderTheyWouldBeSavedWith() async throws {
+        try await turnOn()
+        func draft(_ name: String, _ directory: String = "", choose: Bool = false) -> NoteDraft {
+            var buffer = NoteBuffer(id: UUID(), location: NoteLocation(library, directory), text: "Text", name: name)
+            buffer.requiresChoice = choose
+            buffer.parent = library.rootIdentity
+            return NoteDraft(buffer)
+        }
+        let open = draft("Plan")
+        let source = try XCTUnwrap(store.suggestionSource(for: open))
+        XCTAssertNil(store.suggestionSource(for: draft("Private")))
+        XCTAssertNil(store.suggestionSource(for: draft("Monday", "Journal")))
+        XCTAssertNil(store.suggestionSource(for: draft("Plan", choose: true)))
+        let disconnected = draft("Plan")
+        disconnected.disconnected = true
+        XCTAssertNil(store.suggestionSource(for: disconnected))
+        XCTAssertNil(store.suggestionSource(for: NoteDraft(NoteBuffer(id: UUID(), text: "Text"))))
+
+        // Until the folder has been read, “Plan” could still become “Plan 2”.
+        open.probe = Task {}
+        XCTAssertNil(store.suggestionSource(for: open))
+        open.probe = nil
+        open.buffer.parent = nil
+        XCTAssertNil(store.suggestionSource(for: open))
+        open.buffer.parent = library.rootIdentity
+        XCTAssertNotNil(store.suggestionSource(for: open))
+
+        open.buffer.name = "Private"
+        let reply = await source.suggest(request)
+        XCTAssertNil(reply)
+        let count = await sent.count
+        XCTAssertEqual(count, 0)
+    }
+
+    func testTurningALibraryOnAndOffReachesAnOpenEditor() async throws {
+        struct Host: View {
+            let store: AppStore
+            let id: DocumentID
+            let undo: EditorUndoController
+
+            var body: some View {
+                EditorTextViewBridge(text: .constant("Text"), selection: .constant(.init()), documentID: "note",
+                                     themeSnapshot: store.activeThemeSnapshot, undoController: undo)
+                    .environment(\.suggestionSource, store.suggestionSource(for: id))
+            }
+        }
+        let undo = EditorUndoController()
+        let controller = NSHostingController(rootView: Host(store: store, id: note("Plan.md"), undo: undo))
+        let window = NSWindow(contentViewController: controller)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func settle(_ on: Bool) async throws {
+            for _ in 0..<100 where (undo.textView?.suggestion != nil) != on || undo.textView == nil {
+                controller.view.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertNotNil(undo.textView)
+            XCTAssertEqual(undo.textView?.suggestion != nil, on)
+        }
+        try await settle(false)
+        try await turnOn()
+        try await settle(true)
+        try store.suggestionService.setOn(false, for: library.id)
+        try await settle(false)
+    }
+
+    func testSettingsFitTheMinimumWidthInEveryState() async throws {
+        let width: CGFloat = 840 - 195 - 1
+        func check(_ name: String) throws {
+            let controller = NSHostingController(rootView: SuggestionSettingsView(store: store).frame(width: width, height: 900))
+            let window = NSWindow(contentViewController: controller)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: .aqua)
+            defer { window.close() }
+            controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 900)
+            controller.view.layoutSubtreeIfNeeded()
+            let content = NSHostingController(rootView: SuggestionSettingsView(store: store))
+            XCTAssertLessThanOrEqual(content.sizeThatFits(in: NSSize(width: width, height: 900)).width, width, name)
+            guard let shots = ProcessInfo.processInfo.environment["NEONINK_SUGGESTION_SNAPSHOTS"] else { return }
+            let image = try XCTUnwrap(controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds))
+            controller.view.cacheDisplay(in: controller.view.bounds, to: image)
+            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: shots).appendingPathComponent("settings-\(name).png"))
+        }
+        try check("off")
+        try await store.suggestionService.setKind(.openRouter)
+        try check("no-key")
+        try await turnOn()
+        try check("ready")
+        store.suggestionService = service(external: [.claude: ClaudeCodeSuggestions(), .codex: CodexSuggestions()])
+        try await store.suggestionService.setKind(.claude)
+        try check("claude")
+    }
+}

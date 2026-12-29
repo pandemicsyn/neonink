@@ -444,17 +444,19 @@ public final class MarkdownSourceTextView: NSTextView {
     @objc private func researchSelectedText() { onResearchSelection?() }
 
     var completion: EditorCompletionController?
+    var suggestion: EditorSuggestionController?
     weak var modelHint: EditorModelHint?
 
     override public func doCommand(by selector: Selector) {
-        if completion?.handle(selector) == true { return }
+        if completion?.handle(selector) == true || suggestion?.handle(selector) == true { return }
         super.doCommand(by: selector)
     }
 
     var onCancelDraft: (() -> Void)?
 
     override public func cancelOperation(_ sender: Any?) {
-        if completion?.handle(#selector(cancelOperation(_:))) == true { return }
+        let cancel = #selector(cancelOperation(_:))
+        if completion?.handle(cancel) == true || suggestion?.handle(cancel) == true { return }
         if let onCancelDraft, !hasMarkedText(), enclosingScrollView?.isFindBarVisible != true {
             onCancelDraft()
         } else {
@@ -468,8 +470,19 @@ public final class MarkdownSourceTextView: NSTextView {
         didSet { scheduleFocusIfAttached() }
     }
 
-    override public func viewDidMoveToWindow() {
+    /// Composition can change the text without the usual editing callbacks.
+    override public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        closeSuggestions()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+
+    func closeSuggestions() {
         completion?.close()
+        suggestion?.close()
+    }
+
+    override public func viewDidMoveToWindow() {
+        closeSuggestions()
         super.viewDidMoveToWindow()
         // AppKit can leave a mounted text view unregistered until its editable state changes.
         if window != nil { updateDragTypeRegistration() }
@@ -507,7 +520,7 @@ public final class MarkdownSourceTextView: NSTextView {
         "Edit Markdown in Live Preview. Move the insertion point to see formatting. Command-click a link to open it. Option-Command-Return toggles a task, shows image options or previews a 3D model. Changes save automatically. Command-S saves now."
 
     func setPresentation(_ document: LivePreviewDocument?, theme: ResolvedThemeSnapshot) {
-        completion?.close()
+        closeSuggestions()
         let position = MarkdownViewport.capture(in: self)
         if document == nil || cachedPreview?.document.fileURL != document?.fileURL {
             folding?.detach()
@@ -558,7 +571,7 @@ public final class MarkdownSourceTextView: NSTextView {
 
     override public func resignFirstResponder() -> Bool {
         let accepted = super.resignFirstResponder()
-        if accepted { completion?.close() }
+        if accepted { closeSuggestions() }
         modelHint?.refresh()
         if accepted { livePreview?.selectionDidChange(focused: enclosingScrollView?.isFindBarVisible == true) }
         return accepted
@@ -692,6 +705,7 @@ public final class MarkdownSourceTextView: NSTextView {
         preservingViewport: Bool = false
     ) {
         completion?.reset()
+        suggestion?.close()
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
         var position = preservingViewport ? MarkdownViewport.capture(in: self) : nil
         if let offset = position?.offset {
@@ -1060,7 +1074,7 @@ public final class EditorUndoController {
     }
 
     private func handleUndoOrRedoNotification() {
-        textView?.completion?.close()
+        textView?.closeSuggestions()
         if let coordinator = activeCoordinator {
             coordinator.syncTextAndSelectionToParentIfNeeded()
             return
@@ -1385,6 +1399,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         coordinator.installObservers()
         EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
                                              document: documentID, theme: themeSnapshot)
+        EditorSuggestionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.suggestionSource : nil,
+                                             document: documentID, theme: themeSnapshot)
 
         coordinator.syncInitialContent(
             text: text,
@@ -1426,6 +1442,8 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
         coordinator.syncPresentation(themeSnapshot)
         EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
+                                             document: documentID, theme: themeSnapshot)
+        EditorSuggestionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.suggestionSource : nil,
                                              document: documentID, theme: themeSnapshot)
         coordinator.updateColumnInsets()
         coordinator.syncExternalStateIfNeeded(
@@ -1488,7 +1506,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         }
 
         func dismantle(from scrollView: NSScrollView) {
-            if undoController.activeCoordinator === self { textView?.completion?.close() }
+            if undoController.activeCoordinator === self { textView?.closeSuggestions() }
             isDismantled = true
             if let frameObserver {
                 NotificationCenter.default.removeObserver(frameObserver)
@@ -1680,7 +1698,6 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         func updateColumnInsets() {
             guard let scrollView, let textView else { return }
             let viewportWidth = scrollView.contentSize.width
-            let viewportHeight = scrollView.contentSize.height
             guard viewportWidth > 80 else { return }
 
             let horizontalPadding: CGFloat
@@ -1700,8 +1717,11 @@ public struct EditorTextViewBridge: NSViewRepresentable {
                 let position = textView.hasMarkedText() ? nil : MarkdownViewport.capture(in: textView)
                 textView.textContainerInset = newInset
                 position?.restore(in: textView)
+                textView.suggestion?.reposition()
             }
 
+            // A visible suggestion can need lines past the end of the note.
+            let viewportHeight = max(scrollView.contentSize.height, textView.suggestion?.requiredHeight ?? 0)
             if abs(textView.minSize.height - viewportHeight) > 1 {
                 textView.minSize = NSSize(width: 0, height: max(0, viewportHeight))
             }
@@ -1768,14 +1788,16 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         public func textDidChange(_ notification: Notification) {
             textView?.modelHint?.refresh()
             syncTextAndSelectionToParentIfNeeded()
-            if isApplyingProgrammaticUpdate { textView?.completion?.close() }
+            if isApplyingProgrammaticUpdate { textView?.closeSuggestions() }
             else if let text = undoController.lastSynchronizedText {
                 textView?.completion?.changed(text)
+                textView?.suggestion?.changed()
             }
         }
 
         public func textViewDidChangeSelection(_ notification: Notification) {
             textView?.completion?.selectionChanged()
+            textView?.suggestion?.selectionChanged()
             if let textView {
                 let reveal = textView.window?.firstResponder === textView || textView.enclosingScrollView?.isFindBarVisible == true
                 textView.livePreview?.selectionDidChange(focused: reveal)
