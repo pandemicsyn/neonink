@@ -160,7 +160,7 @@ struct OpenRouterClient: Sendable {
 
     /// The public catalog. It needs no key, so none is sent.
     func models(now: Date = Date()) async throws -> [SuggestionModel] {
-        let (data, status) = try await perform(URLRequest(url: Self.base.appendingPathComponent("models")))
+        let (data, status) = try await perform(URLRequest(url: Self.base.appendingPathComponent("models"), timeoutInterval: 15))
         guard status == 200, let catalog = try? JSONDecoder().decode(Catalog.self, from: data) else { throw SuggestionError.unavailable }
         let today = now.formatted(.iso8601.year().month().day())
         return catalog.data.compactMap { $0.value?.model(today: today) }

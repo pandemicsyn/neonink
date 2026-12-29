@@ -237,7 +237,7 @@ public struct EditorPane: View {
         }
         .background(colors.readerBackground.swiftUIColor)
         .overlay(alignment: .bottom) {
-            if let controller {
+            if let controller, state.conflict == nil {
                 DictationOverlay(voice: controller.dictation, accent: colors.accent.swiftUIColor)
             }
         }

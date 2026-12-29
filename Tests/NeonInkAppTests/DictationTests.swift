@@ -15,6 +15,7 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
 
     private final class Input: DictationInput {
         let pair = SpeechFrames.makeStream()
+        var failed: (@MainActor @Sendable (DictationFailure) -> Void)?
         var authorized = false
         var stopped = false
         var permissionReply: (() -> Void)?
@@ -23,7 +24,11 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
             permissionReply?()
         }
 
-        func start(format: AVAudioFormat, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames { pair.stream }
+        func start(format: AVAudioFormat, failed: @escaping @MainActor @Sendable (DictationFailure) -> Void, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames {
+            self.failed = failed
+            return pair.stream
+        }
+
         func stop() { stopped = true; pair.continuation.finish() }
     }
 
@@ -126,6 +131,14 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
             XCTAssertEqual(editor.text, "Light")
         }
 
+        let overloaded = Input()
+        voice.begin(input: overloaded, provider: ScriptedSpeech())
+        _ = await waitUntil { voice.phase == .listening }
+        overloaded.failed?(.overflow)
+        XCTAssertTrue(overloaded.stopped)
+        XCTAssertFalse(voice.active)
+        XCTAssertEqual(editor.text, "Light")
+
         let released = Input()
         voice.begin(input: released, provider: ScriptedSpeech())
         _ = await waitUntil { voice.phase == .listening }
@@ -161,6 +174,58 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         XCTAssertFalse(voice.available)
         XCTAssertFalse(voice.active)
         XCTAssertEqual(editor.text, "Light")
+    }
+
+    func testVoiceEditRetainsTranscriptAcrossDiskReload() async throws {
+        let workspace = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let root = workspace.appendingPathComponent("Notes")
+        let file = try writeUTF8("Light", to: "Sky.md", in: root)
+        let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
+        let store = try makeStore(appSupportDir: workspace, libraries: [library]).store
+        let editor = store.sourceEditor
+        editor.session.startAutosaving()
+        let host = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        let panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 550), styleMask: .titled, backing: .buffered, defer: false)
+        panel.contentView = host
+        defer { panel.contentView = nil }
+        let voice = editor.dictation
+        store.openDocument(DocumentID(libraryID: library.id, relativePath: "Sky.md"))
+        await flushDocumentWork(store)
+        let attached = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return voice.available && sourceView(host)?.livePreview != nil
+        }
+        XCTAssertTrue(attached)
+        let view = try XCTUnwrap(sourceView(host))
+        let writer = VoiceWriter(recipient: "Example") { request, _ in
+            XCTAssertTrue(request.prompt.contains("Sunlight"))
+            return #"{"edits":[{"find":"Sunlight","replace":"Daylight"}]}"#
+        }
+        voice.begin(input: Input(), provider: ScriptedSpeech(), writer: writer)
+        _ = await waitUntil { voice.phase == .listening }
+        voice.toggle()
+        _ = await waitUntil { voice.phase == .awaitingSend }
+        try "Sunlight".write(to: file, atomically: true, encoding: .utf8)
+        _ = await editor.session.refreshFromDisk()
+        let refreshed = await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return view.string == "Sunlight" && voice.failure != nil
+        }
+        XCTAssertTrue(refreshed)
+        let original = try XCTUnwrap(editor.session.documentID)
+        let renamed = DocumentID(libraryID: library.id, relativePath: "Day.md")
+        try FileManager.default.moveItem(at: file, to: root.appendingPathComponent(renamed.relativePath))
+        store.currentDocumentID = renamed
+        store.loadedDocument = try DocumentLoader.load(documentID: renamed, in: library)
+        let moved = await editor.reconcileExternalRenames([original: renamed], forLibraryID: library.id)
+        XCTAssertTrue(moved)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(voice.fallback, "snow fell.")
+        voice.send()
+        _ = await waitUntil { !voice.active }
+        XCTAssertEqual(editor.text, "Daylight")
+        _ = await editor.flushPendingDraft()
     }
 
     func testVoiceEditWaitsForConsentAndRetriesWithOneUndo() async throws {

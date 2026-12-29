@@ -41,7 +41,7 @@ public final class SuggestionService {
     private let liveRoot: (UUID) -> LibraryRootIdentity?
     private let isWord: (String) -> Bool
     private var generation = 0
-    @ObservationIgnored private var active: [UUID: Task<String?, any Error>] = [:]
+    @ObservationIgnored private var active: [UUID: () -> Void] = [:]
     private var resumesAt: ContinuousClock.Instant?
 
     /// The latest reason suggestions stopped, for Settings.
@@ -123,7 +123,7 @@ public final class SuggestionService {
     /// Drops anything in flight and forgets earlier problems.
     private func restart() {
         generation &+= 1
-        active.values.forEach { $0.cancel() }
+        active.values.forEach { $0() }
         problem = nil
         resumesAt = nil
     }
@@ -237,6 +237,17 @@ public final class SuggestionService {
             return !Task.isCancelled && revision == generation && isReady && noteAllowed() && liveRoot(id)?.matches(root) == true
         }
         guard allowed() else { throw CancellationError() }
+        let token = UUID()
+        let task = Task { try await requestVoiceEdit(edit, kind: kind, allowed: allowed) }
+        active[token] = { task.cancel() }
+        defer { active[token] = nil }
+        let response = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        guard allowed() else { throw CancellationError() }
+        return response
+    }
+
+    private func requestVoiceEdit(_ edit: VoiceEdit, kind: SuggestionServiceKind, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard allowed() else { throw CancellationError() }
         let system = VoiceEdit.system(instructions: voiceInstructions)
         let reply: String
         switch kind {
@@ -275,7 +286,7 @@ public final class SuggestionService {
     private func run(_ request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
         let id = UUID()
         let task = Task { try await ask(request, allowed: allowed) }
-        active[id] = task
+        active[id] = { task.cancel() }
         defer { active[id] = nil }
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }

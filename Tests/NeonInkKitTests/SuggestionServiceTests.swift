@@ -241,6 +241,21 @@ final class SuggestionServiceTests: XCTestCase {
         }
     }
 
+    func testDisablingServiceCancelsVoiceRequestInFlight() async throws {
+        let service = try await ready()
+        let edit = try VoiceEdit(note: "Note", selection: NSRange(location: 0, length: 0), transcript: "Add title")
+        await router.intercept { @MainActor in
+            try? await service.setKind(nil)
+            XCTAssertTrue(Task.isCancelled)
+        }
+        do {
+            _ = try await service.voiceEdit(edit, for: library) { true }
+            XCTFail("Used a reply after the service was disabled")
+        } catch is CancellationError {}
+        let count = await sentCount()
+        XCTAssertEqual(count, 1)
+    }
+
     func testTurningALibraryOffDropsTheReplyInFlight() async throws {
         let service = try await ready()
         let library = library

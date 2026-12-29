@@ -9,7 +9,12 @@ final class EditorDictation {
     enum Phase { case idle, preparing, listening, finishing, awaitingSend, editing }
     private(set) var writer: VoiceWriter?
     private(set) var failure: String?
-    private var sendEdit: (() -> Void)?
+    private var pendingGeneration: UInt64?
+    private var sameSession: Bool {
+        guard let pendingGeneration, let editor else { return false }
+        return editor.session.sessionGeneration == pendingGeneration
+    }
+
     var editing: Bool { writer != nil }
     var editTitle: String { editing ? (phase == .listening ? "Stop Recording" : "Cancel Voice Edit") : "Edit by Voice…" }
 
@@ -24,8 +29,27 @@ final class EditorDictation {
     }
 
     func send() {
-        guard phase == .awaitingSend else { return }
-        sendEdit?()
+        guard phase == .awaitingSend, sameSession, let editor, var selected = writer,
+              let document = editor.session.documentID, editor.store?.currentDocumentID == document,
+              let view, let window = view.window, canRecord(in: window) else { return }
+        if selected.serviceID != nil {
+            guard let latest = editor.store?.voiceWriter(for: document) else { return }
+            if latest.serviceID != selected.serviceID || latest.recipient != selected.recipient {
+                writer = latest
+                failure = "The writing service changed. Check the recipient before sending."
+                return
+            }
+            // The same editing session can follow a rename. Recheck the current path.
+            selected = latest
+        }
+        let range = anchor?.range ?? NSRange(location: view.selectedRange().location, length: 0)
+        let revision = editor.session.undoResetRevision
+        let id = run
+        submit(selected, in: view, range: range) { [weak self, weak editor, weak window] in
+            guard let self, let window else { return false }
+            return id == run && sameSession && editor?.session.documentID == document && editor?.store?.currentDocumentID == document &&
+                view.window === window && view.isEditable && editor?.session.undoResetRevision == revision
+        }
     }
 
     private(set) var phase = Phase.idle
@@ -84,19 +108,31 @@ final class EditorDictation {
 
     func attach(_ view: MarkdownSourceTextView, editor: AppEditorController, theme: ResolvedThemeSnapshot) {
         if self.view !== view {
-            cancel()
+            if self.view != nil || !sameSession { cancel() }
             if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { models.prewarm() }
         }
         self.view = view
         self.editor = editor
         self.theme = theme
+        if sameSession, phase == .awaitingSend, keyMonitor == nil, let window = view.window {
+            installMonitor(in: view, window: window, key: nil, heldKey: nil)
+        }
     }
 
     func detach(_ target: MarkdownSourceTextView?) {
         guard target == nil || target === view else { return }
-        cancel()
-        view = nil
-        editor = nil
+        if sameSession, editor?.session.hasActiveConflict == true {
+            interrupt()
+            removeObservers()
+            preview?.close()
+            preview = nil
+            view?.dictationPreview = nil
+            view = nil
+        } else {
+            cancel()
+            view = nil
+            editor = nil
+        }
     }
 
     static func matches(_ event: NSEvent, shortcut: String) -> Bool {
@@ -142,6 +178,16 @@ final class EditorDictation {
 
     func interrupt() {
         guard active else { return }
+        if sameSession, phase == .editing || phase == .awaitingSend {
+            run = UUID()
+            task?.cancel()
+            task = nil
+            anchor?.stop()
+            anchor = nil
+            phase = .awaitingSend
+            failure = VoiceEdit.Failure.changed.localizedDescription
+            return
+        }
         cancel()
         editor?.store?.showBanner(DictationFailure.interrupted.localizedDescription, kind: .warning)
     }
@@ -157,10 +203,7 @@ final class EditorDictation {
         tailTask?.cancel()
         tailTask = nil
         tail = ReleaseTail()
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        keyMonitor = nil
-        for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
-        windowObservers.removeAll()
+        removeObservers()
         microphone?.stop()
         microphone = nil
         anchor?.stop()
@@ -170,10 +213,36 @@ final class EditorDictation {
         view?.dictationPreview = nil
         fallback = ""
         writer = nil
-        sendEdit = nil
+        pendingGeneration = nil
         failure = nil
         task = nil
         phase = .idle
+    }
+
+    private func removeObservers() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
+        windowObservers.removeAll()
+    }
+
+    private func installMonitor(in view: MarkdownSourceTextView, window: NSWindow, key: UInt16?, heldKey: UInt16?) {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown, event.keyCode == 53, event.window === window,
+               window.firstResponder === view, !view.hasMarkedText(), view.completion?.panel == nil, window.attachedSheet == nil,
+               view.enclosingScrollView?.isFindBarVisible != true {
+                self.cancel()
+                return nil
+            }
+            if event.type == .keyDown, event.isARepeat, event.keyCode == key,
+               Self.matches(event, shortcut: self.editing ? "e" : self.shortcut) { return nil }
+            if event.type == .keyUp, event.keyCode == heldKey {
+                self.releasedShortcut()
+                return nil
+            }
+            return event
+        }
     }
 
     func begin(input: any DictationInput, provider suppliedProvider: (any TranscriptionProvider)? = nil, writer: VoiceWriter? = nil) {
@@ -195,21 +264,7 @@ final class EditorDictation {
         let event = NSApp.currentEvent
         let key = event.flatMap { Self.matches($0, shortcut: writer == nil ? shortcut : "e") ? $0.keyCode : nil }
         let heldKey = hold ? key : nil
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            guard let self else { return event }
-            if event.type == .keyDown, event.keyCode == 53, event.window === window,
-               window.firstResponder === view, !view.hasMarkedText(), view.completion?.panel == nil, window.attachedSheet == nil,
-               view.enclosingScrollView?.isFindBarVisible != true {
-                self.cancel()
-                return nil
-            }
-            if event.type == .keyDown, event.isARepeat, event.keyCode == key { return nil }
-            if event.type == .keyUp, event.keyCode == heldKey {
-                self.releasedShortcut()
-                return nil
-            }
-            return event
-        }
+        installMonitor(in: view, window: window, key: key, heldKey: heldKey)
         phase = .preparing
         observeWindow(window)
         let valid: @MainActor () -> Bool = { [weak self, weak editor, weak store, weak view, weak window] in
@@ -242,7 +297,11 @@ final class EditorDictation {
                 }
                 if let heldKey, !CGEventSource.keyState(.combinedSessionState, key: heldKey) { return }
                 microphone = input
-                let frames = try input.start(format: format) { value in
+                let frames = try input.start(format: format, failed: { [weak self = self] failure in
+                    guard let self, self.run == id, self.phase == .listening else { return }
+                    self.cancel()
+                    store.showBanner(failure.localizedDescription, kind: .warning)
+                }) { value in
                     guard self.run == id, self.phase == .listening else { return }
                     guard self.canRecord(in: window) else { self.editorHidden(); return }
                     guard valid() else { self.interrupt(); return }
@@ -265,20 +324,7 @@ final class EditorDictation {
                     microphone = nil
                     fallback = transcript
                     phase = .awaitingSend
-                    sendEdit = { [weak self = self, weak view = view, weak window = window] in
-                        guard let self, let view, let window, valid(), self.canRecord(in: window) else { return }
-                        guard let selected = self.writer else { return }
-                        if selected.serviceID != nil {
-                            guard let latest = self.editor?.store?.voiceWriter(for: document) else { return }
-                            if latest.serviceID != selected.serviceID || latest.recipient != selected.recipient {
-                                self.writer = latest
-                                self.failure = "The writing service changed. Check the recipient before sending."
-                                return
-                            }
-                        }
-                        let range = anchor.range ?? NSRange(location: view.selectedRange().location, length: 0)
-                        self.submit(selected, in: view, range: range, valid: valid)
-                    }
+                    pendingGeneration = generation
                     return
                 }
                 guard let range = anchor.range else { throw DictationFailure.interrupted }

@@ -6,11 +6,12 @@ import Speech
 import Synchronization
 
 enum DictationFailure: LocalizedError {
-    case microphone, unavailable, input, empty, interrupted
+    case microphone, unavailable, input, empty, interrupted, overflow
     var errorDescription: String? {
         switch self {
         case .microphone: "Allow microphone access for Neon Ink in System Settings → Privacy & Security."
         case .unavailable: "Speech recognition isn’t available for this language. Choose another transcription provider."
+        case .overflow: "Recording stopped because transcription couldn’t keep up. Try again with a shorter recording."
         case .input: "Recording stopped. Check your microphone and try again."
         case .empty: "We didn’t hear any words. Check your microphone and try again."
         case .interrupted: "The note changed. Dictation stopped without inserting text."
@@ -99,7 +100,12 @@ final class ParakeetTranscription: TranscriptionProvider {
         // The microphone already feeds a bounded stream while Core ML loads.
         let manager = try await withTaskCancellationHandler { try await model.value } onCancel: { [model] in model.cancel() }
         try Task.checkCancellation()
-        let text = try await Self.consume(manager, frames, preview)
+        let text: String
+        do { text = try await Self.consume(manager, frames, preview) }
+        catch DictationFailure.empty {
+            if !Task.isCancelled, await (try? manager.reset()) != nil, !Task.isCancelled { recycle(manager) }
+            throw DictationFailure.empty
+        }
         // Never hand a canceled or partially reset recognizer to another session.
         if await (try? manager.reset()) != nil, !Task.isCancelled { recycle(manager) }
         try Task.checkCancellation()
@@ -125,7 +131,7 @@ final class ParakeetTranscription: TranscriptionProvider {
 @MainActor
 protocol DictationInput: AnyObject {
     func authorize() async throws
-    func start(format: AVAudioFormat, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames
+    func start(format: AVAudioFormat, failed: @escaping @MainActor @Sendable (DictationFailure) -> Void, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames
     func stop()
 }
 
@@ -141,15 +147,20 @@ final class DictationMicrophone: DictationInput {
     private var conversion: Conversion?
     private var output: SpeechFrames.Continuation?
 
-    func start(format: AVAudioFormat, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames {
+    func start(format: AVAudioFormat, failed: @escaping @MainActor @Sendable (DictationFailure) -> Void, level: @escaping @MainActor @Sendable (Double) -> Void) throws -> SpeechFrames {
         let input = engine.inputNode
         let source = input.outputFormat(forBus: 0)
         guard source.channelCount > 0, source.sampleRate > 0,
               let converter = AVAudioConverter(from: source, to: format) else { throw DictationFailure.input }
-        // Allow up to roughly twelve seconds of 2048-frame taps for a cold model load.
+        // Allow up to roughly a minute of 2048-frame taps for a cold model load.
         // Fail on overflow rather than silently dropping the beginning of the request.
-        let capacity = max(120, Int(ceil(source.sampleRate * 12 / 2048)))
+        let capacity = max(120, Int(ceil(source.sampleRate * 60 / 2048)))
         let (frames, sink) = SpeechFrames.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+        // The consumer can still be awaiting model setup when the tap fails.
+        sink.onTermination = { reason in
+            guard case .finished(let error) = reason, let failure = error as? DictationFailure else { return }
+            Task { @MainActor in failed(failure) }
+        }
         let conversion = Conversion(converter)
         try input.installAudioTap(onBus: 0, bufferSize: 2048, format: nil, tapProvider: Self.tap(conversion, sink, level))
         self.conversion = conversion
@@ -209,7 +220,7 @@ final class DictationMicrophone: DictationInput {
                 let duration = Double(converted.frameLength) / format.sampleRate
                 conversion.onset.withLock { gate in
                     gate.accept(AVReadOnlyAudioPCMBuffer(copying: converted), duration: duration, rms: activity?.rms ?? 1) { audio in
-                        if case .dropped = sink.yield(audio) { sink.finish(throwing: DictationFailure.input) }
+                        if case .dropped = sink.yield(audio) { sink.finish(throwing: DictationFailure.overflow) }
                     }
                 }
             }
