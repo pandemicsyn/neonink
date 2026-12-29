@@ -80,6 +80,17 @@ final class SuggestionToolTests: XCTestCase {
         } catch { return error as? SuggestionError }
     }
 
+    func testRevokedVoiceEditNeverStartsATool() async throws {
+        let providers: [any VoiceEditProvider] = [try claude("exit 1"), try codex(turn: codexAnswer)]
+        for provider in providers {
+            do {
+                _ = try await provider.edit("secret", system: "private") { false }
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {}
+        }
+        XCTAssertTrue(log("starts").isEmpty)
+    }
+
     func testVoiceEditsUseSeparateInstructionsFromPreparedSuggestions() async throws {
         let codex = try codex(turn: codexAnswer)
         await codex.prepare()

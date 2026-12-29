@@ -90,8 +90,8 @@ struct DictationOverlay: View {
                         .font(.callout).foregroundStyle(.primary.opacity(0.84)).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
-                        Button("Cancel") { voice.cancel() }
-                        Button(voice.failure == nil ? "Send" : "Retry") { voice.send() }
+                        Button("Cancel") { voice.cancel() }.keyboardShortcut(.cancelAction)
+                        Button(voice.attempted ? "Retry" : "Send") { voice.send() }
                             .buttonStyle(.borderedProminent).tint(accent)
                     }
                 }

@@ -57,7 +57,11 @@ final class DictationModels {
 
     func prewarm() {
         guard installed, provider == .parakeet, warmModel == nil else { return }
-        cache(loadModel(priority: .utility))
+        let model = loadModel(priority: .utility)
+        cache(model)
+        Task { [weak self] in
+            if case .failure = await model.result, self?.warmModel == model { self?.releaseModel() }
+        }
     }
 
     private func loadModel(priority: TaskPriority = .userInitiated) -> Task<StreamingUnifiedAsrManager, Error> {
@@ -94,11 +98,13 @@ final class DictationModels {
         switch provider {
         case .apple: return AppleTranscription()
         case .parakeet:
-            // Transfer exclusive ownership, including an in-flight prewarm.
-            let model = warmModel ?? loadModel()
-            stopWatching()
-            warmModel = nil
-            return ParakeetTranscription(model: model) { [weak self] in self?.keepWarm($0) }
+            // Only take ownership once the microphone has started successfully.
+            return ParakeetTranscription(takeModel: {
+                let model = self.warmModel ?? self.loadModel()
+                self.stopWatching()
+                self.warmModel = nil
+                return model
+            }, recycle: { [weak self] in self?.keepWarm($0) })
         }
     }
 
@@ -141,6 +147,7 @@ final class DictationModels {
 
     func remove() {
         guard installed else { return }
+        releaseModel()
         do {
             try FileManager.default.removeItem(at: directory)
             installed = false

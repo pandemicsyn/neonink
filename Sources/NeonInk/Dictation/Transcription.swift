@@ -19,7 +19,36 @@ enum DictationFailure: LocalizedError {
     }
 }
 
-typealias SpeechFrames = AsyncThrowingStream<AVReadOnlyAudioPCMBuffer, Error>
+/// Charge the queue by converted samples, independent of the hardware tap size.
+final class AudioBudget: Sendable {
+    private let remaining: Mutex<Int>
+    init(samples: Int) { remaining = Mutex(samples) }
+
+    func reserve(_ count: Int) -> Bool {
+        remaining.withLock { available in
+            guard count <= available else { return false }
+            available -= count
+            return true
+        }
+    }
+
+    func release(_ count: Int) { remaining.withLock { $0 += count } }
+}
+
+final class QueuedAudio: Sendable {
+    let buffer: AVReadOnlyAudioPCMBuffer
+    private let budget: AudioBudget
+
+    init?(_ buffer: AVReadOnlyAudioPCMBuffer, budget: AudioBudget) {
+        guard budget.reserve(Int(buffer.frameLength)) else { return nil }
+        self.buffer = buffer
+        self.budget = budget
+    }
+
+    deinit { budget.release(Int(buffer.frameLength)) }
+}
+
+typealias SpeechFrames = AsyncThrowingStream<QueuedAudio, Error>
 typealias PartialTranscript = @MainActor @Sendable (String) -> Void
 
 @MainActor
@@ -65,7 +94,7 @@ final class AppleTranscription: TranscriptionProvider {
         do {
             try await analyzer.prepareToAnalyze(in: format)
             try Task.checkCancellation()
-            _ = try await analyzer.analyzeSequence(frames.map { AnalyzerInput(buffer: AVAudioPCMBuffer(copying: $0)) })
+            _ = try await analyzer.analyzeSequence(frames.map { AnalyzerInput(buffer: AVAudioPCMBuffer(copying: $0.buffer)) })
             try Task.checkCancellation()
             try await analyzer.finalizeAndFinishThroughEndOfInput()
             let value = try await results.value
@@ -81,11 +110,11 @@ final class AppleTranscription: TranscriptionProvider {
 
 @MainActor
 final class ParakeetTranscription: TranscriptionProvider {
-    private let model: Task<StreamingUnifiedAsrManager, Error>
+    private let takeModel: () -> Task<StreamingUnifiedAsrManager, Error>
     private let recycle: (StreamingUnifiedAsrManager) -> Void
 
-    init(model: Task<StreamingUnifiedAsrManager, Error>, recycle: @escaping (StreamingUnifiedAsrManager) -> Void) {
-        self.model = model
+    init(takeModel: @escaping () -> Task<StreamingUnifiedAsrManager, Error>, recycle: @escaping (StreamingUnifiedAsrManager) -> Void) {
+        self.takeModel = takeModel
         self.recycle = recycle
     }
 
@@ -98,6 +127,8 @@ final class ParakeetTranscription: TranscriptionProvider {
 
     func transcribe(_ frames: SpeechFrames, preview: @escaping PartialTranscript) async throws -> String {
         // The microphone already feeds a bounded stream while Core ML loads.
+        try Task.checkCancellation()
+        let model = takeModel()
         let manager = try await withTaskCancellationHandler { try await model.value } onCancel: { [model] in model.cancel() }
         try Task.checkCancellation()
         let text: String
@@ -116,7 +147,7 @@ final class ParakeetTranscription: TranscriptionProvider {
         var last = ""
         for try await frame in frames {
             try Task.checkCancellation()
-            try await manager.appendAudio(AVAudioPCMBuffer(copying: frame))
+            try await manager.appendAudio(AVAudioPCMBuffer(copying: frame.buffer))
             try await manager.processBufferedAudio()
             let next = await manager.getPartialTranscript()
             if next != last { Task { @MainActor in preview(next) }; last = next }
@@ -152,10 +183,8 @@ final class DictationMicrophone: DictationInput {
         let source = input.outputFormat(forBus: 0)
         guard source.channelCount > 0, source.sampleRate > 0,
               let converter = AVAudioConverter(from: source, to: format) else { throw DictationFailure.input }
-        // Allow up to roughly a minute of 2048-frame taps for a cold model load.
-        // Fail on overflow rather than silently dropping the beginning of the request.
-        let capacity = max(120, Int(ceil(source.sampleRate * 60 / 2048)))
-        let (frames, sink) = SpeechFrames.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+        // Conversion enforces one minute of audio. Also bound object overhead for tiny packets.
+        let (frames, sink) = SpeechFrames.makeStream(bufferingPolicy: .bufferingOldest(65536))
         // The consumer can still be awaiting model setup when the tap fails.
         sink.onTermination = { reason in
             guard case .finished(let error) = reason, let failure = error as? DictationFailure else { return }
@@ -220,7 +249,11 @@ final class DictationMicrophone: DictationInput {
                 let duration = Double(converted.frameLength) / format.sampleRate
                 conversion.onset.withLock { gate in
                     gate.accept(AVReadOnlyAudioPCMBuffer(copying: converted), duration: duration, rms: activity?.rms ?? 1) { audio in
-                        if case .dropped = sink.yield(audio) { sink.finish(throwing: DictationFailure.overflow) }
+                        guard let packet = QueuedAudio(audio, budget: conversion.budget) else {
+                            sink.finish(throwing: DictationFailure.overflow)
+                            return
+                        }
+                        if case .dropped = sink.yield(packet) { sink.finish(throwing: DictationFailure.overflow) }
                     }
                 }
             }
@@ -241,7 +274,11 @@ final class DictationMicrophone: DictationInput {
 }
 
 final class Conversion: Sendable {
+    let budget: AudioBudget
     let onset = Mutex(SpeechOnset<AVReadOnlyAudioPCMBuffer>())
     let value: Mutex<AVAudioConverter>
-    init(_ converter: sending AVAudioConverter) { value = Mutex(converter) }
+    init(_ converter: sending AVAudioConverter) {
+        budget = AudioBudget(samples: Int(converter.outputFormat.sampleRate * 60))
+        value = Mutex(converter)
+    }
 }

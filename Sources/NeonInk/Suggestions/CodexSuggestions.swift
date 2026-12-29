@@ -57,9 +57,11 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
     }
 
     func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard await allowed() else { throw CancellationError() }
+        try Task.checkCancellation()
         extendLife()
         return try await answer(within: .seconds(60)) {
-            try await self.ask(prompt, on: self.startThread(system: system), allowed: allowed)
+            try await self.ask(prompt, on: self.startThread(system: system, allowed: allowed), allowed: allowed)
         }
     }
 
@@ -138,7 +140,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         return task
     }
 
-    private func startThread(system: String = SuggestionPrompt.system) async throws -> String {
+    private func startThread(system: String = SuggestionPrompt.system, allowed: @MainActor () -> Bool = { true }) async throws -> String {
         let servers = try await connect().value
         let off = ["shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "image_generation", "hooks", "memories", "skills", "goals"]
         var config: [String: Any] = [
@@ -149,6 +151,8 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
             "mcp_servers": Dictionary(uniqueKeysWithValues: servers.map { ($0, ["enabled": false]) })
         ]
         for name in off { config["features.\(name)"] = false }
+        guard await allowed() else { throw CancellationError() }
+        try Task.checkCancellation()
         let started: Started = try await call("thread/start", [
             "model": Self.model, "modelProvider": Self.modelProvider, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
             "baseInstructions": system, "developerInstructions": "", "config": config

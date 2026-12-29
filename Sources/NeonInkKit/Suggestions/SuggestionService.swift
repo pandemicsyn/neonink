@@ -256,8 +256,11 @@ public final class SuggestionService {
             do { key = try await keys.load() }
             catch is CancellationError { throw CancellationError() }
             catch { throw SuggestionError.keychain }
-            guard let key, Self.isValid(key), let model else { throw SuggestionError.key }
-            guard allowed() else { throw CancellationError() }
+            guard allowed(), let model else { throw CancellationError() }
+            guard let key, Self.isValid(key) else {
+                try? update { $0.hasKey = false }
+                throw SuggestionError.key
+            }
             reply = try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
                                                                        model: model, routing: routing, key: key, tokens: 8192, timeout: 60))
         case .codex, .claude:

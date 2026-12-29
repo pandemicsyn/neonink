@@ -8,6 +8,7 @@ import Observation
 final class EditorDictation {
     enum Phase { case idle, preparing, listening, finishing, awaitingSend, editing }
     private(set) var writer: VoiceWriter?
+    private(set) var attempted = false
     private(set) var failure: String?
     private var pendingGeneration: UInt64?
     private var sameSession: Bool {
@@ -35,6 +36,7 @@ final class EditorDictation {
         if selected.serviceID != nil {
             guard let latest = editor.store?.voiceWriter(for: document) else { return }
             if latest.serviceID != selected.serviceID || latest.recipient != selected.recipient {
+                attempted = false
                 writer = latest
                 failure = "The writing service changed. Check the recipient before sending."
                 return
@@ -214,6 +216,7 @@ final class EditorDictation {
         fallback = ""
         writer = nil
         pendingGeneration = nil
+        attempted = false
         failure = nil
         task = nil
         phase = .idle
@@ -235,6 +238,7 @@ final class EditorDictation {
                 self.cancel()
                 return nil
             }
+            guard self.phase == .preparing || self.phase == .listening else { return event }
             if event.type == .keyDown, event.isARepeat, event.keyCode == key,
                Self.matches(event, shortcut: self.editing ? "e" : self.shortcut) { return nil }
             if event.type == .keyUp, event.keyCode == heldKey {
@@ -312,8 +316,9 @@ final class EditorDictation {
                 levels = Array(repeating: 0, count: 19)
                 phase = .listening
                 let transcript = try await provider.transcribe(frames) { partial in
-                    guard valid(), !view.hasMarkedText(), let range = anchor.range else { return }
+                    guard valid(), !view.hasMarkedText() else { return }
                     if writer != nil { self.fallback = partial; return }
+                    guard let range = anchor.range else { return }
                     let text = Self.spaced(partial, in: view.string, range: range)
                     self.fallback = preview.previewDictation(text, range: range) ? "" : String(text.suffix(140))
                 }
@@ -346,6 +351,7 @@ final class EditorDictation {
         let id = run
         let note = view.string
         let transcript = fallback
+        attempted = true
         phase = .editing
         failure = nil
         let current: @MainActor () -> Bool = { [weak self] in

@@ -41,6 +41,35 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         }
     }
 
+    func testInterleavedStereoMeasuresBothInputs() throws {
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: true))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
+        buffer.frameLength = 256
+        let base = try XCTUnwrap(buffer.floatChannelData?[0])
+        for i in 0..<256 {
+            base[2 * i] = 0
+            base[2 * i + 1] = 0.25
+        }
+        let levels = try XCTUnwrap(DictationMicrophone.levels(buffer))
+        XCTAssertEqual(levels.peak, 0.25)
+        XCTAssertEqual(levels.rms, 0.25, accuracy: 0.0001)
+    }
+
+    func testAudioBudgetCountsSamplesAndReclaimsConsumedBuffers() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2048))
+        let budget = AudioBudget(samples: 2048)
+        var packets: [QueuedAudio] = []
+        buffer.frameLength = 256
+        for _ in 0..<8 {
+            packets.append(try XCTUnwrap(QueuedAudio(AVReadOnlyAudioPCMBuffer(copying: buffer), budget: budget)))
+        }
+        XCTAssertNil(QueuedAudio(AVReadOnlyAudioPCMBuffer(copying: buffer), budget: budget))
+        packets.removeAll()
+        buffer.frameLength = 2048
+        XCTAssertNotNil(QueuedAudio(AVReadOnlyAudioPCMBuffer(copying: buffer), budget: budget))
+    }
+
     func testSilentFirstChannelDoesNotHideSpeechOnAnotherInput() throws {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))

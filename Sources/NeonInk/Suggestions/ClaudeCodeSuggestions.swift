@@ -4,13 +4,13 @@ import NeonInkKit
 /// Asks the Claude Code someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// Each process answers once, so notes never share a conversation. One waits ready while you type.
 actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
-    private static let arguments = [
+    private static let baseArguments = [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
         "--model", "haiku", "--effort", "low",
         // No tools, connected servers, personal settings or saved conversation.
-        "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence",
-        "--system-prompt", SuggestionPrompt.system
+        "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"
     ]
+    private static let arguments = baseArguments + ["--system-prompt", SuggestionPrompt.system]
 
     private let tool: CommandLineTool
     private let timeout: Duration
@@ -54,13 +54,17 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
     }
 
     func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard await allowed() else { throw CancellationError() }
+        try Task.checkCancellation()
         // Custom instructions can contain private vocabulary. Keep them out of process arguments.
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("instructions.txt")
         try Data(system.utf8).write(to: file)
-        let process = try tool.start(Array(Self.arguments.dropLast(2)) + ["--system-prompt-file", file.path])
+        guard await allowed() else { throw CancellationError() }
+        try Task.checkCancellation()
+        let process = try tool.start(Self.baseArguments + ["--system-prompt-file", file.path])
         return try await send(prompt, to: process, within: .seconds(60), allowed: allowed)
     }
 
