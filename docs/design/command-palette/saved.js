@@ -375,7 +375,7 @@
       voice: config().input === 'voice',
     };
   };
-  const hotkey = (c) => (c.key ? '⌃⌥' + c.key : ''),
+  const hotkey = (c) => (c.key ? '⌃⇧' + c.key : ''),
     isAsk = () => config().dest === 'ask';
   const isAgent = () => ['summary', 'meeting', 'bug', 'weekly', 'review', 'check'].includes(config().format);
   const isLocal = () => !isAgent();
@@ -387,13 +387,16 @@
     runDest = '';
     change('edit');
   }
+  let readingInPalette = false;
   function change(n) {
+    if (n !== 'palette') readingInPalette = false;
     mode = n;
     menu = '';
     recording = false;
     err = '';
     pane = 'result';
     render();
+    if (mode !== 'edit') say(document.querySelector('#top .title').textContent);
   }
   function clearDemo() {
     for (let k of order) {
@@ -441,7 +444,7 @@
       )
       .join('');
     $('top').innerHTML =
-      `<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="title">${esc(titles[mode])}</div><div class="tools">${Object.keys(saved).length && !['palette', 'reading'].includes(mode) ? btn('palette', paletteKey(), 'cmdK', 'Open saved commands') : ''}${icon('theme', light ? 'moon' : 'sun', light ? 'Try dark mode' : 'Try light mode')}</div>`;
+      `<div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="title" tabindex="-1" role="heading" aria-level="2">${esc(titles[mode])}</div><div class="tools">${Object.keys(saved).length && !['palette', 'reading'].includes(mode) ? btn('palette', paletteKey(), 'cmdK', 'Open saved commands') : ''}${icon('theme', light ? 'moon' : 'sun', light ? 'Try dark mode' : 'Try light mode')}</div>`;
     $('under').innerHTML =
       `<span>${tips[mode]}</span>${pad}${btn('reset', ic('redo') + ' Reset demo', 'subtle')}`;
     $('take').innerHTML =
@@ -485,12 +488,27 @@
       }[config().format] || ''
     );
   }
+  function newNoteName() {
+    if (mode === 'done') return records.at(-1).route;
+    const base =
+      config()
+        .name.trim()
+        .replace(/[\\/:]/g, '-') || 'Untitled';
+    const existing = new Set(
+      [...records.map((r) => r.route.split(' / ').at(-1)), data().where, 'Research.md', 'Tomorrow.md'].map(
+        (s) => s.toLowerCase(),
+      ),
+    );
+    let name = base + '.md';
+    for (let n = 2; existing.has(name.toLowerCase()); n++) name = base + ' ' + n + '.md';
+    return name;
+  }
   function route() {
     return {
       research: 'Iceland / Research.md',
       tomorrow: 'Daily / Tomorrow.md',
       append: data().where + ' · End of note',
-      new: config().name.trim() || 'Untitled',
+      new: newNoteName(),
       private: 'Private draft',
       copy: 'Clipboard',
       ask: 'Choose at run time',
@@ -668,7 +686,7 @@
           ? line + '<pre>' + esc(output()) + '</pre>'
           : `${line}
  ${image ? '<h3>Light studies</h3><div class="landscape" role="img" aria-label="Aurora over the Icelandic mountains"></div>' : ''}
- ${c.format === 'tasks' ? '<h3>Pick up tomorrow</h3>' : ''}
+ ${c.format === 'tasks' && target() === 'tomorrow' ? '<h3>Pick up tomorrow</h3>' : ''}
  <div class="output">${rendered()}</div>${history}`;
     return `<div class="viewbar"><div class="segmented" aria-label="Preview">${controls}</div>${pad}${sampleBtn}</div><article class="page">${article}</article>`;
   }
@@ -784,7 +802,7 @@
         'record',
         recording ? 'Press a letter…' : hot ? K(hot) : 'Set shortcut',
         'bindingKey' + (recording ? ' recording' : ''),
-        recording ? 'Press a letter for Control Option, or Escape to cancel' : 'Choose a keyboard shortcut',
+        recording ? 'Press a letter for Control Shift, or Escape to cancel' : 'Choose a keyboard shortcut',
       ) + (hot && !recording ? icon('unbind', 'close', 'Remove shortcut') : '');
     const hint = isReading()
       ? ic('back') + '<span>Restores your settings when you finish</span>'
@@ -933,7 +951,7 @@
   function consent() {
     return `<div class="split runView"><div class="sourcePane"><div class="transcript">${inputCard()}</div></div>
  <div class="reviewBox"><div class="model">${ic('agent')} Codex</div><h3>${esc(config().name)}</h3><p class="prompt">${esc(plan())}</p>
- <p>The request would include these instructions and ${whatsShared()}. The destination and linked notes stay on this Mac.</p>
+ <p>The request would include these instructions and ${whatsShared()}. Nothing else from your library would be included.</p>
  <p>In the app, this would count toward your plan.</p></div></div>
  ${footer(ic('lock') + '<span>Demo only. Nothing is sent.</span>', btn('palette', 'Back', 'secondary') + btn('format', 'Try sample reply', 'primary'))}`;
   }
@@ -957,7 +975,10 @@
           : k === 'new'
             ? 'The result will go in a new note. Your original stays as it is.'
             : 'Your original stays in place. This adds the result to the end of the note.';
-    if (scene === 'follow') intro = 'No comment will be sent or resolved. This leaves your review open.';
+    if (scene === 'follow') {
+      if (k === 'append') intro = 'This edits the plan and clears any earlier approval.';
+      intro += ' Your review stays open.';
+    }
     if (config().format === 'tasks')
       intro =
         'The checkboxes stay in ' +
@@ -1006,7 +1027,8 @@
     const el =
       (focus && document.querySelector('[data-cmd="' + focus + '"]')) ||
       document.querySelector('.pop .chosen,.pop .option') ||
-      $('query');
+      $('query') ||
+      (mode === 'edit' ? null : document.querySelector('#top .title'));
     if (el) {
       el.focus({ preventScroll: true });
       if (el.id === 'query') el.setSelectionRange(query.length, query.length);
@@ -1033,6 +1055,7 @@
     }
   }
   function quick(savedNow = false) {
+    if (mode === 'reading') readingInPalette = true;
     if (!Object.keys(saved).length) return;
     if (!saved[scene]) {
       scene = Object.keys(saved)[0];
@@ -1053,6 +1076,8 @@
     )
       return problem('That name is taken. Pick another.');
     if (c.extras.includes('tag') && !c.tag.trim()) return problem('Give the tag a name or remove that step.');
+    const conflict = shortcutOwner(c.key);
+    if (conflict) return problem('That shortcut belongs to “' + conflict.name + '”.');
     saved[scene] = structuredClone(c);
     sample = 1 - sample;
     quick(true);
@@ -1068,7 +1093,7 @@
     scene = id;
     runDest = '';
     if (isReading()) {
-      if (mode === 'reading') return change('restored');
+      if (mode === 'reading' || readingInPalette) return change('restored');
       previousView = { ...normalReading };
       return change('reading');
     }
@@ -1085,12 +1110,15 @@
     pane = 'result';
     render('menu:' + where);
   }
+  function shortcutOwner(k) {
+    return k && Object.entries(saved).find(([id, c]) => id !== scene && c.key === k)?.[1];
+  }
   function shortcut(k) {
-    const clash = k && Object.entries(saved).find(([id, c]) => id !== scene && c.key === k);
+    const clash = shortcutOwner(k);
     if (clash) {
       recording = false;
       render();
-      problem('That shortcut belongs to “' + clash[1].name + '”.');
+      problem('That shortcut belongs to “' + clash.name + '”.');
       return;
     }
     const c = drafts[scene];
@@ -1166,12 +1194,9 @@
         return change('restored');
       case 'edit':
         if (mode === 'palette') scene = commandHits()[index] || scene;
-        mode = 'edit';
-        menu = '';
-        err = '';
-        pane = 'result';
         runDest = '';
-        render();
+        change('edit');
+        $('name').focus({ preventScroll: true });
         return;
       case 'run':
         return run(x || commandHits()[index]);
@@ -1240,15 +1265,16 @@
       if (k !== 'Shift') e.preventDefault();
       return;
     }
-    if ((e.metaKey || e.ctrlKey) && now === 'K' && Object.keys(saved).length)
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && now === 'K' && Object.keys(saved).length)
       return use(quick.bind(null, false));
-    if (e.ctrlKey && e.altKey && e.code.startsWith('Key')) {
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && e.code.startsWith('Key')) {
       const id = Object.keys(saved).find((id) => saved[id].key === e.code.slice(3));
       if (id) return use(() => run(id));
     }
     if (k === 'Escape') {
       if (mode === 'reading') return use(() => handle('finish'));
       if (menu) return use(() => handle('close'));
+      if (mode === 'palette' && readingInPalette) return use(() => change('reading'));
       if (mode === 'palette') return use(() => handle('edit'));
       if (mode !== 'edit') return use(() => quick());
     }

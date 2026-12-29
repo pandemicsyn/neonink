@@ -294,8 +294,8 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 
 ### Save a command for next time
 
-- [ ] Name, find, edit, duplicate and delete a command. Let people add a shortcut, check for conflicts and run the same command from ⌘K. Save the steps, instructions and destination rule on this Mac, outside libraries. Leave audio, previous inputs, answers and credentials out.
-- [ ] Combine a selection, current note or new dictation with a format and optional source link, date or tag. Preview the result as a note or as Markdown. Support the current note, a chosen note, a new note, a private draft, the clipboard or choosing each time. Check identities, permissions and revisions again before applying.
+- [ ] Name, find, edit, duplicate and delete a command. Let people add a shortcut, check for conflicts with existing and VoiceOver shortcuts and run the same command from ⌘K. Save the steps, instructions and destination rule on this Mac, outside libraries. Leave audio, previous inputs, answers and credentials out.
+- [ ] Combine a selection, current note or new dictation with a format and optional source link, date or tag. Preview the result as a note or as Markdown. Support the current note, a chosen note, a new note, a private draft, the clipboard or choosing each time. Check for name conflicts and recheck identities, permissions and revisions before applying.
 - [ ] Try **Clip to research** and **Pick up tomorrow** locally. Use **Challenge this plan**, **Check my feedback**, **Draft a bug report**, **Draft Friday’s update** and **Wrap up a meeting** to test optional model steps. Keep private annotations private. Only a person can resolve or approve. A spoken recap is separate from [recording a meeting](#phase-3-take-meeting-notes).
 - [ ] Save a temporary reading setup for type, size, theme and sidebar visibility. Restore the previous view in the same window when reading ends.
 
