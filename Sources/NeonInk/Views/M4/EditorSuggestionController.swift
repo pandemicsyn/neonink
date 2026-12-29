@@ -10,6 +10,7 @@ extension EnvironmentValues {
 
 /// Where an editor gets suggestions. Nil when the note’s library hasn’t opted in.
 struct EditorSuggestionSource {
+    var usage: UsageHistory?
     let id: UUID
     let prepare: @MainActor () -> Void
     let suggest: @MainActor (SuggestionRequest) async -> String?
@@ -137,6 +138,7 @@ final class EditorSuggestionController: NSObject {
         request = nil
         show(text, at: anchor.caret, length: anchor.length)
         guard shown != nil else { return }
+        source.usage?.record([.shown: 1])
         revealWrappedLines()
         let help = explainedKeys ? "" : " Press Tab to insert or Escape to dismiss."
         explainedKeys = true
@@ -198,8 +200,10 @@ final class EditorSuggestionController: NSObject {
         guard let view, view.selectedRange().location == suggestion.caret, view.textStorage?.length == suggestion.length else { return }
         let end = suggestion.caret + suggestion.text.utf16.count
         applying = true
-        view.applyUndoableEdit(.init(replacementRange: NSRange(location: suggestion.caret, length: 0), replacementText: suggestion.text,
-                                     resultingSelection: NSRange(location: end, length: 0), actionName: "Insert Suggestion"))
+        if view.applyUndoableEdit(.init(replacementRange: NSRange(location: suggestion.caret, length: 0), replacementText: suggestion.text,
+                                        resultingSelection: NSRange(location: end, length: 0), actionName: "Insert Suggestion")) {
+            source.usage?.record([.accepted: 1, .acceptedWords: suggestion.text.usageWords])
+        }
         applying = false
         view.scrollRangeToVisible(view.selectedRange())
         changed()

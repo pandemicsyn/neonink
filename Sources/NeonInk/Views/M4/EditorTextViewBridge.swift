@@ -82,6 +82,41 @@ public final class MarkdownSourceTextView: NSTextView {
         needsDisplay = true
     }
 
+    weak var writingHistory: UsageHistory?
+
+    override public func insertText(_ input: Any, replacementRange: NSRange) {
+        guard let history = writingHistory, history.enabled, let storage = textStorage else {
+            super.insertText(input, replacementRange: replacementRange)
+            return
+        }
+        let range = replacementRange.location == NSNotFound ? (hasMarkedText() ? markedRange() : selectedRange()) : replacementRange
+        let before = storage.length
+        super.insertText(input, replacementRange: replacementRange)
+        guard range.location <= before, range.length <= before - range.location,
+              storage.length - (before - range.length) <= 1024,
+              let text = input as? String ?? (input as? NSAttributedString)?.string,
+              !text.isEmpty, storage.length == before - range.length + text.utf16.count else { return }
+        let buffer = storage.mutableString
+        // The common case checks two UTF-16 units, regardless of document size.
+        if let byte = text.utf8.first, byte < 128, text.utf8.count == 1 {
+            guard byte >= 48, CharacterSet.alphanumerics.contains(UnicodeScalar(byte)),
+                  buffer.character(at: range.location) == UInt16(byte) else { return }
+            if range.location > 0, let previous = UnicodeScalar(buffer.character(at: range.location - 1)) {
+                if CharacterSet.alphanumerics.contains(previous) { return }
+                if range.location >= 2, previous == "'" || previous == "’" || previous == "." {
+                    let context = buffer.substring(with: NSRange(location: range.location - 2, length: 2))
+                    history.typed((context + text).usageWords - context.usageWords)
+                    return
+                }
+            }
+            history.typed(1)
+            return
+        }
+        guard buffer.substring(with: NSRange(location: range.location, length: text.utf16.count)) == text else { return }
+        let prefix = range.location == 0 ? "" : buffer.substring(with: buffer.rangeOfComposedCharacterSequence(at: range.location - 1))
+        history.typed((prefix + text).usageWords - prefix.usageWords)
+    }
+
     override public func didChangeText() {
         refreshReopenedBody()
         super.didChangeText()
@@ -1402,6 +1437,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         coordinator.installObservers()
         EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
                                              document: documentID, theme: themeSnapshot)
+        textView.writingHistory = context.environment.writingHistory
         EditorSuggestionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.suggestionSource : nil,
                                              document: documentID, theme: themeSnapshot)
 
@@ -1446,6 +1482,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
         coordinator.syncPresentation(themeSnapshot)
         EditorCompletionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.completionSource : nil,
                                              document: documentID, theme: themeSnapshot)
+        textView.writingHistory = context.environment.writingHistory
         EditorSuggestionController.configure(textView, source: isEditable && context.environment.isEnabled ? context.environment.suggestionSource : nil,
                                              document: documentID, theme: themeSnapshot)
         coordinator.updateColumnInsets()

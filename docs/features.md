@@ -368,6 +368,16 @@ When you pause, Neon Ink sends up to 1,000 characters before the insertion point
 
 If suggestions stop, open **Settings → Suggestions** to see why.
 
+### Check usage and spending
+
+Open **Settings → Usage** and choose **7 days**, **30 days** or **This year**. Each period includes today. History starts when Neon Ink begins counting on this Mac. Opening, reading and typing counts cover the main workspace. They leave out separate windows for files opened from Finder.
+
+**Estimated spend** combines OpenRouter charges reported to Neon Ink with Exa’s local research estimate. A cancelled request can still cost money even if Neon Ink never receives its price. Check your provider’s bill for the final amount. Claude Code and Codex show requests and any token counts they report. Neon Ink counts Codex requests when it sends them to the helper. It counts Claude Code requests when the helper starts returning an answer, finishes successfully or reports tokens used. A sign-in error alone doesn’t count. Requests cancelled or timed out before that response are missing from the Claude Code totals. Local transcription has no per-minute charge.
+
+**Activity** separates estimated words typed from words accepted with Tab and words transcribed. A voice edit counts as applied when it changes the note. Undo leaves activity totals unchanged. Reading time includes Read and Live modes. It skips ten-second intervals with edits and pauses when the reader loses focus or you’re idle.
+
+Neon Ink keeps daily totals on this Mac, outside your libraries. Usage history contains no document names, text, prompts or audio. Turn off **Keep usage history on this Mac** to stop counting. Choose **Clear History…** to remove all periods. This leaves your research budget and provider accounts unchanged.
+
 ### Where attachments go
 
 Files already in this library stay where they are. Neon Ink copies other files into an `attachments` folder beside the note and saves pasted images there as PNG. The original files stay untouched. Other apps and people with access to that folder can see the copies.

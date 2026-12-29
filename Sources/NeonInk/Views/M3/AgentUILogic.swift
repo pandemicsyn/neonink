@@ -14,9 +14,11 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
     case agents
     case research
     case suggestions
+    case usage
 
     var title: String {
         switch self {
+        case .usage: "Usage"
         case .reading: "Reading"
         case .appearance: "Appearance"
         case .privacy: "Privacy"
@@ -28,6 +30,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
 
     var systemImage: String {
         switch self {
+        case .usage: "chart.bar"
         case .reading: "book"
         case .appearance: "paintpalette"
         case .privacy: "hand.raised"
@@ -39,6 +42,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
 
     private var keywords: String {
         switch self {
+        case .usage: "spending costs tokens history statistics"
         case .reading: "font typography typeface text size line spacing measure column width"
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
@@ -55,6 +59,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
 
     static func fromLaunchArgument(_ value: String) -> Self? {
         switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "usage": .usage
         case "reading", "typography": .reading
         case "appearance", "themes", "general", "icon", "app icon": .appearance
         case "privacy", "html", "reports", "privacy & reports": .privacy

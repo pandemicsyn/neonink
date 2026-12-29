@@ -16,7 +16,7 @@ final class EditorSuggestionTests: XCTestCase {
     private var reply: String? = " stop and copy those files again."
     private var suggestion: EditorSuggestionController { view.suggestion! }
 
-    private func host(_ text: String, caret: Int? = nil, live: Bool = false, width: CGFloat = 420, pause: Duration = .zero) {
+    private func host(_ text: String, caret: Int? = nil, live: Bool = false, width: CGFloat = 420, pause: Duration = .zero, usage: UsageHistory? = nil) {
         undoController = EditorUndoController()
         let theme = AppearancePreferences.default.snapshot(for: .light)
         coordinator = EditorTextViewBridge(
@@ -33,7 +33,7 @@ final class EditorSuggestionTests: XCTestCase {
         view.setPresentation(live ? LivePreviewDocument(fileURL: folder.appendingPathComponent("note.md"), libraryRoot: folder) : nil, theme: theme)
         view.replaceDocumentTextWithoutUndo(text, selection: .init(location: caret ?? text.utf16.count), clearUndoStack: true)
         undoController.recordSynchronizedText(text)
-        let source = EditorSuggestionSource(id: UUID(), prepare: {}, suggest: { [weak self] request in
+        let source = EditorSuggestionSource(usage: usage, id: UUID(), prepare: {}, suggest: { [weak self] request in
             self?.requests.append(request)
             return self?.reply
         })
@@ -59,6 +59,37 @@ final class EditorSuggestionTests: XCTestCase {
         layout.ensureLayout(for: layout.documentRange)
         let start = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: (view.string as NSString).range(of: text).location))
         return try XCTUnwrap(layout.textLayoutFragment(for: start)).layoutFragmentFrame.minY
+    }
+
+    func testUsageCountsCommittedCompositionAndJoinedWords() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = UsageHistory(stateURL: root.appendingPathComponent("state.json"))
+        host("")
+        view.writingHistory = history
+        view.setMarkedText("e", selectedRange: NSRange(location: 1, length: 0), replacementRange: view.selectedRange())
+        type("é")
+        for letter in "cole don't 3.14" { type(String(letter)) }
+        XCTAssertEqual(view.string, "école don't 3.14")
+        let rows = await history.rows(from: .now)
+        XCTAssertEqual(rows.first { $0.metric == .words }?.value, 3)
+    }
+
+    func testUsageSeparatesTypingFromAcceptedTextAndUndo() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let history = UsageHistory(stateURL: root.appendingPathComponent("state.json"))
+        host("If ", usage: history)
+        view.writingHistory = history
+        for letter in ["a", "n", "y", " ", "d", "i", "f", "f", "e", "r"] { type(letter) }
+        await suggest(typing: ",")
+        view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        undoController.undoManager.undo()
+        let rows = await history.rows(from: .now)
+        XCTAssertEqual(rows.first { $0.metric == .words }?.value, 2)
+        XCTAssertEqual(rows.first { $0.metric == .shown }?.value, 1)
+        XCTAssertEqual(rows.first { $0.metric == .accepted }?.value, 1)
+        XCTAssertEqual(rows.first { $0.metric == .acceptedWords }?.value, 6)
     }
 
     func testTabInsertsOneUndoStepAndTheNoteIsUntouchedBefore() async {

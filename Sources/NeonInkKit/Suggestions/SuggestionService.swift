@@ -34,6 +34,7 @@ public final class SuggestionService {
     }
 
     private var state = State()
+    @ObservationIgnored package var usage: UsageHistory?
     private let file: URL
     private let keys: any SuggestionKeyStore
     private let client: OpenRouterClient
@@ -258,6 +259,16 @@ public final class SuggestionService {
         return response
     }
 
+    private func measured<T>(_ metric: UsageMetric, _ kind: SuggestionServiceKind, _ work: @MainActor () async throws -> T) async rethrows -> T {
+        guard let usage else { return try await work() }
+        let name = switch kind {
+        case .openRouter: "OpenRouter · " + (model?.id ?? "Default")
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        }
+        return try await usage.measure(metric, provider: name, work)
+    }
+
     private func requestVoiceEdit(_ edit: VoiceEdit, kind: SuggestionServiceKind, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard allowed() else { throw CancellationError() }
         let system = VoiceEdit.system(instructions: voiceInstructions)
@@ -273,11 +284,11 @@ public final class SuggestionService {
                 try? update { $0.hasKey = false }
                 throw SuggestionError.key
             }
-            reply = try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
-                                                                       model: model, routing: routing, key: key, tokens: 8192, timeout: 60))
+            reply = try await measured(.voice, kind) { try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
+                                                                                                          model: model, routing: routing, key: key, tokens: 8192, timeout: 60)) }
         case .codex, .claude:
             guard let provider = external[kind] as? any VoiceEditProvider else { throw SuggestionError.unavailable }
-            reply = try await provider.edit(edit.prompt, system: system, allowed: allowed)
+            reply = try await measured(.voice, kind) { try await provider.edit(edit.prompt, system: system, allowed: allowed) }
         }
         guard allowed() else { throw CancellationError() }
         guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw SuggestionError.noAnswer }
@@ -321,11 +332,12 @@ public final class SuggestionService {
                 try? update { $0.hasKey = false }
                 throw SuggestionError.key
             }
-            let reply = try await client.complete(OpenRouterClient.request(request, model: model, routing: routing, key: key))
+            let reply = try await measured(.suggestions, .openRouter) { try await client.complete(OpenRouterClient.request(request, model: model, routing: routing, key: key)) }
             return SuggestionText.clean(reply, for: request, isWord: isWord)
         case .claude, .codex:
             guard let kind, let provider = external[kind] else { return nil }
-            return try await SuggestionText.clean(provider.reply(to: request, allowed: allowed), for: request, isWord: isWord)
+            let reply = try await measured(.suggestions, kind) { try await provider.reply(to: request, allowed: allowed) }
+            return SuggestionText.clean(reply, for: request, isWord: isWord)
         case nil: return nil
         }
     }

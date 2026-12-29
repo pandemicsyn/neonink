@@ -80,6 +80,53 @@ final class SuggestionToolTests: XCTestCase {
         } catch { return error as? SuggestionError }
     }
 
+    func testClaudeStartupDoesNotCountAsAnAnswer() async throws {
+        let provider = try claude(#"echo '{"type":"system"}'; exit 1"#)
+        let meter = RequestMeter()
+        _ = try? await RequestMeter.$current.withValue(meter) { try await provider.reply(to: request) }
+        XCTAssertFalse(meter.reading.withLock { $0.sent })
+    }
+
+    func testClaudeAssistantErrorBeforeRejectionDoesNotCount() async throws {
+        let provider = try claude("""
+        echo '{"type":"assistant","error":"authentication_failed"}'
+        echo '{"type":"result","is_error":true,"result":"Please run /login"}'
+        """)
+        let meter = RequestMeter()
+        let error = await RequestMeter.$current.withValue(meter) { await failure(provider) }
+        XCTAssertNotNil(error)
+        XCTAssertFalse(meter.reading.withLock { $0.sent })
+    }
+
+    func testClaudeRejectionDoesNotCountUnlessUsageWasReported() async throws {
+        for count in [nil, 0, 32] as [Int?] {
+            let usage = count.map { #","usage":{"input_tokens":\#($0)}"# } ?? ""
+            let provider = try claude(#"echo '{"type":"result","is_error":true,"result":"Please run /login"\#(usage)}'"#)
+            let meter = RequestMeter()
+            let error = await RequestMeter.$current.withValue(meter) { await failure(provider) }
+            XCTAssertNotNil(error)
+            XCTAssertEqual(meter.reading.withLock { $0.sent }, count == 32)
+        }
+    }
+
+    func testSubscriptionMetersOnlyCountTokensForTheirOwnRequest() async throws {
+        let updates = """
+        echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'$t'","tokenUsage":{"total":{"totalTokens":25}}}}'
+        echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"other","tokenUsage":{"total":{"totalTokens":200}}}}'
+        """
+        let codex = try codex(turn: updates + "\n" + codexAnswer)
+        let claude = try claude(#"echo '{"type":"result","result":"ok","usage":{"input_tokens":10,"output_tokens":6,"cache_read_input_tokens":13,"cache_creation_input_tokens":1}}'"#)
+        for (provider, expected) in [(codex as any SuggestionProvider, 25), (claude as any SuggestionProvider, 30)] {
+            let meter = RequestMeter()
+            _ = try await RequestMeter.$current.withValue(meter) { try await provider.reply(to: request) }
+            let reading = meter.reading.withLock { $0 }
+            XCTAssertTrue(reading.sent)
+            XCTAssertEqual(reading.tokens, expected)
+            XCTAssertNil(reading.dollars)
+        }
+        await codex.stop()
+    }
+
     func testRevokedVoiceEditNeverStartsATool() async throws {
         let providers: [any VoiceEditProvider] = [try claude("exit 1"), try codex(turn: codexAnswer)]
         for provider in providers {

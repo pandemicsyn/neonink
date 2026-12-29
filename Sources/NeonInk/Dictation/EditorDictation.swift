@@ -52,7 +52,11 @@ final class EditorDictation {
         }
     }
 
-    private(set) var phase = Phase.idle
+    private var recordedSeconds = 0
+    private(set) var phase = Phase.idle {
+        didSet { if phase == .finishing { recordedSeconds = max(0, Int(Date.now.timeIntervalSince(started).rounded())) } }
+    }
+
     private(set) var levels = Array(repeating: 0.0, count: 19)
     private(set) var started = Date.now
     private(set) var fallback = ""
@@ -323,6 +327,7 @@ final class EditorDictation {
                 guard phase == .finishing, valid(), !view.hasMarkedText() else { throw DictationFailure.interrupted }
                 if writer != nil {
                     guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DictationFailure.empty }
+                    store.usage.record([.recordings: 1, .seconds: recordedSeconds, .spokenWords: transcript.usageWords])
                     microphone = nil
                     fallback = transcript
                     phase = .retry
@@ -337,6 +342,7 @@ final class EditorDictation {
                 preview.close()
                 anchor.stop()
                 guard view.insertPlainLFText(text, replacing: range, actionName: "Dictate") else { throw DictationFailure.interrupted }
+                store.usage.record([.recordings: 1, .seconds: recordedSeconds, .spokenWords: transcript.usageWords])
             } catch {
                 if run == id {
                     store.showBanner((error as? DictationFailure)?.localizedDescription ?? "Dictation stopped. Check your microphone and speech model, then try again.", kind: .warning)
@@ -350,6 +356,8 @@ final class EditorDictation {
         let id = run
         let note = view.string
         let transcript = fallback
+        let usage = editor?.store?.usage
+        let epoch = usage?.epoch
         phase = .editing
         failure = nil
         let current: @MainActor () -> Bool = { [weak self] in
@@ -367,6 +375,7 @@ final class EditorDictation {
                 guard Self.apply(edit, in: view, current: current) else {
                     throw VoiceEdit.Failure.changed
                 }
+                if let usage, usage.epoch == epoch { usage.record([.edits: 1]) }
                 clear()
             } catch {
                 guard run == id else { return }

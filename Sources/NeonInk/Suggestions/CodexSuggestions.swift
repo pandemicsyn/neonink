@@ -23,6 +23,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
     private var turns: [String: Turn] = [:]
 
     private struct Turn {
+        let meter = RequestMeter.current
         var id: String?
         var text = ""
         /// The answer can arrive before anything is waiting for it.
@@ -257,8 +258,12 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         guard let server else { throw SuggestionError.unavailable }
         nextID += 1
         let id = nextID
+        let meter = method == "turn/start" ? RequestMeter.current : nil
         try server.send(["id": id, "method": method, "params": params]) { [weak self] in
-            guard cancellation?.isSet == true else { return true }
+            guard cancellation?.isSet == true else {
+                meter?.sent()
+                return true
+            }
             // It was never sent, so no reply is coming.
             Task { await self?.withdraw(id) }
             return false
@@ -324,6 +329,22 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         }
         guard let thread = message.params?.threadId, turns[thread] != nil else { return }
         switch method {
+        case "thread/tokenUsage/updated":
+            struct Update: Decodable {
+                struct Params: Decodable {
+                    struct Usage: Decodable {
+                        struct Total: Decodable { let totalTokens: Int }
+                        let total: Total
+                    }
+
+                    let tokenUsage: Usage
+                }
+
+                let params: Params
+            }
+            if let update = try? JSONDecoder().decode(Update.self, from: line) {
+                turns[thread]?.meter?.report(tokens: update.params.tokenUsage.total.totalTokens)
+            }
         case "item/agentMessage/delta": turns[thread]?.text += message.params?.delta ?? ""
         case "turn/completed":
             // Each thread is new and holds one turn, so this is always the answer to its request.

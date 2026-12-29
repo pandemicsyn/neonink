@@ -134,7 +134,15 @@ struct OpenRouterClient: Sendable {
     }
 
     func complete(_ request: URLRequest) async throws -> String {
-        let (data, status) = try await perform(request)
+        let (data, status) = try await perform(request, meter: RequestMeter.current)
+        if let meter = RequestMeter.current {
+            struct Receipt: Decodable {
+                struct Usage: Decodable { let total_tokens: Int?; let cost: Double? }
+                let usage: Usage
+            }
+            let usage = try? JSONDecoder().decode(Receipt.self, from: data).usage
+            meter.report(tokens: usage?.total_tokens, dollars: usage?.cost)
+        }
         let response = try? JSONDecoder().decode(Completion.self, from: data)
         let choice = response?.choices?.first
         // OpenRouter can report a provider’s failure inside a successful response, beside partial text.
@@ -166,9 +174,19 @@ struct OpenRouterClient: Sendable {
         return catalog.data.compactMap { $0.value?.model(today: today) }
     }
 
-    private func perform(_ request: URLRequest) async throws -> (Data, Int) {
-        do { return try await transport(request) }
-        catch is CancellationError { throw CancellationError() }
+    private func perform(_ request: URLRequest, meter: RequestMeter? = nil) async throws -> (Data, Int) {
+        // A timeout or cancellation may have reached the model. A refused
+        // connection or an explicit client rejection did not.
+        var potentiallyBilled = true
+        defer { if potentiallyBilled { meter?.sent() } }
+        do {
+            let result = try await transport(request)
+            if (400..<500).contains(result.1), result.1 != 408 { potentiallyBilled = false }
+            return result
+        } catch let error as URLError where [.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(error.code) {
+            potentiallyBilled = false
+            throw SuggestionError.unavailable
+        } catch is CancellationError { throw CancellationError() }
         catch let error as URLError where error.code == .cancelled { throw CancellationError() }
         catch { throw SuggestionError.unavailable }
     }

@@ -79,6 +79,7 @@ extension AppStore {
 
     /// Publication is final even if access changes before the main actor resumes.
     func finishCollect(_ draft: CollectDraft, location: NoteLocation, filename: String, permit: LibraryCreationPermit) {
+        usage.record([.articles: 1])
         let shouldScan = !permit.isRevoked
         if collectDraft === draft { collectDraft = nil }
         if shouldScan { scanLibrary(id: location.library.id, forceFullHash: false) }
