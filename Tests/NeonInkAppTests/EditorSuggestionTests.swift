@@ -206,6 +206,54 @@ final class EditorSuggestionTests: XCTestCase {
         XCTAssertTrue(view.string.hasPrefix("Intro text, stop and copy"))
     }
 
+    func testFoldingAboveAShortNoteMovesTheSuggestion() async throws {
+        let text = "# Folded\nhidden\nhidden too\n# Later\nend"
+        host(text, live: true)
+        await suggest(typing: ",")
+        let overlay = try XCTUnwrap(suggestion.overlay)
+        let before = overlay.frame.minY, height = view.frame.height
+        let regions = try await MarkdownFolds.parse(text).regions
+        let filter = LiveFoldFilter(view)
+        view.foldFilter = filter
+        filter.install(regions.filter { $0.label.utf16.lowerBound == 0 }.map(LiveFoldFilter.Body.init))
+        XCTAssertFalse(filter.hidden.isEmpty)
+        XCTAssertEqual(view.frame.height, height, "The height alone doesn’t reveal the move")
+        XCTAssertLessThan(overlay.frame.minY, before - 20)
+        let caret = view.convert(window.convertFromScreen(view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)), from: nil)
+        XCTAssertLessThan(abs(overlay.frame.minY + overlay.firstLineHeight - caret.maxY), 4)
+        let folded = overlay.frame.minY
+        filter.install([])
+        XCTAssertGreaterThan(overlay.frame.minY, folded + 20)
+    }
+
+    func testAnEditAboveGivesTheRoomBack() async throws {
+        for live in [false, true] {
+            for change in ["A new line of text above.\n", ""] {
+                host("## Plan\n\nIf any of them differ\n\nThe next paragraph.\n", caret: 30, live: live)
+                reply = " stop and copy those files again before anyone wipes the old disks or gives them away."
+                func gap() throws -> CGFloat { try top(of: "The next") - top(of: "If any") }
+                let before = try gap()
+                await suggest(typing: ",")
+                XCTAssertGreaterThan(try gap(), before + 10)
+                // As a finished image drop does, without moving the caret first.
+                let range = NSRange(location: 0, length: change.isEmpty ? 9 : 0)
+                view.textStorage?.replaceCharacters(in: range, with: change)
+                view.didChangeText()
+                XCTAssertNil(suggestion.text)
+                XCTAssertEqual(try gap(), before, accuracy: 1, "live: \(live), inserted: \(change.count)")
+            }
+        }
+    }
+
+    func testLinesWithAnyRightToLeftTextGetABubble() async throws {
+        for (text, answer) in [("TODO: שלום", " עולם"), ("שלום", " עולם"), ("Hello", " עולם"), ("Note: مرحبا", " again")] {
+            host(text, live: true)
+            reply = answer
+            await suggest(typing: ",")
+            XCTAssertFalse(try XCTUnwrap(suggestion.overlay, text).isInline, text)
+        }
+    }
+
     func testTableCellGetsABubbleAndKeepsItsRow() async throws {
         let text = "| Item | Count |\n| - | - |\n| Passport | 1 |\n\nEnd"
         host(text, caret: (text as NSString).range(of: "Passport").location + 8, live: true, width: 600)

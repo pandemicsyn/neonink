@@ -144,6 +144,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     /// A late image or diagram above the reader can change the height of
     /// everything preceding the viewport without moving the insertion point.
     private func refreshMedia(_ range: NSRange) {
+        defer { suggestionSpace?.onLayoutChange?() }
         guard let view, view.visibleRect.minY > 0,
               let position = MarkdownViewport.capture(in: view), position.offset >= NSMaxRange(range) else {
             refresh(range)

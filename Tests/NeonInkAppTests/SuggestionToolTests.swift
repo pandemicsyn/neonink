@@ -158,7 +158,7 @@ final class SuggestionToolTests: XCTestCase {
         }
         for (info, expected) in [
             (#""usageLimitExceeded""#, SuggestionError.usageLimit("Codex")), (#""unauthorized""#, .signedOut("Codex")),
-            (#""modelNotFound""#, .model), (#"{"httpConnectionFailed":{"httpStatusCode":500}}"#, .unavailable)
+            (#""modelNotFound""#, .outdated("Codex")), (#"{"httpConnectionFailed":{"httpStatusCode":500}}"#, .unavailable)
         ] {
             let provider = try codex(turn: failing(info))
             let problem = await failure(provider)
@@ -188,6 +188,15 @@ final class SuggestionToolTests: XCTestCase {
         }
         XCTAssertFalse(log("input").contains("differ"))
         XCTAssertTrue(log("input").contains(#""modelProvider":"openai""#))
+    }
+
+    func testSigningInAfterCodexGotReadyIsNoticedAtOnce() async throws {
+        let provider = try codex(turn: codexAnswer, account: #"'$([ -f "$LOG/in" ] && echo '{"type":"chatgpt"}' || echo null)'"#)
+        await provider.prepare()
+        try Data().write(to: folder.appendingPathComponent("in"))
+        let reply = try await provider.reply(to: request)
+        XCTAssertEqual(reply, "<fill> stop here</fill>")
+        await provider.stop()
     }
 
     func testAnInterruptedCodexAnswerIsNotUsed() async throws {

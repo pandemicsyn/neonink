@@ -58,6 +58,8 @@ private actor Router {
 private actor Endless: SuggestionProvider {
     private(set) var started = 0
     private(set) var cancelled = 0
+    private(set) var prepared = 0
+    func prepare() { prepared += 1 }
     func reply(to _: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard await allowed() else { throw CancellationError() }
         started += 1
@@ -302,6 +304,32 @@ final class SuggestionServiceTests: XCTestCase {
             XCTAssertEqual(cancelled, index + 1)
             XCTAssertNil(service.problem)
         }
+    }
+
+    func testTurningOnAMissingLibraryExplainsTheFolder() {
+        let service = SuggestionService(stateURL: folder.appendingPathComponent("state.json"), keys: keys,
+                                        registeredRoot: { [weak self] _ in self?.root }, liveRoot: { _ in nil },
+                                        client: OpenRouterClient { [router] in await router.send($0) })
+        XCTAssertThrowsError(try service.setOn(true, for: library)) { XCTAssertEqual($0 as? SuggestionError, .folder) }
+    }
+
+    func testTurningSuggestionsOffBeforeAHelperStartsLeavesItAlone() async throws {
+        let provider = Endless()
+        let service = SuggestionService(stateURL: folder.appendingPathComponent("state.json"), keys: keys, external: [.claude: provider],
+                                        registeredRoot: { [weak self] _ in self?.root }, liveRoot: { [weak self] _ in self?.root },
+                                        client: OpenRouterClient { [router] in await router.send($0) })
+        try await service.setKind(.claude)
+        try service.setOn(true, for: library)
+        service.prepare(for: library)
+        try service.setOn(false, for: library)
+        try await Task.sleep(for: .milliseconds(50))
+        var prepared = await provider.prepared
+        XCTAssertEqual(prepared, 0)
+        try service.setOn(true, for: library)
+        service.prepare(for: library)
+        for _ in 0..<200 where await provider.prepared == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        prepared = await provider.prepared
+        XCTAssertEqual(prepared, 1)
     }
 
     func testAKeyRemovedElsewhereCanBePastedAgain() async throws {

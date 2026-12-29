@@ -1,8 +1,8 @@
 import Foundation
 
 public enum SuggestionError: LocalizedError, Equatable {
-    case key, keychain, credits, busy, model, privacy, notAllowed, noAnswer, unavailable, storage, notChatGPT
-    case notInstalled(String), signedOut(String), usageLimit(String)
+    case key, keychain, credits, busy, model, privacy, notAllowed, noAnswer, unavailable, storage, notChatGPT, folder
+    case notInstalled(String), signedOut(String), usageLimit(String), outdated(String)
 
     public var errorDescription: String? {
         switch self {
@@ -13,11 +13,13 @@ public enum SuggestionError: LocalizedError, Equatable {
         case .model: "This model isn’t available. Choose another one."
         case .privacy: "OpenRouter has no provider for this model that meets your privacy settings. Choose another model."
         case .notAllowed: "OpenRouter blocked this request. Check your key’s restrictions and your OpenRouter privacy settings."
-        case .noAnswer: "This model didn’t return a suggestion. Choose another one."
+        case .noAnswer: "No suggestion came back. Try again. If that doesn’t help, choose another service or model."
         case .unavailable: "The service couldn’t be reached. Suggestions will resume when it’s back."
         case .storage: "Neon Ink couldn’t save Suggestions settings. Check your disk, then try again."
         case .notInstalled(let name): "Neon Ink couldn’t find \(name). Install it, then try again."
         case .usageLimit(let name): "You’ve reached your usage limit in \(name). Suggestions will resume after it resets."
+        case .folder: "Neon Ink can’t reach this library’s folder. Reconnect it, then try again."
+        case .outdated(let name): "\(name) can’t use the model Neon Ink asks for. Update \(name), then try again."
         case .notChatGPT: "Codex isn’t signed in with ChatGPT. Sign in with ChatGPT from Terminal, then try again."
         case .signedOut(let name): "\(name) isn’t signed in. Sign in from Terminal, then try again."
         }

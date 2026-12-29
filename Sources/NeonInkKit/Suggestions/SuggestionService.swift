@@ -123,7 +123,7 @@ public final class SuggestionService {
 
     public func setOn(_ on: Bool, for id: UUID) throws {
         guard on else { return try update { $0.libraries[id] = nil } }
-        guard let root = liveRoot(id) else { throw SuggestionError.storage }
+        guard let root = liveRoot(id) else { throw SuggestionError.folder }
         try update { $0.libraries[id] = root }
     }
 
@@ -176,7 +176,11 @@ public final class SuggestionService {
 
     public func prepare(for id: UUID) {
         guard isEnabled(for: id), !isPaused, let kind, let provider = external[kind] else { return }
-        Task { await provider.prepare() }
+        Task {
+            // Suggestions may have been turned off before this runs.
+            guard isEnabled(for: id), self.kind == kind else { return }
+            await provider.prepare()
+        }
     }
 
     private var isPaused: Bool { resumesAt.map { $0 > .now } ?? false }

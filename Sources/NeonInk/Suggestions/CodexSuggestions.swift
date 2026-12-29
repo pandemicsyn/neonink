@@ -15,7 +15,7 @@ actor CodexSuggestions: SuggestionProvider {
     private var connection: Task<[String], any Error>?
     /// Counts disconnections, so work begun before one can’t start or stop what comes after it.
     private var disconnections = 0
-    /// A thread waiting for the next request. Keeps its failure until someone asks.
+    /// A thread waiting for the next request.
     private var spare: Task<String, any Error>?
     private var expiry: Task<Void, Never>?
     private var nextID = 0
@@ -53,9 +53,18 @@ actor CodexSuggestions: SuggestionProvider {
 
     func reply(to request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         extendLife()
-        let waiting = spareThread()
+        return try await answer(within: timeout) { try await self.ask(request, on: self.takeThread(), allowed: allowed) }
+    }
+
+    /// Someone may have signed in or installed Codex since getting ready failed, so that failure gets one more try.
+    private func takeThread() async throws -> String {
+        let prepared = spare
         spare = nil
-        return try await answer(within: timeout) { try await self.ask(request, on: waiting.value, allowed: allowed) }
+        if let thread = try? await prepared?.value { return thread }
+        try Task.checkCancellation()
+        let fresh = spareThread()
+        spare = nil
+        return try await fresh.value
     }
 
     private func ask(_ request: SuggestionRequest, on thread: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
@@ -138,7 +147,11 @@ actor CodexSuggestions: SuggestionProvider {
             "baseInstructions": SuggestionPrompt.system, "developerInstructions": "", "config": config
         ])
         // Settings says who receives the text, so a setup that sends it elsewhere can’t be used.
-        guard started.modelProvider == Self.modelProvider else { throw SuggestionError.notChatGPT }
+        guard started.modelProvider == Self.modelProvider else {
+            // Start over next time, in case the setup has changed.
+            disconnect(SuggestionError.notChatGPT)
+            throw SuggestionError.notChatGPT
+        }
         return started.thread.id
     }
 
@@ -315,7 +328,7 @@ actor CodexSuggestions: SuggestionProvider {
              "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded": .usageLimit(tool.title)
         case "rateLimitExceeded", "serverOverloaded": .busy
         case "unauthorized": .signedOut(tool.title)
-        case "modelNotFound": .model
+        case "modelNotFound": .outdated(tool.title)
         default: .unavailable
         }
     }

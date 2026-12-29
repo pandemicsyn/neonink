@@ -51,6 +51,8 @@ final class EditorSuggestionController: NSObject {
         self.theme = theme
         self.pause = pause
         space = SuggestionSpace(in: view)
+        super.init()
+        space.onLayoutChange = { [weak self] in self?.layoutChanged() }
     }
 
     static func configure(_ view: MarkdownSourceTextView, source: EditorSuggestionSource?, document: String, theme: ResolvedThemeSnapshot) {
@@ -208,6 +210,13 @@ final class EditorSuggestionController: NSObject {
     /// Images loading above and room for wrapped lines both change the height of the note.
     @objc private func viewResized(_ notification: Notification) { reposition() }
 
+    /// Folding or a loaded image can move the line in a short note without changing the editor’s height.
+    func layoutChanged() {
+        guard shown != nil, !placing else { return }
+        view?.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        reposition()
+    }
+
     func reposition() {
         if shown != nil, !place() { close() }
     }
@@ -239,8 +248,8 @@ final class EditorSuggestionController: NSObject {
         let paragraph = storage.mutableString.paragraphRange(for: NSRange(location: shown.caret, length: 0))
         let rest = storage.mutableString.substring(with: NSRange(location: shown.caret, length: NSMaxRange(paragraph) - shown.caret))
         let attributes = attributes(at: shown.caret, in: paragraph)
-        // Text after the caret has to stay put, and right-to-left lines don’t end on the right.
-        let inline = rest.allSatisfy(\.isWhitespace) && !Self.isRightToLeft(storage.mutableString.substring(with: paragraph) + shown.text)
+        // Text after the caret has to stay put, and lines with right-to-left text may not end on the right.
+        let inline = rest.allSatisfy(\.isWhitespace) && !Self.hasRightToLeft(storage.mutableString.substring(with: paragraph) + shown.text)
         if inline {
             let afterSpace = shown.caret == paragraph.location || storage.mutableString.substring(with: NSRange(location: shown.caret - 1, length: 1)).allSatisfy(\.isWhitespace)
             overlay.setInline(shown.text, attributes: attributes, color: faint, indent: line.rect.minX, width: width, canWrapFirst: afterSpace)
@@ -315,14 +324,13 @@ final class EditorSuggestionController: NSObject {
         return NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? color : color.withAlphaComponent(0.7)
     }
 
-    private static func isRightToLeft(_ text: String) -> Bool {
-        for scalar in text.unicodeScalars {
-            switch scalar.value {
-            case 0x590...0x8FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: return true
-            default: if scalar.properties.isAlphabetic { return false }
+    private static func hasRightToLeft(_ text: String) -> Bool {
+        text.unicodeScalars.contains {
+            switch $0.value {
+            case 0x590...0x8FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF, 0x10800...0x10FFF, 0x1E800...0x1EFFF: true
+            default: false
             }
         }
-        return false
     }
 }
 
@@ -358,6 +366,7 @@ final class EditorSuggestionView: NSView {
     func setInline(_ text: String, attributes: [NSAttributedString.Key: Any], color: NSColor, indent: CGFloat, width: CGFloat, canWrapFirst: Bool) {
         bubble = nil
         let style = Self.style(attributes)
+        style.baseWritingDirection = .leftToRight
         style.firstLineHeadIndent = min(indent, max(0, width - 1))
         // A zero-width space lets the first word move down whole when it doesn’t fit.
         set((canWrapFirst ? "\u{200B}" : "") + text, attributes, style, color, width)

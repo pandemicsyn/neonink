@@ -41,7 +41,7 @@ struct SuggestionSettingsView: View {
                 }
             }.padding(24)
         }
-        .task(id: service.hasKey) {
+        .task(id: service.kind == .openRouter && service.hasKey) {
             if service.kind == .openRouter, service.hasKey, service.models.isEmpty { loadModels() }
         }
         .onChange(of: service.model) { testResult = nil }
