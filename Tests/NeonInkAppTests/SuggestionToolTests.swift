@@ -87,6 +87,17 @@ final class SuggestionToolTests: XCTestCase {
         XCTAssertFalse(meter.reading.withLock { $0.sent })
     }
 
+    func testClaudeRejectionDoesNotCountUnlessUsageWasReported() async throws {
+        for count in [nil, 0, 32] as [Int?] {
+            let usage = count.map { #","usage":{"input_tokens":\#($0)}"# } ?? ""
+            let provider = try claude(#"echo '{"type":"result","is_error":true,"result":"Please run /login"\#(usage)}'"#)
+            let meter = RequestMeter()
+            let error = await RequestMeter.$current.withValue(meter) { await failure(provider) }
+            XCTAssertNotNil(error)
+            XCTAssertEqual(meter.reading.withLock { $0.sent }, count == 32)
+        }
+    }
+
     func testSubscriptionMetersOnlyCountTokensForTheirOwnRequest() async throws {
         let updates = """
         echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'$t'","tokenUsage":{"total":{"totalTokens":25}}}}'

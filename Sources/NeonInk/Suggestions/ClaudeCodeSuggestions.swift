@@ -79,13 +79,17 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
             for await line in process.lines {
                 guard let message = try? JSONDecoder().decode(Message.self, from: line) else { continue }
                 // A process can exit with its input still in the pipe.
-                if message.type == "assistant" || message.type == "result" { RequestMeter.current?.sent() }
+                if message.type == "assistant" || (message.type == "result" && message.is_error != true) { RequestMeter.current?.sent() }
                 guard message.type == "result" else { continue }
                 if let meter = RequestMeter.current,
                    let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                    let usage = object["usage"] as? [String: Any] {
                     let counts = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].compactMap { usage[$0] as? Int }
-                    if !counts.isEmpty, counts.allSatisfy({ (0...1_000_000_000).contains($0) }) { meter.report(tokens: counts.reduce(0, +)) }
+                    if !counts.isEmpty, counts.allSatisfy({ (0...1_000_000_000).contains($0) }) {
+                        let total = counts.reduce(0, +)
+                        if total > 0 { meter.sent() }
+                        meter.report(tokens: total)
+                    }
                 }
                 let text = message.result ?? ""
                 if message.is_error == true { throw Self.problem(text) }
