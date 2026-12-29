@@ -1,0 +1,268 @@
+import Foundation
+import NeonInkCore
+import Observation
+
+public protocol SuggestionKeyStore: Sendable {
+    func load() async throws -> String?
+    func replace(with key: String?) async throws
+}
+
+public enum SuggestionServiceKind: String, Codable, CaseIterable, Sendable {
+    case openRouter, claude, codex
+}
+
+/// How OpenRouter picks between the companies that run a model.
+public enum SuggestionRouting: String, CaseIterable, Sendable {
+    case balanced, speed
+}
+
+/// Decides whether, where and how to ask for suggestions. Everything is off until someone
+/// chooses a service and turns on a library.
+@MainActor
+@Observable
+public final class SuggestionService {
+    private struct State: Codable, Equatable {
+        // A service from a newer version reads as off instead of losing the other settings.
+        var service: String?
+        var hasKey = false
+        var model: SuggestionModel?
+        var routing: String?
+        /// Tied to the folder, so a different folder at the same path has to opt in again.
+        var libraries: [UUID: LibraryRootIdentity] = [:]
+    }
+
+    private var state = State()
+    private let file: URL
+    private let keys: any SuggestionKeyStore
+    private let client: OpenRouterClient
+    private let external: [SuggestionServiceKind: any SuggestionProvider]
+    private let registeredRoot: (UUID) -> LibraryRootIdentity?
+    private let liveRoot: (UUID) -> LibraryRootIdentity?
+    private let isWord: (String) -> Bool
+    private var generation = 0
+    @ObservationIgnored private var active: [UUID: Task<String?, any Error>] = [:]
+    private var resumesAt: ContinuousClock.Instant?
+
+    /// The latest reason suggestions stopped, for Settings.
+    public private(set) var problem: SuggestionError?
+    public private(set) var changingKey = false
+    public private(set) var models: [SuggestionModel] = []
+    public private(set) var loadingModels = false
+
+    /// Models that have answered `SuggestionPrompt` well and quickly. The first available one is the default.
+    public static let recommendedModels = ["anthropic/claude-haiku-5.5", "openai/gpt-6-luna"]
+
+    public convenience init(
+        stateURL: URL, keys: any SuggestionKeyStore, external: [SuggestionServiceKind: any SuggestionProvider] = [:],
+        registeredRoot: @escaping (UUID) -> LibraryRootIdentity?, liveRoot: @escaping (UUID) -> LibraryRootIdentity?,
+        isWord: @escaping (String) -> Bool
+    ) {
+        self.init(stateURL: stateURL, keys: keys, external: external, registeredRoot: registeredRoot, liveRoot: liveRoot,
+                  isWord: isWord, client: OpenRouterClient())
+    }
+
+    init(
+        stateURL: URL, keys: any SuggestionKeyStore, external: [SuggestionServiceKind: any SuggestionProvider] = [:],
+        registeredRoot: @escaping (UUID) -> LibraryRootIdentity?, liveRoot: @escaping (UUID) -> LibraryRootIdentity?,
+        isWord: @escaping (String) -> Bool = { _ in true }, client: OpenRouterClient
+    ) {
+        file = stateURL.deletingLastPathComponent().appendingPathComponent("suggestions.json")
+        self.keys = keys
+        self.external = external
+        self.registeredRoot = registeredRoot
+        self.liveRoot = liveRoot
+        self.isWord = isWord
+        self.client = client
+        // Unreadable settings leave suggestions off. The next change replaces them.
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(State.self, from: data) { state = saved }
+    }
+
+    // MARK: - Settings
+
+    public var kind: SuggestionServiceKind? { state.service.flatMap(SuggestionServiceKind.init) }
+    public var hasKey: Bool { state.hasKey }
+    public var model: SuggestionModel? { state.model }
+    public var routing: SuggestionRouting { state.routing.flatMap(SuggestionRouting.init) ?? .speed }
+
+    /// Whether the chosen service has everything it needs.
+    public var isReady: Bool {
+        switch kind {
+        case .openRouter: state.hasKey && state.model != nil && !changingKey
+        case .claude, .codex: kind.flatMap { external[$0] } != nil
+        case nil: false
+        }
+    }
+
+    public func isOn(for id: UUID) -> Bool {
+        guard let granted = state.libraries[id] else { return false }
+        return registeredRoot(id)?.matches(granted) ?? true
+    }
+
+    public func isEnabled(for id: UUID) -> Bool { isReady && isOn(for: id) }
+
+    private func update(_ edit: (inout State) -> Void) throws {
+        var next = state
+        edit(&next)
+        guard next != state else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(next).write(to: file, options: .atomic)
+        } catch { throw SuggestionError.storage }
+        state = next
+        restart()
+    }
+
+    /// Drops anything in flight and forgets earlier problems.
+    private func restart() {
+        generation &+= 1
+        active.values.forEach { $0.cancel() }
+        problem = nil
+        resumesAt = nil
+    }
+
+    public func setKind(_ kind: SuggestionServiceKind?) async throws {
+        let previous = self.kind
+        try update { $0.service = kind?.rawValue }
+        if let previous, previous != kind { await external[previous]?.stop() }
+    }
+
+    public func setModel(_ model: SuggestionModel) throws { try update { $0.model = model } }
+
+    public func setRouting(_ routing: SuggestionRouting) throws { try update { $0.routing = routing.rawValue } }
+
+    public func setOn(_ on: Bool, for id: UUID) throws {
+        guard on else { return try update { $0.libraries[id] = nil } }
+        guard let root = liveRoot(id) else { throw SuggestionError.folder }
+        try update { $0.libraries[id] = root }
+    }
+
+    public func revoke(for id: UUID) { try? setOn(false, for: id) }
+
+    public func replaceKey(with value: String?) async throws {
+        guard !changingKey else { return }
+        let key = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let key, !Self.isValid(key) { throw SuggestionError.key }
+        changingKey = true
+        defer { changingKey = false }
+        restart()
+        // Settings and Keychain have to agree, even if one of them fails.
+        guard let key else {
+            try update { $0.hasKey = false }
+            do { try await keys.replace(with: nil) } catch {
+                try? update { $0.hasKey = true }
+                throw SuggestionError.keychain
+            }
+            return
+        }
+        do { try await keys.replace(with: key) } catch { throw SuggestionError.keychain }
+        do { try update { $0.hasKey = true } } catch {
+            try? await keys.replace(with: nil)
+            throw error
+        }
+        restart()
+    }
+
+    private static func isValid(_ key: String) -> Bool {
+        (1...512).contains(key.utf8.count) && key.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
+    /// Fetches the public model list and picks a default the first time.
+    public func loadModels() async throws {
+        guard !loadingModels else { return }
+        loadingModels = true
+        defer { loadingModels = false }
+        let latest = try await client.models()
+        models = latest
+        if let current = state.model {
+            // Prices and thinking controls change. Keep a model that left the list, so its error can explain why.
+            if let updated = latest.first(where: { $0.id == current.id }), updated != current { try setModel(updated) }
+        } else if let first = Self.recommendedModels.lazy.compactMap({ id in latest.first { $0.id == id } }).first {
+            try setModel(first)
+        }
+    }
+
+    // MARK: - Requests
+
+    public func prepare(for id: UUID) {
+        guard isEnabled(for: id), !isPaused, let kind, let provider = external[kind] else { return }
+        Task {
+            // Suggestions may have been turned off before this runs.
+            guard isEnabled(for: id), self.kind == kind else { return }
+            await provider.prepare()
+        }
+    }
+
+    private var isPaused: Bool { resumesAt.map { $0 > .now } ?? false }
+
+    private func isAllowed(for id: UUID) -> Bool {
+        guard isEnabled(for: id), let granted = state.libraries[id] else { return false }
+        return liveRoot(id)?.matches(granted) == true
+    }
+
+    /// `noteAllowed` covers what only the app knows, such as whether the note is excluded. It runs again just before sending.
+    public func suggest(_ request: SuggestionRequest, for id: UUID, noteAllowed: @escaping @MainActor () -> Bool = { true }) async -> String? {
+        guard isAllowed(for: id), noteAllowed(), !isPaused else { return nil }
+        let revision = generation
+        do {
+            let text = try await run(request) { [weak self] in
+                guard let self else { return false }
+                return revision == generation && isAllowed(for: id) && noteAllowed()
+            }
+            guard revision == generation, isEnabled(for: id) else { return nil }
+            problem = nil
+            return text
+        } catch {
+            guard revision == generation, !(error is CancellationError), !Task.isCancelled else { return nil }
+            let reason = error as? SuggestionError ?? .unavailable
+            problem = reason
+            resumesAt = .now + reason.pause
+            return nil
+        }
+    }
+
+    /// Sends sample text, never anything from a note.
+    public func test() async throws {
+        let sample = SuggestionRequest(before: "# Moving day\n\nPack the kitchen first. The boxes are in the", after: "\n")
+        let revision = generation
+        do {
+            guard try await run(sample, allowed: { [weak self] in revision == self?.generation }) != nil else { throw SuggestionError.noAnswer }
+            if revision == generation { restart() }
+        } catch let error as SuggestionError {
+            if revision == generation { problem = error }
+            throw error
+        }
+    }
+
+    /// Keeps hold of the request, so changing a setting stops it instead of only ignoring its answer.
+    private func run(_ request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
+        let id = UUID()
+        let task = Task { try await ask(request, allowed: allowed) }
+        active[id] = task
+        defer { active[id] = nil }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Checks `allowed` after every wait that comes before sending.
+    private func ask(_ request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String? {
+        switch kind {
+        case .openRouter:
+            let key: String?
+            do { key = try await keys.load() }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw SuggestionError.keychain }
+            try Task.checkCancellation()
+            guard allowed(), let model = state.model else { throw CancellationError() }
+            guard let key, Self.isValid(key) else {
+                // Someone removed it in Keychain Access. Offer to paste it again.
+                try? update { $0.hasKey = false }
+                throw SuggestionError.key
+            }
+            let reply = try await client.complete(OpenRouterClient.request(request, model: model, routing: routing, key: key))
+            return SuggestionText.clean(reply, for: request, isWord: isWord)
+        case .claude, .codex:
+            guard let kind, let provider = external[kind] else { return nil }
+            return try await SuggestionText.clean(provider.reply(to: request, allowed: allowed), for: request, isWord: isWord)
+        case nil: return nil
+        }
+    }
+}

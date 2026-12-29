@@ -25,6 +25,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     private let lists = LivePreviewLists()
     private var pendingTableRefresh: NSRange?
     private var active = NSNotFound
+    public weak var suggestionSpace: SuggestionSpace?
 
     public var isLoadingMedia: Bool { media.isLoading }
     /// Excludes diagrams, which can take long enough that nobody should wait for them.
@@ -143,6 +144,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     /// A late image or diagram above the reader can change the height of
     /// everything preceding the viewport without moving the insertion point.
     private func refreshMedia(_ range: NSRange) {
+        defer { suggestionSpace?.onLayoutChange?() }
         guard let view, view.visibleRect.minY > 0,
               let position = MarkdownViewport.capture(in: view), position.offset >= NSMaxRange(range) else {
             refresh(range)
@@ -243,6 +245,12 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
 
     public func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard range.length > 0, let storage = content.textStorage, NSMaxRange(range) <= storage.length else { return nil }
+        let paragraph = displayParagraph(storage, range: range)
+        guard let suggestionSpace else { return paragraph }
+        return suggestionSpace.paragraph(paragraph, range: range, storage: storage)
+    }
+
+    private func displayParagraph(_ storage: NSTextStorage, range: NSRange) -> NSTextParagraph? {
         if let block = media.block(at: range.location) {
             guard block.length <= LivePreviewMedia.maxMermaidSourceBytes else { return nil }
             return media.paragraph(storage.mutableString.substring(with: range), range: range, storage: storage, active: active)

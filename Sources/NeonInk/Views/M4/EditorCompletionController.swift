@@ -55,6 +55,8 @@ final class EditorCompletionController: NSObject {
         view.completion = source.map { EditorCompletionController(view: view, source: $0, document: document, theme: theme) }
     }
 
+    var isCompleting: Bool { token != nil }
+
     private var active: Bool {
         guard let view, let window = view.window, !window.isVisible || window.isKeyWindow else { return false }
         return view.isEditable && !view.hasMarkedText() && view.selectedRanges.count == 1 &&
@@ -254,6 +256,7 @@ final class EditorCompletionController: NSObject {
             hint.setFrameOrigin(NSPoint(x: 14, y: floor((footer - hint.frame.height) / 2)))
             list.addSubview(hint)
         }
+        view.suggestion?.close()
         panel = popup
         if window.isVisible { window.addChildWindow(popup, ordered: .above) }
         let center = NotificationCenter.default

@@ -261,6 +261,7 @@ public final class AppStore {
     // MARK: - M3 MCP Access & Library Sharing UI State
 
     @ObservationIgnored lazy var researchService = makeResearchService()
+    @ObservationIgnored lazy var suggestionService = makeSuggestionService()
     @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
     @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
 
@@ -2359,6 +2360,7 @@ public final class AppStore {
         discardFavorites(in: id)
         readingPositions.discard(in: id)
         try? researchService.revokeFolderGrant(for: id)
+        suggestionService.revoke(for: id)
         libraries = candidateLibraries
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil

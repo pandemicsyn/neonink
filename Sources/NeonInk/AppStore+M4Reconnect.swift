@@ -438,6 +438,7 @@ extension AppStore {
     func clearStaleStateAfterCleanRootReplacement(for libraryID: UUID, restartMonitor: Bool, queueAlreadyReset: Bool = false) {
         guard let index = libraries.firstIndex(where: { $0.id == libraryID }) else { return }
         try? researchService.revokeFolderGrant(for: libraryID)
+        suggestionService.revoke(for: libraryID)
         clearBlockedMismatchedRootState(for: libraryID)
         libraries[index].pendingReviewReset = queueAlreadyReset ? .inboxOnly : .queueAndInbox
         libraries[index].pendingCollectionIndex = UUID()

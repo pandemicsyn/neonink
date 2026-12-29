@@ -188,6 +188,7 @@ final class LiveFoldFilter: NSObject, @MainActor NSTextContentStorageDelegate {
         view.needsDisplay = true
         // Text can move under a pointer that stays still.
         view.modelHint?.refresh()
+        view.suggestion?.layoutChanged()
     }
 
     private func detach() {
