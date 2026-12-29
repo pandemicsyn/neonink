@@ -238,9 +238,11 @@ Speak a paragraph to add it where you started dictating, or tell an agent how to
 
 ### Phase 1. Dictate at the cursor
 
-- [ ] Let people start and stop dictation from the Edit menu or a configurable shortcut in Live and Source. Show when the microphone is on and preview words as they arrive. Escape cancels without changing the note.
-- [ ] Support interchangeable transcription providers. Start with Apple Speech by default and offer Parakeet Unified English as an optional download. Show its size and progress, allow cancellation and let people remove it later. Keep models outside library folders.
-- [ ] Keep audio on the Mac and discard it after transcription or cancellation. Insert the final transcript at the original cursor position without requiring an AI account.
+- [x] Let people start and stop dictation from the Edit menu or a configurable shortcut in Live and Source. Show when the microphone is on and preview words as they arrive. Escape cancels without changing the note.
+- [x] Support interchangeable transcription providers. Start with Apple Speech by default and offer Parakeet Unified English as an optional download. Show its size and progress, allow cancellation and let people remove it later. Keep models outside library folders.
+- [x] Keep audio on the Mac and discard it after transcription or cancellation. Insert the final transcript at the original cursor position without requiring an AI account.
+
+**Verified locally** with a warnings-as-errors build, the [dictation tests](Tests/NeonInkAppTests/DictationTests.swift) and synthetic speech through Apple Speech and Parakeet. The [dictation guide](docs/features.md#dictate-in-a-note) covers shortcuts and model downloads. A live microphone walkthrough on a signed build is still pending.
 
 ### Phase 2. Edit the open note by voice
 

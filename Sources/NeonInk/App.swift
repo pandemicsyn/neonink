@@ -551,6 +551,12 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(after: .textEditing) {
+            if coordinator.files.key == nil, store.noteDrafts.active == nil {
+                let voice = store.sourceEditor.dictation
+                Button(voice.title) { voice.toggle() }
+                    .keyboardShortcut(KeyEquivalent(voice.shortcut.first ?? "d"), modifiers: [.control, .shift])
+                    .disabled(!voice.active && !voice.available)
+            }
             Divider()
             if let file = coordinator.files.key {
                 Button("Find in Document…") { file.find() }.keyboardShortcut("f")

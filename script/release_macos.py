@@ -33,7 +33,7 @@ RESOURCE_BUNDLES = (
     "swift-crypto_Crypto.bundle", "swift-nio_NIOPosix.bundle",
 )
 THIRD_PARTY_PACKAGES = (
-    "sentry-cocoa",
+    "sentry-cocoa", "FluidAudio",
     "swift-sdk", "swift-nio", "swift-system", "swift-atomics", "swift-collections",
     "swift-crypto", "swift-asn1", "swift-log", "Yams",
 )
@@ -142,6 +142,7 @@ def base_info(version, build, commit):
             UTTypeConformsTo=[markdown],
             UTTypeTagSpecification={"public.filename-extension": ["mdown", "mkd"]},
         )],
+        NSMicrophoneUsageDescription="Neon Ink uses the microphone to turn your speech into text on this Mac.",
         CFBundleName="Neon Ink",
         CFBundleIconFile="Neon.icns",
         CFBundlePackageType="APPL",
@@ -247,6 +248,7 @@ def stage_app(stage, version, commit, identity, binary_dir):
             notice = checkout / notice_name
             if notice.is_file():
                 shutil.copy2(notice, licenses / f"{package}-{suffix}")
+    shutil.copy2(ROOT / ".build/checkouts/FluidAudio/ThirdPartyLicenses/fastcluster-LICENSE.md", licenses)
     build = appcast.build_number(version)
     info = base_info(version, build, commit)
     info.update(sentry_settings(identity))
@@ -263,8 +265,10 @@ def stage_app(stage, version, commit, identity, binary_dir):
     options = ["--options", "runtime", "--timestamp"] if identity != "-" else []
     helpers = framework / "Versions/Current"
     run("codesign", "--force", "--sign", identity, *options, "--identifier", HELPER_ID, cli)
-    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework, app):
+    for target in (helpers / "Autoupdate", helpers / "Updater.app", framework):
         run("codesign", "--force", "--sign", identity, *options, target)
+    permissions = ["--entitlements", ROOT / "script/NeonInk.entitlements"] if identity != "-" else []
+    run("codesign", "--force", "--sign", identity, *options, *permissions, app)
     run("codesign", "--verify", "--strict", "--deep", app)
     (stage / "Applications").symlink_to("/Applications")
     return info["CFBundleVersion"]
@@ -326,6 +330,9 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
             app = mount / "Neon Ink.app"
             run("codesign", "--verify", "--strict", "--deep", app)
             if identity != "-":
+                entitlements = read("codesign", "-d", "--entitlements", "-", "--xml", app)
+                if plistlib.loads(entitlements.encode()).get("com.apple.security.device.audio-input") is not True:
+                    raise SystemExit("The signed app needs microphone access for dictation.")
                 run("xcrun", "stapler", "validate", app)
             contents = app / "Contents"
             info = plistlib.loads((contents / "Info.plist").read_bytes())

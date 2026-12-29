@@ -452,6 +452,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         "swift-nio_NIOPosix.bundle",
     )
     EXPECTED_LICENSES = {
+        "FluidAudio": "LICENSE",
         "sentry-cocoa": "LICENSE.md",
         "swift-sdk": "LICENSE",
         "swift-nio": "LICENSE.txt",
@@ -514,6 +515,9 @@ class BuildAppPackagingTests(unittest.TestCase):
             checkout.mkdir()
             (checkout / license_name).write_text(f"{package} license")
         (self.root / ".build/checkouts/sentry-cocoa/THIRD_PARTY_NOTICES.md").write_text("Sentry notices")
+        fluid = self.root / ".build/checkouts/FluidAudio/ThirdPartyLicenses"
+        fluid.mkdir()
+        (fluid / "fastcluster-LICENSE.md").write_text("Fastcluster")
         for package in self.EXPECTED_NOTICE_PACKAGES:
             (self.root / ".build/checkouts" / package / "NOTICE.txt").write_text(f"{package} notices")
 
@@ -565,6 +569,8 @@ class BuildAppPackagingTests(unittest.TestCase):
         responses = {
             ("xcrun", "dwarfdump", "--uuid", contents / "MacOS/NeonInk"): uuid,
             ("xcrun", "dwarfdump", "--uuid", self.root / "NeonInk.dSYM"): symbol_uuid or uuid,
+            ("codesign", "-d", "--entitlements", "-", "--xml", contents.parent):
+                plistlib.dumps({"com.apple.security.device.audio-input": True}).decode(),
             ("otool", "-L", contents / "Helpers/neonink"): libraries,
         }
 
@@ -756,6 +762,7 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual(number, "1100.0.1")
         app = self.stage / "Neon Ink.app"
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        self.assertIn("microphone", info["NSMicrophoneUsageDescription"])
         self.assert_markdown_open_with(info)
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertEqual(info["LSMinimumSystemVersion"], "27.0")
@@ -796,13 +803,15 @@ class BuildAppPackagingTests(unittest.TestCase):
         self.assertEqual(signs, [
             (*options, "--identifier", "neonink", cli),
             *((*options, target) for target in (
-                framework / "Versions/Current/Autoupdate", framework / "Versions/Current/Updater.app", framework, app,
+                framework / "Versions/Current/Autoupdate", framework / "Versions/Current/Updater.app", framework,
             )),
+            (*options, "--entitlements", release.ROOT / "script/NeonInk.entitlements", app),
         ])
 
     def test_build_app_adhoc_signs_without_runtime_flags_or_sentry_when_dsn_unset(self):
         release.build_app(self.stage, "1.0.0-beta.1", "a" * 40, "-")
         info = plistlib.loads((self.stage / "Neon Ink.app/Contents/Info.plist").read_bytes())
+        self.assertIn("microphone", info["NSMicrophoneUsageDescription"])
         self.assert_markdown_open_with(info)
         self.assertEqual(info["LSMinimumSystemVersion"], release.appcast.MINIMUM_MACOS)
         self.assertNotIn("SUFeedURL", info)

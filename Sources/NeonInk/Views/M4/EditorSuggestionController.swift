@@ -70,9 +70,29 @@ final class EditorSuggestionController: NSObject {
         overlay?.removeFromSuperview()
     }
 
+    static func dictation(in view: MarkdownSourceTextView, theme: ResolvedThemeSnapshot) -> EditorSuggestionController {
+        let source = EditorSuggestionSource(id: UUID(), prepare: {}, suggest: { _ in nil })
+        return EditorSuggestionController(view: view, source: source, document: "", theme: theme)
+    }
+
+    func previewDictation(_ text: String, range: NSRange) -> Bool {
+        guard let view, let length = view.textStorage?.length, NSMaxRange(range) <= length,
+              !text.isEmpty, isVisible(range.location) else { close(); return false }
+        show(text, at: range.location, length: length)
+        guard let overlay, overlay.frame.maxY <= view.visibleRect.maxY - 76 else { close(); return false }
+        if theme.isDarkSurface, overlay.isInline {
+            overlay.wantsLayer = true
+            overlay.layer?.shadowColor = theme.colors.accent.nsColor.cgColor
+            overlay.layer?.shadowOffset = .zero
+            overlay.layer?.shadowOpacity = 0.65
+            overlay.layer?.shadowRadius = 4
+        }
+        return true
+    }
+
     private var active: Bool {
         guard let view, let window = view.window, !window.isVisible || window.isKeyWindow else { return false }
-        return view.isEditable && !view.hasMarkedText() && view.selectedRanges.count == 1 &&
+        return view.dictationPreview == nil && view.isEditable && !view.hasMarkedText() && view.selectedRanges.count == 1 &&
             view.selectedRange().length == 0 && window.firstResponder === view
     }
 
@@ -243,7 +263,7 @@ final class EditorSuggestionController: NSObject {
         placing = true
         defer { placing = false }
         guard let view, let shown, let overlay, let storage = view.textStorage, let width = view.textContainer?.size.width,
-              let line = line(at: shown.caret) else { return false }
+              shown.caret <= storage.length, let line = line(at: shown.caret) else { return false }
         let origin = view.textContainerOrigin
         let paragraph = storage.mutableString.paragraphRange(for: NSRange(location: shown.caret, length: 0))
         let rest = storage.mutableString.substring(with: NSRange(location: shown.caret, length: NSMaxRange(paragraph) - shown.caret))
@@ -263,7 +283,7 @@ final class EditorSuggestionController: NSObject {
         } else {
             require(nil)
             space.reserve(0, at: 0)
-            overlay.setBubble(shown.text, attributes: attributes, theme: theme, width: min(width, 440))
+            overlay.setBubble(shown.text, attributes: attributes, theme: theme, width: min(width, 440), tint: view.dictationPreview === self ? faint : nil)
             let size = overlay.bubbleSize
             let below = line.rect.maxY + origin.y + 3
             let above = line.rect.minY + origin.y - 3 - size.height
@@ -320,6 +340,7 @@ final class EditorSuggestionController: NSObject {
     }
 
     private var faint: NSColor {
+        if view?.dictationPreview === self { return theme.colors.accent.nsColor }
         let color = theme.colors.mutedText.nsColor
         return NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? color : color.withAlphaComponent(0.7)
     }
@@ -372,14 +393,14 @@ final class EditorSuggestionView: NSView {
         set((canWrapFirst ? "\u{200B}" : "") + text, attributes, style, color, width)
     }
 
-    func setBubble(_ text: String, attributes: [NSAttributedString.Key: Any], theme: ResolvedThemeSnapshot, width: CGFloat) {
+    func setBubble(_ text: String, attributes: [NSAttributedString.Key: Any], theme: ResolvedThemeSnapshot, width: CGFloat, tint: NSColor? = nil) {
         bubble = (theme.colors.readerBackground.nsColor, theme.colors.border.nsColor)
         let style = Self.style(attributes)
         style.firstLineHeadIndent = 0
         style.headIndent = 0
         // The editor's line spacing goes above each line and would leave the text low in the box.
         style.lineHeightMultiple = 1
-        set(text.trimmingCharacters(in: .whitespaces), attributes, style, theme.colors.mutedText.nsColor, max(40, width - 2 * Self.padding.width))
+        set(text.trimmingCharacters(in: .whitespaces), attributes, style, tint ?? theme.colors.mutedText.nsColor, max(40, width - 2 * Self.padding.width))
     }
 
     private static func style(_ attributes: [NSAttributedString.Key: Any]) -> NSMutableParagraphStyle {

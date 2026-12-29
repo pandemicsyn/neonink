@@ -444,6 +444,7 @@ public final class MarkdownSourceTextView: NSTextView {
     @objc private func researchSelectedText() { onResearchSelection?() }
 
     var completion: EditorCompletionController?
+    weak var dictationPreview: EditorSuggestionController?
     var suggestion: EditorSuggestionController?
     weak var modelHint: EditorModelHint?
 
@@ -479,6 +480,7 @@ public final class MarkdownSourceTextView: NSTextView {
     func closeSuggestions() {
         completion?.close()
         suggestion?.close()
+        dictationPreview?.close()
     }
 
     override public func viewDidMoveToWindow() {
@@ -706,6 +708,7 @@ public final class MarkdownSourceTextView: NSTextView {
     ) {
         completion?.reset()
         suggestion?.close()
+        dictationPreview?.close()
         let normalized = EditorSourceNormalizer.normalizeToLF(rawText)
         var position = preservingViewport ? MarkdownViewport.capture(in: self) : nil
         if let offset = position?.offset {
@@ -1721,7 +1724,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             }
 
             // A visible suggestion can need lines past the end of the note.
-            let viewportHeight = max(scrollView.contentSize.height, textView.suggestion?.requiredHeight ?? 0)
+            let viewportHeight = max(scrollView.contentSize.height, textView.dictationPreview?.requiredHeight ?? textView.suggestion?.requiredHeight ?? 0)
             if abs(textView.minSize.height - viewportHeight) > 1 {
                 textView.minSize = NSSize(width: 0, height: max(0, viewportHeight))
             }
@@ -1791,6 +1794,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             if isApplyingProgrammaticUpdate { textView?.closeSuggestions() }
             else if let text = undoController.lastSynchronizedText {
                 textView?.completion?.changed(text)
+                textView?.dictationPreview?.close()
                 textView?.suggestion?.changed()
             }
         }

@@ -16,6 +16,7 @@ enum MarkdownWorkspaceMode: String, Hashable {
 public final class AppEditorController {
     var newNoteFocus: DocumentID?
     let attachmentReceipts = AttachmentReceipts()
+    let dictation = EditorDictation()
 
     // MARK: - Removal Safety
 

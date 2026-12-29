@@ -105,6 +105,11 @@ struct ReaderTitleBar: ToolbarContent {
                         .help(ReaderWorkspaceCopy.documentModeHelp(capabilities: capabilities))
                     }
                     .visibilityPriority(.high)
+                    if capabilities.shouldDisplayEditorPane {
+                        ToolbarItem(placement: .primaryAction) {
+                            DictationMenu(voice: store.sourceEditor.dictation)
+                        }
+                    }
                 }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
                 ToolbarItem(placement: .primaryAction) {

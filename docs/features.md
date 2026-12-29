@@ -322,6 +322,20 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 - **Reconcile conflicting edits.** If the file changes while you’re editing, choose **Compare with Saved File** or **Later**. Choosing **Later** keeps your edits and reading status. **Diff** opens at the first change. Choose **Use Saved Change** on individual changes, undo a merge, or switch to **Edit Text**. Review the result and check the confirmation before **Save Changes to File**. Another change to the saved file requires a fresh review. **Discard Changes and Use Saved File…** requires separate confirmation.
 - **Future ideas.** Typewriter mode, slash commands, automatic list continuation, editing cells directly in the rendered grid, frontmatter editing, local revision history and HTML or PDF export.
 
+### Dictate in a note
+
+Open a Markdown note in a library and switch to **Live** or **Source**. Place the cursor where you want to write, or select the words you want to replace.
+
+1. Press **⌃⇧D** or choose **Start Dictation** from the microphone menu or **Edit**. Allow microphone access the first time.
+2. Wait for the microphone and timer, then speak. The colored words are a preview. Press **Escape** in the editor to cancel. Switching apps while the microphone is on cancels dictation too.
+3. Press the shortcut again or click **Insert**. The text goes where you started. **⌘Z** undoes the whole dictation.
+
+Open the microphone menu and choose **Dictation Settings** to change the shortcut or turn on **Hold shortcut to talk**. With that option on, release the keys to insert.
+
+**Apple Speech** uses your Mac’s language and may need to download language files. For English, you can also download **Parakeet Unified English** (about 610 MB) in Dictation Settings. Removing Parakeet switches back to Apple Speech.
+
+Both providers transcribe on your Mac. Neon Ink discards the audio and saves the inserted text like any other edit. Dictation works without a writing suggestions account.
+
 ### Get suggestions while you write
 
 Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears in a small box beside the line. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.
