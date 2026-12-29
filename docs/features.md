@@ -330,7 +330,7 @@ Open a Markdown note in a library and switch to **Live** or **Source**. Place th
 2. Wait for the microphone and timer, then speak. The colored words are a preview. Press **Escape** in the editor to cancel. Leaving the editor for another window, a new note or another app also cancels recording.
 3. Press the shortcut again or click **Insert**. The text goes where you started. **⌘Z** undoes the whole dictation.
 
-Open the microphone menu and choose **Dictation Settings** to change the shortcut or turn on **Hold shortcut to talk**. With that option on, release the keys to insert. The microphone stays on for up to 0.6 seconds after release to catch the end of your last word. Escape cancels immediately.
+Open the microphone menu and choose **Dictation Settings** to choose **⌃⇧D**, **⌃⇧M** or **⌃⇧V**, or turn on **Hold shortcut to talk** for both voice commands. With that option on, release the keys to insert. The microphone stays on for up to 0.6 seconds after release to catch the end of your last word. Escape cancels immediately.
 
 **Apple Speech** uses your Mac’s language and may need to download language files. For English, you can also download **Parakeet Unified English** (about 610 MB) in Dictation Settings. Removing Parakeet switches back to Apple Speech.
 
@@ -338,7 +338,7 @@ Both providers transcribe on your Mac. Neon Ink discards the audio and saves the
 
 ### Edit a note by voice
 
-In **Settings → Suggestions**, choose a writing service and turn on **Enable Edit by Voice**. You can leave automatic suggestions off. If you switch services or change your OpenRouter model, enable voice editing again for the new choice.
+In **Settings → Suggestions**, choose [OpenRouter, Claude Code or Codex](#get-suggestions-while-you-write) and turn on **Enable Edit by Voice**. You can leave automatic suggestions off. If you switch services or change your OpenRouter model, enable voice editing again for the new choice.
 
 When you finish a voice edit, Neon Ink sends the transcript, full note, selection and starting cursor position to your chosen service. Audio stays on your Mac. Ordinary dictation still works locally.
 
@@ -349,7 +349,7 @@ To set a writing style, open **Settings → Suggestions → Edit by Voice**. Ent
 3. Press **⌃⇧E** again or click **Apply**. If you use **Hold shortcut to talk**, release the keys. To cancel before sending, press **Escape** while recording.
 4. Neon Ink applies the changes and saves automatically. Press **⌘Z** once to undo the whole voice edit.
 
-If you type while the service is working, Neon Ink keeps your changes. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. Voice editing is unavailable for excluded notes and standalone files.
+If you type or the saved note changes while the service is working, Neon Ink keeps your changes and sets the response aside. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. Voice editing is unavailable for excluded notes and standalone files.
 
 ### Get suggestions while you write
 
