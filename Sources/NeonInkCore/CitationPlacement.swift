@@ -23,7 +23,11 @@ package enum CitationPlacement {
         return allows(NSRange(location: selection.location, length: 1), in: probe, replacing: true)
     }
 
-    package static func allows(_ selection: NSRange, in source: String, replacing: Bool = false) -> Bool {
+    package static func allows(_ selection: NSRange, in source: String) -> Bool {
+        allows(selection, in: source, replacing: false)
+    }
+
+    private static func allows(_ selection: NSRange, in source: String, replacing: Bool) -> Bool {
         guard source.utf8.count <= DocumentSource.defaultMaxRenderBytes,
               let bounds = Range(selection, in: source), replacing || !bounds.isEmpty,
               !source[bounds].contains(where: \.isNewline) else { return false }
@@ -40,14 +44,6 @@ package enum CitationPlacement {
 
         for block in Document(parsing: body, options: [.disableSmartOpts]).children {
             guard let range = block.range, range.lowerBound.line <= line, range.upperBound.line >= line else { continue }
-            // Only the original block must survive a caret insertion. cmark
-            // trims trailing spaces and empty list items have no text span.
-            // The second pass checks the probe's inline context.
-            if bounds.isEmpty {
-                if block is Paragraph { return true }
-                guard block is UnorderedList, let marker = raw.prefixMatch(of: #/^ {0,3}[-*+] +/#) else { return false }
-                return column > marker.output.utf8.count
-            }
             let paragraph: Paragraph
             let textColumn: Int
             if let prose = block as? Paragraph {
@@ -58,18 +54,31 @@ package enum CitationPlacement {
                 // marker at the start of this selection, keeping its end unchanged.
                 guard let list = block as? UnorderedList,
                       let item = list.listItems.first(where: { $0.range?.lowerBound.line == line }),
-                      item.checkbox == nil, item.childCount == 1,
-                      let prose = item.child(at: 0) as? Paragraph,
-                      prose.range?.lowerBound.line == line, prose.range?.upperBound.line == line,
+                      item.checkbox == nil,
                       let marker = raw.prefixMatch(of: #/^ {0,3}[-*+] +/#),
                       !raw[marker.range.upperBound...].hasPrefix("[") else { return false }
                 let content = marker.output.utf8.count + 1
+                // A fresh bullet followed by a space has no child paragraph yet.
+                if bounds.isEmpty, item.childCount == 0 { return column == content && marker.range.upperBound == raw.endIndex }
+                guard item.childCount == 1, let prose = item.child(at: 0) as? Paragraph,
+                      prose.range?.lowerBound.line == line, prose.range?.upperBound.line == line else { return false }
                 let markerColumn = raw.prefix(while: { $0 == " " }).count + 1
                 textColumn = !replacing && column == markerColumn ? content : column
-                guard textColumn >= content, end > textColumn else { return false }
+                guard textColumn >= content, bounds.isEmpty || end > textColumn else { return false }
                 paragraph = prose
             }
             for child in paragraph.children {
+                // A probe can obscure an entity or split a link into plain text.
+                // Check the original inline whenever the caret falls inside it.
+                // Inline boundaries and trailing spaces go to the probe instead.
+                if bounds.isEmpty {
+                    if child is SoftBreak || child is LineBreak { continue }
+                    guard let span = child.range else { return false }
+                    if span.lowerBound.line > line || span.upperBound.line < line ||
+                        (span.lowerBound.line == line && span.lowerBound.column >= textColumn) ||
+                        (span.upperBound.line == line && span.upperBound.column <= textColumn) { continue }
+                    guard child is Markdown.Text, span.lowerBound.line == line, span.upperBound.line == line else { return false }
+                }
                 guard let text = child as? Markdown.Text, let span = child.range,
                       span.lowerBound.line == line, span.upperBound.line == line,
                       span.lowerBound.column <= textColumn, span.upperBound.column >= end else { continue }
@@ -77,6 +86,7 @@ package enum CitationPlacement {
                     .prefix(span.upperBound.column - span.lowerBound.column)
                 return literal.elementsEqual(text.string.utf8)
             }
+            return bounds.isEmpty
         }
         return false
     }
