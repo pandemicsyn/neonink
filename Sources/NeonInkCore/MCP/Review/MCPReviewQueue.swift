@@ -429,12 +429,12 @@ public struct MCPReviewQueue: Sendable {
     /// On commit, serialize the check and move with verified submissions. Submit any
     /// automatic reviews after leaving this lock.
     func withNoPendingReviews<T>(
-        libraryID: UUID, paths: Set<String>, preview: Bool, perform: () throws -> T
+        paths: NoteMovePaths, preview: Bool, perform: () throws -> T
     ) throws -> T {
         func checked() throws -> T {
             var info = stat()
             if Darwin.lstat(pendingDirectoryURL.path, &info) == 0 || errno != ENOENT {
-                let batch = try readPendingBatch(forLibraryID: libraryID)
+                let batch = try readPendingBatch(forLibraryID: paths.libraryID)
                 guard !batch.incomplete, !batch.requests.contains(where: { paths.contains($0.path) }) else {
                     throw ItemOperationError.changed
                 }

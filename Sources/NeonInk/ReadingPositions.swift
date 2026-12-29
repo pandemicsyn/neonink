@@ -160,6 +160,15 @@ final class ReadingPositions {
         }
     }
 
+    /// Include held rows even before the first reader restore of this launch.
+    /// Recovery itself is a write and must never run during an agent preview.
+    func conflicts(with paths: NoteMovePaths) async throws -> Bool {
+        let stored = try await database.conflicts(with: paths)
+        return stored || pending.keys.contains(where: paths.occupiesDestination)
+            || (cached.map { $0.anchor != nil && paths.occupiesDestination($0.id) } ?? false)
+            || moves[paths.libraryID]?.blocked.contains(where: { paths.contains($0.relativePath) }) == true
+    }
+
     fileprivate func hasPendingSample(for id: DocumentID) -> Bool {
         pending[id] != nil
     }

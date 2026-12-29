@@ -92,13 +92,18 @@ struct MarkdownTarget: Sendable {
         return try standalone(url)
     }
 
+    static func standaloneID(for url: URL) -> DocumentID {
+        let key = SHA256.hash(data: Data(url.path.utf8)).withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }
+        return DocumentID(libraryID: UUID(uuid: key), relativePath: url.lastPathComponent)
+    }
+
     static func standalone(_ url: URL) throws -> Self {
         // Only the pinned editor services receive this context. Never register it with AppStore.
         let parent = url.deletingLastPathComponent()
         guard let root = LibraryRootIdentity.capture(at: parent) else { throw CocoaError(.fileReadNoPermission) }
-        let key = SHA256.hash(data: Data(url.path.utf8)).withUnsafeBytes { $0.loadUnaligned(as: uuid_t.self) }
-        let scope = LibraryRecord(id: UUID(uuid: key), displayName: url.lastPathComponent, rootPath: parent.path, exclusions: [], rootIdentity: root)
-        return Self(url: url, scope: scope, id: DocumentID(libraryID: scope.id, relativePath: url.lastPathComponent), connected: false)
+        let id = standaloneID(for: url)
+        let scope = LibraryRecord(id: id.libraryID, displayName: url.lastPathComponent, rootPath: parent.path, exclusions: [], rootIdentity: root)
+        return Self(url: url, scope: scope, id: id, connected: false)
     }
 
     func load() throws -> LoadedDocument {

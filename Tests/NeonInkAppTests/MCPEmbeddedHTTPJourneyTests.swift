@@ -645,13 +645,12 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
                     XCTAssertEqual(process.terminationStatus, 0)
                     return replies
                 }.value
-                let results = try replies.enumerated().map { index, line in
+                return try replies.enumerated().map { index, line in
                     let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], line)
                     XCTAssertEqual(reply["id"] as? Int, index + 1, line)
                     XCTAssertNil(reply["error"], line)
                     return try XCTUnwrap(reply["result"] as? [String: Any], line)
                 }
-                return results
             }
 
             func payload(_ result: [String: Any]) throws -> [String: Any] {

@@ -54,6 +54,10 @@ package final class ReadingPositionStore: Sendable {
         try await perform { try $0.contains(id) }
     }
 
+    package func conflicts(with paths: NoteMovePaths) async throws -> Bool {
+        try await perform { try $0.conflicts(with: paths) }
+    }
+
     package func save(_ changes: [DocumentID: ReadingAnchor], at date: Date = Date()) async throws {
         try await perform { try $0.save(changes.mapValues { ($0, date) }) }
     }
@@ -138,7 +142,7 @@ package final class ReadingPositionStore: Sendable {
             return DocumentFileStat(info, writeGeneration: nil).identity
         }
 
-        mutating func open(create: Bool) throws -> SearchDatabase? {
+        mutating func open(create: Bool, readOnly: Bool = false) throws -> SearchDatabase? {
             guard let directory = try AppStateFileStorage.openBaseDirectory(
                 at: url.deletingLastPathComponent(), createIfMissing: create
             ) else {
@@ -159,10 +163,15 @@ package final class ReadingPositionStore: Sendable {
                 original = try identity(in: directory)
             }
 
-            let db = try SearchDatabase(url: url)
+            let db = try SearchDatabase(url: url, readOnly: readOnly)
             guard let opened = try identity(in: directory), original == opened else { throw POSIXError(.ESTALE) }
             var version: Int64 = 0
             try db.run("PRAGMA user_version") { version = SearchDatabase.int64($0, 0) }
+            // Move previews must not create or migrate a position store.
+            if readOnly {
+                guard version == 2 else { throw CocoaError(.fileReadUnknown) }
+                return db
+            }
             if version == 0 {
                 var empty = true
                 try db.run("SELECT 1 FROM sqlite_schema LIMIT 1") { _ in empty = false }
@@ -245,6 +254,23 @@ package final class ReadingPositionStore: Sendable {
             let source = DocumentID(libraryID: move.libraryID, relativePath: SearchDatabase.text(row, 2))
             let target = DocumentID(libraryID: move.libraryID, relativePath: SearchDatabase.text(row, 3))
             return move.paths[source] == target
+        }
+
+        mutating func conflicts(with paths: NoteMovePaths) throws -> Bool {
+            if uncommitted.keys.contains(where: paths.occupiesDestination) { return true }
+            guard let db = try open(create: false, readOnly: true) else { return false }
+            let library = [paths.libraryID.uuidString]
+            var found = false
+            // Compare in Swift so non-ASCII filenames follow the volume's
+            // case rules too. Never load the private anchor text.
+            try db.run("SELECT path FROM positions WHERE library = ?", library) { row in
+                if paths.occupiesDestination(SearchDatabase.text(row, 0)) { found = true }
+            }
+            if found { return true }
+            try db.run("SELECT path, source, target FROM held_positions WHERE library = ?", library) { row in
+                if (0..<3).contains(where: { paths.contains(SearchDatabase.text(row, $0)) }) { found = true }
+            }
+            return found
         }
 
         mutating func contains(_ id: DocumentID) throws -> Bool {

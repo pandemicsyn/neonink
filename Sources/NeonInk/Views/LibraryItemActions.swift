@@ -946,19 +946,29 @@ extension AppStore {
         }
     }
 
-    func checkHistory(_ plan: LibraryItemPlan, naming: DocumentID? = nil, agent: Bool = false) async throws {
+    func checkHistory(_ plan: LibraryItemPlan, naming: DocumentID? = nil, agent: NoteMovePaths? = nil) async throws {
         try checkReady(plan.library, naming: naming)
         let id = plan.library.id
         guard let snapshot = latestSnapshotsByLibrary[id], plan.matchesSnapshot(snapshot) else { throw ItemOperationError.changed }
         // Agents already did a stricter read-only draft check. Never run
         // draft migration or recovery as a side effect of their preview.
-        if !agent { try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot) }
+        if agent == nil { try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot) }
         guard let destination = plan.destination else { return }
         guard let revisionReviewStore, let reviewInboxStore else {
             throw ItemWarning(message: "Review history is unavailable. Check the review storage warning before continuing.")
         }
         let notes = try await Set(privateNoteStore.allNotes(in: id).map(\.documentID))
         let threads = try await Set(sharedCommentStore.allThreads(in: id).map(\.documentID))
+        if let agent {
+            guard !snapshot.documents.keys.contains(where: agent.occupiesDestination),
+                  !notes.contains(where: agent.occupiesDestination), !threads.contains(where: agent.occupiesDestination),
+                  await !revisionReviewStore.hasHistoryAtDestination(agent),
+                  await !reviewInboxStore.hasHistoryAtDestination(agent),
+                  try await !readingPositions.conflicts(with: agent) else {
+                throw ItemHistoryConflict(path: agent.destination, destination: destination, isExistingDocument: false)
+            }
+            return
+        }
         for path in plan.mapping.values.sorted() where DocumentFormat.from(fileExtension: (path as NSString).pathExtension) != nil {
             let target = DocumentID(libraryID: id, relativePath: path)
             if snapshot.documents[target] != nil {
@@ -966,8 +976,8 @@ extension AppStore {
             }
             let tracked = await revisionReviewStore.hasTrackedRecord(for: target)
             let review = await reviewInboxStore.documentState(for: target)
-            let hasPosition = try await agent ? readingPositions.contains(target) : hasReadingPosition(target)
-            guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil, !hasPosition else {
+            guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil,
+                  try await !hasReadingPosition(target) else {
                 throw ItemHistoryConflict(path: path, destination: destination, isExistingDocument: false)
             }
         }

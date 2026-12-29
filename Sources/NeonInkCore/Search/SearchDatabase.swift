@@ -62,9 +62,9 @@ final class SQLiteConnection {
         return Version(local: sqlite3_total_changes64(handle), external: external)
     }
 
-    init(url: URL) throws {
+    init(url: URL, readOnly: Bool = false) throws {
         let parentDirectory = url.deletingLastPathComponent()
-        if !parentDirectory.path.isEmpty {
+        if !readOnly, !parentDirectory.path.isEmpty {
             try FileManager.default.createDirectory(
                 at: parentDirectory,
                 withIntermediateDirectories: true
@@ -72,7 +72,8 @@ final class SQLiteConnection {
         }
 
         var connection: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
+        let access = readOnly ? SQLITE_OPEN_READONLY : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
+        let flags = access | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW
         // Foundation strips /private from /private/var. SQLite's NOFOLLOW rejects
         // aliases in any path component, so resolve only the parent with realpath.
         guard let parent = Darwin.realpath(parentDirectory.path, nil) else {

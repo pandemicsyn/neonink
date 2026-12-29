@@ -1,7 +1,7 @@
 import Foundation
 import MCP
 @testable import NeonInk
-import NeonInkCore
+@testable import NeonInkCore
 @testable import NeonInkKit
 import NeonInkMCP
 import XCTest
@@ -466,6 +466,184 @@ extension MCPEmbeddedHTTPJourneyTests {
             var expected = before
             if !revokeBeforeMove { expected[new] = expected.removeValue(forKey: old) }
             XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.sharedRoot), expected)
+        }
+    }
+}
+
+extension MCPEmbeddedHTTPJourneyTests {
+    func testMoveRefusesOpenFinderNoteAndItsRecoveryDraftAfterClosing() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPMoveStandalone")
+        let (fixture, store, id) = (workspace.fixture, workspace.store, workspace.sharedLibraryID)
+        let windows = MarkdownWindows()
+        windows.store = store
+        windows.present = { _ in }
+        defer {
+            windows.windows.removeAll()
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: fixture.baseDir)
+        }
+        let before = try canonicalDirectorySnapshot(at: fixture.sharedRoot)
+        try await withEmbeddedService(for: store) { _, client, _ in
+            let args = self.moveArguments(id, fixture: fixture)
+            let preview = try await client.callTool("move_document", arguments: args)
+            var commit = args
+            commit["preview"] = .bool(false)
+            commit["preview_id"] = try XCTUnwrap(preview.payload["preview_id"], preview.rawText)
+
+            // A referring note was open before its parent became a library.
+            let url = fixture.sharedRoot.appendingPathComponent("index.md").resolvingSymlinksInPath()
+            let file = try MarkdownTarget.standalone(url)
+            let opened = try await windows.openIfStandalone(file, heading: nil)
+            XCTAssertTrue(opened)
+            let window = try XCTUnwrap(windows.windows[url])
+            try await self.expectRefusal(client, commit, "conflict")
+            await window.edit()
+            window.session.updateText("Private marker")
+            _ = await window.session.close()
+            windows.windows.removeAll()
+            try await self.expectRefusal(client, args, "conflict")
+            try await self.expectRefusal(client, commit, "conflict")
+            let drafts = await store.looseDrafts.listDrafts(forLibraryID: file.id.libraryID)
+            XCTAssertEqual(drafts.map(\.documentID), [file.id])
+            XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.sharedRoot), before)
+        }
+    }
+
+    func testMoveLeavesPendingFolderRecoveryAndHeldPositionsUntouched() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPMoveHeld")
+        let (fixture, store, id) = (workspace.fixture, workspace.store, workspace.sharedLibraryID)
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: fixture.baseDir)
+        }
+        let before = try canonicalDirectorySnapshot(at: fixture.sharedRoot)
+        let held = DocumentID(libraryID: id, relativePath: "notes/migration.md")
+        let old = DocumentID(libraryID: id, relativePath: "former.md")
+        try await withEmbeddedService(for: store) { _, client, _ in
+            let args = self.moveArguments(id, fixture: fixture)
+            let proposal = try await client.callTool("move_document", arguments: args)
+            var commit = args
+            commit["preview_id"] = try XCTUnwrap(proposal.payload["preview_id"], proposal.rawText)
+            commit["preview"] = .bool(false)
+            store.recoveringMoves.insert(id)
+            try await self.expectRefusal(client, commit, "conflict")
+            store.recoveringMoves.remove(id)
+            var receipt = WorkspaceMoveReceipt(generation: nil)
+            receipt.protectReviewPaths(in: [.init(
+                libraryID: id, wasInitialBaseline: false, reconnectedFromDisconnected: false,
+                baselinedDocuments: [], addedDocuments: [held], changedDocuments: [], renamedDocuments: [],
+                deletedDocuments: [], excludedDocuments: [], restoredDocuments: [], unchangedCount: 0, reconciledAt: Date()
+            )])
+            store.workspaceMoves[id] = receipt
+            try await self.expectRefusal(client, commit, "conflict")
+            XCTAssertEqual(store.workspaceMoves[id], receipt)
+            store.workspaceMoves[id] = nil
+
+            let positions = store.readingPositions.database
+            let rename = ReadingPositionStore.Rename([old: held], in: id, operationID: UUID(), stagedAt: Date())
+            let marker = ReadingAnchor(snippet: "Private marker")
+            positions.enqueueHeld([held: ((marker, Date()), rename)], retrying: []) { XCTFail($0.localizedDescription) }
+            positions.waitForWrites()
+            try await self.expectRefusal(client, args, "conflict")
+            try await self.expectRefusal(client, commit, "conflict")
+            let retained = try await positions.heldAnchor(for: held, after: rename)
+            XCTAssertEqual(retained, marker)
+            XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.sharedRoot), before)
+        }
+    }
+
+    func testMoveChecksOtherSpellingsOfTheDestinationOnCaseInsensitiveVolumes() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPMoveAliases")
+        let (fixture, store, id) = (workspace.fixture, workspace.store, workspace.sharedLibraryID)
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: fixture.baseDir)
+        }
+        let volume = try fixture.sharedRoot.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        try XCTSkipIf(volume.volumeSupportsCaseSensitiveNames == true, "Requires a case-insensitive volume.")
+        let before = try canonicalDirectorySnapshot(at: fixture.sharedRoot)
+        let library = try XCTUnwrap(store.library(for: id))
+        let alias = DocumentID(libraryID: id, relativePath: "notes/Migration.md")
+        let revision = DocumentRevisionHasher.sha256Hex(data: Data(fixture.initialPlanText.utf8))
+        try await withEmbeddedService(for: store) { _, client, _ in
+            var args = self.moveArguments(id, fixture: fixture)
+            let preview = try await client.callTool("move_document", arguments: args)
+            args["preview_id"] = try XCTUnwrap(preview.payload["preview_id"], preview.rawText)
+            args["preview"] = .bool(false)
+            let draft = EditorDraft(documentID: alias, baseRawData: Data(), editedText: "Private marker")
+            _ = try await store.editorDraftStore.save(draft)
+            try await self.expectRefusal(client, args, "conflict")
+            _ = try await store.editorDraftStore.discard(for: alias)
+            store.stopMCPReviewQueueMonitoring()
+            XCTAssertTrue(try store.mcpReviewQueue.submit(library: library, path: alias.relativePath, revision: revision))
+            try await self.expectRefusal(client, args, "conflict")
+            try store.mcpReviewQueue.removeLibrary(id)
+            let anchor = try XCTUnwrap(TextQuoteAnchor.capture(
+                in: fixture.initialPlanText, range: NSRange(location: 2, length: 9), surface: .markdownSource, revision: revision
+            ))
+            let record = try await store.privateNoteStore.createNote(documentID: alias, anchor: anchor, body: "Private marker")
+            try await self.expectRefusal(client, args, "conflict")
+            let retained = try await store.privateNoteStore.notes(for: alias)
+            XCTAssertEqual(retained, [record])
+            XCTAssertEqual(try canonicalDirectorySnapshot(at: fixture.sharedRoot), before)
+        }
+    }
+}
+
+extension MCPEmbeddedHTTPJourneyTests {
+    func testMoveWhileWaitingForDiskAllowsReadingButStopsForNewReviewWork() async throws {
+        let workspace = try await bootstrapBaselinedWorkspace(prefix: "MCPMoveWhileReading")
+        let (fixture, store, id) = (workspace.fixture, workspace.store, workspace.sharedLibraryID)
+        defer {
+            store.shutdownMonitoring()
+            try? FileManager.default.removeItem(at: fixture.baseDir)
+        }
+        let handler = store.makeMCPToolHandler()
+        let identity = try XCTUnwrap(store.latestSnapshotsByLibrary[id]?.scannedRootIdentity)
+        let old = DocumentID(libraryID: id, relativePath: "plans/migration.md")
+        let reading = DocumentID(libraryID: id, relativePath: "notes/archive.md")
+        let revision = DocumentRevisionHasher.sha256Hex(data: Data(fixture.initialPlanText.utf8))
+        func request(_ previewID: String? = nil) -> MCPMoveDocumentRequest {
+            MCPMoveDocumentRequest(
+                libraryID: id, path: old.relativePath, destinationPath: "notes/migration.md", expectedRevision: revision,
+                preview: previewID == nil, previewID: previewID
+            )
+        }
+        let preview = try await handler.moveDocument(request())
+        for startDraft in [true, false] {
+            let fd = try LibraryMutationLock.acquire(root: identity, stateURL: fixture.stateURL, exclusive: true, timeout: 1)
+            let pending = Task { try await handler.moveDocument(request(preview.previewID)) }
+            let waiting = await waitUntil(timeout: 1) { store.pendingMove != nil }
+            XCTAssertTrue(waiting)
+            if startDraft {
+                let key = DocumentReviewFormatting.documentKey(for: old)
+                let selection = ReviewSelectionContext(
+                    selectionID: "sample", documentID: key, revision: .init(revision: revision, revisionGeneration: 1), quote: "Migration"
+                )
+                store.reviewDraftSession.draftStore.openComposer(for: key, selection: selection)
+                store.reviewDraftSession.draftStore.updateComposerBody("Private marker", for: key)
+            } else {
+                store.openDocument(reading)
+                await store.loadTask?.value
+            }
+            await Task.yield()
+            close(fd)
+            if startDraft {
+                do {
+                    _ = try await pending.value
+                    XCTFail("A draft started while waiting for the file lock.")
+                } catch let error as MCPToolExecutionError {
+                    XCTAssertEqual(error.code, .conflict)
+                }
+                XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.planURL.path))
+                store.reviewDraftSession.draftStore = .init()
+            } else {
+                let result = try await pending.value
+                XCTAssertTrue(result.applied)
+                XCTAssertTrue(result.remainingRepairs.isEmpty)
+                XCTAssertEqual(result.repairs.map(\.path), ["index.md"])
+                XCTAssertEqual(store.currentDocumentID, reading)
+            }
         }
     }
 }

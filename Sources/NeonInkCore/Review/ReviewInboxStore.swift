@@ -1271,6 +1271,10 @@ public actor ReviewInboxStore {
         storage.document(documentID)?.toPublicState()
     }
 
+    package func hasHistoryAtDestination(_ paths: NoteMovePaths) -> Bool {
+        storage.libraries[paths.libraryID]?.documents.keys.contains(where: paths.occupiesDestination) == true
+    }
+
     public func libraryState(for libraryID: UUID) -> ReviewLibraryState? {
         storage.libraries[libraryID]?.publicState
     }

@@ -322,7 +322,7 @@ public final class AppEditorController {
 
     @ObservationIgnored private var controllerGeneration: UInt64 = 0
     private var openingDocumentID: DocumentID?
-    @ObservationIgnored private var pendingRenameTargetID: DocumentID?
+    private var pendingRenameTargetID: DocumentID?
     @ObservationIgnored private var pendingReaderJump: PendingReaderJump?
     @ObservationIgnored private var savedComparisonJump: PendingReaderJump?
     @ObservationIgnored private var activeLibraryRootPath: String?
@@ -582,7 +582,7 @@ public final class AppEditorController {
             }
         }
 
-        if let pendingCloseDoc = pendingCloseDocuments.values.first(where: { $0.libraryID == libraryID }) {
+        if pendingCloseCount > 0, let pendingCloseDoc = pendingCloseDocuments.values.first(where: { $0.libraryID == libraryID }) {
             return .pendingClose(pendingCloseDoc)
         }
 
@@ -603,17 +603,17 @@ public final class AppEditorController {
             return .editorOperationInFlight(docID)
         }
 
-        if let activeExternalRenameDoc = activeExternalRenameDocuments.values.first(where: { $0.libraryID == libraryID }) {
+        if activeExternalRenameCount > 0, let activeExternalRenameDoc = activeExternalRenameDocuments.values.first(where: { $0.libraryID == libraryID }) {
             return .editorOperationInFlight(activeExternalRenameDoc)
         }
 
-        if renameTask.isRunning,
+        if pendingRenameTargetID != nil || renameTask.isRunning,
            let docID = pendingRenameTargetID ?? renameTask.documentID ?? session.documentID,
            docID.libraryID == libraryID {
             return .editorOperationInFlight(docID)
         }
 
-        if draftActionTask.isRunning,
+        if isDraftActionInFlight || draftActionTask.isRunning,
            let docID = draftActionTask.documentID ?? session.documentID,
            docID.libraryID == libraryID {
             return .editorOperationInFlight(docID)

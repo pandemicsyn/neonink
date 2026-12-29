@@ -9,7 +9,7 @@ package struct MCPDocumentMovePlan: Sendable {
     package let previewID: String
     package let changes: [MCPMoveDocumentResponse.LinkChange]
     private let repairIDs: Set<Int>
-    package let paths: Set<String>
+    package let paths: NoteMovePaths
     private let stateURL: URL
     private let queue: MCPReviewQueue
     private let reauthorize: @Sendable () throws -> LibraryRecord
@@ -82,10 +82,13 @@ package struct MCPDocumentMovePlan: Sendable {
         }
         let repairIDs = Set(affected.compactMap { $0.replacement == nil ? nil : $0.id })
         let repairPaths = Set(impact.selected(repairIDs).keys)
-        let paths = repairPaths.union([request.path, request.destinationPath])
+        let paths = NoteMovePaths(
+            libraryID: library.id, source: request.path, destination: request.destinationPath,
+            repairs: repairPaths, caseSensitive: impact.caseSensitive
+        )
         try Self.checkPaths(repairPaths, destination: request.destinationPath, in: library)
-        try Self.checkDrafts(paths, in: library.id, stateURL: stateURL)
-        try queue.withNoPendingReviews(libraryID: library.id, paths: paths, preview: true) {}
+        try EditorDraftStore(stateURL: stateURL).checkMoveDrafts(paths)
+        try queue.withNoPendingReviews(paths: paths, preview: true) {}
 
         self.request = request
         self.impact = impact
@@ -131,15 +134,10 @@ package struct MCPDocumentMovePlan: Sendable {
         }
     }
 
-    private static func checkDrafts(_ paths: Set<String>, in library: UUID, stateURL: URL) throws {
-        let drafts = EditorDraftStore(stateURL: stateURL)
-        try drafts.checkBetaRepairs(Array(paths), in: library)
-        for path in paths {
-            try drafts.requireNoDraft(DocumentID(libraryID: library, relativePath: path))
-        }
-    }
-
-    package func commit(source: DocumentSnapshot, checkWorkspace: @escaping @Sendable () throws -> Void) throws -> LinkImpact.MoveResult {
+    package func commit(
+        source: DocumentSnapshot, checkStandaloneDrafts: @escaping @Sendable () throws -> Void = {},
+        checkWorkspace: @escaping @Sendable () throws -> Void
+    ) throws -> LinkImpact.MoveResult {
         let library = impact.plan.library
         guard !request.preview, source.id == DocumentID(libraryID: library.id, relativePath: request.path),
               source.revision == request.expectedRevision else { throw ItemOperationError.changed }
@@ -150,15 +148,16 @@ package struct MCPDocumentMovePlan: Sendable {
                 return try reauthorize()
             },
             willMove: {
-                try Self.checkPaths(paths, destination: request.destinationPath, in: library)
-                try Self.checkDrafts(paths, in: library.id, stateURL: stateURL)
+                try Self.checkPaths(paths.affected, destination: request.destinationPath, in: library)
+                try EditorDraftStore(stateURL: stateURL).checkMoveDrafts(paths)
+                try checkStandaloneDrafts()
                 try checkWorkspace()
                 _ = try reauthorize()
             },
             didMove: { try? edits.appendMove(request, source: source, in: library) },
             didRepair: { try? edits.append($0, in: library, metadata: request.meta) }
         )
-        return try queue.withNoPendingReviews(libraryID: library.id, paths: paths, preview: false) {
+        return try queue.withNoPendingReviews(paths: paths, preview: false) {
             try impact.execute(repairIDs, stateURL: stateURL, agent: gates, afterMove: {})
         }
     }
