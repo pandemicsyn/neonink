@@ -92,6 +92,7 @@ struct DictationOverlay: View {
                         Spacer()
                         Button("Cancel") { voice.cancel() }.keyboardShortcut(.cancelAction)
                         Button(voice.attempted ? "Retry" : "Send") { voice.send() }
+                            .disabled(!voice.available)
                             .buttonStyle(.borderedProminent).tint(accent)
                     }
                 }
