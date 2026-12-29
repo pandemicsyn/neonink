@@ -364,11 +364,18 @@ final class WorkspaceCreationJourneyTests: XCTestCase {
         XCTAssertEqual(matches.rows.count, 2)
         let cursor = QuickOpenStore()
         store.quickOpen()
-        cursor.id = matches.selectedRow(preferred: nil)?.id
-        let submit = { cursor.submit(in: matches, open: store.openQuickOpenResult) }
+        cursor.query = "Route.md"
+        cursor.scope = .all
+        cursor.selection = cursor.list(in: store).first
+        let submit = {
+            cursor.submit(in: cursor.list(in: store)) { action in
+                guard case let .open(id) = action else { return XCTFail("Expected a file.") }
+                store.openQuickOpenResult(id)
+            }
+        }
         let expected = try XCTUnwrap(matches.rows.last?.id)
-        XCTAssertNotEqual(cursor.id, expected)
-        XCTAssertEqual(cursor.move(by: 1, in: matches), expected)
+        XCTAssertNotEqual(cursor.selection, .open(expected))
+        XCTAssertEqual(cursor.move(by: 1, in: cursor.list(in: store)), .open(expected))
         // The submit action was installed before the user moved the highlight.
         submit()
         try await waitUntil { store.loadedDocument?.id == expected }

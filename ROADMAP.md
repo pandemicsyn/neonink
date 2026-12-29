@@ -282,9 +282,9 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 
 ### Find notes, actions and settings
 
-- [ ] Keep Quick Open fast and local. Put familiar files first, distinguish matching names by library and path, and show recent notes and a few useful actions at rest. Let people narrow to commands with `>` and jump to headings with `#`. Preserve scope, text search, offline states and ⌘Return for Finder.
-- [ ] Reveal actions for a result with the keyboard or a click. Offer a local preview, link insertion, adding a thought and catching up on a change where available. Preserve the current paragraph and unsaved work. Reading a change leaves review decisions alone.
-- [ ] Open a specific settings pane by name or everyday phrasing. Preview text size and theme, apply explicitly or restore the previous view with Escape. Explain why a writing tool is unavailable. Keep sharing and account changes in Settings.
+- [x] Keep Quick Open fast and local. Put familiar files first, distinguish matching names by library and path, and show recent notes and a few useful actions at rest. Let people narrow to commands with `>` and jump to headings with `#`. Preserve scope, text search, offline states and ⌘Return for Finder.
+- [x] Reveal actions for a result with the keyboard or a click. Offer a local preview, link insertion, adding a thought and catching up on a change where available. Preserve the current paragraph and unsaved work. Reading a change leaves review decisions alone.
+- [x] Open a specific settings pane by name or everyday phrasing. Preview text size and theme, apply explicitly or restore the previous view with Escape. Explain why a writing tool is unavailable. Keep sharing and account changes in Settings.
 
 ### Ask about notes and work with selected words
 

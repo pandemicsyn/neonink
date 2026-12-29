@@ -283,7 +283,7 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .help("Quick Open (⌘K)")
             .accessibilityLabel("Quick Open")
-            .accessibilityHint("Search and open any document across your libraries")
+            .accessibilityHint("Find notes, actions and settings")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)

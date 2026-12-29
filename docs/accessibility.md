@@ -4,7 +4,9 @@
 
 On first launch, press Return for **Get started**. Use **←** and **→** to preview themes and Return to continue. **Mute music** and **Pause motion** are separate controls.
 
-Press **⌘K** to find a document by name or path. Use the arrow keys to select a match and Return to open it. Escape closes Quick Open without changing documents. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. The complete path appears below the list. Press **⌘Return** to reveal that file in Finder.
+Press **⌘K** for [Quick Open](features.md#quick-open). Type a name or path, press ↑ or ↓ to select a match and Return to open it. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. Press **⌘Return** to reveal the selected file in Finder.
+
+At the end of your search, press → to preview the selected file and see its actions. Press Escape to go back one step. From the results, Escape closes Quick Open. Type `>` for commands or `#` for headings. In a theme or text size preview, press ← or → to try a change, Return to apply it or Escape to cancel.
 
 ## Find documents
 

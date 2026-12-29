@@ -4,7 +4,26 @@ import Markdown
 /// Restrict edits to literal text directly inside a top-level paragraph or simple bullet.
 /// Positions from cmark are one-based UTF-8 columns, unlike AppKit selections.
 package enum CitationPlacement {
-    package static func allows(_ selection: NSRange, in source: String) -> Bool {
+    /// Inserting a link replaces its label. Unlike an appended citation, it must
+    /// never consume a bullet or turn an existing block marker into plain text.
+    package static func allowsLink(_ selection: NSRange, in source: String) -> Bool {
+        guard selection.length == 0 else { return allows(selection, in: source, replacing: true) }
+        guard let caret = Range(selection, in: source)?.lowerBound,
+              caret >= (MarkdownMetadata.frontmatterRange(in: source)?.upperBound ?? source.startIndex)
+        else { return false }
+
+        // A probe alone can hide a heading, list marker or fence. Check the
+        // original line first, including a caret before the indentation.
+        let line = source[source.lineRange(for: caret..<caret)].prefix { !$0.isNewline }
+        if let first = line.firstIndex(where: { !$0.isWhitespace }), caret <= first {
+            guard allows(NSRange(first..<source.index(after: first), in: source), in: source, replacing: true) else { return false }
+        }
+        var probe = source
+        probe.insert("x", at: caret)
+        return allows(NSRange(location: selection.location, length: 1), in: probe, replacing: true)
+    }
+
+    package static func allows(_ selection: NSRange, in source: String, replacing: Bool = false) -> Bool {
         guard source.utf8.count <= DocumentSource.defaultMaxRenderBytes,
               let bounds = Range(selection, in: source), !bounds.isEmpty,
               !source[bounds].contains(where: \.isNewline) else { return false }
@@ -38,7 +57,7 @@ package enum CitationPlacement {
                       !raw[marker.range.upperBound...].hasPrefix("[") else { return false }
                 let content = marker.output.utf8.count + 1
                 let markerColumn = raw.prefix(while: { $0 == " " }).count + 1
-                textColumn = column == markerColumn ? content : column
+                textColumn = !replacing && column == markerColumn ? content : column
                 guard textColumn >= content, end > textColumn else { return false }
                 paragraph = prose
             }

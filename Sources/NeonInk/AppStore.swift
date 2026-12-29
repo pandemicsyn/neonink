@@ -423,6 +423,7 @@ public final class AppStore {
 
     var showsTagBrowser = false
     public var isQuickOpenPresented: Bool = false
+    @ObservationIgnored weak var editorAfterQuickOpen: NSTextView?
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
     var showsVaultImport = false
