@@ -252,6 +252,17 @@ Speak a paragraph to add it where you started dictating, or tell an agent how to
 
 **Ready when** someone can dictate a paragraph offline after setup, then ask an agent to move a task to another section and mark it complete. One **⌘Z** undoes the entire agent edit. A second undoes the dictation. **⇧⌘Z** redoes each in turn.
 
+### Phase 3. Take meeting notes
+
+Start after more hands-on testing of dictation and voice editing.
+
+- [ ] Add **Record Meeting** to the microphone menu. Explain capture permissions and remind people to get participants’ consent. Show recording status, elapsed time, Pause and Stop while they write.
+- [ ] Capture the microphone and selected app or system audio separately on macOS. Handle device changes, suppress speaker echo and label local and remote turns with timestamps.
+- [ ] Transcribe on this Mac in short, pause-aware chunks. Share the speech model and give interactive dictation priority. Discard audio by default.
+- [ ] Save a local Markdown transcript. Offer an optional summary, decisions and action items using the meeting transcript and handwritten notes. Give meetings their own prompt and ask before sharing text with a writing service.
+
+**Ready when** someone can take notes during a call, pause and resume, then save a transcript with both sides of the conversation without using a remote service.
+
 ## Updates and What’s New in 1.0 beta 3
 
 - [x] Randomize automatic checks between 60 and 90 minutes in signed betas.

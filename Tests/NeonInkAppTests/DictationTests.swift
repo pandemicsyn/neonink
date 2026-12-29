@@ -36,6 +36,48 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         }
     }
 
+    func testSilentFirstChannelDoesNotHideSpeechOnAnotherInput() throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
+        buffer.frameLength = 256
+        let channels = try XCTUnwrap(buffer.floatChannelData)
+        for i in 0..<256 {
+            channels[0][i] = 0
+            channels[1][i] = i.isMultiple(of: 2) ? 0.25 : -0.25
+        }
+        let levels = try XCTUnwrap(DictationMicrophone.levels(buffer))
+        XCTAssertEqual(levels.peak, 0.25)
+        XCTAssertEqual(levels.rms, 0.25, accuracy: 0.0001)
+    }
+
+    func testSpeechOnsetDiscardsSilenceAndKeepsFirstWordAndPauses() {
+        var gate = SpeechOnset<Int>()
+        var frames: [Int] = []
+        for i in 0..<100 {
+            gate.accept(i, duration: 0.05, rms: i == 12 ? 0.01 : 0.00001) { frames.append($0) }
+        }
+        XCTAssertFalse(gate.opened)
+        XCTAssertTrue(frames.isEmpty)
+        for i in 100...104 {
+            gate.accept(i, duration: 0.05, rms: i < 102 ? 0.001 : 0) { frames.append($0) }
+        }
+        XCTAssertTrue(gate.opened)
+        XCTAssertTrue((92...93).contains(frames.first ?? 0))
+        XCTAssertEqual(Array(frames.suffix(5)), Array(100...104))
+    }
+
+    func testReleaseTailWaitsForQuietButHasAHardLimit() {
+        var tail = ReleaseTail()
+        let start = ContinuousClock.now
+        XCTAssertFalse(tail.finished(since: start, now: start + .milliseconds(199)))
+        XCTAssertTrue(tail.finished(since: start, now: start + .milliseconds(200)))
+        tail.observe(level: 0.5, now: start + .milliseconds(190))
+        XCTAssertFalse(tail.finished(since: start, now: start + .milliseconds(200)))
+        XCTAssertTrue(tail.finished(since: start, now: start + .milliseconds(310)))
+        tail.observe(level: 0.5, now: start + .milliseconds(590))
+        XCTAssertTrue(tail.finished(since: start, now: start + .milliseconds(600)))
+    }
+
     func testRecordingRequiresAnUncoveredKeyEditor() async throws {
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -83,6 +125,16 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
             XCTAssertNil(view.dictationPreview)
             XCTAssertEqual(editor.text, "Light")
         }
+
+        let released = Input()
+        voice.begin(input: released, provider: ScriptedSpeech())
+        _ = await waitUntil { voice.phase == .listening }
+        voice.releasedShortcut()
+        XCTAssertFalse(released.stopped)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        XCTAssertTrue(released.stopped)
+        XCTAssertFalse(voice.active)
+        XCTAssertEqual(editor.text, "Light")
 
         let permission = Input()
         permission.permissionReply = {

@@ -46,6 +46,8 @@ final class EditorDictation {
     private weak var view: MarkdownSourceTextView?
     private var theme: ResolvedThemeSnapshot?
     private var task: Task<Void, Never>?
+    private var tailTask: Task<Void, Never>?
+    private var tail = ReleaseTail()
     private var keyMonitor: Any?
     private var windowObservers: [NSObjectProtocol] = []
     private var microphone: (any DictationInput)?
@@ -81,7 +83,10 @@ final class EditorDictation {
     var title: String { active && !editing ? (phase == .listening ? "Stop Dictation" : "Cancel Dictation") : "Start Dictation" }
 
     func attach(_ view: MarkdownSourceTextView, editor: AppEditorController, theme: ResolvedThemeSnapshot) {
-        if self.view !== view { cancel() }
+        if self.view !== view {
+            cancel()
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { models.prewarm() }
+        }
         self.view = view
         self.editor = editor
         self.theme = theme
@@ -104,9 +109,28 @@ final class EditorDictation {
         switch phase {
         case .preparing, .finishing, .awaitingSend, .editing: cancel()
         case .listening:
+            tailTask?.cancel()
             phase = .finishing
             microphone?.stop()
         case .idle: begin(input: DictationMicrophone())
+        }
+    }
+
+    /// Only a hold-to-talk release waits for the end of a syllable. Explicit
+    /// Stop, Escape and focus loss always cut the microphone immediately.
+    func releasedShortcut() {
+        if phase == .preparing { cancel(); return }
+        guard phase == .listening, tailTask == nil else { return }
+        let released = ContinuousClock.now
+        tailTask = Task { [weak self] in
+            while let self, !Task.isCancelled, phase == .listening {
+                if tail.finished(since: released) {
+                    phase = .finishing
+                    microphone?.stop()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
     }
 
@@ -130,6 +154,9 @@ final class EditorDictation {
 
     private func clear() {
         run = UUID()
+        tailTask?.cancel()
+        tailTask = nil
+        tail = ReleaseTail()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
@@ -178,7 +205,7 @@ final class EditorDictation {
             }
             if event.type == .keyDown, event.isARepeat, event.keyCode == key { return nil }
             if event.type == .keyUp, event.keyCode == heldKey {
-                if self.phase == .preparing || self.phase == .listening { self.toggle() }
+                self.releasedShortcut()
                 return nil
             }
             return event
@@ -219,6 +246,7 @@ final class EditorDictation {
                     guard self.run == id, self.phase == .listening else { return }
                     guard self.canRecord(in: window) else { self.editorHidden(); return }
                     guard valid() else { self.interrupt(); return }
+                    self.tail.observe(level: value)
                     self.levels = Array(self.levels.dropFirst()) + [value]
                 }
                 started = .now

@@ -38,21 +38,55 @@ final class DictationModels {
         provider = exists && UserDefaults.standard.string(forKey: "dictation.provider") == Provider.parakeet.rawValue ? .parakeet : .apple
     }
 
-    @ObservationIgnored private var warmModel: StreamingUnifiedAsrManager?
+    @ObservationIgnored private var warmModel: Task<StreamingUnifiedAsrManager, Error>?
+    @ObservationIgnored private var pressure: DispatchSourceMemoryPressure?
     @ObservationIgnored private var expiry: Task<Void, Never>?
 
-    private func releaseModel() {
+    private func stopWatching() {
+        pressure?.cancel()
+        pressure = nil
         expiry?.cancel()
+        expiry = nil
+    }
+
+    private func releaseModel() {
+        stopWatching()
+        warmModel?.cancel()
         warmModel = nil
     }
 
+    func prewarm() {
+        guard installed, provider == .parakeet, warmModel == nil else { return }
+        cache(loadModel(priority: .utility))
+    }
+
+    private func loadModel(priority: TaskPriority = .userInitiated) -> Task<StreamingUnifiedAsrManager, Error> {
+        Task(priority: priority) { [directory] in
+            let manager = StreamingUnifiedAsrManager()
+            try Task.checkCancellation()
+            try await manager.loadModels(from: directory)
+            try Task.checkCancellation()
+            return manager
+        }
+    }
+
     private func keepWarm(_ manager: StreamingUnifiedAsrManager) {
+        cache(Task { manager })
+    }
+
+    private func cache(_ model: Task<StreamingUnifiedAsrManager, Error>) {
         guard installed, provider == .parakeet else { return }
         releaseModel()
-        warmModel = manager
+        warmModel = model
+        let monitor = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        monitor.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.releaseModel() }
+        }
+        pressure = monitor
+        monitor.activate()
         expiry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(60))
-            if !Task.isCancelled { self?.warmModel = nil }
+            if !Task.isCancelled { self?.releaseModel() }
         }
     }
 
@@ -60,9 +94,11 @@ final class DictationModels {
         switch provider {
         case .apple: return AppleTranscription()
         case .parakeet:
-            let warmed = warmModel
-            releaseModel()
-            return ParakeetTranscription(directory: directory, warmed: warmed) { [weak self] in self?.keepWarm($0) }
+            // Transfer exclusive ownership, including an in-flight prewarm.
+            let model = warmModel ?? loadModel()
+            stopWatching()
+            warmModel = nil
+            return ParakeetTranscription(model: model) { [weak self] in self?.keepWarm($0) }
         }
     }
 

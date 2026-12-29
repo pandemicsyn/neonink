@@ -330,7 +330,7 @@ Open a Markdown note in a library and switch to **Live** or **Source**. Place th
 2. Wait for the microphone and timer, then speak. The colored words are a preview. Press **Escape** in the editor to cancel. Leaving the editor for another window, a new note or another app also cancels recording.
 3. Press the shortcut again or click **Insert**. The text goes where you started. **⌘Z** undoes the whole dictation.
 
-Open the microphone menu and choose **Dictation Settings** to change the shortcut or turn on **Hold shortcut to talk**. With that option on, release the keys to insert.
+Open the microphone menu and choose **Dictation Settings** to change the shortcut or turn on **Hold shortcut to talk**. With that option on, release the keys to insert. The microphone stays on for up to 0.6 seconds after release to catch the end of your last word. Escape cancels immediately.
 
 **Apple Speech** uses your Mac’s language and may need to download language files. For English, you can also download **Parakeet Unified English** (about 610 MB) in Dictation Settings. Removing Parakeet switches back to Apple Speech.
 
