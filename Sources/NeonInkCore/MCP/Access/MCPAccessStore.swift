@@ -119,11 +119,11 @@ public struct MCPAccessStore: Sendable {
         try writeGrant(libraryID: libraryID).library
     }
 
-    package func writeGrant(libraryID: UUID) throws -> (library: LibraryRecord, automaticReview: Bool) {
+    package func writeGrant(libraryID: UUID) throws -> (library: LibraryRecord, automaticReview: Bool, sharingID: UUID) {
         try authorize(libraryID: libraryID, write: true, includeVerifiedIdentity: true)
     }
 
-    private func authorize(libraryID: UUID, write: Bool, includeVerifiedIdentity: Bool) throws -> (library: LibraryRecord, automaticReview: Bool) {
+    private func authorize(libraryID: UUID, write: Bool, includeVerifiedIdentity: Bool) throws -> (library: LibraryRecord, automaticReview: Bool, sharingID: UUID) {
         let registeredLibraries = try loadRegisteredLibraries()
         let grants = try loadGrants()
 
@@ -139,7 +139,7 @@ public struct MCPAccessStore: Sendable {
         }
 
         let record = Self.sanitizedLibraryRecord(from: library, root: verified, includeVerifiedIdentity: includeVerifiedIdentity)
-        return (record, grant.level.allowsWrite && grant.automaticReview == true)
+        return (record, grant.level.allowsWrite && grant.automaticReview == true, Self.sharingID(of: grant))
     }
 
     /// Returns the effective verified `MCPAccessLevel` for `libraryID` (`.off` if unshared,
@@ -310,9 +310,7 @@ public struct MCPAccessStore: Sendable {
         let automatic = Set(result.keys.filter {
             result[$0]?.effectiveLevel == .readWrite && grants[$0]?.automaticReview == true
         })
-        var diagnostics = MCPAccessDiagnostics(statusByLibraryID: result, error: nil, automaticReviewLibraryIDs: automatic)
-        diagnostics.sharingIDs = grants.mapValues(Self.sharingID)
-        return diagnostics
+        return MCPAccessDiagnostics(statusByLibraryID: result, error: nil, automaticReviewLibraryIDs: automatic)
     }
 
     // MARK: - Strict State & Grant Loading

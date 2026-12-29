@@ -138,11 +138,20 @@ public struct LibraryItemPlan: Sendable {
         let seconds: Int
         let nanos: Int
         var folder: Bool { mode & S_IFMT == S_IFDIR }
+
+        init(_ info: stat) {
+            inode = info.st_ino
+            mode = info.st_mode
+            size = info.st_size
+            seconds = info.st_mtimespec.tv_sec
+            nanos = info.st_mtimespec.tv_nsec
+        }
     }
 
     private let liveRoot: FilesystemIdentity
     private let entries: [String: Entry]
-    private let parentIdentity: LibraryRootIdentity?
+    let sourceParentIdentity: LibraryRootIdentity?
+    let parentIdentity: LibraryRootIdentity?
     public var isFolder: Bool { entries[source]?.folder == true }
 
     public func matchesSnapshot(_ snapshot: LibrarySnapshot) -> Bool {
@@ -196,6 +205,10 @@ public struct LibraryItemPlan: Sendable {
     }
 
     public init(library: LibraryRecord, source: String, action: Action, destination: String? = nil) throws {
+        try self.init(library: library, source: source, action: action, destination: destination, requireDocument: false)
+    }
+
+    init(library: LibraryRecord, source: String, action: Action, destination: String?, requireDocument: Bool) throws {
         try Self.validate(source)
         let root = try Self.root(library)
         defer { root.close() }
@@ -244,8 +257,8 @@ public struct LibraryItemPlan: Sendable {
             var info = stat()
             guard fstatat(parent, path.itemName, &info, AT_SYMLINK_NOFOLLOW) == 0,
                   UInt64(bitPattern: Int64(info.st_dev)) == live.systemNumber else { throw ItemOperationError.changed }
-            let entry = Entry(inode: info.st_ino, mode: info.st_mode, size: info.st_size,
-                              seconds: info.st_mtimespec.tv_sec, nanos: info.st_mtimespec.tv_nsec)
+            let entry = Entry(info)
+            if requireDocument, entry.folder { throw ItemOperationError.invalid(.other) }
             let isSourceFolder = path == source ? entry.folder : (found[source]?.folder ?? false)
             guard entry.folder || (entry.mode & S_IFMT == S_IFREG && info.st_nlink == 1) else {
                 let reason: ItemOperationError.UnsafeDetail.Reason = if entry.mode & S_IFMT == S_IFLNK {
@@ -319,6 +332,7 @@ public struct LibraryItemPlan: Sendable {
         }
         let parent = try Self.directory(source.parentPath, root: root)
         defer { close(parent) }
+        sourceParentIdentity = PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: parent)
         try ICloudDrive.withoutMaterializing {
             try visit(source, parent: parent)
         }
@@ -340,6 +354,7 @@ public struct LibraryItemPlan: Sendable {
         stateURL: URL,
         trashDirectory: URL?,
         beforeMove: () throws -> Void = {},
+        didMove: () -> Void = {},
         beforeCopyStep: (String) throws -> Void = { _ in },
         afterCopyFile: (String) throws -> Void = { _ in }
     ) throws -> TrashReceipt? {
@@ -347,11 +362,13 @@ public struct LibraryItemPlan: Sendable {
         defer { close(lock) }
         let root = try Self.root(library)
         defer { root.close() }
+        if action == .move { try beforeMove() }
+        let current = try Self(library: library, source: source, action: action, destination: destination, requireDocument: !isFolder)
+        guard entries == current.entries, sourceParentIdentity == current.sourceParentIdentity,
+              parentIdentity == current.parentIdentity else { throw ItemOperationError.changed }
         let from = try Self.directory(source.parentPath, root: root)
         defer { close(from) }
-        if action == .move { try beforeMove() }
-        let current = try Self(library: library, source: source, action: action, destination: destination)
-        guard entries == current.entries, parentIdentity == current.parentIdentity else { throw ItemOperationError.changed }
+        guard PinnedRootIdentityGuard.captureIdentity(ofDirectoryFD: from) == sourceParentIdentity else { throw ItemOperationError.changed }
         if let destination {
             let to = try Self.directory(destination.parentPath, root: root)
             defer { close(to) }
@@ -359,7 +376,13 @@ public struct LibraryItemPlan: Sendable {
             if action == .copy {
                 try copyTree(root: root, to: to, destination: destination, beforeCopyStep: beforeCopyStep, afterCopyFile: afterCopyFile)
             } else {
+                var live = stat()
+                guard fstatat(from, source.itemName, &live, AT_SYMLINK_NOFOLLOW) == 0, Entry(live) == entries[source],
+                      isFolder || live.st_nlink == 1 else {
+                    throw ItemOperationError.changed
+                }
                 try Self.rename(from, source.itemName, to, destination.itemName)
+                didMove()
             }
             return nil
         }

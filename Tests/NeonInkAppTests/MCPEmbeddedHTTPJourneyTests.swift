@@ -13,7 +13,7 @@ import XCTest
 final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     // MARK: - Canonical Workspace Fixture
 
-    private struct CanonicalFixture {
+    struct CanonicalFixture {
         let baseDir: URL
         let stateURL: URL
         let privateRoot: URL
@@ -23,7 +23,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
         let initialPlanText: String
     }
 
-    private func makeCanonicalFixture(prefix: String) throws -> CanonicalFixture {
+    func makeCanonicalFixture(prefix: String) throws -> CanonicalFixture {
         let rawBaseDir = try makeTempDirectory(prefix: prefix)
         let baseDir = LibraryFileSystem.canonicalDirectoryURL(for: rawBaseDir)
         let appSupportDir = baseDir.appendingPathComponent("AppSupport", isDirectory: true)
@@ -122,7 +122,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
         return (store, reviewStore)
     }
 
-    private func canonicalDirectorySnapshot(at root: URL) throws -> [String: Data] {
+    func canonicalDirectorySnapshot(at root: URL) throws -> [String: Data] {
         var result: [String: Data] = [:]
         var failure: (any Error)?
         let enumerator = try XCTUnwrap(FileManager.default.enumerator(
@@ -156,7 +156,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
         return snapshot
     }
 
-    private func bootstrapBaselinedWorkspace(
+    func bootstrapBaselinedWorkspace(
         fixture: CanonicalFixture
     ) async throws -> (
         store: AppStore,
@@ -186,7 +186,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
         return (store, reviewStore, privateLibraryID, sharedLibraryID)
     }
 
-    private func bootstrapBaselinedWorkspace(
+    func bootstrapBaselinedWorkspace(
         prefix: String
     ) async throws -> (
         fixture: CanonicalFixture,
@@ -244,7 +244,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
         return .object(meta)
     }
 
-    private func requireDocumentState(
+    func requireDocumentState(
         in reviewStore: ReviewInboxStore,
         for documentID: DocumentID,
         file: StaticString = #filePath,
@@ -474,6 +474,8 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
 
             let guide = try await cli(["skill"])
             XCTAssertTrue((guide["skill"] as? String)?.hasPrefix("---\nname: neonink\n") == true)
+            XCTAssertTrue((guide["skill"] as? String)?.contains("neonink move") == true)
+            XCTAssertFalse((guide["skill"] as? String)?.contains("neonink research") == true)
             let doctor = try await cli(["doctor"])
             XCTAssertEqual(doctor["missing_tools"] as? [String], [])
             XCTAssertEqual(doctor["shared_libraries"] as? Int, 1)
@@ -565,7 +567,22 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
             XCTAssertEqual(updated["resulting_revision"] as? String, DocumentRevisionHasher.sha256Hex(data: updatedBytes))
             _ = try await cli(replace, input: "<html>Revised</html>")
             XCTAssertEqual(try String(contentsOf: workspace.fixture.reportURL, encoding: .utf8), "<html>Revised</html>")
-            _ = try await cli(["research", "test", "--library", workspace.privateLibraryID.uuidString, "--objective", "test"], status: 77)
+            let archive = library + ":notes/archive.md"
+            let archiveMetadata = try await cli(["metadata", archive])
+            let archiveRevision = try XCTUnwrap(archiveMetadata["revision"] as? String)
+            let move = ["move", archive, "--to", "plans/Old notes.md", "--revision", archiveRevision]
+            _ = try await cli(move + ["--apply"], status: 64)
+            let proposal = try await cli(move)
+            XCTAssertEqual(proposal["preview"] as? Bool, true)
+            XCTAssertEqual(proposal["applied"] as? Bool, false)
+            let previewID = try XCTUnwrap(proposal["preview_id"] as? String)
+            let moveResult = try await cli(move + ["--apply", "--preview-id", previewID])
+            XCTAssertEqual(moveResult["applied"] as? Bool, true)
+            XCTAssertEqual(moveResult["destination_path"] as? String, "plans/Old notes.md")
+            let new = try await cli(["metadata", library + ":plans/Old notes.md"])
+            XCTAssertEqual(new["revision"] as? String, archiveRevision)
+            _ = try await cli(["metadata", archive], status: 66)
+            _ = try await cli(["research", "test", "--library", library, "--objective", "test"], status: 64)
         }
     }
 
@@ -598,7 +615,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
                 #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_libraries","arguments":{}}}"#,
                 #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_document","arguments":{"library_id":"\#(library)","path":"blocked.md","content":"Blocked","preview":false}}}"#
             ]
-            func checkConnector(command: String, arguments: [String], environment: [String: String]) async throws {
+            func send(_ requests: [String], command: String, arguments: [String], environment: [String: String]) async throws -> [[String: Any]] {
                 let replies = try await Task.detached {
                     let process = Process(), input = Pipe(), output = Pipe()
                     process.executableURL = URL(fileURLWithPath: command)
@@ -634,11 +651,17 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
                     XCTAssertNil(reply["error"], line)
                     return try XCTUnwrap(reply["result"] as? [String: Any], line)
                 }
+                return results
+            }
+
+            func payload(_ result: [String: Any]) throws -> [String: Any] {
+                let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            }
+
+            func checkConnector(command: String, arguments: [String], environment: [String: String]) async throws {
+                let results = try await send(requests, command: command, arguments: arguments, environment: environment)
                 guard results.count == 4 else { return XCTFail("Expected one reply for each request.") }
-                func payload(_ result: [String: Any]) throws -> [String: Any] {
-                    let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
-                    return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
-                }
                 XCTAssertEqual(results[0]["protocolVersion"] as? String, "2025-06-18")
                 let names = try XCTUnwrap(results[1]["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String }
                 XCTAssertEqual(names.count, LoopbackMCPClient.expectedToolNames.count)
@@ -646,8 +669,9 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
                 XCTAssertNotEqual(results[2]["isError"] as? Bool, true)
                 let libraries = try XCTUnwrap(payload(results[2])["libraries"] as? [[String: Any]])
                 XCTAssertEqual(libraries.map { $0["library_id"] as? String }, [library.lowercased()])
-                XCTAssertTrue(replies[2].contains("Shared Workspace"), replies[2])
-                XCTAssertFalse(replies[2].contains("Private Vault"))
+                XCTAssertEqual(libraries.map { $0["display_name"] as? String }, ["Shared Workspace"])
+                XCTAssertTrue(names.contains("move_document"))
+                XCTAssertFalse(names.contains("research_web"))
                 XCTAssertEqual(results[3]["isError"] as? Bool, true)
                 XCTAssertEqual(try (payload(results[3])["error"] as? [String: Any])?["code"] as? String, "write_access_required")
                 XCTAssertFalse(FileManager.default.fileExists(atPath: workspace.fixture.sharedRoot.appendingPathComponent("blocked.md").path))
@@ -663,6 +687,42 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
                 command: AgentSetupMethod.customConnector.payload(for: .grokBot, port: port, helper: helper.path),
                 arguments: GrokBotConnector(port: port).arguments, environment: ["NEON_INK_MCP_TOKEN": token]
             )
+
+            XCTAssertTrue(workspace.store.setMCPAccessLevel(.readWrite, for: workspace.sharedLibraryID))
+            let source = workspace.fixture.sharedRoot.appendingPathComponent("notes/archive.md")
+            let target = workspace.fixture.sharedRoot.appendingPathComponent("notes/renamed.md")
+            let bytes = try Data(contentsOf: source)
+            let revision = DocumentRevisionHasher.sha256Hex(data: bytes)
+            func moveViaHelper(committing previewID: String? = nil) async throws -> [String: Any] {
+                var args: [String: Any] = [
+                    "library_id": library, "path": "notes/archive.md",
+                    "destination_path": "notes/renamed.md", "expected_revision": revision
+                ]
+                if let previewID {
+                    args["preview"] = false
+                    args["preview_id"] = previewID
+                }
+                let rpc: [String: Any] = [
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": ["name": "move_document", "arguments": args]
+                ]
+                let data = try JSONSerialization.data(withJSONObject: rpc)
+                let reply = try await send(
+                    [requests[0], String(decoding: data, as: UTF8.self)], command: command, arguments: arguments,
+                    environment: ["NEON_INK_MCP_PORT": String(port), "NEON_INK_MCP_TOKEN": token]
+                )
+                let result = try XCTUnwrap(reply.last)
+                XCTAssertNotEqual(result["isError"] as? Bool, true, String(describing: result))
+                return try payload(result)
+            }
+            let preview = try await moveViaHelper()
+            XCTAssertEqual(preview["applied"] as? Bool, false)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+            let previewID = try XCTUnwrap(preview["preview_id"] as? String)
+            let saved = try await moveViaHelper(committing: previewID)
+            XCTAssertEqual(saved["applied"] as? Bool, true)
+            XCTAssertEqual(try Data(contentsOf: target), bytes)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
 
             if let codex = ProcessInfo.processInfo.environment["NEONINK_QA_CODEX"], !codex.isEmpty {
                 let home = workspace.fixture.baseDir.appendingPathComponent("Codex Home")

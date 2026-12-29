@@ -422,47 +422,68 @@ public struct MCPReviewQueue: Sendable {
         var info = stat()
         if Darwin.lstat(pendingDirectoryURL.path, &info) != 0, errno == ENOENT { return ([], false) }
 
-        return try withExclusiveLock {
-            let names: [String]
-            do {
-                names = try FileManager.default.contentsOfDirectory(atPath: pendingDirectoryURL.path)
-            } catch {
-                throw MCPReviewQueueError.storageFailure(operation: "list pending requests")
-            }
+        return try withExclusiveLock { try readPendingBatch(forLibraryID: libraryID) }
+    }
 
-            var requests: [MCPReviewRequest] = []
-            var readFailure: Error?
-            for name in names where name.hasSuffix(".json") {
-                let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
-                let request: MCPReviewRequest
-                do {
-                    guard let pending = try readPending(at: fileURL) else { continue }
-                    request = pending
-                } catch {
-                    readFailure = error
-                    continue
+    /// A preview must not even create queue directories or acquire a new lock file.
+    /// On commit, serialize the check and move with verified submissions. Submit any
+    /// automatic reviews after leaving this lock.
+    func withNoPendingReviews<T>(
+        libraryID: UUID, paths: Set<String>, preview: Bool, perform: () throws -> T
+    ) throws -> T {
+        func checked() throws -> T {
+            var info = stat()
+            if Darwin.lstat(pendingDirectoryURL.path, &info) == 0 || errno != ENOENT {
+                let batch = try readPendingBatch(forLibraryID: libraryID)
+                guard !batch.incomplete, !batch.requests.contains(where: { paths.contains($0.path) }) else {
+                    throw ItemOperationError.changed
                 }
-                if let libraryID, request.libraryID != libraryID {
-                    continue
-                }
-                requests.append(request)
             }
-
-            if requests.isEmpty, let readFailure { throw readFailure }
-            requests.sort { lhs, rhs in
-                if lhs.requestedAt != rhs.requestedAt {
-                    return lhs.requestedAt < rhs.requestedAt
-                }
-                if lhs.libraryID.uuidString != rhs.libraryID.uuidString {
-                    return lhs.libraryID.uuidString < rhs.libraryID.uuidString
-                }
-                if lhs.path != rhs.path {
-                    return lhs.path < rhs.path
-                }
-                return lhs.revision < rhs.revision
-            }
-            return (requests, readFailure != nil)
+            return try perform()
         }
+        return try preview ? checked() : withExclusiveLock(checked)
+    }
+
+    private func readPendingBatch(forLibraryID libraryID: UUID?) throws -> (requests: [MCPReviewRequest], incomplete: Bool) {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: pendingDirectoryURL.path)
+        } catch {
+            throw MCPReviewQueueError.storageFailure(operation: "list pending requests")
+        }
+
+        var requests: [MCPReviewRequest] = []
+        var readFailure: Error?
+        for name in names where name.hasSuffix(".json") {
+            let fileURL = pendingDirectoryURL.appendingPathComponent(name, isDirectory: false)
+            let request: MCPReviewRequest
+            do {
+                guard let pending = try readPending(at: fileURL) else { continue }
+                request = pending
+            } catch {
+                readFailure = error
+                continue
+            }
+            if let libraryID, request.libraryID != libraryID {
+                continue
+            }
+            requests.append(request)
+        }
+
+        if requests.isEmpty, let readFailure { throw readFailure }
+        requests.sort { lhs, rhs in
+            if lhs.requestedAt != rhs.requestedAt {
+                return lhs.requestedAt < rhs.requestedAt
+            }
+            if lhs.libraryID.uuidString != rhs.libraryID.uuidString {
+                return lhs.libraryID.uuidString < rhs.libraryID.uuidString
+            }
+            if lhs.path != rhs.path {
+                return lhs.path < rhs.path
+            }
+            return lhs.revision < rhs.revision
+        }
+        return (requests, readFailure != nil)
     }
 
     /// Completes a pending review request and records a durable deduplication receipt when

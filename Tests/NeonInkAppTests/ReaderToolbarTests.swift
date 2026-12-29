@@ -276,7 +276,7 @@ final class ReaderToolbarTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: settings) }
             store.researchService = ExaResearchService(
                 stateURL: settings.appendingPathComponent("state.json"), keys: ResearchKeys(),
-                registeredRoot: { _ in identity }, root: { _, _ in identity },
+                registeredRoot: { _ in identity }, root: { _ in identity },
                 client: ExaClient(checkAddresses: { _ in }, transport: { await provider.send($0) }), now: Date.init
             )
             try await store.researchService.replaceKey(with: "synthetic-secret")

@@ -49,7 +49,6 @@ struct Command {
         Command("list", "list_documents", required: ["library"], optional: ["path-prefix", "format"] + page),
         Command("tags", "list_tags", optional: ["library", "prefix"] + page),
         Command("search", "search", "QUERY", optional: scope + ["limit"]),
-        Command("research", "research_web", "QUERY", required: ["library", "objective"]),
         Command("metadata", "get_metadata", "LIB:PATH"),
         Command("outline", "get_outline", "LIB:PATH"),
         Command("read", "read_document", "LIB:PATH", optional: ["max-bytes"]),
@@ -57,6 +56,7 @@ struct Command {
         Command("backlinks", "get_backlinks", "LIB:PATH", optional: ["limit"]),
         Command("comments", "get_comments", "LIB:PATH", optional: page + ["include-resolved", "max-messages-per-thread"]),
         Command("create", "create_document", "LIB:PATH", required: ["stdin"], optional: write),
+        Command("move", "move_document", "LIB:PATH", required: ["to", "revision"], optional: ["preview-id", "allow-unrepaired-links"] + write),
         Command("update", "update_section", "LIB:PATH", required: ["section", "stdin"], optional: write),
         Command("replace", "replace_report", "LIB:PATH", required: ["revision", "stdin"], optional: write),
         Command("review", "request_review", "LIB:PATH", required: ["revision"], optional: metadata),
@@ -66,7 +66,7 @@ struct Command {
     var usage: String {
         func flag(_ key: String) -> String {
             switch key {
-            case "stdin", "apply": "--" + key
+            case "stdin", "apply", "allow-unrepaired-links": "--" + key
             case "include-resolved": "--include-resolved true|false"
             default: "--" + key + " VALUE"
             }
@@ -90,7 +90,7 @@ struct Command {
             let pair = word.dropFirst(2).split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             let key = String(pair[0])
             guard (required + optional).contains(key), seen.insert(key).inserted else { throw Failure("Unknown or repeated option. Use neonink \(name) --help.") }
-            if key == "apply" || key == "stdin" {
+            if key == "apply" || key == "stdin" || key == "allow-unrepaired-links" {
                 guard pair.count == 1 else { throw Failure("Use --" + key + " without a value.") }
                 continue
             }
@@ -104,6 +104,7 @@ struct Command {
                 guard let bool = Bool(value) else { throw Failure("Use true or false for \(word).") }
                 values[field] = bool
             case "library": values["library_id"] = value
+            case "to": values["destination_path"] = value
             case "revision": values["expected_revision"] = value
             case "id", "section": values["section_id"] = value
             case "thread": values["thread_id"] = value
@@ -133,7 +134,13 @@ struct Command {
                 throw Failure("The replacement is empty. Check the input before replacing saved content.")
             }
             values["content"] = content
-            values["preview"] = !seen.contains("apply")
+        }
+        if optional.contains("apply") { values["preview"] = !seen.contains("apply") }
+        if name == "move" {
+            if seen.contains("apply"), !seen.contains("preview-id") {
+                throw Failure("Preview the move first, then pass --apply and --preview-id with the returned preview_id.")
+            }
+            if seen.contains("allow-unrepaired-links") { values["allow_unrepaired_links"] = true }
         }
         return values
     }

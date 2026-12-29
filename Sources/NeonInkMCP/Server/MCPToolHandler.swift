@@ -11,22 +11,16 @@ public protocol MCPToolHandler: Sendable {
     func listDocuments(_ request: MCPListDocumentsRequest) async throws -> MCPListDocumentsResponse
     func listTags(_ request: MCPListTagsRequest) async throws -> MCPListTagsResponse
     func search(_ request: MCPSearchRequest) async throws -> MCPSearchResponse
-    func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse
     func getMetadata(_ request: MCPGetMetadataRequest) async throws -> MCPGetMetadataResponse
     func getOutline(_ request: MCPGetOutlineRequest) async throws -> MCPGetOutlineResponse
     func readDocument(_ request: MCPReadDocumentRequest) async throws -> MCPReadDocumentResponse
     func readSection(_ request: MCPReadSectionRequest) async throws -> MCPReadSectionResponse
     func getBacklinks(_ request: MCPGetBacklinksRequest) async throws -> MCPGetBacklinksResponse
     func createDocument(_ request: MCPCreateDocumentRequest) async throws -> MCPWriteResponse
+    func moveDocument(_ request: MCPMoveDocumentRequest) async throws -> MCPMoveDocumentResponse
     func updateSection(_ request: MCPUpdateSectionRequest) async throws -> MCPWriteResponse
     func replaceReport(_ request: MCPReplaceReportRequest) async throws -> MCPWriteResponse
     func requestReview(_ request: MCPRequestReviewRequest) async throws -> MCPRequestReviewResponse
     func getComments(_ request: MCPGetCommentsRequest) async throws -> MCPGetCommentsResponse
     func replyToComment(_ request: MCPReplyToCommentRequest) async throws -> MCPReplyToCommentResponse
-}
-
-public extension MCPToolHandler {
-    func researchWeb(libraryID: UUID, query: String, objective: String) async throws -> MCPResearchResponse {
-        throw MCPToolExecutionError(code: .serviceUnavailable, message: "Web research is unavailable.")
-    }
 }

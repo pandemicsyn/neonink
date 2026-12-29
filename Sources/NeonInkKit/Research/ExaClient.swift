@@ -24,20 +24,15 @@ enum ExaRequest: Sendable {
     static let previewMills = 1
     var mills: Int { switch self { case .search: Self.searchMills; case .preview: Self.previewMills } }
 
-    func request(key: String, requester: ResearchRequester = .reader) throws -> URLRequest {
+    func request(key: String) throws -> URLRequest {
         let endpoint: String
-        var body: [String: Any]
+        let body: [String: Any]
         switch self {
         case let .search(query):
             guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   query.utf8.count <= 8000 else { throw ExaError.invalidRequest }
             endpoint = "search"
             body = ["query": query, "type": "auto", "contents": ["highlights": true]]
-            if case let .agent(objective) = requester {
-                guard !objective.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      objective.utf16.count <= 4096 else { throw ExaError.invalidRequest }
-                body["objective"] = objective
-            }
         case let .preview(url):
             guard NativeArticleExtractor.isEligiblePublicURL(url), url.query == nil, url.fragment == nil else {
                 throw ExaError.invalidRequest

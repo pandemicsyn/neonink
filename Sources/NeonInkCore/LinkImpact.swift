@@ -7,8 +7,8 @@ package struct LinkImpact: Sendable {
         case broken, changed, unchanged
     }
 
-    package struct SkippedItem: Identifiable, Equatable, Sendable {
-        package enum Reason: Equatable, Sendable {
+    package struct SkippedItem: Encodable, Identifiable, Equatable, Sendable {
+        package enum Reason: String, Encodable, Equatable, Sendable {
             case notDownloaded
             case tooLarge
             case incompleteMarkdown
@@ -39,7 +39,9 @@ package struct LinkImpact: Sendable {
     package let skippedItems: [SkippedItem]
     package let checkedDocumentCount: Int
     package var sourceRevision: String? { inventory.revisions[plan.source] }
+    var caseSensitive: Bool { inventory.caseSensitive }
     private let inventory: Inventory
+    private let maxBytes: Int
 
     private struct Inventory: Equatable, Sendable {
         var attachments = Set<String>()
@@ -54,7 +56,7 @@ package struct LinkImpact: Sendable {
             case skipped(SkippedItem.Reason)
         }
 
-        init(_ library: LibraryRecord, collect: ((String, [String], [String]?) -> Void)? = nil) throws {
+        init(_ library: LibraryRecord, maxBytes: Int, collect: ((String, [String], [String]?) -> Void)? = nil) throws {
             let root = try PinnedFileAccess.openPinnedRoot(for: library)
             defer { root.close() }
             guard PinnedRootIdentityGuard.matchesBoundRootIdentity(library.rootIdentity, pinnedRootFD: root.fd) else { throw ItemOperationError.changed }
@@ -62,8 +64,12 @@ package struct LinkImpact: Sendable {
             var files = Set<String>()
             var reasons = [String: SkippedItem.Reason]()
             var identities = [String: UInt64]()
+            let exclusions = LibraryFileSystem.normalizedExclusions(library.exclusions)
             let items = try LibraryFileSystem.scanLibrary(library) { url, path, info, excluded in
-                guard !excluded else { return false }
+                guard !excluded, !PinnedFileAccess.isPathExcluded(
+                    relativePath: path, normalizedExclusions: exclusions, isCaseSensitiveVolume: root.isCaseSensitiveVolume,
+                    isDirectory: info.isDirectory == true
+                ) else { return false }
                 guard ICloudDrive.logicalName(forPlaceholder: url.lastPathComponent) == nil else {
                     reasons[path] = .notDownloaded
                     return false
@@ -99,7 +105,7 @@ package struct LinkImpact: Sendable {
                 do {
                     let document = try PinnedFileAccess.readRawUnderPinnedRoot(
                         pinnedRoot: root, library: library, path: path, components: path.unicodeScalars.split(separator: "/").map(String.init),
-                        format: item.format, maxBytes: DocumentWriteLimits.default.maxInputBytes
+                        format: item.format, maxBytes: maxBytes
                     )
                     guard document.path == path, let text = String(data: document.data, encoding: .utf8) else {
                         return .skipped(.unreadable)
@@ -185,14 +191,15 @@ package struct LinkImpact: Sendable {
         return links
     }
 
-    package init(plan: LibraryItemPlan) throws {
+    package init(plan: LibraryItemPlan, maxBytes: Int = DocumentWriteLimits.default.maxInputBytes) throws {
+        self.maxBytes = maxBytes
         guard plan.action == .move else { throw ItemOperationError.invalid(.other) }
         self.plan = plan
         var aliases = [String: [String]]()
         var references = [String: [String]]()
         // Parsing is preview-only. Keep revisions for stale checks under the move lock.
         var incomplete = [SkippedItem]()
-        let inventory = try Inventory(plan.library) { path, names, links in
+        let inventory = try Inventory(plan.library, maxBytes: maxBytes) { path, names, links in
             if !names.isEmpty { aliases[path] = names }
             guard let links else {
                 incomplete.append(SkippedItem(path: path, reason: .incompleteMarkdown))
@@ -254,7 +261,7 @@ package struct LinkImpact: Sendable {
                         var checked = links
                         checked[order] = proposed
                         let candidate = original.replacingCharacters(in: range, with: proposed)
-                        if candidate.utf8.count <= DocumentWriteLimits.default.maxInputBytes,
+                        if candidate.utf8.count <= maxBytes,
                            Self.links(candidate, markdown: true) == checked {
                             replacement = proposed
                             targetPath = target
@@ -267,6 +274,20 @@ package struct LinkImpact: Sendable {
             }
         }
         self.rows = rows
+    }
+
+    /// Deterministic inventory for checking a preview across requests. The
+    /// full inventory, including skipped paths, stays on this Mac.
+    struct PreviewInventory: Encodable {
+        let inodes: [String: UInt64]
+        let revisions: [String: String]
+        let attachments: [String]
+        let skipped: [SkippedItem]
+    }
+
+    var previewInventory: PreviewInventory {
+        PreviewInventory(inodes: inventory.inodes, revisions: inventory.revisions,
+                         attachments: inventory.attachments.sorted(), skipped: skippedItems)
     }
 
     private static func relativePath(to target: String, from source: String) -> String {
@@ -306,7 +327,7 @@ package struct LinkImpact: Sendable {
         }
         // Prove the edit changed exactly the selected parser destinations. This
         // also rejects literal examples that merely resemble a reference link.
-        guard Self.links(result, markdown: true) == expected, result.utf8.count <= DocumentWriteLimits.default.maxInputBytes else { throw ItemOperationError.changed }
+        guard Self.links(result, markdown: true) == expected, result.utf8.count <= maxBytes else { throw ItemOperationError.changed }
         return Data(result.utf8)
     }
 
@@ -320,9 +341,16 @@ package struct LinkImpact: Sendable {
         guard status == 0,
               info.st_ino == inventory.inodes[original], info.st_nlink == 1,
               info.st_flags & UInt32(SF_DATALESS) == 0,
-              let text = Self.read(path, plan.library), DocumentRevisionHasher.sha256Hex(data: Data(text.utf8)) == inventory.revisions[original] else {
+              let format = DocumentFormat.from(fileExtension: (path as NSString).pathExtension) else {
             throw ItemOperationError.changed
         }
+        // Use the same pinned reader as the inventory. An empty note is valid
+        // even though it wouldn't qualify as a displayable wiki attachment.
+        let current = try PinnedFileAccess.readRawUnderPinnedRoot(
+            pinnedRoot: root, library: plan.library, path: path,
+            components: path.unicodeScalars.split(separator: "/").map(String.init), format: format, maxBytes: maxBytes
+        )
+        guard current.path == path, current.revision == inventory.revisions[original] else { throw ItemOperationError.changed }
     }
 
     package struct StalePreview: LocalizedError, Sendable {
@@ -341,7 +369,7 @@ package struct LinkImpact: Sendable {
     }
 
     package func validate() throws {
-        let current = try Inventory(plan.library)
+        let current = try Inventory(plan.library, maxBytes: maxBytes)
         guard current != inventory else { return }
         let paths = inventory.documents.union(current.documents)
         let changed = paths.first { inventory.revisions[$0] != current.revisions[$0] || inventory.inodes[$0] != current.inodes[$0] }
@@ -354,6 +382,7 @@ package struct LinkImpact: Sendable {
         package var remaining: [String] = []
         package var failureReasons: [String: String] = [:]
         package var openNote: (write: DocumentWriteResult, data: Data)?
+        package var savedRepairs: [(path: String, revision: String)] = []
     }
 
     static func remainingReason(for error: Error) -> String {
@@ -389,7 +418,17 @@ package struct LinkImpact: Sendable {
         try execute(ids, stateURL: stateURL, openNote: openNote, afterMove: {})
     }
 
-    func execute(_ ids: Set<Int>, stateURL: URL, openNote: String? = nil, afterMove: () throws -> Void) throws -> MoveResult {
+    struct AgentChecks: Sendable {
+        let reauthorize: @Sendable () throws -> LibraryRecord
+        let willMove: @Sendable () throws -> Void
+        let didMove: @Sendable () -> Void
+        let didRepair: @Sendable (DocumentWriteResult) -> Void
+    }
+
+    func execute(
+        _ ids: Set<Int>, stateURL: URL, openNote: String? = nil,
+        agent: AgentChecks? = nil, afterMove: () throws -> Void
+    ) throws -> MoveResult {
         let drafts = EditorDraftStore(stateURL: stateURL)
         let repairs = selected(ids)
         let paths = repairs.keys.sorted()
@@ -401,9 +440,9 @@ package struct LinkImpact: Sendable {
                 try drafts.requireNoDraft(DocumentID(libraryID: plan.library.id, relativePath: path))
             }
         }
-        let authorize = HumanMarkdownReadService.makeStateReauthorizer(libraryID: plan.library.id, stateURL: stateURL)
+        let authorize = agent?.reauthorize ?? HumanMarkdownReadService.makeStateReauthorizer(libraryID: plan.library.id, stateURL: stateURL)
         let mapping = plan.mapping
-        _ = try plan.commit(stateURL: stateURL, trashDirectory: nil) {
+        _ = try plan.commit(stateURL: stateURL, trashDirectory: nil, beforeMove: {
             try validate()
             let live = try authorize()
             guard live.rootPath == plan.library.rootPath, live.rootIdentity == plan.library.rootIdentity,
@@ -412,7 +451,11 @@ package struct LinkImpact: Sendable {
                 try verify(path, original: path)
                 try drafts.requireNoDraft(DocumentID(libraryID: live.id, relativePath: path))
             }
-        }
+            if let agent {
+                try agent.willMove()
+                try verify(plan.source, original: plan.source)
+            }
+        }, didMove: { agent?.didMove() })
         do { try afterMove() } catch {
             let reason = Self.remainingReason(for: error)
             return MoveResult(
@@ -431,18 +474,26 @@ package struct LinkImpact: Sendable {
                           target.relativePath == mapping[row.before[0]] else { throw ItemOperationError.changed }
                 }
                 let data = try edited(path, rows: edits)
-                let write = try HumanMarkdownSaveService.save(library: plan.library, path: path, expectedRevision: inventory.revisions[path] ?? "",
-                                                              data: data, stateURL: stateURL) {
+                let checkRepair: @Sendable () throws -> LibraryRecord = {
                     let live = try authorize()
                     try drafts.requireNoDraft(source)
-                    try verify(path, original: path)
-                    for edit in edits {
-                        let original = edit.before[0]
+                    for original in Set(edits.map { $0.before[0] }) {
                         guard let moved = mapping[original] else { throw ItemOperationError.changed }
                         try verify(moved, original: original)
                     }
+                    try verify(path, original: path)
                     return live
                 }
+                var hooks = DocumentWriteHooks.none
+                if let agent {
+                    hooks.beforeAtomicRename = { _ = try checkRepair() }
+                    hooks.afterCommit = agent.didRepair
+                }
+                let write = try HumanMarkdownSaveService.saveInternal(
+                    library: plan.library, path: path, expectedRevision: inventory.revisions[path] ?? "",
+                    data: data, stateURL: stateURL, limits: .default, hooks: hooks, reauthorize: checkRepair
+                )
+                if agent != nil { result.savedRepairs.append((write.path, write.revision)) }
                 if path == openNote { result.openNote = (write, data) }
             } catch {
                 result.remaining.append(path)
@@ -454,7 +505,7 @@ package struct LinkImpact: Sendable {
 }
 
 package extension EditorDraftStore {
-    fileprivate nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
+    internal nonisolated func checkBetaRepairs(_ paths: [String], in library: UUID) throws {
         if let path = try betaRepairPaths(paths, in: library).first { throw RepairDraft(path: path) }
     }
 

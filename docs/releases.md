@@ -122,7 +122,7 @@ In Live Preview or Source, select a whole top-level bullet with one line of plai
 
 ### Choose where to use Exa
 
-With an Exa key, research is on by default for existing and new libraries. Turn off **Use Exa** for a library in **Settings → Research** and it stays off even if you replace your key. [Agent research](mcp.md#on-demand-web-research) still needs separate permission.
+With an Exa key, research is on by default for existing and new libraries. Turn off **Use Exa** for a library in **Settings → Research** and it stays off even if you replace your key. Agent research still needs separate permission.
 
 ## 1.0 beta 8
 
@@ -140,7 +140,7 @@ Press **⌥⌘L** to open [Collect](features.md#collect-a-web-page). Paste a lin
 
 ### Choose who can use your Exa credits
 
-In **Settings → Research**, add your own Exa key, choose which libraries can use it and set a monthly limit on estimated spending. Exa can search the web and preview public links in those libraries. [Agent research](mcp.md#on-demand-web-research) stays off until you give separate permission.
+In **Settings → Research**, add your own Exa key, choose which libraries can use it and set a monthly limit on estimated spending. Exa can search the web and preview public links in those libraries. Agent research stays off until you give separate permission.
 
 ### Come back to the same passage
 

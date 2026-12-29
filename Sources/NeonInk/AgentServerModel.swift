@@ -473,7 +473,6 @@ final class AgentServerModel {
             try? FileManager.default.removeItem(at: endpointFile)
             publishedDesktopEndpoint = false
         }
-        if isRunning { store?.researchService.invalidateAgentRequests() }
         isRunning = false
         activeSubscriptions = 0
         if let stopping {

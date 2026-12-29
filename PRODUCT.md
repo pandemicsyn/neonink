@@ -38,7 +38,9 @@ Opening a file, marking an **Inbox** submission reviewed, resolving a comment an
 
 ## When an agent is working
 
-You decide when Neon Ink is available to agents. The server starts off, and adding a folder keeps it private. Turn on agent access and choose what to share. Allow reading in a reference library and editing in a project folder. All connected agents share those permissions. You decide separately whether agents can spend research credits.
+You decide when Neon Ink is available to agents. The server starts off, and adding a folder keeps it private. Turn on agent access and choose what to share. Allow reading in a reference library and editing in a project folder. All connected agents share those permissions. Web research stays in the app. Agents can use their own research tools.
+
+An agent with write access can organize existing Markdown notes within a shared library. Show the proposed path and link changes before moving anything. Keep the note’s identity, reading position, comments and approval with it. Leave unsaved work alone.
 
 Close the reader window and leave Neon Ink in the menu bar while the agent works. You can check what came in, reopen your **Inbox** or pause access there. Quitting the app ends the connection. An agent with its own filesystem tools can still edit files independently.
 

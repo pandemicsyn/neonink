@@ -41,7 +41,7 @@ private actor CollectFixture: ArticleExtracting, WorkspaceResearch {
         return ResearchSource(url: url, title: "Field / Notes", author: "Ava", markdown: "First paragraph.\n\nSecond paragraph.")
     }
 
-    func search(query: String, libraryID: UUID, requester: ResearchRequester) async throws -> [ResearchSource] { [] }
+    func search(query: String, libraryID: UUID) async throws -> [ResearchSource] { [] }
 
     func preview(url: URL, libraryID: UUID) async throws -> ResearchSource {
         paid.append(PaidRequest(url: url, library: libraryID))

@@ -946,11 +946,13 @@ extension AppStore {
         }
     }
 
-    func checkHistory(_ plan: LibraryItemPlan, naming: DocumentID? = nil) async throws {
+    func checkHistory(_ plan: LibraryItemPlan, naming: DocumentID? = nil, agent: Bool = false) async throws {
         try checkReady(plan.library, naming: naming)
         let id = plan.library.id
         guard let snapshot = latestSnapshotsByLibrary[id], plan.matchesSnapshot(snapshot) else { throw ItemOperationError.changed }
-        try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot)
+        // Agents already did a stricter read-only draft check. Never run
+        // draft migration or recovery as a side effect of their preview.
+        if !agent { try await editorDraftStore.checkDrafts(for: plan, snapshot: snapshot) }
         guard let destination = plan.destination else { return }
         guard let revisionReviewStore, let reviewInboxStore else {
             throw ItemWarning(message: "Review history is unavailable. Check the review storage warning before continuing.")
@@ -964,8 +966,8 @@ extension AppStore {
             }
             let tracked = await revisionReviewStore.hasTrackedRecord(for: target)
             let review = await reviewInboxStore.documentState(for: target)
-            guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil,
-                  try await !hasReadingPosition(target) else {
+            let hasPosition = try await agent ? readingPositions.contains(target) : hasReadingPosition(target)
+            guard !notes.contains(target), !threads.contains(target), tracked == false, review == nil, !hasPosition else {
                 throw ItemHistoryConflict(path: path, destination: destination, isExistingDocument: false)
             }
         }

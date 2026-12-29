@@ -37,7 +37,7 @@ Collect creates a new Markdown note and leaves your open note alone. The note ke
 
 Open **Settings → Research** and save your own Exa API key in Keychain. Exa is on by default for every library you already have and any you add later. To exclude a library, turn off **Use Exa** for that library. It stays off even if you remove or replace your key.
 
-Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries and agents on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ. [Agent spending](mcp.md#on-demand-web-research) requires separate permission for each library.
+Check the monthly limit before your first preview. The $5 default limit covers searches and previews across libraries on this Mac. The estimate includes failed requests and resets on the first of each month (UTC). Your Exa bill may differ.
 
 Collect offers Exa first for public links when Exa is on for the destination library. Choose **On My Mac** before previewing if you’d rather open the page directly. Links with a query or a fragment use your Mac. An Exa preview spends credits and sends the link to Exa. To keep the link, choose **Save Bookmark**. To save an article or excerpt where permitted, switch to **On My Mac** and choose **Preview on My Mac**.
 
@@ -55,7 +55,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 
 - Add folders in place (`⇧⌘O`) to browse a whole repository, a project’s documentation folder or a personal notes collection. Point to a library in the sidebar and click **•••**, or right-click it, to choose **Rename…**, **Move Up**, **Move Down**, **Exclusions…**, **Reconnect Folder…** or **Remove from Neon Ink…**.
 - Removal asks for confirmation. The **Remove** button stays disabled while edits or saves are pending in that library. It leaves the source folder and files on disk intact, revokes any agent access grant and permanently clears Neon Ink’s unsaved changes, private notes, shared comments, review baselines, revision approvals, agent activity, queued Inbox submissions and index entries for that library.
-- If a library goes offline, a triangle marks it in the sidebar, and its notes and requests drop out of the counts. Select it to see how to get it back. If the original folder is back in the same place, choose **Refresh**. Existing agent access can resume. If the folder moved, choose **Reconnect Folder…** and select its new location. This turns off agent access and Exa spending for that library. When you have pending edits, private notes, shared comments, review history or work in progress, Neon Ink needs the original folder. Add a different folder with **Add Library**.
+- If a library goes offline, a triangle marks it in the sidebar, and its notes and requests drop out of the counts. Select it to see how to get it back. If the original folder is back in the same place, choose **Refresh**. Existing agent access can resume. If the folder moved, choose **Reconnect Folder…** and select its new location. This turns off agent access for that library. When you have pending edits, private notes, shared comments, review history or work in progress, Neon Ink needs the original folder. Add a different folder with **Add Library**.
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
 - Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document.
@@ -396,18 +396,19 @@ In **Settings → Agents**, check each library’s access and [connect your agen
 
 An agent can browse nested tags, narrow a search by tag or folder, check a file’s availability and follow wiki backlinks. It can give you a Markdown note link without opening the app or downloading a cloud-only file. Your favorites, unsaved changes and approval history stay private.
 
-Only the five write and review actions require `read_write` access. You decide when to start a thread, resolve it, reattach its anchor or approve a revision.
+With **Read & Write**, an agent can [move or rename a Markdown note](mcp.md#move-or-rename-a-note) within that library. Ask to see the destination and link changes first. A move keeps the note’s contents and approval. Repairing a link in another note changes that note and clears its approval.
+
+Write and review actions require `read_write` access. You decide when to start a thread, resolve it, reattach its anchor or approve a revision.
 
 | Task | Tools |
 | --- | --- |
 | Discover | `list_libraries`, `list_documents`, `list_tags`, `search` |
 | Read | `get_metadata`, `read_document`, `get_outline`, `read_section` |
 | Explore links | `get_backlinks` |
-| [Search the web](mcp.md#on-demand-web-research) (requires permission to spend Exa credits) | `research_web` |
-| Write (`read_write`) | `create_document`, `update_section`, `replace_report` |
+| Write (`read_write`) | `create_document`, `move_document`, `update_section`, `replace_report` |
 | Review and shared feedback | `request_review` (`read_write`), `get_comments`, `reply_to_comment` (`read_write`) |
 
-Future tool ideas outside the current set include `append`, `move_document`, `rename`, `tag`, `find_related`, `find_broken_links`, `get_changes`, `get_revision`, `diff`, `open_document`, `reveal_section`, `list_assets` and `attach_asset`.
+Future tool ideas outside the current set include `append`, `tag`, `find_related`, `find_broken_links`, `get_changes`, `get_revision`, `diff`, `open_document`, `reveal_section`, `list_assets` and `attach_asset`.
 
 For example, a future tool could open a proposal directly at “Alternatives” after finishing research while respecting user preferences and never granting script execution. See [architecture](architecture.md) for revision checks, file replacement and trust boundaries.
 

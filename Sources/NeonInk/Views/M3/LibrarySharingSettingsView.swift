@@ -195,7 +195,7 @@ struct LibrarySharingSettingsView: View {
         switch level {
         case .off: "Agents cannot see this library through Neon Ink."
         case .readOnly: "Every connected agent can search and read included files, shared comments and their quotes."
-        case .readWrite: "Every connected agent can also create and edit files, reply to shared comments and request review."
+        case .readWrite: "Every connected agent can also create and edit files, move and rename notes, reply to shared comments and request review."
         }
     }
 

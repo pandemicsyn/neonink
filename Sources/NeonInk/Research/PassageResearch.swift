@@ -134,7 +134,7 @@ final class PassageResearch {
         let task = Task { [weak self, query, documentID] in
             guard !Task.isCancelled else { return }
             do {
-                let sources = try await service.search(query: query, libraryID: documentID.libraryID, requester: .reader)
+                let sources = try await service.search(query: query, libraryID: documentID.libraryID)
                 guard !Task.isCancelled else { return }
                 self?.results = sources.filter(ResearchCitation.isWebSource)
             } catch {

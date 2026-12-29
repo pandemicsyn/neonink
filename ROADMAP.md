@@ -137,7 +137,7 @@ The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.
 - [x] Let agents browse nested tags, filter by tag and folder, and follow links to notes, headings and aliases in shared libraries.
 - [x] Return saved document metadata and iCloud availability without downloading files. Keep favorites and private notes on this Mac.
 
-The [MCP guide](docs/mcp.md) covers the 15 tools in beta 7 and the [web research tool](docs/mcp.md#on-demand-web-research) added in beta 8. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
+The [MCP guide](docs/mcp.md) lists the current tools and arguments. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
 
 ### Favorites and collections
 
@@ -169,10 +169,6 @@ After a rename and relaunch, the same note still appears in Favorites and a save
 - [x] Show relevant excerpts, source links, publishers and dates in a research inspector when available. Compare primary sources and opposing views, insert a Markdown citation or open a result in Collect without losing the original reading position.
 - [x] Show estimated usage and let people set a monthly budget. Pause paid requests when the local estimate reaches the limit. Keep usage, caches and research history outside library folders.
 
-### Research with an agent
-
-- [x] Require separate permission for agents to spend research credits through MCP. An authorized agent can research a question on request and, with library write access, save sources or submit a cited revision to the Inbox.
-
 **Native Collect** passed `script/verify`. The [article tests](Tests/NeonInkKitTests/NativeArticleTests.swift) cover static HTML and safe Markdown. The [Collect tests](Tests/NeonInkAppTests/CollectTests.swift) cover excerpts, bookmarks, retries, name conflicts and preserving an open draft.
 
 **Exa previews and spending controls** passed `script/verify`. [Provider tests](Tests/NeonInkKitTests/ExaResearchTests.swift) use sample responses and a test key store. In a separate live check, the Swift client returned ten sources with excerpts for an aurora search and previewed a NASA page. Exa reported $0.007 for the search and $0.001 for the preview.
@@ -181,9 +177,7 @@ After a rename and relaunch, the same note still appears in Favorites and a save
 
 **Mac walkthrough.** We saved a tagged article without a key, searched from a sample note, cited NASA and undid the edit. Removing the key switched Collect back to **On My Mac**. After [the display fixes](https://github.com/pandemicsyn/neonink/pull/130), we checked the bookmark button in the app and verified dates and excerpts in both views with sample results. [Presentation tests](Tests/NeonInkAppTests/ResearchPresentationTests.swift) and [excerpt tests](Tests/NeonInkAppTests/ResearchExcerptTests.swift) passed in `script/verify`. We waived the separate manual VoiceOver walkthrough for this milestone.
 
-**Agent research** passed `script/verify`. [Local HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) check independent permissions, cancellation and bounded results with synthetic sources.
-
-**Ready when** someone can save an article without an API key, then save a key, search from a passage and cite a primary source. Exa defaults to on for current and future libraries unless the reader turns it off for a library. That choice survives key changes. Collect offers Exa first where enabled and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. An agent with only library access cannot spend research credits.
+**Ready when** someone can save an article without an API key, then save a key, search from a passage and cite a primary source. Exa defaults to on for current and future libraries unless the reader turns it off for a library. That choice survives key changes. Collect offers Exa first where enabled and still saves a permitted article natively if the budget runs out. Saved notes reopen offline after the key is removed. Research stays in the app, outside MCP.
 
 ## 8.5. Working with agents
 
@@ -199,13 +193,15 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
   - Tested through launch, upgrade, pending and reviewed requests, and later edits. Inbox stays available from the menu and with ⇧⌘I.
 - [x] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
   - Tested through reads, saves, cleared requests, later edits, reverts and attempts to change approval from outside the app.
+- [x] Let agents [move and rename Markdown notes](docs/mcp.md#move-or-rename-a-note) within a shared writable library. Preview the destination and any link repairs before saving. Keep web research in the app.
+  - [Move tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests+Moves.swift) cover preserved identity and review history, drafts, exclusions, stale previews, permissions and links. [Client tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) exercise the local command and CLI. [HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) reject research calls.
 
 ### Connect an agent
 
 - [ ] Let people connect Claude Desktop from **Settings → Agents**. Open a desktop extension that uses the bundled helper and keeps credentials in Keychain. People can finish setup without a terminal, manual token copying or editing a configuration file.
   - [Helper tests](script/claude-desktop-qa.md) cover packaging, pairing, separate workspaces and revocation with temporary credentials. A Developer ID helper passed the earlier pairing checks. We still need to check installation, Keychain prompts, updates and revocation in Claude Desktop with a signed release.
-- [ ] Simplify setup for Codex and other clients. Show what each connection can access, verify it and explain how to pause or revoke access. Keep new libraries private and research spending a separate choice.
-  - Automated checks cover rejected tokens, pause, revocation, token replacement and separate research consent. Codex lists every tool after installation and after a port change through both the app server and CLI. Claude Code 2.1.358 accepts the local setup and replacement commands. We checked the Cursor settings file and ran the Grok Bot command with a test library. The signed Codex install sheet, Cursor and Grok Bot’s **This computer** connector still need hands-on checks.
+- [ ] Simplify setup for Codex and other clients. Show what each connection can access, verify it and explain how to pause or revoke access. Keep new libraries private.
+  - Automated checks cover rejected tokens, pause, revocation and token replacement. Codex lists every tool after installation and after a port change through both the app server and CLI. Claude Code 2.1.358 accepts the local setup and replacement commands. We checked the Cursor settings file and ran the Grok Bot command with a test library. The signed Codex install sheet, Cursor and Grok Bot’s **This computer** connector still need hands-on checks.
 
 **Ready when** a cleanup across 100 notes leaves a quiet Inbox. Two explicit requests surface just those two notes. In a library with automatic requests enabled, repeated saves to one note leave one pending item. A new Claude Desktop connection sees only shared libraries, respects read-only access and stops working when revoked.
 

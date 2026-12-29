@@ -63,7 +63,12 @@ public extension RecentlyChangedRowItem {
     internal func sessionTitle(library: (RecentlyChangedRowItem) -> String) -> String {
         if let title = files.lazy.compactMap(\.suppliedTitle).first { return title }
         let operations = Set(files.map(\.operation))
-        let verb = operations == [.create] ? "Created" : operations == [.update] ? "Updated" : "Changed"
+        let verb = switch operations {
+        case [.create]: "Created"
+        case [.update]: "Updated"
+        case [.move]: "Moved"
+        default: "Changed"
+        }
         guard files.count > 1 else { return "\(verb) \(fileName) in \(Self.folder(files) ?? library(self))" }
         let libraries = Set(files.map(\.documentID.libraryID))
         guard libraries.count == 1 else { return "\(verb) files in \(libraries.count) libraries" }
