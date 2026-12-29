@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Neon Ink · Beyond Quick Open</title>
+    <link rel="icon" href="../../../site/src/assets/logo.svg" />
+    <link rel="stylesheet" href="palette.css" />
+  </head>
+  <body>
+    <main class="study">
+      <header class="mast">
+        <div class="mark">
+          <img src="../../../site/src/assets/logo.svg" alt="" width="28" height="28" />Neon Ink
+          <span>Design study</span>
+        </div>
+        <h1>Beyond Quick Open</h1>
+        <p>
+          Six ways to use ⌘K. Type a few words, move with the arrow keys and press Return, or click any result.
+        </p>
+      </header>
+      <div class="rail">
+        <nav id="scenes" aria-label="Choose a mockup"></nav>
+        <div class="options">
+          <label class="selectbox" id="themes"></label>
+          <button id="reset" title="Reset the sample notes and settings" aria-label="Reset demo"></button>
+        </div>
+      </div>
+      <section id="mac" class="mac" aria-label="Interactive Neon Ink mockup" data-skin="Neon">
+        <div id="reader"></div>
+        <div id="layer"></div>
+        <div id="status" role="status" aria-live="polite" aria-atomic="true"></div>
+      </section>
+      <div id="layouts" aria-label="Compare Quick Open layouts"></div>
+      <div id="trials" aria-label="Things to try"></div>
+      <div class="brief">
+        <h2 id="headline"></h2>
+        <div id="rationale"></div>
+      </div>
+      <div class="drawer">
+        <details>
+          <summary>How I’d bring these together</summary>
+          <div class="writing">
+            <h3>Start with the list. Let the preview earn its space.</h3>
+            <p>
+              My pick for everyday use is List. For a quick jump, the title and path usually tell you enough. Try
+              typing <b>Aurora</b>, then switch to Preview. When two titles match, the first few lines tell you
+              which one you meant. One line leaves the most room to write, but you have to step through results to
+              see what’s available.
+            </p>
+            <h3>Keep the keyboard predictable</h3>
+            <p>
+              At rest, show a few recent notes and useful actions. A filename opens a note.
+              <b>Set text to 20 pt</b> previews a change. <b>Where do I change dictation?</b> takes you to Writing
+              settings. Typing in the field stays on this Mac.
+            </p>
+            <p>
+              If a note and an action share a name, the note wins. Try <b>Settings</b>, then
+              <b>open settings</b> or <b>&gt;settings</b>. Press <b>→</b> at the end of a query for actions on a
+              file. Keep <b>⌘↩</b> for Finder. Type <b>#</b> for headings in Aurora, or
+              <b>? Which frame did we pick?</b> to prepare a question.
+            </p>
+            <h3>Let the result decide the shape</h3>
+            <p>
+              A short list handles most requests. A passage stays visible above an edit. An answer grows just
+              enough to show its sources. A long conversation can move to the inspector. Escape goes back one step,
+              then returns to the same paragraph.
+            </p>
+            <h3>What I’d build first</h3>
+            <p>
+              Start with actions on a result, deep links into Settings and local previews for theme and text size.
+              Next, try the selection and voice tools with real notes. Add conversation once people can tell
+              exactly what leaves their Mac. Keep approval in Review.
+            </p>
+            <h3>What to test on a 13-inch Mac</h3>
+            <p>
+              Can someone open the right Aurora note as quickly as in Quick Open today? Can they find the
+              difference between local dictation and voice editing before they speak? After asking an agent a
+              question, can they point to the sentences the agent saw?
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>Five ideas to take further</summary>
+          <div class="writing">
+            <h3>“Where did I leave off?”</h3>
+            <p>
+              Show the last paragraph I edited, the question I left open and anything an agent changed there. Let
+              me return to that exact line. Start with reading history on this Mac.
+            </p>
+            <h3>“Ask again when this changes”</h3>
+            <p>
+              Pin an answer beside a paragraph. If the exposure log changes, mark the citation as out of date. Show
+              the changed line and ask before sending a follow-up.
+            </p>
+            <h3>“Why am I seeing this?”</h3>
+            <p>
+              Pause Autocomplete for Aurora, then type <b>why no suggestions?</b> in Quick Open. The demo explains
+              what changed. The next step could show an unavailable service, its last error and how to try again.
+            </p>
+            <h3>“Put this somewhere I’ll find it”</h3>
+            <p>
+              Drop a web address or a photo into ⌘K. Suggest a matching note from its title or filename. Preview
+              the destination, the link and any new files before saving.
+            </p>
+            <h3>“Make a reading setup”</h3>
+            <p>
+              Try <b>Proofread</b> in Settings. It switches to Paper, enlarges the text and hides the sidebar until
+              you finish. What if you could make your own setup for editing, presenting or reading at night?
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>What’s already there and what’s imagined</summary>
+          <div class="writing">
+            <p>
+              <b>In Neon Ink 1.0 beta 15.</b> Quick Open finds names and paths. Search Text finds passages.
+              Settings has its own search. Autocomplete shows an optional suggestion while you type. Local
+              dictation and Write by Voice are separate choices. Write by Voice sends the full note, selection,
+              cursor position, instructions and transcript to your chosen service. Audio stays on the Mac. The
+              mockups assume you’ve set up Autocomplete and Write by Voice.
+            </p>
+            <p>
+              <b>Proposed here.</b> Commands among file results, saved commands, pausing suggestions per note,
+              applying a change to a note in the background, selection-only requests, transcript-only formatting,
+              chat over chosen excerpts, previews inside the palette and the catch-up view are design experiments.
+              They would need their own checks for permission, provider support and changes to the note.
+            </p>
+            <p>
+              <b>When an agent is off.</b> Keep local navigation, text search, settings, reading comparisons and
+              dictation. Show setup when someone deliberately asks for an unavailable writing tool. Never grant
+              access or send a query just because a search matched. A note excluded from a feature stays excluded.
+            </p>
+            <p>
+              <b>Demo limits.</b> Notes, transcripts and replies are examples from a fictional trip inspired by
+              Neon Ink’s Field Notes demo. The microphone and Finder are simulated. Reset restores everything. The
+              shortcuts shown inside the window describe the Mac design. Some are reserved by the browser.
+            </p>
+          </div>
+        </details>
+      </div>
+      <footer class="fine">
+        Interactive mockups · Sample notes and replies · No live microphone, network requests or changes to your
+        files
+      </footer>
+    </main>
+    <script src="palette.js"></script>
+  </body>
+</html>

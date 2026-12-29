@@ -1,0 +1,2447 @@
+@font-face {
+  font-family: Instrument;
+  src: url('instrument-serif-latin-400-normal.woff2') format('woff2');
+  font-display: swap;
+}
+:root {
+  --ui: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+  --serif: Instrument, 'Iowan Old Style', Georgia, serif;
+  --fg: var(--foreground, #f3effa);
+  --sub: var(--muted-foreground, #aaa4b9);
+  --rule: var(--border, #302d38);
+  --low: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+html:not(.embedded) {
+  color-scheme: dark;
+  background: #0d0c11;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+.study {
+  max-width: 1116px;
+  margin: auto;
+  font: 14px/1.42 var(--ui);
+  color: var(--fg);
+  letter-spacing: normal;
+  container: study/inline-size;
+  text-align: left;
+}
+html:not(.embedded) .study {
+  padding: 26px clamp(14px, 3.2%, 46px) 42px;
+}
+.embedded .mast {
+  display: none;
+}
+.study :where(h1, h2, h3, p, ul, ol, blockquote, figure) {
+  margin: 0;
+}
+.study :where(button, select, input, textarea) {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  margin: 0;
+  min-width: 0;
+}
+.study :where(button, select) {
+  cursor: pointer;
+  border: 0;
+  padding: 0;
+  background: none;
+  text-align: inherit;
+  line-height: inherit;
+  appearance: none;
+}
+.study :where(button:disabled) {
+  cursor: default;
+  opacity: 0.5;
+}
+.study :where(input, textarea) {
+  outline: 0;
+  border: none;
+  background: none;
+  padding: 0;
+  min-width: 0;
+  appearance: none;
+}
+.study :where(button:focus-visible, select:focus-visible, summary:focus-visible) {
+  outline: 2px solid var(--ac, var(--ring, #b0a1ef));
+  outline-offset: 2px;
+}
+.study svg {
+  width: 1em;
+  height: 1em;
+  display: inline-block;
+  vertical-align: middle;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.study svg + span {
+  min-width: 0;
+}
+.mast .mark {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.mast .mark span {
+  font-size: 13px;
+  color: var(--sub);
+  font-weight: 450;
+  letter-spacing: 0;
+  margin-left: auto;
+}
+.mast h1 {
+  font: 400 clamp(40px, 6cqw, 63px)/1.03 var(--serif);
+  letter-spacing: -0.025em;
+  margin: 25px 0 9px;
+}
+.mast p {
+  color: #c2bdcf;
+  font-size: 15px;
+  line-height: 1.5;
+  margin-bottom: 23px;
+}
+.rail,
+.rail nav,
+.options,
+.rail button,
+.selectbox,
+#trials,
+.brief,
+.fine {
+  display: flex;
+  align-items: center;
+}
+.rail {
+  margin: 0 0 12px;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rail nav {
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.rail button,
+.selectbox {
+  border-radius: 8px;
+  gap: 6px;
+  font-size: 13px;
+  min-height: 32px;
+  font-weight: 500;
+  color: var(--sub);
+  padding: 6px 10px;
+  white-space: nowrap;
+  justify-content: center;
+}
+.rail button svg,
+.selectbox svg {
+  font-size: 16px;
+}
+.rail button:hover,
+.selectbox:hover {
+  background: var(--low);
+  color: var(--fg);
+}
+.rail button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--fg) 13%, transparent);
+  color: var(--fg);
+  font-weight: 590;
+}
+.options {
+  margin-left: auto;
+  gap: 3px;
+}
+.rail #reset {
+  padding: 6px 8px;
+}
+.selectbox {
+  position: relative;
+  color: var(--fg);
+  gap: 5px;
+  padding-inline: 7px;
+}
+.selectbox select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+}
+.selectbox:focus-within {
+  box-shadow: 0 0 0 2px currentColor;
+}
+.selectbox svg {
+  font-size: 11px;
+}
+option {
+  color: CanvasText;
+  background: Canvas;
+}
+.dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--swatch);
+  box-shadow: 0 0 0 1px #8886;
+}
+#trials {
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  margin: 13px 0 17px;
+  font-size: 12.5px;
+  color: var(--sub);
+}
+#trials button {
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--low);
+  color: var(--fg);
+  padding: 6px 9px;
+  line-height: 1.25;
+}
+#trials button:hover {
+  box-shadow: inset 0 0 0 1px var(--sub);
+}
+#trials svg {
+  font-size: 14px;
+}
+#trials .try {
+  padding-right: 3px;
+}
+.brief {
+  display: grid;
+  grid-template-columns: 36% 1fr;
+  align-items: start;
+  gap: 5%;
+  border-block: 1px solid var(--rule);
+  padding: 22px 0 23px;
+}
+.brief h2 {
+  font: 400 clamp(30px, 4.6cqw, 45px)/1.04 var(--serif);
+  letter-spacing: -0.021em;
+  text-wrap: balance;
+}
+#rationale {
+  font-size: 14px;
+  line-height: 1.55;
+  max-width: 65ch;
+}
+#rationale p + p,
+.writing p + p {
+  margin-top: 0.6em;
+  color: var(--sub);
+}
+.drawer summary {
+  cursor: pointer;
+  padding: 13px 0;
+  font-size: 13px;
+  font-weight: 570;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.drawer summary::-webkit-details-marker {
+  display: none;
+}
+.drawer summary::after {
+  content: '+';
+  font-size: 18px;
+  color: var(--sub);
+  font-weight: 400;
+}
+.drawer details[open] summary::after {
+  content: '−';
+}
+.drawer details {
+  border-bottom: 1px solid var(--rule);
+}
+.writing {
+  font-size: 14px;
+  line-height: 1.62;
+  max-width: 74ch;
+  padding: 0 0 19px;
+}
+.writing h3 {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 620;
+  margin: 14px 0 4px;
+}
+.writing b {
+  font-weight: 570;
+  color: var(--fg);
+}
+.fine {
+  font-size: 12px;
+  color: var(--sub);
+  padding: 15px 0;
+  line-height: 1.55;
+}
+@container study (max-width:835px) {
+  .rail nav button {
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+  .rail nav button svg {
+    display: none;
+  }
+}
+@container study (max-width:620px) {
+  .rail {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .rail nav {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    width: 100%;
+  }
+  .rail nav button svg {
+    display: block;
+  }
+  .rail nav button {
+    font-size: 13px;
+  }
+  .rail {
+    margin-bottom: 7px;
+  }
+  .rail .options {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .rail #reset::after {
+    content: 'Reset';
+  }
+  .rail .options button,
+  .selectbox {
+    min-height: 24px;
+    font-size: 12px;
+    padding: 3px 7px;
+  }
+  .brief {
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 16px 0;
+  }
+  #trials {
+    gap: 6px;
+    margin-bottom: 13px;
+  }
+  #trials .try {
+    display: none;
+  }
+  #trials button {
+    font-size: 12px;
+  }
+}
+@container study (max-width:365px) {
+  .rail nav button svg {
+    display: none;
+  }
+  .rail nav button {
+    padding: 6px 2px;
+    font-size: 12px;
+  }
+}
+
+/* A shared Mac window. Reader tokens follow Neon Ink's built-in themes. */
+.mac {
+  --paper: #08070c;
+  --side: #100e17;
+  --list: #0e0c14;
+  --text: #f2effa;
+  --dim: #b1a9c3;
+  --sel: #4a1845;
+  --ac: #ff80cb;
+  --button: #ff95d4;
+  --on: #2c0922;
+  --sky: #80dafa;
+  --good: #80e3c7;
+  --bad: #fba7ac;
+  --panel: #1d1a25;
+  --lift: #272332;
+  --hair: color-mix(in srgb, var(--text) 12%, transparent);
+  --edge: color-mix(in srgb, var(--text) 21%, transparent);
+  --wash: color-mix(in srgb, var(--text) 6%, transparent);
+  --row: color-mix(in srgb, var(--sel) 81%, var(--panel));
+  --shadow: 0 25px 77px #0008, 0 6px 19px #0004, inset 0 1px #ffffff09;
+  --curtain: #08060f57;
+  --reading: 16px;
+  --landscape: url('../../../demo/Field%20Notes/Iceland/sky.png');
+  border: 1px solid var(--edge);
+  border-radius: 17px;
+  position: relative;
+  isolation: isolate;
+  height: clamp(545px, 59cqw, 618px);
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--text);
+  font: 13px/1.36 var(--ui);
+  color-scheme: dark;
+  -webkit-font-smoothing: antialiased;
+  container: mac/inline-size;
+}
+.mac[data-skin='Aurora'] {
+  --paper: #090e25;
+  --side: #121b38;
+  --list: #101733;
+  --text: #e8f4ff;
+  --dim: #b0c0e1;
+  --sel: #16485f;
+  --ac: #4aeac0;
+  --button: #72efd3;
+  --on: #072424;
+  --sky: #a5caff;
+  --panel: #15213d;
+  --lift: #1d2c4b;
+}
+.mac[data-skin='Midnight'] {
+  --paper: #111318;
+  --side: #181b21;
+  --list: #16191f;
+  --text: #e8ecf2;
+  --dim: #a4adbf;
+  --sel: #24426b;
+  --ac: #7ab6ff;
+  --button: #99c7fc;
+  --on: #091e33;
+  --sky: #a9cfff;
+  --panel: #222631;
+  --lift: #2e3340;
+}
+.mac[data-skin='Paper'] {
+  --paper: #fff;
+  --side: #efeff2;
+  --list: #f8f8fa;
+  --text: #202029;
+  --dim: #5d606c;
+  --sel: #cfe4ff;
+  --ac: #0058cc;
+  --button: #075fcf;
+  --on: white;
+  --good: #116f49;
+  --bad: #ad3241;
+  --sky: #315fb7;
+  --panel: #fcfcff;
+  --lift: #eff0f6;
+  --curtain: #25203c29;
+  color-scheme: light;
+  --shadow: 0 19px 60px #17213d31, 0 3px 16px #19112c1a, inset 0 1px #fff8;
+}
+.mac .row,
+.mac .line,
+.mac button,
+.mac .bar,
+.mac .dochead,
+.mac .cap,
+.mac .base,
+.mac .keyline {
+  display: flex;
+  align-items: center;
+}
+.mac svg {
+  font-size: 17px;
+}
+.mac .small {
+  font-size: 12px;
+  color: var(--dim);
+}
+.mac .soft {
+  color: var(--dim);
+}
+.mac .accent {
+  color: var(--ac);
+}
+.mac .green {
+  color: var(--good);
+}
+.mac .space {
+  flex: 1;
+  min-width: 1px;
+}
+.mac button {
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-weight: 510;
+  gap: 6px;
+  justify-content: center;
+  transition:
+    background-color 0.12s,
+    color 0.12s;
+}
+.mac button:not(:disabled):hover {
+  background-color: var(--wash);
+  color: var(--text);
+}
+.mac button:active {
+  opacity: 0.77;
+}
+.mac .btn {
+  background: var(--wash);
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.mac .primary {
+  background: var(--button);
+  color: var(--on);
+  font-weight: 610;
+  padding: 7px 13px;
+}
+.mac .primary:not(:disabled):hover {
+  background: color-mix(in srgb, var(--button) 90%, white);
+  color: var(--on);
+}
+.mac button:focus-visible {
+  outline-color: var(--ac);
+}
+.mac kbd {
+  display: inline-flex;
+  vertical-align: middle;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 4px;
+  border: 1px solid var(--hair);
+  border-radius: 4px;
+  background: var(--wash);
+  color: inherit;
+  font: 500 11.5px/1 var(--ui);
+  letter-spacing: 0;
+  flex: none;
+  white-space: nowrap;
+}
+.mac button.primary kbd {
+  border-color: currentColor;
+  background: none;
+  opacity: 0.7;
+}
+#reader,
+#layer {
+  position: absolute;
+  inset: 0;
+}
+#reader {
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+.bar {
+  min-height: 48px;
+  border-bottom: 1px solid var(--hair);
+  background: color-mix(in srgb, var(--side) 93%, var(--text));
+  padding: 0 14px;
+  gap: 13px;
+  position: relative;
+}
+.lights {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.lights i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ff605b;
+}
+.lights i + i {
+  background: #ffbf42;
+}
+.lights i + i + i {
+  background: #29c943;
+}
+.mac .bar .title {
+  min-width: 0;
+  text-align: center;
+  position: absolute;
+  left: 26%;
+  width: 48%;
+  pointer-events: none;
+}
+.bar .title strong,
+.bar .title small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bar .title strong {
+  font-size: 13px;
+  font-weight: 590;
+}
+.bar .title small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.bar .line {
+  gap: 12px;
+  color: var(--dim);
+}
+.bar .tool {
+  gap: 7px;
+  background: var(--wash);
+  box-shadow: 0 0 0 1px var(--hair);
+  padding: 5px 11px 5px 12px;
+  border-radius: 19px;
+  font-weight: 550;
+  font-size: 12px;
+}
+.tool .mini {
+  font-size: 11px;
+}
+.mac .bar .tool svg + svg {
+  margin-left: 6px;
+}
+.mac .work {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.sidenav {
+  display: none;
+  width: 190px;
+  padding: 14px 10px;
+  background: var(--side);
+  border-right: 1px solid var(--hair);
+  flex-direction: column;
+  gap: 2px;
+}
+.sidenav .line {
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-weight: 510;
+}
+.sidenav .line svg {
+  color: var(--dim);
+  font-size: 16px;
+}
+.sidenav .line.chosen {
+  background: var(--sel);
+  color: var(--ac);
+}
+.sidenav .chosen svg {
+  color: var(--ac);
+}
+.sidenav h3 {
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 550;
+  padding: 16px 10px 4px;
+}
+.sidenav small {
+  margin-left: auto;
+  opacity: 0.74;
+}
+@container mac (min-width:885px) {
+  .sidenav {
+    display: flex;
+  }
+}
+.readerpage {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  scrollbar-width: none;
+  position: relative;
+  background: var(--paper);
+}
+.doc {
+  width: min(85%, 652px);
+  margin: auto;
+  padding: 27px 0 45px;
+  line-height: 1.57;
+  font-size: var(--reading);
+  text-align: left;
+}
+.doc h2 {
+  font-size: 1.68em;
+  line-height: 1.15;
+  letter-spacing: -0.035em;
+  margin-bottom: 14px;
+  font-weight: 700;
+}
+.doc h3 {
+  font-size: 1.18em;
+  line-height: 1.28;
+  letter-spacing: -0.018em;
+  font-weight: 640;
+  margin: 20px 0 7px;
+}
+.doc p {
+  margin-bottom: 12px;
+}
+.doc .art {
+  width: 100%;
+  height: clamp(110px, 17cqw, 170px);
+  border-radius: 6px;
+  background: var(--landscape) center 46% / cover no-repeat;
+  margin: 13px 0 17px;
+}
+.doc .selection {
+  background: var(--sel);
+  color: var(--text);
+  box-shadow:
+    2px 0 var(--sel),
+    -2px 0 var(--sel);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.doc .link {
+  color: var(--ac);
+}
+.doc .entry {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#reader.misted .work {
+  opacity: 0.66;
+}
+#reader.misted .bar {
+  opacity: 0.75;
+}
+#reader.misted .doc {
+  filter: blur(1.1px);
+}
+#layer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 1;
+}
+#layer.draped {
+  background: var(--curtain);
+  pointer-events: auto;
+}
+#layer:empty {
+  display: none;
+}
+.sheet {
+  border-radius: 19px;
+  overflow: hidden;
+  position: relative;
+  width: min(552px, calc(100% - 40px));
+  max-height: calc(100% - 40px);
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
+  animation: appear 0.16s cubic-bezier(0.15, 0.7, 0.2, 1);
+}
+@keyframes appear {
+  from {
+    opacity: 0.3;
+    transform: translateY(4px) scale(0.988);
+  }
+}
+.sheet.wide {
+  width: min(685px, calc(100% - 36px));
+}
+.sheet.quiet {
+  width: min(458px, calc(100% - 40px));
+}
+.sheet .scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.mac .cap {
+  border-bottom: 1px solid var(--hair);
+  min-height: 50px;
+  padding: 10px 15px;
+  gap: 10px;
+  flex: none;
+}
+.cap strong {
+  font-size: 14px;
+  font-weight: 580;
+  letter-spacing: -0.012em;
+}
+.mac .bare {
+  padding: 5px;
+  color: var(--dim);
+  min-width: 26px;
+}
+.mac .bare svg {
+  font-size: 16px;
+}
+.mac .cap .leading {
+  margin-left: -5px;
+}
+.mac .cap .cicon {
+  font-size: 19px;
+  color: var(--ac);
+}
+.mac .base {
+  gap: 8px;
+  min-height: 43px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--hair);
+  flex-wrap: wrap;
+  color: var(--dim);
+  font-size: 12px;
+  flex: none;
+}
+.mac .base .btn,
+.mac .base .primary {
+  font-size: 13px;
+}
+.mac .base .btn {
+  color: var(--text);
+}
+.mac .base .small {
+  font-size: 11.8px;
+  max-width: fit-content;
+  flex: 1 1 100px;
+}
+.mac .base .path {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  flex: 1;
+  min-width: 20px;
+}
+.mac .pad {
+  padding: 17px 20px;
+}
+.mac .pad > p + p {
+  margin-top: 9px;
+}
+.mac .stack {
+  display: grid;
+  gap: 10px;
+}
+.mac .notice {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mac input::placeholder,
+.mac textarea::placeholder {
+  color: var(--dim);
+  opacity: 0.94;
+}
+.mac :where(input, textarea) {
+  caret-color: var(--ac);
+}
+.mac .field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  line-height: 1.3;
+  padding: 11px 16px;
+  min-height: 58px;
+  border-bottom: 1px solid var(--hair);
+  flex: none;
+}
+.field > svg {
+  font-size: 21px;
+  color: var(--dim);
+}
+.mac .field input {
+  width: 0;
+  flex: 1;
+  font-size: 17px;
+  font-weight: 420;
+  letter-spacing: -0.018em;
+}
+.mac .field .mic {
+  padding: 6px;
+  color: var(--ac);
+  border-radius: 9px;
+}
+.mac .mic svg {
+  font-size: 20px;
+}
+.mac .field .searchBack {
+  padding: 5px 3px;
+  margin-left: -2px;
+}
+.mac .field .searchBack svg {
+  font-size: 19px;
+}
+.mac .field:focus-within svg:first-child {
+  color: var(--ac);
+}
+.mac .field .erase svg {
+  font-size: 14px;
+}
+.mac .list {
+  padding: 5px 8px 9px;
+}
+.mac .group {
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--dim);
+  margin: 12px 11px 5px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mac .group:first-child {
+  margin-top: 5px;
+}
+.mac .group .pill {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 450;
+  padding: 2px 4px;
+  display: flex;
+  gap: 4px;
+}
+.mac .group .pill svg {
+  font-size: 11px;
+}
+.mac .row {
+  width: 100%;
+  position: relative;
+  min-height: 39px;
+  gap: 10px;
+  padding: 7px 11px;
+  justify-content: flex-start;
+  border-radius: 9px;
+  text-align: left;
+  cursor: pointer;
+  outline-offset: -2px;
+}
+.mac .row.pick,
+.mac .row.pick:hover {
+  background: var(--row);
+  color: var(--text);
+}
+.mac .row:not(.pick):hover {
+  background-color: var(--wash);
+}
+.mac .row > svg {
+  color: var(--dim);
+  font-size: 17px;
+}
+.mac .row.pick > svg,
+.mac .row.pick .ak {
+  color: var(--ac);
+}
+.mac .data {
+  flex: 1;
+  min-width: 0;
+}
+.mac .data strong {
+  display: block;
+  font-size: 14px;
+  line-height: 1.35;
+  letter-spacing: -0.008em;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mac .data small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 420;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.mac .suffix {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  min-width: 0;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 420;
+}
+.mac .suffix svg {
+  font-size: 14px;
+}
+.mac .pick .suffix {
+  color: var(--text);
+}
+.mac .ak {
+  padding: 2px 0 2px 5px;
+  font-size: 12px;
+  font-weight: 500;
+  flex: none;
+  color: var(--dim);
+}
+.mac .ak svg {
+  font-size: 14px;
+}
+.mac .base .keyline {
+  gap: 5px;
+  color: var(--text);
+}
+.mac .base .last {
+  padding: 3px 5px;
+  margin-right: -5px;
+  color: var(--text);
+  justify-content: center;
+}
+.mac .base .sep {
+  width: 1px;
+  height: 14px;
+  background: var(--hair);
+}
+.mac .empty {
+  padding: 30px 20px 22px;
+  text-align: center;
+  color: var(--dim);
+}
+.mac .empty strong {
+  display: block;
+  margin: 6px 0;
+  color: var(--text);
+}
+.mac .querybox {
+  background: var(--wash);
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  padding: 9px 12px;
+  font-size: 14px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.querybox:focus-within {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 54%, transparent);
+}
+.mac .querybox input {
+  flex: 1;
+}
+#status {
+  position: absolute;
+  bottom: 17px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  z-index: 4;
+  border-radius: 12px;
+  background: var(--lift);
+  max-width: calc(100% - 28px);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--edge);
+  padding: 7px 10px 7px 13px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  font-weight: 500;
+}
+#status:empty {
+  display: none;
+}
+#status button {
+  color: var(--ac);
+  font-size: 13px;
+}
+#status > svg {
+  color: var(--good);
+}
+
+/* Keep the secondary action in a stable slot. */
+.mac .row:not(.pick):not(:hover):not(:focus-within) .ak {
+  opacity: 0;
+}
+@media (hover: none) {
+  .mac .row:not(.pick) .ak {
+    opacity: 0.8 !important;
+  }
+}
+.mac .list {
+  position: relative;
+}
+.mac .launcher .row {
+  min-height: 36px;
+  padding-block: 6px;
+}
+.mac .launcher .data small {
+  display: inline;
+  white-space: nowrap;
+  margin: 0 0 0 12px;
+}
+.mac .launcher .data {
+  display: flex;
+  align-items: baseline;
+}
+.mac .launcher .data strong {
+  flex: 0 1 auto;
+}
+.mac .launcher .data small {
+  flex: 1;
+  min-width: 30px;
+}
+.mac .compact,
+.mac .launcher,
+.mac .settingsList {
+  max-height: calc(100% - 103px);
+}
+.mac .launcher .group {
+  margin: 12px 11px 6px;
+}
+.mac .launcher .group:first-child {
+  margin-top: 4px;
+}
+.mac .launcher .field {
+  min-height: 61px;
+}
+.mac .launcher .list {
+  padding-bottom: 11px;
+}
+.mac .launcher .ak {
+  opacity: 1;
+}
+.mac .list .row svg {
+  flex-shrink: 0;
+}
+.mac .data {
+  display: block;
+}
+.mac .doc .ghost {
+  color: var(--dim);
+  opacity: 0.72;
+}
+.mac .inboxNote {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--dim);
+  font-size: 13px;
+  margin-top: 19px;
+}
+.mac .doc .inboxNote svg {
+  font-size: 16px;
+}
+
+/* A short action menu immediately below the selection. */
+.mac .passageBg .doc {
+  padding-top: 21px;
+}
+.mac .passageBg .doc h2 {
+  margin-bottom: 12px;
+}
+.mac .passageBg .doc h3 {
+  margin: 7px 0;
+}
+.mac .passageBg .doc .art {
+  margin-top: 28px;
+}
+#layer.passageBg {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.mac .attached {
+  position: absolute;
+  top: var(--below, 182px);
+  left: var(--indent, 10%);
+  width: min(408px, calc(100% - 36px));
+  max-height: calc(100% - var(--below, 182px) - 12px);
+  border-radius: 15px;
+}
+.mac .attached .field {
+  min-height: 48px;
+  padding: 7px 13px;
+}
+.mac .attached .field input {
+  font-size: 15px;
+}
+.mac .attached .row {
+  min-height: 35px;
+}
+.mac .attached .group {
+  display: none;
+}
+.mac .attached .base {
+  padding: 7px 13px;
+  min-height: 38px;
+}
+.mac .attached .list {
+  padding: 6px;
+}
+.mac .proposed {
+  border-left: 2px solid var(--good);
+  background: color-mix(in srgb, var(--good) 6%, transparent);
+  padding: 9px 13px;
+  margin: 1px 0;
+  line-height: 1.62;
+  font-size: 14px;
+  white-space: pre-line;
+  border-radius: 0 6px 6px 0;
+}
+.mac .prompt {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 15px;
+  padding: 2px 0 4px;
+}
+.mac .prompt svg {
+  color: var(--ac);
+}
+.mac textarea {
+  resize: none;
+}
+.mac .querybox:focus-visible {
+  outline: 2px solid var(--ac);
+}
+.mac #validation:empty {
+  display: none;
+}
+.mac .line {
+  gap: 7px;
+}
+.mac .inline {
+  display: inline;
+  padding: 0;
+  color: var(--ac);
+  background: none;
+}
+.mac .mini {
+  font-size: 12px;
+}
+
+/* A listening surface can sit lower than a search field. */
+#layer.captureBg {
+  align-items: flex-end;
+  padding-bottom: 38px;
+  background: linear-gradient(180deg, transparent 10%, var(--curtain) 82%);
+}
+.mac .voiceCard {
+  width: min(575px, calc(100% - 34px));
+  max-height: calc(100% - 15px);
+}
+.mac .speech {
+  padding: 16px 20px 14px;
+}
+.mac .speech .line {
+  gap: 11px;
+}
+.mac .echo {
+  width: 31px;
+  height: 31px;
+  flex: none;
+  background: var(--wash);
+  border-radius: 50%;
+  color: var(--ac);
+}
+.mac .echo svg {
+  fill: currentColor;
+  font-size: 16px;
+}
+.mac .speech .small {
+  font-variant-numeric: tabular-nums;
+}
+.mac .soundscape {
+  flex: 1;
+  display: flex;
+  height: 54px;
+  gap: 2px;
+  align-items: center;
+  overflow: hidden;
+  justify-content: space-between;
+}
+.soundscape i {
+  height: var(--h);
+  width: 3px;
+  border-radius: 6px;
+  flex: 0 1 3px;
+  background: color-mix(in srgb, var(--ac), var(--sky) var(--p));
+  box-shadow: 0 0 11px color-mix(in srgb, var(--ac) 14%, transparent);
+}
+.playing i {
+  animation: pulse 0.58s ease-in-out infinite alternate;
+  animation-delay: var(--delay);
+}
+@keyframes pulse {
+  from {
+    transform: scaleY(0.28);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+.mac #spoken {
+  font-size: 18px;
+  line-height: 1.46;
+  letter-spacing: -0.016em;
+  text-wrap: pretty;
+  margin-top: 11px;
+}
+#spoken .unsaid {
+  opacity: 0.36;
+}
+.mac .voiceOptions {
+  margin: 0 20px;
+  border-top: 1px solid var(--hair);
+  padding: 8px 0 13px;
+}
+.mac .voiceOptions .line {
+  min-height: 38px;
+  gap: 7px;
+}
+.mac .voiceOptions .soft {
+  width: 65px;
+  flex: none;
+}
+.mac .destination {
+  padding: 5px 5px;
+  color: var(--text);
+}
+.destination svg:first-child {
+  color: var(--ac);
+}
+.mac .switch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--wash);
+  border-radius: 8px;
+  padding: 3px;
+}
+.mac .switch button {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.mac .switch button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--panel) 74%, var(--text));
+  box-shadow: 0 1px 4px #0002;
+}
+.mac .voiceCard .base {
+  padding: 12px 19px;
+  min-height: 60px;
+}
+.mac .voiceCard .base .small {
+  max-width: 312px;
+  line-height: 1.45;
+}
+
+/* A short answer expands into a conversation with source links. */
+.mac .conversationSheet {
+  width: min(565px, calc(100% - 34px));
+  max-height: calc(100% - 71px);
+}
+.mac .askIntro {
+  padding: 12px 13px 8px;
+}
+.mac .askIntro .group {
+  margin-top: 0;
+}
+.mac .askIntro .notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  flex-wrap: wrap;
+}
+.mac .askIntro .notice svg {
+  font-size: 14px;
+}
+.mac .askIntro .inline {
+  margin-left: auto;
+}
+.mac .composer {
+  padding: 12px 15px 11px;
+  flex: none;
+}
+.mac .composer .notice {
+  font-size: 11.7px;
+  margin-top: 10px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+.mac .askText {
+  border-radius: 13px;
+  border: 1px solid var(--edge);
+  background: color-mix(in srgb, var(--paper) 55%, transparent);
+  padding: 11px 10px 8px;
+}
+.mac .askText:focus-within {
+  border-color: color-mix(in srgb, var(--ac) 48%, var(--hair));
+}
+.mac .askText textarea {
+  display: block;
+  width: 100%;
+  font-size: 15px;
+  padding: 0 3px;
+  line-height: 1.42;
+  margin-bottom: 6px;
+}
+.mac .askText .primary {
+  padding: 6px 10px;
+}
+.mac .libraryPick {
+  font-size: 12px;
+  color: var(--dim);
+  padding: 5px 4px;
+}
+.mac .excerpt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  border-top: 1px solid var(--hair);
+  padding: 12px 0 6px;
+}
+.mac .excerpt input {
+  appearance: auto;
+  accent-color: var(--ac);
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  flex: none;
+  margin-top: 2px;
+}
+.mac .excerpt input:focus-visible {
+  outline: 2px solid var(--ac);
+}
+.mac .excerpt small {
+  font-size: 12px;
+  color: var(--dim);
+  margin-left: 9px;
+}
+.mac .excerpt strong {
+  font-size: 14px;
+}
+.mac .excerpt span span {
+  display: block;
+  line-height: 1.5;
+  color: var(--dim);
+  margin-top: 5px;
+}
+.mac .conversation {
+  padding: 0 19px;
+  scrollbar-gutter: stable;
+}
+.mac .exchange {
+  margin: 14px 0 7px;
+}
+.mac .exchange + .exchange {
+  border-top: 1px solid var(--hair);
+  padding-top: 14px;
+}
+.mac .question {
+  font-size: 13px;
+  color: var(--dim);
+  margin-bottom: 7px;
+}
+.mac .answer {
+  font-size: 16px;
+  line-height: 1.48;
+  letter-spacing: -0.01em;
+}
+.mac .quotes,
+.mac .chatControls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 11px 0 4px;
+}
+.mac .sourceTag {
+  font-size: 12px;
+  color: var(--sky);
+  background: var(--wash);
+  padding: 4px 8px;
+}
+.mac .sourceTag svg {
+  font-size: 13px;
+}
+.mac .chatControls {
+  justify-content: space-between;
+  font-size: 12px;
+  margin: 10px 0 2px;
+}
+.mac .insert,
+.mac .askAgain {
+  justify-content: flex-start;
+  text-align: left;
+  color: var(--ac);
+  padding: 5px 2px;
+}
+.mac .askAgain {
+  color: var(--dim);
+  font-weight: 430;
+}
+.mac .askAgain::before {
+  content: '↳';
+}
+.mac .insert svg {
+  font-size: 14px;
+}
+#layer.pinnedBg {
+  justify-content: flex-end;
+}
+.mac .docked {
+  border: none;
+  border-left: 1px solid var(--hair);
+  border-radius: 0;
+  height: 100%;
+  max-height: 100%;
+  width: min(356px, 100%);
+  background: var(--side);
+  box-shadow: none;
+  justify-content: flex-start;
+}
+.mac .docked .composer {
+  margin-top: auto;
+}
+.mac .docked .answer {
+  font-size: 14px;
+}
+.mac .docked .composer textarea {
+  font-size: 14px;
+}
+#reader.pinnedBg {
+  right: min(356px, 100%);
+}
+#reader.pinnedBg .sidenav,
+#reader.pinnedBg .bar .tool {
+  display: none;
+}
+#reader.pinnedBg .title {
+  width: 55%;
+  left: auto;
+  right: 9%;
+}
+
+/* Inline decisions and full Settings destinations are visually different. */
+.mac .settingsList {
+  width: min(508px, calc(100% - 32px));
+}
+.mac .settingsList .row {
+  padding-block: 7px;
+  min-height: 36px;
+}
+.mac .prefGrid,
+.mac .compare {
+  display: grid;
+  grid-template-columns: minmax(132px, 29%) 1fr;
+  min-height: 285px;
+}
+.mac .prefLinks,
+.mac .versions {
+  display: flex;
+  flex-direction: column;
+  background: var(--wash);
+  padding: 11px 9px;
+  gap: 2px;
+  border-right: 1px solid var(--hair);
+}
+.mac .sideLink {
+  padding: 7px 8px;
+  text-align: left;
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: 13px;
+}
+.mac .sideLink.pick {
+  background: var(--sel);
+  color: var(--text);
+}
+.mac .sideLink svg {
+  color: var(--dim);
+}
+.mac .prefContent,
+.mac .patch {
+  padding: 22px;
+}
+.mac .prefContent h2 {
+  font-size: 20px;
+  letter-spacing: -0.03em;
+  margin-bottom: 16px;
+}
+.mac .prefContent .line {
+  justify-content: space-between;
+  padding: 11px 12px;
+  background: var(--wash);
+  gap: 12px;
+}
+.mac .prefContent .line + .line {
+  border-top: 1px solid var(--hair);
+}
+.mac .prefContent .line:first-child {
+  border-radius: 10px 10px 0 0;
+}
+.mac .prefContent .line:last-child {
+  border-radius: 0 0 10px 10px;
+}
+.mac .prefContent .line span + span {
+  color: var(--dim);
+  text-align: right;
+}
+.mac .prefContent .notice {
+  margin-top: 18px;
+}
+.mac .adjust {
+  width: min(410px, calc(100% - 30px));
+}
+#layer.sliding {
+  align-items: flex-end;
+  padding-bottom: 25px;
+}
+.mac .sliding .doc {
+  max-width: 640px;
+}
+.mac .themegrid {
+  padding: 14px 17px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.mac .paintChoice {
+  flex-direction: column;
+  border-radius: 8px;
+  padding: 4px 1px;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.mac .paintChoice[aria-pressed='true'] {
+  color: var(--ac);
+}
+.mac .paintChoice[aria-pressed='true'] .paint {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
+}
+.mac .paintChoice .paint {
+  width: 100%;
+  border: 1px solid #8885;
+  padding: 7px 9px;
+  border-radius: 7px;
+  text-align: left;
+  background: #0e0c14;
+  color: var(--c);
+}
+.mac .paint i {
+  display: block;
+  line-height: 1.05;
+  font-weight: 600;
+  font-size: 18px;
+  font-style: normal;
+}
+.mac .paint i + i {
+  background: currentColor;
+  height: 2px;
+  margin-top: 5px;
+  opacity: 0.6;
+  border-radius: 4px;
+}
+.mac .paint i + i + i {
+  width: 65%;
+  margin: 4px 0 3px;
+}
+.mac .paint[data-paint='Paper'] {
+  background: #fff;
+}
+.mac .paint[data-paint='Aurora'] {
+  background: #111e44;
+}
+.mac .paint[data-paint='Midnight'] {
+  background: #181b21;
+}
+.mac .sizeControl {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 23px 17px;
+  color: var(--dim);
+}
+.mac .sizeControl b {
+  font-size: 21px;
+  font-weight: 500;
+}
+.mac .sizeControl input {
+  appearance: auto;
+  flex: 1;
+  accent-color: var(--ac);
+}
+.mac .sizeControl output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.mac .sizeControl input:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 4px;
+  border-radius: 10px;
+}
+.mac .versions .row {
+  padding: 9px 11px;
+}
+.mac .patch h3 {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+  margin: 17px 0 11px;
+}
+.mac .patch .line {
+  flex-wrap: wrap;
+}
+.mac .before,
+.mac .after {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--bad) 9%, transparent);
+  padding: 9px 10px;
+  border-radius: 7px;
+  color: var(--bad);
+  margin: 5px 0;
+}
+.mac .after {
+  background: color-mix(in srgb, var(--good) 9%, transparent);
+  color: var(--good);
+}
+.mac .warn {
+  font-size: 12px;
+  margin-top: 13px;
+  color: var(--dim);
+}
+
+@container mac (max-width:570px) {
+  .mac .doc {
+    width: calc(100% - 42px);
+    padding-top: 22px;
+  }
+  .mac .bar .title {
+    left: 22%;
+    width: 56%;
+  }
+  .mac .hide-small {
+    display: none;
+  }
+  .mac .bar {
+    padding-inline: 12px;
+  }
+  .mac .sheet {
+    width: calc(100% - 20px);
+    border-radius: 15px;
+    max-height: calc(100% - 25px);
+  }
+  .mac .sheet.docked {
+    width: 100%;
+    max-height: 100%;
+    border-radius: 0;
+  }
+  .mac .sheet.attached {
+    left: 10px;
+    max-height: calc(100% - var(--below, 182px) - 10px);
+  }
+  .mac .sheet.adjust {
+    max-width: 410px;
+  }
+  .mac .field {
+    padding: 9px 12px;
+    gap: 7px;
+  }
+  .mac .field input {
+    font-size: 15px;
+  }
+  .mac .launcher .data {
+    display: block;
+  }
+  .mac .launcher .data small {
+    display: block;
+    margin: 1px 0 0;
+    font-size: 11.5px;
+  }
+  .mac .row,
+  .mac .launcher .row {
+    gap: 8px;
+    padding: 7px 9px;
+  }
+  .mac .data strong {
+    font-size: 13.5px;
+  }
+  .mac .bar .lights {
+    gap: 5px;
+  }
+  .mac .bar .lights i {
+    width: 10px;
+    height: 10px;
+  }
+  .mac .cap {
+    padding: 9px 11px;
+    gap: 6px;
+    min-height: 43px;
+  }
+  .mac .cap strong {
+    font-size: 13px;
+  }
+  .mac .base {
+    padding: 9px 12px;
+    gap: 5px;
+  }
+  .mac .base .btn,
+  .mac .base .primary {
+    font-size: 12.5px;
+    padding: 7px 9px;
+  }
+  .mac .pad {
+    padding: 12px 14px;
+  }
+  .mac .line {
+    gap: 6px;
+  }
+  .mac .prefGrid,
+  .mac .compare {
+    display: flex;
+    flex-direction: column;
+  }
+  .mac .prefLinks,
+  .mac .versions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: none;
+    border-bottom: 1px solid var(--hair);
+    padding: 6px;
+  }
+  .mac .versions .group {
+    display: none;
+  }
+  .mac .versions .row {
+    flex: 1;
+    padding: 7px;
+    min-width: 100px;
+  }
+  .mac .versions .row .data small {
+    font-size: 10.5px;
+  }
+  .mac .sideLink {
+    font-size: 12px;
+    gap: 5px;
+    padding: 5px 7px;
+  }
+  .mac .sideLink svg {
+    display: none;
+  }
+  .mac .patch,
+  .mac .prefContent {
+    padding: 14px;
+  }
+  .mac .patch h3 {
+    margin-block: 10px;
+  }
+  .mac .before,
+  .mac .after {
+    font-size: 13px;
+  }
+  .mac .voiceOptions {
+    margin: 0 14px;
+    padding-bottom: 8px;
+  }
+  .mac .voiceOptions .soft {
+    width: 54px;
+  }
+  .mac .switch button {
+    font-size: 11.7px;
+    padding: 4px 7px;
+  }
+  .mac .voiceOptions .line {
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+  .mac .speech {
+    padding: 10px 14px;
+  }
+  .mac #spoken {
+    font-size: 16px;
+  }
+  .mac .soundscape {
+    gap: 1px;
+  }
+  .mac .askIntro {
+    padding: 10px 7px 5px;
+  }
+  .mac .conversation {
+    padding-inline: 14px;
+  }
+  .mac .composer {
+    padding: 10px;
+  }
+  .mac .composer .notice {
+    font-size: 11.5px;
+  }
+  .mac .excerpt small {
+    display: block;
+    margin-left: 0;
+  }
+  .mac .themegrid {
+    gap: 5px;
+    padding: 14px 9px;
+  }
+  .mac .paintChoice {
+    font-size: 11px;
+  }
+  .mac .attached .base .space {
+    display: none;
+  }
+  .mac .attached .base {
+    justify-content: space-between;
+  }
+  .mac .attached .base .last {
+    font-size: 11.5px;
+  }
+  #status {
+    font-size: 12px;
+    gap: 6px;
+  }
+  #status button {
+    font-size: 12px;
+    padding-inline: 4px;
+  }
+}
+@container mac (max-width:382px) {
+  .mac .base .space,
+  .mac .cap .small,
+  .mac .row .suffix:has(svg) {
+    display: none;
+  }
+  .mac .base {
+    justify-content: space-between;
+  }
+  .mac .base .path {
+    flex-basis: 80px;
+    font-size: 11.5px;
+  }
+  .mac .cap .cicon {
+    display: none;
+  }
+  .mac .cap strong {
+    flex-shrink: 1;
+  }
+  .mac .ak {
+    min-width: 20px;
+  }
+  .mac .group .pill {
+    font-size: 11.5px;
+  }
+  .mac .voiceCard .base {
+    align-items: start;
+    flex-direction: column;
+    padding: 12px;
+  }
+  .mac .voiceCard .base .small {
+    flex: auto;
+  }
+  .mac .voiceCard .base .primary {
+    width: 100%;
+  }
+  .mac .voiceOptions .line:last-child {
+    align-items: start;
+    flex-direction: column;
+  }
+  .mac .voiceOptions .line:last-child .switch {
+    width: 100%;
+    justify-content: space-evenly;
+  }
+  .mac .speech .line {
+    gap: 6px;
+  }
+  .mac .askText .primary {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .mac .askText .libraryPick {
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .mac .askText .libraryPick svg:first-child {
+    display: none;
+  }
+}
+@container study (max-width:570px) {
+  .mac {
+    height: 562px;
+    border-radius: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .study * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Three configurations for the same entry point. */
+#layouts:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--sub);
+  margin: 14px 0 10px;
+  font-size: 12.5px;
+}
+.compareLayouts {
+  border-radius: 9px;
+  padding: 3px;
+  background: var(--low);
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+.compareLayouts button {
+  padding: 4px 11px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.compareLayouts button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--fg) 13%, transparent);
+  color: var(--fg);
+  font-weight: 550;
+}
+.compareLayouts button:hover {
+  color: var(--fg);
+}
+.mac .layout-peek {
+  width: min(795px, calc(100% - 45px));
+}
+.mac .two {
+  display: grid;
+  grid-template-columns: 51% 49%;
+  min-height: 0;
+  height: 334px;
+}
+.mac #peek {
+  border-left: 1px solid var(--hair);
+  padding: 20px 21px 12px;
+  background: color-mix(in srgb, var(--paper) 42%, transparent);
+}
+.mac #peek .art {
+  border-radius: 7px;
+  width: 100%;
+  aspect-ratio: 2.48;
+  background: var(--landscape) center/cover no-repeat;
+}
+.mac #peek h3 {
+  font-weight: 620;
+  font-size: 19px;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  margin: 15px 0 8px;
+  text-wrap: balance;
+}
+.mac #peek p {
+  font-size: 14px;
+  line-height: 1.46;
+  overflow-wrap: anywhere;
+  color: color-mix(in srgb, var(--text) 89%, transparent);
+}
+.mac #peek .here {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: var(--dim);
+  font-size: 12px;
+  margin-top: 15px;
+}
+.mac #peek .here svg {
+  font-size: 14px;
+  color: var(--ac);
+}
+.mac .hintIcon svg {
+  font-size: 32px;
+  color: var(--ac);
+  stroke-width: 1.45;
+}
+.mac .layout-peek .data small {
+  display: none;
+}
+.mac .layout-peek .data strong {
+  flex: 1;
+}
+.mac .layout-peek .row {
+  min-height: 36px;
+}
+.mac .layout-peek .group {
+  margin: 12px 11px 6px;
+}
+.mac .layout-peek .group:first-child {
+  margin: 4px 11px 6px;
+}
+.mac .layout-peek .ak {
+  font-size: 11.5px;
+}
+.mac .layout-peek .group .pill {
+  max-width: 52%;
+  overflow: hidden;
+}
+.mac .layout-line {
+  width: min(600px, calc(100% - 36px));
+  display: grid;
+  grid-template-columns: 52% 48%;
+  grid-template-rows: auto auto;
+  border-radius: 17px;
+  bottom: 22px;
+}
+.mac .layout-line .list {
+  height: auto;
+  padding: 7px;
+  display: flex;
+  align-items: center;
+}
+.mac .layout-line .row:not(.pick),
+.mac .layout-line .row .ak,
+.mac .layout-line .group {
+  display: none;
+}
+.mac .layout-line .row.pick {
+  background: var(--wash);
+  width: 100%;
+  padding: 8px 10px;
+}
+.mac .layout-line .field {
+  border: 0;
+  padding: 11px 7px 11px 16px;
+  min-width: 0;
+}
+.mac .layout-line .data {
+  display: block;
+}
+.mac .layout-line .data small {
+  display: block;
+  margin: 1px 0 0;
+  font-size: 11px;
+}
+.mac .layout-line .base {
+  grid-column: 1/-1;
+  padding: 5px 13px;
+  min-height: 35px;
+}
+.mac .layout-line .base .small {
+  flex: none;
+  padding: 3px 0;
+}
+.mac .layout-line .base button + button {
+  margin-left: 8px;
+}
+#layer.minimal {
+  align-items: flex-end;
+}
+.mac .layout-line .field input {
+  font-size: 16px;
+}
+@container mac (max-width:680px) {
+  .mac .layout-peek {
+    width: calc(100% - 22px);
+    max-height: calc(100% - 31px);
+  }
+  .mac .layout-peek .two {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: auto;
+  }
+  .mac .layout-peek .field {
+    min-height: 50px;
+  }
+  .mac .layout-peek .list {
+    max-height: 256px;
+  }
+  .mac .layout-peek #peek {
+    border-left: 0;
+    border-top: 1px solid var(--hair);
+    padding: 13px 15px;
+    min-height: 120px;
+    max-height: 147px;
+    font-size: 12px;
+  }
+  .mac .layout-peek #peek .art {
+    float: right;
+    width: 31%;
+    margin: 0 0 7px 11px;
+    aspect-ratio: 1.23;
+  }
+  .mac .layout-peek #peek h3 {
+    margin: 0 0 5px;
+    font-size: 15px;
+  }
+  .mac .layout-peek #peek p {
+    font-size: 12px;
+    line-height: 1.36;
+  }
+  .mac .layout-peek #peek .here {
+    font-size: 11px;
+    margin-top: 8px;
+  }
+  .mac .layout-peek #peek > svg,
+  .mac .layout-peek .hintIcon {
+    display: none;
+  }
+  .mac .layout-peek .data {
+    display: flex;
+    align-items: baseline;
+  }
+  .mac .layout-peek .data small {
+    display: inline;
+    min-width: 0;
+    flex: auto;
+    margin: 0 0 0 8px;
+  }
+  .mac .layout-peek .data strong {
+    flex: 0 1 auto;
+  }
+}
+@container mac (max-width:550px) {
+  .mac .layout-line {
+    grid-template-columns: 100%;
+    width: calc(100% - 19px);
+  }
+  .mac .layout-line .field {
+    padding: 7px 14px;
+    min-height: 42px;
+  }
+  .mac .layout-line .list {
+    padding-top: 0;
+  }
+  .mac .layout-line .base {
+    gap: 4px;
+  }
+  .mac .layout-line .base .space {
+    display: none;
+  }
+  .mac .layout-line .base button {
+    font-size: 11.5px;
+  }
+  .mac .layout-line .base button + button {
+    margin-left: auto;
+  }
+  .mac .layout-peek .data small {
+    display: none;
+  }
+}
+@container study (max-width:620px) {
+  #layouts:not([hidden]) {
+    display: grid;
+    justify-items: start;
+    gap: 7px;
+  }
+  .compareLayouts {
+    width: 100%;
+  }
+  .compareLayouts button {
+    flex: 1;
+    text-align: center;
+  }
+}
+
+.mac .layout-peek .row.homonym .data {
+  display: block;
+}
+.mac .layout-peek .row.homonym .data small {
+  display: block;
+  margin: 2px 0 0;
+  font-size: 12px;
+}
+.mac .layout-peek .row.homonym {
+  padding-block: 7px;
+}
+.mac .layout-peek .row:not(.homonym) .data small {
+  display: none;
+}
+.mac .voiceCard .noteLine {
+  flex-wrap: wrap;
+}
+.mac .voiceCard .noteLine .inline {
+  display: inline-flex;
+  font-size: 12px;
+  padding: 5px 0;
+}
+.mac .voiceCard .noteLine .inline svg {
+  font-size: 14px;
+}
+.mac .row .data strong,
+.mac .row .data small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mac .cap strong,
+.mac .question,
+.mac .hintIcon + h3,
+.mac .doc h2,
+.mac .answer,
+.mac .voiceCard .destination,
+#status span {
+  overflow-wrap: anywhere;
+}
+.mac .field .erase {
+  padding: 4px;
+}
+.mac .field .erase svg {
+  font-size: 14px;
+}
+.mac .field #erase:empty {
+  display: none;
+}
+.mac.boot .sheet {
+  animation: none;
+}
+@container mac (max-width:450px) {
+  .mac .launcher .field {
+    height: 50px;
+    min-height: 0;
+  }
+  .mac .launcher .base {
+    padding-block: 6px;
+    min-height: 38px;
+  }
+  .mac .layout-peek .two .list {
+    max-height: 254px;
+  }
+  .mac .layout-peek #peek {
+    min-height: 110px;
+    max-height: 128px;
+  }
+  .mac .layout-peek #peek .here {
+    display: none;
+  }
+  .mac .sheet.settingsList,
+  .mac .sheet.compact {
+    max-height: calc(100% - 72px);
+  }
+}
+
+/* Temporary reading setup, with an explicit way back to the saved preferences. */
+.mac[data-proof] .sidenav,
+.mac[data-proof] .tool,
+.mac[data-proof] .bar .line {
+  display: none;
+}
+.mac[data-proof] .doc {
+  max-width: 590px;
+  line-height: 1.7;
+  padding-bottom: 112px;
+}
+.mac[data-proof] .readerpage {
+  scroll-padding-bottom: 95px;
+}
+.mac[data-proof] .doc h2 {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 2.15em;
+  letter-spacing: -0.01em;
+}
+.mac[data-proof] .doc .art {
+  height: 92px;
+}
+.mac[data-proof] .adjust .stack {
+  gap: 4px;
+}
+.mac[data-proof] .proofStrip {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 16px;
+  width: min(448px, calc(100% - 30px));
+  font-size: 13px;
+  border-radius: 12px;
+}
+.mac .voiceCard .proposed.rawSource {
+  font:
+    13px/1.6 ui-monospace,
+    monospace;
+  white-space: pre-wrap;
+}
+.mac .voiceCard .cap .inline {
+  font-size: 12px;
+  flex: none;
+}
+.mac .proofStrip .line {
+  gap: 9px;
+}
+.mac .proofStrip svg {
+  color: var(--ac);
+}
+.mac .proofStrip .btn {
+  white-space: nowrap;
+}
+.mac .sheet .notice,
+.mac .proposed,
+.mac .stack p,
+.mac .entry,
+.mac .doc p {
+  overflow-wrap: anywhere;
+}
+@container mac (max-width:400px) {
+  .mac .proofStrip .line svg {
+    display: none;
+  }
+  .mac .voiceCard .cap .inline {
+    max-width: 72px;
+  }
+  .mac .paintChoice .paint {
+    padding-inline: 5px;
+  }
+}
+
+.mac .base .path + .space {
+  display: none;
+}
+.mac .revealEnd .doc {
+  padding-bottom: 100px;
+}
+
+/* Keep the layout switch in view on small Mac screens. */
+@media (min-width: 900px) and (max-height: 880px) {
+  html:not(.embedded) .study {
+    padding-top: 16px;
+  }
+  html:not(.embedded) .mast {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 15px;
+  }
+  html:not(.embedded) .mast .mark {
+    font-size: 14px;
+    flex: none;
+  }
+  html:not(.embedded) .mast .mark span {
+    display: none;
+  }
+  html:not(.embedded) .mast h1 {
+    font-size: 31px;
+    margin: 0;
+  }
+  html:not(.embedded) .mast p {
+    margin: 0 0 0 auto;
+    font-size: 12px;
+    max-width: 48ch;
+    text-align: right;
+  }
+  html:not(.embedded) .mac {
+    height: 549px;
+  }
+}
+
+.mac .prefContent .settingsEdit {
+  display: inline-flex;
+  align-items: center;
+}
