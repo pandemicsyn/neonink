@@ -33,8 +33,10 @@ struct UsageSettingsView: View {
                         ForEach(Period.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 }
-                if history.failed { Text("Neon Ink couldn’t read or update all usage data. Check available disk space.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                if loadedPeriod != period { ProgressView() } else if rows.isEmpty {
+                if history.failed { Text("Neon Ink couldn’t read or update all usage data. Check available disk space. If the problem continues, Clear History removes all saved totals so you can start over.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if loadedPeriod != period { ProgressView() } else if rows.isEmpty && history.failed {
+                    Text("Usage totals are unavailable.").foregroundStyle(.secondary)
+                } else if rows.isEmpty {
                     ContentUnavailableView("No activity for this period", systemImage: "chart.bar",
                                            description: Text(history.enabled ? "Totals appear as you read, write and use services on this Mac." : "Usage tracking is off."))
                 } else {

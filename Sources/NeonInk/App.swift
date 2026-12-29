@@ -393,9 +393,10 @@ struct NeonInkApp: App {
                     let libraryTask: Task<Void, Never>? = needsLibraryCleanup
                         ? Task { @MainActor in await store.flushPendingLibraryRemovalCleanup() }
                         : nil
+                    await store.usage.finish()
                     await shutdownTask?.value
                     await libraryTask?.value
-                    await store.usage.finish()
+                    if store.usage.needsFlush { await store.usage.finish() }
                 },
                 reply: { shouldTerminate in
                     if !shouldTerminate { coordinator.files.quitting = false }

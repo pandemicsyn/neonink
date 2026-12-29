@@ -80,6 +80,13 @@ final class SuggestionToolTests: XCTestCase {
         } catch { return error as? SuggestionError }
     }
 
+    func testClaudeStartupDoesNotCountAsAnAnswer() async throws {
+        let provider = try claude(#"echo '{"type":"system"}'; exit 1"#)
+        let meter = RequestMeter()
+        _ = try? await RequestMeter.$current.withValue(meter) { try await provider.reply(to: request) }
+        XCTAssertFalse(meter.reading.withLock { $0.sent })
+    }
+
     func testSubscriptionMetersOnlyCountTokensForTheirOwnRequest() async throws {
         let updates = """
         echo '{"method":"thread/tokenUsage/updated","params":{"threadId":"'$t'","tokenUsage":{"total":{"totalTokens":25}}}}'
