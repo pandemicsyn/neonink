@@ -87,6 +87,17 @@ final class SuggestionToolTests: XCTestCase {
         XCTAssertFalse(meter.reading.withLock { $0.sent })
     }
 
+    func testClaudeAssistantErrorBeforeRejectionDoesNotCount() async throws {
+        let provider = try claude("""
+        echo '{"type":"assistant","error":"authentication_failed"}'
+        echo '{"type":"result","is_error":true,"result":"Please run /login"}'
+        """)
+        let meter = RequestMeter()
+        let error = await RequestMeter.$current.withValue(meter) { await failure(provider) }
+        XCTAssertNotNil(error)
+        XCTAssertFalse(meter.reading.withLock { $0.sent })
+    }
+
     func testClaudeRejectionDoesNotCountUnlessUsageWasReported() async throws {
         for count in [nil, 0, 32] as [Int?] {
             let usage = count.map { #","usage":{"input_tokens":\#($0)}"# } ?? ""

@@ -43,6 +43,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
     private struct Message: Decodable {
         let type: String
         let is_error: Bool?
+        let error: String?
         let result: String?
     }
 
@@ -79,7 +80,9 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
             for await line in process.lines {
                 guard let message = try? JSONDecoder().decode(Message.self, from: line) else { continue }
                 // A process can exit with its input still in the pipe.
-                if message.type == "assistant" || (message.type == "result" && message.is_error != true) { RequestMeter.current?.sent() }
+                if message.type == "assistant", message.error == nil, message.is_error != true {
+                    RequestMeter.current?.sent()
+                }
                 guard message.type == "result" else { continue }
                 if let meter = RequestMeter.current,
                    let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -93,6 +96,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
                 }
                 let text = message.result ?? ""
                 if message.is_error == true { throw Self.problem(text) }
+                RequestMeter.current?.sent()
                 return text
             }
             try Task.checkCancellation()
