@@ -31,7 +31,7 @@ struct QuickOpenAskPanel: View {
             HStack(spacing: 12) {
                 Button(inspector ? "Show Note" : "Back", systemImage: inspector ? "sidebar.right" : "chevron.left", action: goBack)
                     .labelStyle(.iconOnly).buttonStyle(.plain).help(inspector ? "Hide Ask (Esc)" : "Back (Esc)")
-                    .keyboardShortcut(recording || (inspector && !session.busy) ? nil : .cancelAction)
+                    .keyboardShortcut(recording || inspector ? nil : .cancelAction)
                 Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
@@ -86,9 +86,12 @@ struct QuickOpenAskPanel: View {
         .sheet(isPresented: Binding(get: { inspector && recording }, set: { recording = $0 })) {
             voice.frame(width: 380)
         }
-        .onExitCommand {
-            if inspector, !recording, operation == nil { goBack() }
+        .background {
+            if inspector, !recording, operation == nil {
+                AskEscapeHandler(busy: session.busy, escape: goBack)
+            }
         }
+        .onExitCommand { if inspector, !recording, operation == nil { goBack() } }
         .onChange(of: session.configuration) {
             insertion = nil
             operation = nil
@@ -150,8 +153,8 @@ struct QuickOpenAskPanel: View {
                     .textFieldStyle(.plain).font(.title3).lineLimit(1...3).focused($focused)
                     .onSubmit { if !session.reuseSources, !session.busy { session.refresh() } }
                 Button("Dictate Question", systemImage: "mic") { recording = true }
-                    .labelStyle(.iconOnly).help("Dictate on this Mac").buttonStyle(.plain)
-            }.padding(16).disabled(session.busy)
+                    .labelStyle(.iconOnly).help("Dictate on this Mac").buttonStyle(.plain).disabled(session.busy)
+            }.padding(16).disabled(session.sending)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -242,10 +245,10 @@ struct QuickOpenAskPanel: View {
                         .font(.headline).lineLimit(2).help(config.modelName)
                     Spacer()
                     Button("Find Passages Again", systemImage: "arrow.clockwise") { session.refresh() }
-                        .labelStyle(.iconOnly).help("Find passages again (⌘R)").buttonStyle(.plain).keyboardShortcut(inspector ? nil : KeyboardShortcut("r"))
+                        .labelStyle(.iconOnly).help(inspector ? "Find passages again" : "Find passages again (⌘R)").buttonStyle(.plain).keyboardShortcut(inspector ? nil : KeyboardShortcut("r"))
                     Button("Ask") { if !QuickOpenSheet.repeatingKey { session.send() } }
                         .buttonStyle(.borderedProminent).keyboardShortcut(inspector && !focused ? nil : KeyboardShortcut(.return, modifiers: .command))
-                        .help("Send question (⌘Return)").disabled(session.submission == nil)
+                        .help(inspector && !focused ? "Send question" : "Send question (⌘Return)").disabled(session.submission == nil)
                         .accessibilityHint(session.includePrevious
                             ? "Sends your question, the previous answer and \(pieces) to \(config.serviceName)."
                             : "Sends your question and \(pieces) to \(config.serviceName).")
@@ -408,6 +411,45 @@ struct QuickOpenAskPanel: View {
         } catch {
             insertion = nil
             session.notice = answer.sources.allSatisfy(session.current) ? error.localizedDescription : changed
+        }
+    }
+}
+
+/// A citation can leave focus in the reader. Give Escape to an active Ask
+/// request, but leave other text fields, sheets and marked text alone.
+private struct AskEscapeHandler: NSViewRepresentable {
+    let busy: Bool
+    let escape: () -> Void
+
+    final class Probe: NSView {
+        var handle: ((NSEvent) -> Bool)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard let window else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+                guard let self, let window, event.window === window, window.isKeyWindow,
+                      window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor,
+                      event.keyCode == 53, !event.isARepeat,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                      handle?(event) == true else { return event }
+                return nil
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) {
+        view.handle = { event in
+            if let text = event.window?.firstResponder as? NSTextView, text.isEditable {
+                guard !text.hasMarkedText(), busy else { return false }
+            }
+            escape()
+            return true
         }
     }
 }

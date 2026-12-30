@@ -179,6 +179,11 @@ final class AskSession {
 
     private(set) var activity: Activity?
     var busy: Bool { activity != nil }
+    var sending: Bool {
+        if case .asking = activity { return true }
+        return false
+    }
+
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
 
