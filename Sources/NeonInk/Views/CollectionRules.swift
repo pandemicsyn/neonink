@@ -34,12 +34,12 @@ enum CollectionCount: Equatable {
 extension AppStore {
     func scopeLabel(for search: SavedSearch) -> String {
         guard let id = search.scope.libraryID else { return "All Libraries" }
-        return library(for: id) == nil ? "Library unavailable" : libraryLabel(for: id)
+        return library(for: id)?.isSample != false ? "Library unavailable" : libraryLabel(for: id)
     }
 
     /// Why a count would be wrong at the moment, or nil when it can be trusted.
     func countObstacle(for search: SavedSearch) -> CollectionCount? {
-        let scoped = libraries.filter { search.scope.libraryID == nil || search.scope.libraryID == $0.id }
+        let scoped = personalLibraries.filter { search.scope.libraryID == nil || search.scope.libraryID == $0.id }
         if scoped.isEmpty { return .unavailable }
         if scoped.contains(where: { offlineLibraryIDs.contains($0.id) || blockedMismatchedRootByLibrary[$0.id] != nil }) { return .offline }
         if search.reading.status != .any, reviewInboxStore == nil { return .unavailable }
@@ -48,7 +48,7 @@ extension AppStore {
             guard !scanningLibraryIDs.contains(library.id), !isPublishingSnapshot(for: library.id),
                   let snapshot = latestSnapshotsByLibrary[library.id], SearchLibraryScope(library).accepts(snapshot) else { return .preparing }
         }
-        if search.needsIndex, isRebuildingSearchIndex || indexingProgress(for: search.scope.libraryID) != nil ||
+        if search.needsIndex, isRebuildingSearchIndex || scoped.contains(where: { indexingProgress(for: $0.id) != nil }) ||
             scoped.contains(where: { $0.pendingCollectionIndex != nil }) { return .preparing }
         return nil
     }

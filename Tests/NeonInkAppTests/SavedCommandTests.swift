@@ -12,6 +12,16 @@ final class SavedCommandTests: XCTestCase, HTMLPassageWaitSupport {
         return folder.appendingPathComponent("state.json")
     }
 
+    func testBuiltInInstructionsStaySeparateFromEditorSummaries() throws {
+        for format in SavedCommandFormat.allCases where format.requiresModel && format != .rewrite {
+            let summary = try XCTUnwrap(format.instructionSummary)
+            let prompt = try XCTUnwrap(format.prompt)
+            XCTAssertNotEqual(summary, prompt)
+            let command = SavedCommand(name: "Example", format: format, instructions: "Keep it short.")
+            XCTAssertEqual(command.modelInstruction, prompt + "\nKeep it short.")
+        }
+    }
+
     func testExamplesAreFreshRecipesAndRoundTripWithoutRunData() throws {
         let url = try stateURL()
         let store = SavedCommandStore(stateURL: url)
@@ -60,6 +70,9 @@ final class SavedCommandTests: XCTestCase, HTMLPassageWaitSupport {
             try Data(body.utf8).write(to: file)
             let store = SavedCommandStore(stateURL: url)
             XCTAssertNotNil(store.loadError)
+            let message = try XCTUnwrap(store.loadError)
+            XCTAssertFalse(message.contains("Reload"))
+            XCTAssertFalse(message.contains("Try Again"))
             XCTAssertTrue(store.commands.isEmpty)
             XCTAssertThrowsError(try store.save(recipe))
             XCTAssertEqual(try Data(contentsOf: file), Data(body.utf8))
@@ -77,7 +90,7 @@ final class SavedCommandTests: XCTestCase, HTMLPassageWaitSupport {
             let data = Data("{\"version\":1,\"commands\":[\(item),\(json)]}".utf8)
             try data.write(to: file)
             store.reload()
-            XCTAssertNotNil(store.loadError)
+            XCTAssertTrue(try XCTUnwrap(store.loadError).contains("Reload"))
             XCTAssertEqual(store.commands, [clip])
             XCTAssertThrowsError(try store.delete(id: clip.id))
             XCTAssertThrowsError(try store.save(SavedCommand(name: "Other")))
@@ -297,6 +310,9 @@ final class SavedCommandTests: XCTestCase, HTMLPassageWaitSupport {
             try data.write(to: file)
             store.reload()
             XCTAssertNotNil(store.loadError)
+            let message = try XCTUnwrap(store.loadError)
+            XCTAssertFalse(message.contains("Reload"))
+            XCTAssertFalse(message.contains("Try Again"))
             XCTAssertTrue(store.commands.isEmpty)
             XCTAssertThrowsError(try store.save(clip))
             XCTAssertEqual(try Data(contentsOf: file), data)

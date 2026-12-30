@@ -288,7 +288,8 @@ struct KeyboardHelp: View {
             Text("Keyboard Shortcuts").font(.title2.bold())
             ForEach([
                 ("New Note", "⌘N"), ("New Folder", "⇧⌘N"), ("Collect", "⌥⌘L"),
-                ("Quick Open", "⌘K"), ("Search text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
+                ("Quick Open", "⌘K"), ("Search Text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
+                ("Run Saved Command", "⌃⌘1 to ⌃⌘9"),
                 ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"),
                 ("Toggle Task in Live", "⌥⌘↩"), ("Show or Hide Inspector", "⌥⌘O"),
                 ("Show Backlinks", "⌥⌘B"), ("Show Review", "⌥⌘R"), ("Enter or Exit Focus", "⇧⌘F")

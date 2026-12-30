@@ -104,22 +104,23 @@ final class FolderCreationDraft: Identifiable {
 
 extension AppStore {
     var creationLibraries: [LibraryRecord] {
-        libraries.filter { !offlineLibraryIDs.contains($0.id) && $0.rootIdentity != nil }
+        personalLibraries.filter { !offlineLibraryIDs.contains($0.id) && $0.rootIdentity != nil }
     }
 
     var canBeginCreation: Bool {
+        guard welcomeFlow.setupLibraryID == nil else { return false }
         let id = documentScope.libraryID
         return creationLibraries.contains { id == nil || $0.id == id }
     }
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
-        guard collectDraft == nil, creation == nil, !organizingItem, choosingLibraryFor == nil else { return }
+        guard welcomeFlow.setupLibraryID == nil, collectDraft == nil, creation == nil, !organizingItem, choosingLibraryFor == nil else { return }
         if kind == .note {
             beginNote(at: destination)
             return
         }
         let selection = destination ?? documentScope
-        if selection.libraryID == nil, libraries.count > 1 {
+        if selection.libraryID == nil, personalLibraries.count > 1 {
             choosingLibraryFor = .folder
             return
         }

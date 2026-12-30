@@ -45,9 +45,11 @@ struct SavedDestinationPicker: View {
     @State private var unavailable = false
     @State private var selection: DocumentID?
 
-    private var matches: [DocumentID] {
+    private var matches: [DocumentID] { Self.matches(in: app, query: query) }
+
+    static func matches(in app: AppStore, query: String) -> [DocumentID] {
         var results: [DocumentID] = []
-        for library in app.libraries where !app.offlineLibraryIDs.contains(library.id) {
+        for library in app.personalLibraries where !app.offlineLibraryIDs.contains(library.id) {
             let all = query.isEmpty || app.libraryLabel(for: library.id).localizedStandardContains(query)
             for item in app.documentsByLibrary[library.id] ?? [] where item.format == .markdown && !item.isCloudOnly {
                 if all || item.relativePath.localizedStandardContains(query) || item.title.localizedStandardContains(query) {
@@ -90,7 +92,7 @@ struct SavedDestinationPicker: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading) {
-                        if results.isEmpty { Text("No matching Markdown notes available on this Mac.") }
+                        if results.isEmpty { Text("No matching notes on this Mac. Offline notes and notes still in iCloud don’t appear here.") }
                         ForEach(visible) { id in
                             Button { select(id) } label: {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -119,7 +121,7 @@ struct SavedDestinationPicker: View {
     }
 
     private func select(_ id: DocumentID) {
-        guard let destination = app.savedCommandDestination(for: id) else {
+        guard app.library(for: id.libraryID)?.isSample == false, let destination = app.savedCommandDestination(for: id) else {
             unavailable = true
             AccessibilityNotification.Announcement(Self.unavailableMessage).post()
             return

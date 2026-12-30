@@ -24,10 +24,7 @@ struct CommandLineTool: Sendable {
         directories.map { $0.appendingPathComponent(command) }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 
-    /// Runs in an empty private folder, away from any project’s instructions.
-    func start(_ arguments: [String]) throws -> JSONLineProcess {
-        guard let executable else { throw SuggestionError.notInstalled(title) }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("NeonInk-Suggestions")
+    func environment(for executable: URL) -> [String: String] {
         let inherited = ProcessInfo.processInfo.environment
         // Leave out everything else, including keys and variables that would change which account pays.
         var environment = inherited.filter {
@@ -35,9 +32,16 @@ struct CommandLineTool: Sendable {
         }
         let search = [executable.deletingLastPathComponent().path] + directories.map(\.path) + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
         environment["PATH"] = search.joined(separator: ":")
+        return environment
+    }
+
+    /// Runs in an empty private folder, away from any project’s instructions.
+    func start(_ arguments: [String]) throws -> JSONLineProcess {
+        guard let executable else { throw SuggestionError.notInstalled(title) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("NeonInk-Suggestions")
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            return try JSONLineProcess(executable: executable, arguments: arguments, environment: environment, folder: folder)
+            return try JSONLineProcess(executable: executable, arguments: arguments, environment: environment(for: executable), folder: folder)
         } catch { throw SuggestionError.unavailable }
     }
 }
@@ -92,6 +96,7 @@ final class JSONLineProcess: Sendable {
             let data = handle.availableData
             guard !data.isEmpty else {
                 handle.readabilityHandler = nil
+                pending.withLock { if !$0.isEmpty { continuation.yield($0) } }
                 continuation.finish()
                 return
             }
@@ -127,6 +132,7 @@ final class JSONLineProcess: Sendable {
     deinit { stop() }
 
     var isRunning: Bool { process.isRunning }
+    var exitStatus: Int32? { process.isRunning ? nil : process.terminationStatus }
 
     /// Returns before the helper has read it. If it can’t be delivered the helper stops, which ends `lines`.
     /// `isWanted` runs right before writing, since text can wait behind a helper that stopped reading.

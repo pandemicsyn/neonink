@@ -17,13 +17,14 @@ enum WritingFeature: String, Identifiable {
     case utility = "Utility model"
     case voice = "Write by Voice"
     var id: String { rawValue }
+    var title: String { self == .utility ? "Questions and rewrites" : rawValue }
     var isVoice: Bool { self == .voice }
 
     var description: String {
         switch self {
         case .autocomplete: "See the next few words as you type."
         case .voice: "Talk naturally to write or edit your note."
-        case .utility: "Ask about your notes or format text in ⌘K. Searches stay on your Mac."
+        case .utility: "Ask about your notes or rewrite text from Quick Open. Searches stay on this Mac."
         }
     }
 
@@ -32,7 +33,7 @@ enum WritingFeature: String, Identifiable {
         switch self {
         case .voice: return service.voiceEnabled
         case .utility: return service.utilityConfiguration != nil
-        case .autocomplete: return store.libraries.contains { service.isEnabled(for: $0.id) }
+        case .autocomplete: return store.personalLibraries.contains { service.isEnabled(for: $0.id) }
         }
     }
 }
@@ -59,7 +60,7 @@ struct SuggestionSettingsView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Dictation").font(.headline).accessibilityAddTraits(.isHeader)
                         Text("\(speech.models.provider.rawValue) · ⌃⇧\(speech.commandShortcut(write: false, writeFirst: service.voiceEnabled).uppercased())").writingDetail()
-                        Text("Insert what you say. Dictation runs on this Mac and needs no AI provider.").writingDetail()
+                        Text("Insert what you say. Dictation runs on this Mac and needs no AI service.").writingDetail()
                     }
                     Spacer()
                     Button("Options…") { options = true }
@@ -80,7 +81,7 @@ struct SuggestionSettingsView: View {
         let voice = feature.isVoice
         let utility = feature == .utility
         let choice = utility ? service.utilityChoice : voice ? service.voiceChoice : service.autocomplete
-        let count = utility ? service.utilityLibraries.count : store.libraries.filter { service.isOn(for: $0.id) }.count
+        let count = utility ? service.utilityLibraries.count : store.personalLibraries.filter { service.isOn(for: $0.id) }.count
         let enabled = feature.enabled(in: store)
         let expanded = editing == feature
         let accent = utility ? Color.orange : voice ? Color.purple : .cyan
@@ -88,7 +89,7 @@ struct SuggestionSettingsView: View {
             HStack(spacing: 12) {
                 symbol(utility ? "text.bubble" : voice ? "waveform" : "text.append", accent)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(feature.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(feature.title).font(.headline).accessibilityAddTraits(.isHeader)
                     if let choice {
                         let scope = voice ? "Default · ⌃⇧\(speech.shortcut.uppercased())" : (count == 1 ? "1 library" : "\(count) libraries")
                         Text("\(choice.kind.title) · \(choice.name) · \(enabled ? scope : "Off")").writingDetail()
@@ -100,9 +101,9 @@ struct SuggestionSettingsView: View {
                 Button(expanded ? "Close" : (choice == nil ? "Set Up…" : "Edit…")) {
                     error = nil
                     editing = expanded ? nil : feature
-                }.accessibilityLabel("\(expanded ? "Close" : "Configure") \(feature.rawValue)")
+                }.accessibilityLabel("\(expanded ? "Close" : "Configure") \(feature.title)")
                 if !expanded, choice != nil {
-                    Toggle(feature.rawValue, isOn: Binding(get: { enabled }, set: { value in
+                    Toggle(feature.title, isOn: Binding(get: { enabled }, set: { value in
                         error = nil
                         if value { editing = feature; return }
                         do {
@@ -180,7 +181,7 @@ private struct WritingSetup: View {
     private var service: SuggestionService { store.suggestionService }
     private var voice: Bool { feature.isVoice }
     private var utility: Bool { feature == .utility }
-    private var ids: [UUID] { store.libraries.map(\.id) }
+    private var ids: [UUID] { store.personalLibraries.map(\.id) }
 
     init(store: AppStore, feature: WritingFeature, choice: WritingChoice?, close: @escaping () -> Void) {
         self.store = store
@@ -188,7 +189,7 @@ private struct WritingSetup: View {
         self.close = close
         _draft = State(initialValue: choice)
         _prompt = State(initialValue: feature.isVoice ? store.suggestionService.voiceInstructions : "")
-        _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.libraries.map(\.id).filter {
+        _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.personalLibraries.map(\.id).filter {
             store.suggestionService.preselectLibraries ? !store.offlineLibraryIDs.contains($0) : store.suggestionService.isOn(for: $0)
         }))
     }
@@ -196,14 +197,14 @@ private struct WritingSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Divider()
-            LabeledContent("Provider") {
-                Picker("Provider", selection: Binding(get: { draft?.kind }, set: { kind in
+            LabeledContent("Service") {
+                Picker("Service", selection: Binding(get: { draft?.kind }, set: { kind in
                     draft = kind.map { WritingChoice(kind: $0) }
                     if utility { draft?.tool = nil }
                     key = ""
                     message = nil
                 })) {
-                    Text("Choose a provider…").tag(SuggestionServiceKind?.none)
+                    Text("Choose a service…").tag(SuggestionServiceKind?.none)
                     ForEach(SuggestionServiceKind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }.labelsHidden().accessibilityIdentifier("settings.suggestions.service")
             }
@@ -240,7 +241,7 @@ private struct WritingSetup: View {
         .onChange(of: service.models) { _, models in
             if let id = draft?.model?.id, let updated = models.first(where: { $0.id == id }) { draft?.model = updated }
         }
-        .onChange(of: Dictionary(uniqueKeysWithValues: store.libraries.map { ($0.id, $0.rootIdentity) })) { old, new in
+        .onChange(of: Dictionary(uniqueKeysWithValues: store.personalLibraries.map { ($0.id, $0.rootIdentity) })) { old, new in
             if utility { selected = selected.filter { old[$0] == new[$0] } }
         }
         .onChange(of: ids) { old, new in
@@ -311,15 +312,15 @@ private struct WritingSetup: View {
             Text("When you finish recording, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(choice.recipient). Audio stays on your Mac. Undo changes with ⌘Z.").foregroundStyle(.secondary).writingNotice()
         } else {
             if utility {
-                Text("When you confirm in ⌘K, Neon Ink sends your request and the text you choose to \(choice.recipient). Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
+                Text("When you send from Quick Open, your request and the text you reviewed go to \(choice.recipient). Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
             } else {
                 Text(choice.kind.disclosure + " Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
             }
-            if store.libraries.isEmpty {
+            if store.personalLibraries.isEmpty {
                 Button("Add Library…") { store.presentAddLibraryPanel() }
             } else {
                 Text("Enable in these libraries").fontWeight(.medium)
-                ForEach(store.libraries) { library in
+                ForEach(store.personalLibraries) { library in
                     let id = library.id
                     Toggle(store.libraryLabel(for: id), isOn: Binding(get: { selected.contains(id) }, set: { on in
                         if on { selected.insert(id) } else { selected.remove(id) }
@@ -344,10 +345,10 @@ private struct WritingSetup: View {
                 }.help("Send a sample sentence to this model.")
             }
             if !voice, selected.isEmpty {
-                Text(utility ? "Choose a library to use this model." : "Choose a library to enable Autocomplete.").writingDetail()
+                Text(utility ? "Choose at least one library." : "Choose a library to enable Autocomplete.").writingDetail()
             } else {
                 let active = feature.enabled(in: store)
-                Button(active ? "Save Changes" : "Enable \(feature.rawValue)") {
+                Button(active ? "Save Changes" : "Enable \(feature.title)") {
                     do {
                         switch feature {
                         case .voice: try service.configureVoice(choice, instructions: prompt)

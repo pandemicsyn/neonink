@@ -38,7 +38,7 @@ struct QuickOpenAskPanel: View {
                 Button("Back", systemImage: "chevron.left", action: goBack)
                     .labelStyle(.iconOnly).buttonStyle(.plain).help("Back (Esc)")
                     .keyboardShortcut(.cancelAction)
-                Text(insertion == nil ? "Ask my notes" : "Add answer to note")
+                Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !noModel, !session.busy {
@@ -90,7 +90,7 @@ struct QuickOpenAskPanel: View {
             if !emptyQuestion {
                 Text(verbatim: session.question).font(.title3).lineLimit(3).textSelection(.enabled)
             }
-            Text("Choose a utility model and the libraries you want to ask about. You’ll review the passages on your Mac before sending anything.")
+            Text("Set up questions in Writing settings. Choose a service and the libraries it can use. You’ll check the passages before anything is sent.")
                 .foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -122,7 +122,7 @@ struct QuickOpenAskPanel: View {
                             }
                             Spacer()
                             if !session.reuseSources {
-                                Button(refining ? "Hide Filters" : "Refine Search", systemImage: "line.3.horizontal.decrease") { refining.toggle() }
+                                Button(refining ? "Hide Filters" : "Show Filters", systemImage: "line.3.horizontal.decrease") { refining.toggle() }
                                     .buttonStyle(.plain)
                             }
                         }.font(.callout)
@@ -140,7 +140,7 @@ struct QuickOpenAskPanel: View {
                                     .foregroundStyle(muted)
                             }
                         } else if session.excerpts.isEmpty, !session.busy {
-                            Text("No matching passages. Try another word or check library access in Writing settings.")
+                            Text("No matching passages. Try other words, or check which libraries are turned on in Writing settings.")
                         } else {
                             if let previous = session.previous, previous.sources == session.selected {
                                 Toggle("Send the previous answer too", isOn: $model.includePrevious)
@@ -163,12 +163,21 @@ struct QuickOpenAskPanel: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if session.busy {
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("Working…").foregroundStyle(muted)
-                Spacer()
-                Button("Stop") { session.cancel() }
+        if let activity = session.activity {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    switch activity {
+                    case .searching: Text("Looking through your notes on this Mac…")
+                    case .asking: Text("Waiting for an answer…")
+                    }
+                    Spacer()
+                    Button("Stop") { session.cancel() }
+                }
+                if case let .asking(usageNotice) = activity {
+                    Text(verbatim: usageNotice).font(.callout).foregroundStyle(muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }.padding(16)
         } else if session.needsRefresh || session.excerpts.isEmpty {
             HStack {
@@ -179,29 +188,29 @@ struct QuickOpenAskPanel: View {
                     .disabled(emptyQuestion)
             }.padding(16)
         } else if let config = session.configuration {
+            let count = session.selected.count
+            let pieces = count == 1 ? "1 passage" : "\(count) passages"
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    let count = session.selected.count
-                    let pieces = count == 1 ? "1 passage" : "\(count) passages"
                     Text(verbatim: "\(config.serviceName) · \(config.modelName)")
                         .font(.headline).lineLimit(2).help(config.modelName)
                     Spacer()
-                    Button("Refresh", systemImage: "arrow.clockwise") { session.refresh() }
+                    Button("Find Passages Again", systemImage: "arrow.clockwise") { session.refresh() }
                         .labelStyle(.iconOnly).help("Find passages again (⌘R)").buttonStyle(.plain).keyboardShortcut("r")
                     Button("Ask") { if !QuickOpenSheet.repeatingKey { session.send() } }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                         .help("Send question (⌘Return)").disabled(session.submission == nil)
-                        .accessibilityHint("Send the question and \(pieces) to \(config.serviceName).")
+                        .accessibilityHint(session.includePrevious
+                            ? "Sends your question, the previous answer and \(pieces) to \(config.serviceName)."
+                            : "Sends your question and \(pieces) to \(config.serviceName).")
                 }
-                let count = session.selected.count
-                let pieces = count == 1 ? "1 passage" : "\(count) passages"
                 if session.question.utf8.count > 4000 {
                     Text("Shorten your question to ask again.")
                 } else if count == 0 {
                     Text("Choose at least one passage to send.")
                 } else {
-                    Text(session.includePrevious ? "Send your question, the previous answer and \(pieces) in full." :
-                        "Send your question and \(pieces) in full.")
+                    Text(session.includePrevious ? "Send your question, the previous answer and the full text of \(pieces)." :
+                        "Send your question and the full text of \(pieces).")
                 }
                 Text(verbatim: config.usageNotice).foregroundStyle(muted)
             }.font(.callout).padding(16)
@@ -246,7 +255,7 @@ struct QuickOpenAskPanel: View {
                         Text(verbatim: session.question).font(.headline)
                         Text(verbatim: answer.text).textSelection(.enabled)
                         if answer.citations.isEmpty {
-                            Text("No sources cited. Try asking about a different passage.").foregroundStyle(muted)
+                            Text("This answer doesn’t cite your notes. Check it before you use it, or ask a more specific question.").foregroundStyle(muted)
                         } else {
                             Divider()
                             ForEach(answer.citations, id: \.self) { number in
@@ -288,14 +297,14 @@ struct QuickOpenAskPanel: View {
                     Text("You can undo this in the editor.").font(.callout).foregroundStyle(muted)
                     Spacer()
                     Button("Cancel") { insertion = nil }
-                    Button("Append Answer") {
+                    Button("Add Answer") {
                         if !QuickOpenSheet.repeatingKey, operation == nil { operation = .append }
                     }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 } else {
                     Button("Copy Markdown") {
                         let board = NSPasteboard.general
                         board.clearContents()
-                        session.notice = board.setString(answer.markdown, forType: .string) ? "Answer copied." : "Couldn’t copy the answer."
+                        session.notice = board.setString(answer.markdown, forType: .string) ? "Answer copied." : "Couldn’t copy the answer. Select the text and press ⌘C."
                     }
                     if CommandSelection(store) != nil {
                         Button("Add to Note…") { if operation == nil { operation = .preview } }

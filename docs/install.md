@@ -22,19 +22,42 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 
 ## Open a folder
 
-On first launch, choose **Get started** to preview a theme, then **Continue**. **Skip to Folders** goes straight to the folder step. Night Desk plays during setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights.
+On first launch, choose **Choose Folder…** for notes you already have or **New Library…** to create an empty folder. Your files stay in place. You can also [open an Obsidian vault](features.md#import-obsidian-vaults) or [import from Bear](features.md#import-from-bear).
 
-Use **Choose Folder…** or **File → Add Library…** to select a folder of notes. Neon Ink reads the files in place. Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
+**Preview themes** lets you try a different look. **Mute music** remembers your choice, and **Pause motion** stops the northern lights. If you’d rather look around first, choose **Skip setup**. Add a folder later with **File → Add Library…**.
+
+### Choose your models
+
+After you pick your first library, you can set up any of these tools or skip them all. Neon Ink checks whether you’re signed in to Codex or Claude Code on this Mac. Those checks send no notes or prompts. You can also use an OpenRouter key. Your plan’s limits or charges apply when you use a model.
+
+- **Questions and rewrites** lets you review the text you’ll send from [Quick Open](features.md#quick-open).
+- **Autocomplete** sends nearby text from this library when you pause while typing.
+- **Write by Voice** can edit a note in any library. When you finish speaking, it sends the transcript, full note, selection, cursor position and instructions. Regular dictation works on this Mac without a model.
+
+Choose a tool, pick a service and model, then choose **Use model**. Save your choices when you’re ready. You can change them later in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
+
+### Try Quick Open with Field Notes
+
+Leave **Add Field Notes for a two-step tour** checked to put a sample library beside yours. You can take the tour with all writing tools off. Uncheck it to go straight to your own notes.
+
+1. In **Field Notes**, press **⌘K**. Quick Open fills in `Shoot-Plan` for you. Press Return.
+2. Press **⌘K** again. Choose **See sample answer** and follow the link to see how the photographer chose a frame. The answer comes with the tour. Nothing leaves your Mac.
+
+Choose **Go to my library** or **Skip tour** to return to your folder. To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Your saved edits stay on this Mac. Hiding the sample clears its local history, unsaved changes and comments. **Help → Getting Started…** brings the sample back and lets you replay the tour.
+
+### Open more notes
+
+Press **⌘K**, type part of a filename or path and press Return to open it. See [keyboard navigation and accessibility](accessibility.md) for more shortcuts.
 
 If your folder is in [iCloud Drive](features.md#icloud-drive), you can browse by name and download individual notes as you open them. For offline reading, use **Keep Downloaded** in Finder before you go offline.
 
-For an [Obsidian vault](features.md#import-obsidian-vaults), choose **Open Obsidian Vault…** to open the folder in place. For a [Bear backup or export](features.md#import-from-bear), choose **Import from Bear…** to preview the files and save them in a new folder. Both choices are also in the **File** menu.
+In the **File** menu, **Open Obsidian Vault…** opens a folder in place. **Import from Bear…** lets you preview a backup or export and save the notes in a new folder.
 
 To open a single Markdown file, press **⌘O** or choose **Open With → Neon Ink** in Finder. Its parent folder stays out of your libraries.
 
-To try a review with sample documents, [download NeonInk-Review.zip](https://neonink.app/download/samples) and unzip it. Add **Field Notes** and **Journal** from **Neon Ink Review** as separate libraries. Your **Inbox** stays empty when you add existing files.
-
 ## Try your first review
+
+The built-in **Field Notes** sample keeps agent access off. To try the review below, [download NeonInk-Review.zip](https://neonink.app/download/samples) and unzip it. Add **Field Notes** and **Journal** from **Neon Ink Review** as separate libraries. Use the downloaded copy of **Field Notes** for these steps.
 
 You can try the first three steps with agent access off.
 

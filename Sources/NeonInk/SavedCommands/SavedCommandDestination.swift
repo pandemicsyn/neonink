@@ -5,7 +5,7 @@ extension AppStore {
     /// Bind only to an indexed Markdown file whose current identity agrees
     /// with the scan. No absolute library path goes into the command.
     func savedCommandDestination(for id: DocumentID) -> SavedCommandDestination? {
-        guard let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
+        guard let library = library(for: id.libraryID), !library.isSample, !offlineLibraryIDs.contains(id.libraryID),
               let registered = library.rootIdentity,
               let snapshot = latestSnapshotsByLibrary[id.libraryID],
               let document = snapshot.documents[id], document.item.format == .markdown,

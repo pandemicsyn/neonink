@@ -24,7 +24,8 @@ extension SavedCommandShortcut {
     /// later, when that sheet closes. Views with their own sheets are covered
     /// by the window check when the action fires.
     var canOpenSavedCommands: Bool {
-        !isQuickOpenPresented && creation == nil && !organizingItem && collectDraft == nil && choosingLibraryFor == nil && newNotePermit == nil &&
+        !showsGettingStarted && !showsSampleQuestion && welcomeFlow.tour == nil && welcomeFlow.setupLibraryID == nil &&
+            !isQuickOpenPresented && creation == nil && !organizingItem && collectDraft == nil && choosingLibraryFor == nil && newNotePermit == nil &&
             !showsVaultImport && !showsBearImport && !showsKeyboardHelp && !showsTagBrowser && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
             sharingEditorLibrary == nil && noteDrafts.launchNotice == nil
@@ -85,7 +86,10 @@ extension SavedCommandShortcut {
             return nil
         case .reading:
             if canStartReadingSetup { return nil }
-            return currentDocumentID == nil ? "Open a note first." : "A reading session can’t start here right now."
+            if currentDocumentID == nil || loadedDocument?.format != .markdown { return "Open a Markdown note first." }
+            if isDistractionFree { return "Leave Focus to start a reading session." }
+            if sourceEditor.paneState?.conflict != nil { return "Review conflicting changes before starting a reading session." }
+            return "A reading session can’t start here right now."
         }
     }
 

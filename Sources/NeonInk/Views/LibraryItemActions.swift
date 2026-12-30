@@ -153,7 +153,7 @@ extension View {
                 LibraryTransfer.paste(store: store, target: target)
             }
             .contextMenu {
-                if !folder {
+                if !folder, store.library(for: id.libraryID)?.isSample != true {
                     let favorite = store.isFavorite(id)
                     Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
                         store.toggleFavorite(id)

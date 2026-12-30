@@ -410,9 +410,9 @@ struct SidebarView: View {
                 }
             ) {
                 SidebarRowContent(
-                    symbol: cloud ? "icloud" : "folder",
+                    symbol: library.isSample ? "mountain.2" : cloud ? "icloud" : "folder",
                     title: library.displayName,
-                    place: Self.libraryContext(name: library.displayName, label: label),
+                    place: library.isSample ? "Sample" : Self.libraryContext(name: library.displayName, label: label),
                     isSelected: isSelected,
                     dimmed: isOffline,
                     hidesTrailing: showsMenu,
@@ -459,7 +459,7 @@ struct SidebarView: View {
                     + (cloud ? ", iCloud Drive" : "") + ", " + access.spoken + (progress.map { ", Updating search, \($0.countLabel)" } ?? "")
             )
             .help((isOffline ? "Offline\n" : "") + (cloud ? "iCloud Drive\n" : "") + library.rootPath)
-            .accessibilityHint(label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
+            .accessibilityHint(library.isSample ? "Browse the sample notes" : label == library.displayName ? "Select to browse documents in \(label)" : "Browse \(library.rootPath)")
             .libraryItem(store, id: DocumentID(libraryID: library.id, relativePath: ""), folder: true, focused: focus == .row(library.id))
             .focused($focus, equals: .row(library.id))
             .onChange(of: isSelected) { _, selected in
@@ -474,10 +474,14 @@ struct SidebarView: View {
             }
             .id(DocumentID(libraryID: library.id, relativePath: ""))
             .accessibilityActions {
-                CreationActions(store: store, destination: .library(library.id))
-                Button("Agent Access…") { store.openSharingSettings(for: library.id) }
-                if isOffline || access.folderBlocked {
-                    Button("Reconnect Folder…") { store.presentReconnectPanel(for: library.id) }
+                if library.isSample {
+                    LibraryActions(store: store, library: library)
+                } else {
+                    CreationActions(store: store, destination: .library(library.id))
+                    Button("Agent Access…") { store.openSharingSettings(for: library.id) }
+                    if isOffline || access.folderBlocked {
+                        Button("Reconnect Folder…") { store.presentReconnectPanel(for: library.id) }
+                    }
                 }
             }
             .overlay(alignment: .trailing) {
@@ -903,8 +907,22 @@ struct LibraryActions: View {
     let library: LibraryRecord
 
     var body: some View {
+        if library.isSample {
+            Button("Replay tour", systemImage: "play") { store.startFieldNotesTour() }
+                .disabled(store.personalLibraries.isEmpty || store.welcomeFlow.isPreparingSample)
+            Button("Show in Finder", systemImage: "folder") {
+                NSWorkspace.shared.activateFileViewerSelecting([library.rootURL])
+            }
+            Divider()
+            Button("Hide Field Notes…", systemImage: "eye.slash") { store.libraryPendingRemoval = library }
+        } else {
+            personalActions
+        }
+    }
+
+    @ViewBuilder private var personalActions: some View {
         let access = store.libraryAgentAccess(for: library.id)
-        let index = store.libraries.firstIndex { $0.id == library.id }
+        let index = store.personalLibraries.firstIndex { $0.id == library.id }
         let offline = store.offlineLibraryIDs.contains(library.id)
         CreationActions(store: store, destination: .library(library.id))
         Divider()
@@ -927,7 +945,7 @@ struct LibraryActions: View {
         Button("Refresh", systemImage: "arrow.clockwise") { store.scanLibrary(id: library.id) }
         Divider()
         Button("Move Up", systemImage: "arrow.up") { store.moveLibrary(id: library.id, offset: -1) }.disabled(index == 0)
-        Button("Move Down", systemImage: "arrow.down") { store.moveLibrary(id: library.id, offset: 1) }.disabled(index == store.libraries.count - 1)
+        Button("Move Down", systemImage: "arrow.down") { store.moveLibrary(id: library.id, offset: 1) }.disabled(index == store.personalLibraries.count - 1)
         Divider()
         Button("Remove from Neon Ink…", systemImage: "trash", role: .destructive) { store.libraryPendingRemoval = library }
     }
@@ -962,7 +980,7 @@ struct LibraryPrompts: ViewModifier {
                 Text("Choose a display name for “\(store.libraryLabel(for: library.id))”. The folder on disk keeps its name.")
             }
             .alert(
-                "Remove Library from Neon Ink?",
+                store.libraryPendingRemoval?.isSample == true ? "Hide Field Notes?" : "Remove Library from Neon Ink?",
                 isPresented: Binding(
                     get: { store.libraryPendingRemoval != nil },
                     set: { if !$0 { store.libraryPendingRemoval = nil } }
@@ -972,13 +990,17 @@ struct LibraryPrompts: ViewModifier {
                 Button("Cancel", role: .cancel) {
                     store.libraryPendingRemoval = nil
                 }
-                Button("Remove", role: .destructive) {
+                Button(confirmation.library.isSample ? "Hide" : "Remove", role: .destructive) {
                     store.removeLibrary(id: confirmation.library.id)
                     store.libraryPendingRemoval = nil
                 }
                 .disabled(confirmation.hasActiveEdits)
             } message: { confirmation in
-                Text(confirmation.message)
+                if confirmation.library.isSample && !confirmation.hasActiveEdits {
+                    Text("Your saved edits stay on this Mac. Hiding Field Notes clears its local history, unsaved changes and comments. Add it again from Help → Getting Started.")
+                } else {
+                    Text(confirmation.message)
+                }
             }
     }
 }

@@ -23,7 +23,8 @@ Use focused checks during development. Before opening or updating a PR, choose c
 
 - Use `script/check smoke` for a quick reader, save and review check, `script/check <area>` or `script/check --filter 'SuiteA|SuiteB'` while editing, and `script/build --product NeonInk` for a build alone. Separate worktrees can build and test immediately. These helpers protect the build products in the current checkout. If a helper is waiting for this checkout, let it finish without starting another copy.
 - When several agents share a Mac, keep static reviews build-free. Give implementation agents focused checks and run `script/verify` on the integrated change before the PR. Leave [build parallelism](script/README.md#sharing-a-mac) to SwiftPM by default. Use `script/build --show-budget` to inspect local settings. Run benchmarks on an idle Mac because other worktrees can start during measurements.
-- Only root Markdown, `docs/`, `demo/` or `.agents/skills/` changed? Run `git diff --check` and verify changed links, samples, skills or helpers. Build the site for published docs. Skip Swift checks.
+- Treat `demo/FieldNotesResources.swift` and `demo/Field Notes/` as app changes. The app bundles Field Notes.
+- Only root Markdown, `docs/`, other `demo/` files or `.agents/skills/` changed? Run `git diff --check` and verify changed links, samples, skills or helpers. Build the site for published docs. Skip Swift checks.
 - Tooling only? Test the affected tools.
 - App, Swift package or test changes, including mixed PRs? Run `script/verify`. A successful [verification hook](script/README.md#pre-commit-hook-scriptsetup-hooks) counts for the unchanged tree.
 

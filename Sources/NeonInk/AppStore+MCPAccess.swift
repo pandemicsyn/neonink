@@ -60,6 +60,7 @@ public extension AppStore {
             return false
         }
         let targetLibrary = libraries[targetIndex]
+        guard !targetLibrary.isSample || level == .off else { return false }
 
         var didReplaceRoot = false
         let previousRootIdentity = targetLibrary.rootIdentity

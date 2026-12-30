@@ -131,7 +131,7 @@ final class QuickOpenFeedbackTests: XCTestCase, DocumentReviewStoreTestSupport {
         let choices = try await QuickOpenFeedbackInput.choices(in: store)
         XCTAssertEqual(choices.inputs.map(\.comment), ["How long?"])
         XCTAssertEqual(choices.omitted, .init(version: 1, content: 1))
-        XCTAssertEqual(choices.omitted.summary, "2 open comments aren’t shown: 1 on a different version and 1 with a link, file path or markup in the comment or passage. You can read them in Review.")
+        XCTAssertEqual(choices.omitted.summary, "2 open comments aren’t shown. We left out 1 on a different version and 1 with a link, file path or markup in the comment or passage. You can read them in Review.")
         XCTAssertEqual(QuickOpenFeedbackInput.Omitted(passage: 1).summary,
                        "1 open comment isn’t shown because we couldn’t match its passage. You can read it in Review.")
         XCTAssertNil(QuickOpenFeedbackInput.Omitted().summary)

@@ -28,6 +28,7 @@ struct QuickOpenFeedbackChooser: View {
     @State private var omitted: String?
     @State private var selected = 0
     @State private var issue: String?
+    @State private var attempt = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -54,7 +55,7 @@ struct QuickOpenFeedbackChooser: View {
                         .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("You’re comparing these passages on your Mac. Nothing has been sent.")
+                Text("You’re comparing these passages on this Mac. Nothing has been sent.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -62,7 +63,14 @@ struct QuickOpenFeedbackChooser: View {
                 Button("Back", action: back).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Cancel", action: cancel)
-                if !inputs.isEmpty, issue == nil {
+                if issue != nil {
+                    Button("Try Again") {
+                        guard !QuickOpenSheet.repeatingKey else { return }
+                        inputs = []
+                        issue = nil
+                        attempt += 1
+                    }.keyboardShortcut(.defaultAction)
+                } else if !inputs.isEmpty {
                     Button("Use This Comment") {
                         guard !QuickOpenSheet.repeatingKey else { return }
                         let input = inputs[selected]
@@ -77,7 +85,7 @@ struct QuickOpenFeedbackChooser: View {
             }
         }
         .padding()
-        .task {
+        .task(id: attempt) {
             do {
                 let choices = try await QuickOpenFeedbackInput.choices(in: store)
                 try Task.checkCancellation()

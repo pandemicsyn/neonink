@@ -159,6 +159,11 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(self._run([], git_paths=mixed)[3][0][0], expected_swift_cmd(check.AREAS["reader"][0]))
         self.assertEqual(self._run([], git_paths=paths + ["Package.swift"])[3][0][0], (str(self.root / "script/test"),))
 
+    def test_bundled_demo_changes_run_full_tests(self) -> None:
+        for path in ("demo/FieldNotesResources.swift", "demo/Field Notes/Iceland/Note.md", "demo/Field Notes/Exposure.html"):
+            with self.subTest(path=path):
+                self.assertEqual(self._run([], git_paths=[path])[3], [((str(self.root / "script/test"),), self.root)])
+
     def test_smoke_builds_the_app_tests_and_requires_each_journey(self) -> None:
         suites = ("ReaderRenderFreshnessTests", "HumanSaveRescanTests", "M4ReviewAcceptanceTests")
         passed = [f"Test Case '-[NeonInkAppTests.{suite} testExample]' passed (0.1 seconds).\n" for suite in suites]

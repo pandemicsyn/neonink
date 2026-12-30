@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = frozenset({"Package.swift", "Package.resolved"})
 FORMAT_CONFIG_FILES = frozenset({".swiftformat", "script/format.sh"})
 FORMAT_EXCLUDED_PREFIXES = (".build/", "site/", "docs/", "demo/", ".agents/skills/")
-SWIFT_BUILD_PREFIXES = ("Sources/", "Tests/")
+FIELD_NOTES_SOURCE = "demo/FieldNotesResources.swift"
+SWIFT_BUILD_PREFIXES = ("Sources/", "Tests/", "demo/Field Notes/")
 PORTABLE_PREFIXES = (
     "Sources/NeonInkDocuments/",
     "Sources/NeonInkCore/",
@@ -123,13 +124,14 @@ def is_formattable_swift(entry: StagedEntry) -> bool:
         entry.status != "D"
         and entry.new_mode in {"100644", "100755"}
         and entry.path.endswith(".swift")
-        and not entry.path.startswith(FORMAT_EXCLUDED_PREFIXES)
+        and (entry.path == FIELD_NOTES_SOURCE or not entry.path.startswith(FORMAT_EXCLUDED_PREFIXES))
     )
 
 
 def is_swift_build_path(path: str) -> bool:
     return (
         path in MANIFESTS
+        or path == FIELD_NOTES_SOURCE
         or path.startswith(SWIFT_BUILD_PREFIXES)
         or ("/" not in path and path.endswith(".swift"))
     )

@@ -338,7 +338,7 @@ public struct MCPAccessStore: Sendable {
         }
 
         do {
-            return try JSONDecoder().decode(ValidatedState.self, from: data).snapshot.libraries
+            return try JSONDecoder().decode(ValidatedState.self, from: data).snapshot.libraries.filter { !$0.isSample }
         } catch {
             throw MCPAccessError.invalidState
         }

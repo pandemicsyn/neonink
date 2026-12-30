@@ -47,6 +47,7 @@ struct SavedCommandsView: View {
                     Text(error).multilineTextAlignment(.center)
                     HStack {
                         Button("Close", action: cancel).keyboardShortcut(.cancelAction)
+                        Button("Show in Finder", action: store.showInFinder)
                         Button("Try Again") {
                             guard !QuickOpenSheet.repeatingKey else { return }
                             store.reload()
@@ -81,7 +82,7 @@ struct SavedCommandsView: View {
         let selected = rows.first { $0.id == selection } ?? rows.first
         return VStack(spacing: 0) {
             HStack {
-                Text("Saved commands").font(.title3.bold()).lineLimit(1)
+                Text("Saved Commands").font(.title3.bold()).lineLimit(1)
                 Spacer()
                 if store.loadError == nil {
                     Button("New Command") { open(SavedCommand()) }.keyboardShortcut("n").help("New command (⌘N)")
@@ -134,6 +135,7 @@ struct SavedCommandsView: View {
                 Divider()
                 HStack(alignment: .firstTextBaseline) {
                     Text(failure).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    if store.loadError != nil { Button("Show in Finder", action: store.showInFinder) }
                     if needsReload || store.loadError != nil {
                         Button("Reload") {
                             store.reload()
@@ -149,7 +151,7 @@ struct SavedCommandsView: View {
         .alert("Delete “\(deletion?.name ?? "")”?", isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion) { command in
             Button("Cancel", role: .cancel) { focusRequest += 1 }
             Button("Delete", role: .destructive) { perform { try store.delete(id: command.id) }; focusRequest += 1 }
-        } message: { _ in Text("This removes the command and its shortcut from this Mac. Your notes stay unchanged.") }
+        } message: { _ in Text("This permanently deletes the command and its shortcut from this Mac. Your notes stay unchanged.") }
     }
 
     private func row(_ command: SavedCommand, selected: Bool) -> some View {
@@ -202,7 +204,7 @@ struct SavedCommandsView: View {
 
     private func detail(_ command: SavedCommand) -> String {
         if command.runIssue != nil { return "Shorten the instructions before running" }
-        let parts = [command.input.label, command.format.requiresModel ? "Utility model" : "On this Mac", command.shortcut?.label]
+        let parts = [command.input.label, command.format.requiresModel ? "Uses AI" : "On this Mac", command.shortcut?.label]
         return parts.compactMap(\.self).joined(separator: " · ")
     }
 

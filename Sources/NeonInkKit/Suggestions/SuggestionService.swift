@@ -7,6 +7,12 @@ public protocol SuggestionKeyStore: Sendable {
     func replace(with key: String?) async throws
 }
 
+/// Setup may only add a new secret and roll back its own insertion.
+package protocol SetupKeyStore: SuggestionKeyStore {
+    func insertIfAbsent(_ key: String) async throws -> Bool
+    func removeIfMatching(_ key: String) async throws -> Bool
+}
+
 public enum SuggestionServiceKind: String, Codable, CaseIterable, Sendable {
     case openRouter, claude, codex
 }
@@ -123,6 +129,7 @@ public final class SuggestionService {
 
     /// The latest reason suggestions stopped, for Settings.
     public private(set) var problem: SuggestionError?
+    package private(set) var keyRevision = UUID()
     public private(set) var changingKey = false
     public private(set) var models: [SuggestionModel] = []
     public private(set) var loadingModels = false
@@ -322,9 +329,10 @@ public final class SuggestionService {
     }
 
     public func replaceKey(with value: String?) async throws {
-        guard !changingKey else { return }
+        guard !changingKey else { throw SuggestionError.busy }
         let key = value?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let key, !Self.isValid(key) { throw SuggestionError.key }
+        keyRevision = UUID()
         if utilityChoice?.kind == .openRouter { invalidateUtility() }
         changingKey = true
         defer { changingKey = false }
@@ -352,7 +360,7 @@ public final class SuggestionService {
         restart()
     }
 
-    private static func isValid(_ key: String) -> Bool {
+    package static func isValid(_ key: String) -> Bool {
         (1...512).contains(key.utf8.count) && key.utf8.allSatisfy { (33...126).contains($0) }
     }
 
@@ -631,5 +639,130 @@ package extension SuggestionService {
         } catch SuggestionError.usageLimit(let name) { throw UtilityRequest.Failure.planLimit(name) }
         catch SuggestionError.busy { throw UtilityRequest.Failure.busy }
         catch SuggestionError.unavailable { throw UtilityRequest.Failure.unavailable }
+    }
+}
+
+package extension SuggestionService {
+    /// Browsing during setup must not select a model or update existing grants.
+    func setupModels() async throws -> [SuggestionModel] {
+        if !models.isEmpty { return models }
+        return try await client.models()
+    }
+
+    enum SetupError: LocalizedError {
+        case sharedSettings, keyChanged, existingKey, rollback, missingKey
+        package var errorDescription: String? {
+            switch self {
+            case .sharedSettings: "This would change existing writing settings. Clear the conflicting choice or review it in Settings → Writing."
+            case .missingKey: "We couldn’t find a usable OpenRouter key. Replace the key in Settings → Writing or clear the OpenRouter choices."
+            case .keyChanged: "The OpenRouter key changed. Clear the OpenRouter choices and choose those models again."
+            case .existingKey: "Keychain already has an OpenRouter key. Enter that same key to use it, or clear the OpenRouter choices and review the key in Settings → Writing."
+            case .rollback: "The choices weren’t saved. We couldn’t remove the new OpenRouter key. Check Keychain before trying again."
+            }
+        }
+    }
+
+    /// Add only the requested grants. All choices share one atomic preferences write.
+    func saveSetup(for library: LibraryRecord, utility: WritingChoice?, completion: WritingChoice?,
+                   voice: WritingChoice?, newKey: String?, expectedKeyRevision: UUID? = nil) async throws {
+        let choices = [utility, completion, voice].compactMap { $0 }
+        guard !choices.isEmpty else { return }
+        let router = choices.contains { $0.kind == .openRouter }
+        guard !changingKey else { throw SuggestionError.busy }
+        guard !router || expectedKeyRevision == nil || expectedKeyRevision == keyRevision else { throw SetupError.keyChanged }
+        guard let root = library.rootIdentity, registeredRoot(library.id)?.matches(root) == true,
+              liveRoot(library.id)?.matches(root) == true else { throw SuggestionError.folder }
+        for choice in choices {
+            if choice.kind == .openRouter {
+                guard let model = choice.model, !model.id.isEmpty,
+                      models.isEmpty || models.contains(where: { $0.id == model.id }) else { throw SuggestionError.model }
+            } else {
+                guard let helper = provider(choice),
+                      choice != utility || helper is any UtilityProvider,
+                      choice != voice || helper is any VoiceEditProvider else { throw SuggestionError.model }
+            }
+        }
+        let previous = state
+        var next = state
+        if let utility {
+            var grants = state.utility?.libraries ?? [:]
+            if grants.keys.contains(where: { $0 != library.id }),
+               state.utility?.enabled != true || utilityChoice != utility { throw SetupError.sharedSettings }
+            grants[library.id] = root
+            next.utility = UtilitySettings(choice: utility, libraries: grants, enabled: true)
+        }
+        if let completion {
+            if state.libraries.keys.contains(where: { $0 != library.id }),
+               autocompletePaused || autocomplete != completion { throw SetupError.sharedSettings }
+            next.voiceChoice = voiceChoice
+            next.service = completion.kind.rawValue
+            next.tool = completion.tool
+            next.model = completion.model
+            next.routing = completion.routing.rawValue
+            next.paused = false
+            next.libraries[library.id] = root
+        }
+        if let voice {
+            guard voiceChoice == nil || voiceChoice == voice else { throw SetupError.sharedSettings }
+            next.voiceChoice = voice
+            next.voiceEnabled = true
+        }
+        guard router else { return try update { $0 = next } }
+        guard !keyRejected else { throw SetupError.missingKey }
+        guard !hasKey || newKey == nil else { throw SetupError.keyChanged }
+        guard let store = keys as? any SetupKeyStore else { throw SuggestionError.keychain }
+        let entered = newKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hasKey {
+            guard let entered, Self.isValid(entered) else { throw SuggestionError.key }
+            // A recovered key must never reactivate an unrelated tool.
+            guard voice != nil || voiceChoice?.kind != .openRouter || state.voiceEnabled != true,
+                  completion != nil || kind != .openRouter || autocompletePaused,
+                  utility != nil || utilityChoice?.kind != .openRouter || state.utility?.enabled != true else {
+                throw SetupError.sharedSettings
+            }
+        }
+        changingKey = true
+        defer { changingKey = false }
+        var inserted: String?
+        do {
+            if let entered {
+                if try await store.insertIfAbsent(entered) {
+                    inserted = entered
+                }
+                // Only adopt an orphan if the person supplied the very same secret.
+                guard try await store.load() == entered else { throw SetupError.existingKey }
+            } else {
+                guard let saved = try await store.load(), Self.isValid(saved) else { throw SetupError.missingKey }
+            }
+            try Task.checkCancellation()
+            guard state == previous else { throw SetupError.sharedSettings }
+            guard registeredRoot(library.id)?.matches(root) == true,
+                  liveRoot(library.id)?.matches(root) == true else { throw SuggestionError.folder }
+            next.hasKey = true
+            next.rejectedKey = nil
+            try update { $0 = next }
+            if !previous.hasKey { keyRevision = UUID() }
+        } catch {
+            if let inserted, await (try? store.removeIfMatching(inserted)) != true { throw SetupError.rollback }
+            if error is SetupError || error is SuggestionError || error is CancellationError { throw error }
+            throw SuggestionError.keychain
+        }
+    }
+}
+
+package extension SuggestionModel {
+    func setupPricing(autocomplete: Bool) -> String {
+        if autocomplete, let dollarsPerThousand, dollarsPerThousand > 0 {
+            return "About \(dollarsPerThousand.formatted(.currency(code: "USD").precision(.fractionLength(2...4)))) for 1,000 suggestions."
+        }
+        let speed = alwaysThinks ? "This model thinks first and may respond slowly. " : ""
+        guard let promptPrice, let completionPrice, promptPrice >= 0, completionPrice >= 0 else {
+            return speed + "Price unavailable."
+        }
+        if promptPrice == 0, completionPrice == 0 { return speed + "Free within OpenRouter’s request limits." }
+        func price(_ rate: Double) -> String {
+            (rate * 1_000_000).formatted(.currency(code: "USD").precision(.fractionLength(2...4)))
+        }
+        return speed + "\(price(promptPrice)) input · \(price(completionPrice)) output per million tokens."
     }
 }

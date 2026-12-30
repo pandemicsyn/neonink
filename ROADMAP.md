@@ -286,16 +286,21 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 - [x] Reveal actions for a result with the keyboard or a click. Offer a local preview, link insertion, adding a thought and catching up on a change where available. Preserve the current paragraph and unsaved work. Reading a change leaves review decisions alone.
 - [x] Open a specific settings pane by name or everyday phrasing. Preview text size and theme, apply explicitly or restore the previous view with Escape. Explain why a writing tool is unavailable. Keep sharing and account changes in Settings.
 
+### Get started with your own library
+
+- [x] Pick a personal folder first. Offer optional writing tools, check Claude Code and Codex sign-in without sending notes and keep each choice independent.
+- [x] Offer [Field Notes](docs/install.md#try-quick-open-with-field-notes) as a separate sample. Use ⌘K to find a note and follow a source in a prepared answer. Let people skip, hide the sample without deleting edits and replay from Help.
+
 ### Ask about notes and work with selected words
 
-- [x] Offer an optional **Utility model** in Writing settings for explicit questions and transformations. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
+- [x] Offer an optional model for **Questions and rewrites** in Writing settings. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
 - [x] Ask a question with `?` or **Ask my notes**. Find passages locally, let people inspect and exclude excerpts, and show a short answer with links back to the evidence. Support follow-ups, missing evidence and copying or inserting the answer. Recheck the sources and access before each request.
-- [x] Turn selected words into a checklist locally or preview a rewrite using only those words and the request. Capture a fresh voice memo on this Mac, keep its words or format just the transcript. Preview the destination and the change. Let people cancel, retry or undo without losing newer edits.
+- [x] Turn selected words into a checklist locally or preview a rewrite using only those words and the request. Record new dictation on this Mac, keep its words or format just the transcript. Preview the destination and the change. Let people cancel, retry or undo without losing newer edits.
 
 ### Save a command for next time
 
 - [x] Name, find, edit, duplicate and delete a command. Let people add a shortcut, check for conflicts with existing and VoiceOver shortcuts and run the same command from ⌘K. Save the steps, instructions and destination rule on this Mac, outside libraries. Leave audio, previous inputs, answers and credentials out.
-- [x] Combine a selection, current note or new dictation with a format and optional source link, date or tag. Preview the result as a note or as Markdown. Support the current note, a chosen note, a new note, a private draft, the clipboard or choosing each time. Check for name conflicts and recheck identities, permissions and revisions before applying.
+- [x] Combine a selection, current note or new dictation with a format and optional source link, date or tag. Preview the result as a note or as Markdown. Support the current note, a chosen note, a new note, an unsaved note, the clipboard or choosing each time. Check for name conflicts and recheck identities, permissions and revisions before applying.
 - [x] Try **Clip to research** and **Pick up tomorrow** locally. Use **Challenge this plan**, **Check my feedback**, **Draft a bug report**, **Draft Friday’s update** and **Wrap up a meeting** to test optional model steps. Keep private annotations private. Only a person can resolve or approve. A spoken recap is separate from [recording a meeting](#phase-3-take-meeting-notes).
 - [x] Save a temporary reading setup for type, size, theme and sidebar visibility. Restore the previous view in the same window when reading ends.
 

@@ -465,10 +465,16 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(replacing: .help) {
+            Button("Getting Started…") {
+                openMainReaderWindow()
+                store.showsGettingStarted = true
+            }
+            .disabled(store.welcomeFlow.setupLibraryID != nil || store.isQuickOpenPresented || store.showsSampleQuestion)
             Button("What’s New") {
                 openMainReaderWindow()
                 store.openWhatsNew()
             }
+            .disabled(store.welcomeFlow.setupLibraryID != nil)
         }
 
         CommandGroup(after: .appSettings) {
@@ -488,7 +494,7 @@ struct NeonInkCommands: Commands {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(!store.canBeginCreation)
             }
-            .disabled(store.collectDraft != nil || store.creation != nil || store.organizingItem)
+            .disabled(store.welcomeFlow.setupLibraryID != nil || store.collectDraft != nil || store.creation != nil || store.organizingItem)
             Divider()
             Group {
                 Button("Open…") { coordinator.chooseMarkdown() }
@@ -538,7 +544,7 @@ struct NeonInkCommands: Commands {
 
                 Divider()
             }
-            .disabled(store.collectDraft != nil)
+            .disabled(store.welcomeFlow.setupLibraryID != nil || store.collectDraft != nil)
             Button("Refresh Libraries") {
                 store.refreshAllLibraries()
             }
@@ -628,53 +634,56 @@ struct NeonInkCommands: Commands {
             }
         }
         CommandMenu("Navigate") {
-            Button("Back") {
-                openMainReaderWindow()
-                store.goBack()
+            Group {
+                Button("Back") {
+                    openMainReaderWindow()
+                    store.goBack()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!store.canGoBack)
+
+                Button("Forward") {
+                    openMainReaderWindow()
+                    store.goForward()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!store.canGoForward)
+
+                Divider()
+
+                Button("Previous Document") {
+                    openMainReaderWindow()
+                    store.selectAdjacentDocument(offset: -1)
+                }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+
+                Button("Next Document") {
+                    openMainReaderWindow()
+                    store.selectAdjacentDocument(offset: 1)
+                }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Documents") {
+                    coordinator.showPane(.documents, in: store)
+                    openMainReaderWindow()
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+
+                Button("Inbox") {
+                    coordinator.showPane(.reviewInbox, in: store)
+                    openMainReaderWindow()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
+                Button("Changes") {
+                    coordinator.showPane(.recentlyChanged, in: store)
+                    openMainReaderWindow()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
             }
-            .keyboardShortcut("[", modifiers: .command)
-            .disabled(!store.canGoBack)
-
-            Button("Forward") {
-                openMainReaderWindow()
-                store.goForward()
-            }
-            .keyboardShortcut("]", modifiers: .command)
-            .disabled(!store.canGoForward)
-
-            Divider()
-
-            Button("Previous Document") {
-                openMainReaderWindow()
-                store.selectAdjacentDocument(offset: -1)
-            }
-            .keyboardShortcut(.upArrow, modifiers: [.command, .option])
-
-            Button("Next Document") {
-                openMainReaderWindow()
-                store.selectAdjacentDocument(offset: 1)
-            }
-            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
-
-            Divider()
-
-            Button("Documents") {
-                coordinator.showPane(.documents, in: store)
-                openMainReaderWindow()
-            }
-            .keyboardShortcut("l", modifiers: [.command, .shift])
-
-            Button("Inbox") {
-                coordinator.showPane(.reviewInbox, in: store)
-                openMainReaderWindow()
-            }
-            .keyboardShortcut("i", modifiers: [.command, .shift])
-
-            Button("Changes") {
-                coordinator.showPane(.recentlyChanged, in: store)
-                openMainReaderWindow()
-            }
-            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(store.welcomeFlow.setupLibraryID != nil)
 
             if let file = coordinator.files.key {
                 Button(file.session.isOpen ? "Return to Reader" : "Edit Markdown Source") {
@@ -1022,7 +1031,12 @@ struct MainContentView: View {
         let colors = store.activeColors
 
         Group {
-            if store.libraries.isEmpty && store.noteDrafts.items.isEmpty && !store.isSearchSelected && store.currentDocumentID == nil {
+            if let id = store.welcomeFlow.setupLibraryID, let library = store.library(for: id) {
+                WritingSetupView(store: store, library: library, changeFolder: {
+                    store.changeFirstLibrary(id)
+                }, finish: { store.finishWritingSetup(includeSample: $0) }).id(id)
+            } else if !store.welcomeFlow.isComplete && store.libraries.isEmpty && store.noteDrafts.items.isEmpty &&
+                !store.isSearchSelected && store.currentDocumentID == nil {
                 WelcomeView(store: store)
             } else if store.isDistractionFree {
                 ReaderContainerView(store: store, reviewDraftSession: reviewDraftSession)
@@ -1156,6 +1170,12 @@ struct MainContentView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let tour = store.welcomeFlow.tour {
+                FieldNotesGuide(store: store, tour: tour)
+            }
+        }
+        .modifier(FieldNotesRecovery(store: store))
         .modifier(LibraryPrompts(store: store))
         .modifier(FolderParentPicker(store: store))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -1227,6 +1247,16 @@ struct MainContentView: View {
         .sheet(isPresented: $store.showsBearImport) {
             BearImportView(store: store)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(isPresented: $store.showsGettingStarted) {
+            GettingStartedView(store: store) { presentSettings(tab: .suggestions) }
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(isPresented: $store.showsSampleQuestion) {
+            if let tour = store.welcomeFlow.tour {
+                SampleQuestionView(store: store, tour: tour)
+                    .preferredColorScheme(store.preferredSwiftUIColorScheme)
+            }
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp()

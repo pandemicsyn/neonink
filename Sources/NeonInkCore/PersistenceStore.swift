@@ -29,6 +29,8 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     public var appearance: AppearancePreferences
     /// Absent in states saved before the welcome tour was introduced.
     public var welcomeCompleted: Bool?
+    /// A fresh sample after a restore lives beside the original. Keep its ID even when hidden.
+    package var sampleCopy: UUID?
     /// Latest app version that launched with this state file.
     public var lastSeenAppVersion: String?
     /// App version awaiting a one-time sidebar What's New prompt (cleared when opened or dismissed).
@@ -69,6 +71,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         case pinnedInspector
         case appearance
         case welcomeCompleted
+        case sampleCopy
         case lastSeenAppVersion
         case pendingWhatsNewVersion
     }
@@ -100,6 +103,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         self.pinnedInspector = try container.decodeIfPresent(String.self, forKey: .pinnedInspector)
         self.appearance = try container.decodeIfPresent(AppearancePreferences.self, forKey: .appearance) ?? .default
         self.welcomeCompleted = try container.decodeIfPresent(Bool.self, forKey: .welcomeCompleted)
+        self.sampleCopy = try container.decodeIfPresent(UUID.self, forKey: .sampleCopy)
         self.lastSeenAppVersion = try container.decodeIfPresent(String.self, forKey: .lastSeenAppVersion)
         self.pendingWhatsNewVersion = try container.decodeIfPresent(String.self, forKey: .pendingWhatsNewVersion)
     }
@@ -118,6 +122,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
         try container.encodeIfPresent(pinnedInspector, forKey: .pinnedInspector)
         try container.encode(appearance, forKey: .appearance)
         try container.encodeIfPresent(welcomeCompleted, forKey: .welcomeCompleted)
+        try container.encodeIfPresent(sampleCopy, forKey: .sampleCopy)
         try container.encodeIfPresent(lastSeenAppVersion, forKey: .lastSeenAppVersion)
         try container.encodeIfPresent(pendingWhatsNewVersion, forKey: .pendingWhatsNewVersion)
     }

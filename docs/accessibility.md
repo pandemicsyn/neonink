@@ -2,11 +2,11 @@
 
 **Favorites.** Press **⌘D** or choose **Library → Add to Favorites** for the open document. Press it again to remove the star without leaving the page. The star beside the title fills in, and VoiceOver identifies starred rows as “Favorite”. To star a different document without opening it, use its context menu in Documents. Choose **Favorites** in the sidebar, then press **⇧⌘L** to focus the filter.
 
-On first launch, press Return for **Get started**. Use **←** and **→** to preview themes and Return to continue. **Mute music** and **Pause motion** are separate controls.
+On first launch, press Return for **Choose Folder…**. In **Preview themes**, use **←** and **→** to try a theme and Return to keep it. **Mute music** and **Pause motion** are separate controls. You can skip model setup and use **⌘K** for both steps of the [Field Notes tour](install.md#try-quick-open-with-field-notes).
 
-Press **⌘K** for [Quick Open](features.md#quick-open). Type a name or path, press ↑ or ↓ to select a match and Return to open it. If a search starts in your current library and has no match there, **Elsewhere** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. Press **⌘Return** to reveal the selected file in Finder.
+Press **⌘K** for [Quick Open](features.md#quick-open). Type a name or path, press ↑ or ↓ to select a match and Return to open it. If a search starts in your current library and has no match there, **In other libraries** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. Press **⌘Return** to reveal the selected file in Finder.
 
-At the end of your search, press → to preview the selected file and see its actions. Press Escape to go back one step. From the results, Escape closes Quick Open. Type `>` for commands or `#` for headings. In a theme or text size preview, press ← or → to try a change, Return to apply it or Escape to cancel.
+At the end of your search, press → to preview the selected file and see its actions. Press Escape to go back one step. From the results, Escape closes Quick Open. Type `>` for actions or `#` for headings. In a theme or text size preview, press ← or → to try a change, Return to apply it or Escape to cancel.
 
 To run a [saved command](features.md#save-a-command-for-next-time), press **⌘K** and type its name. In **Saved commands**, use ↑ and ↓ to choose a command. Press Return to edit, ⌘Return to run or → at the end of the search field for more actions. Open an example with Return, then press ⌘Return to save and try it.
 
@@ -18,7 +18,7 @@ Type `?` and a question, then press Return to review possible sources. Use Tab a
 
 In Quick Open, if only partial matches appear in your library, an exact filename from another connected library appears above them. Return still opens the selected local file. Press ↑ from the first local match to reach the exact match. Choose your library explicitly to keep the list local.
 
-Press **⌥⌘F** to search the selected library or **All Libraries**. From a folder, search covers its library. Change the scope beside the result count without retyping. Use ↑ and ↓ to move the outline, then Return to open the match. **Open** stays on the document in the reader.
+Press **⌥⌘F** to search the selected library or **All Libraries**. From a folder, search covers its library. Choose another library beside the result count without retyping. Use ↑ and ↓ to move the outline, then Return to open the match. **Open** stays on the document in the reader.
 
 Choose **File → Browse Tags…**. Use ↑ and ↓ to move through tags and → or ← to expand or collapse a branch. Press Return to move to the matching notes, then Return again to open one.
 
@@ -95,7 +95,7 @@ To annotate Markdown, choose **Read**. In the reader or an HTML preview, select 
 
 ## Check a release build
 
-Open **Field Notes** from the [installation guide](install.md#open-a-folder). You can [try a first review](install.md#try-your-first-review) with [agent access](mcp.md#what-agents-can-access) off. Record the build, macOS version, display scale, refresh rate and input method. Note the control, expected behavior and actual result for each problem.
+Use the downloaded **Field Notes** library to [try a first review](install.md#try-your-first-review) with [agent access](mcp.md#what-agents-can-access) off. Record the build, macOS version, display scale, refresh rate and input method. Note the control, expected behavior and actual result for each problem.
 
 ### Keyboard and VoiceOver
 

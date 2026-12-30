@@ -79,7 +79,7 @@ import XCTest
         store.documentsByLibrary = [library.id: [file]]
         store.currentDocumentID = id
         let recent = search.list(in: store)
-        XCTAssertEqual(recent.sections.first?.title, "Recent Notes")
+        XCTAssertEqual(recent.sections.first?.title, "Recent")
         XCTAssertEqual(recent.first, .open(id))
         XCTAssertEqual(recent.sections.flatMap(\.files).map(\.id), [id])
         search.query = "Settings"

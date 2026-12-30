@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import os
 import plistlib
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -496,6 +497,10 @@ class BuildAppPackagingTests(unittest.TestCase):
         docs = self.root / "docs"
         docs.mkdir(parents=True)
         (docs / "releases.md").write_text("# Release notes\n\n## 1.0 beta 1\n\nFirst beta.\n")
+        self.seed = self.root / "demo/Field Notes"
+        (self.seed / "Iceland").mkdir(parents=True)
+        for name in release.FIELD_NOTES:
+            (self.seed / name).write_text(name)
         welcome = self.root / "Sources/NeonInk/Welcome"
         welcome.mkdir(parents=True)
         for name in release.WELCOME_ASSETS:
@@ -745,6 +750,46 @@ class BuildAppPackagingTests(unittest.TestCase):
             demo_app.stage_demo(session)
         self.assertEqual(list(session.iterdir()), [])
 
+    def test_field_notes_manifest_matches_the_tracked_demo(self):
+        root = Path(__file__).resolve().parents[1]
+        if not (root / ".git").exists():
+            self.skipTest("Checking the tracked sample needs a checkout")
+        paths = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "demo/Field Notes/"], cwd=root
+        ).decode().split("\0")
+        self.assertCountEqual(release.FIELD_NOTES, [
+            name.removeprefix("demo/Field Notes/") for name in paths if name
+        ])
+
+    def test_field_notes_stages_only_known_files_and_checks_installer(self):
+        release.validate_field_notes(Path(__file__).resolve().parents[1] / "demo/Field Notes")
+        (self.seed / ".DS_Store").write_text("private")
+        (self.seed / "Iceland/Private.md").write_text("private")
+        version, build, commit, contents = self._prepare_mounted_stage()
+        folder = contents / "Resources/Field Notes"
+        self.assertCountEqual(release.FIELD_NOTES, [
+            str(path.relative_to(folder)) for path in folder.rglob("*") if path.is_file()
+        ])
+        for name in release.FIELD_NOTES:
+            self.assertEqual((folder / name).read_text(), name)
+        (folder / ".DS_Store").touch()
+        with self.assertRaisesRegex(SystemExit, "Unexpected packaged Field Notes"):
+            self._verify_stage(version, build, commit)
+
+    def test_field_notes_rejects_empty_or_linked_sources(self):
+        asset = self.seed / "Iceland/sky.png"
+        asset.write_bytes(b"")
+        with self.assertRaisesRegex(SystemExit, "sky.png"):
+            release.validate_field_notes(self.seed)
+        asset.unlink()
+        asset.symlink_to(self.root / "LICENSE")
+        with self.assertRaisesRegex(SystemExit, "sky.png"):
+            release.validate_field_notes(self.seed)
+        (self.seed / "Iceland").rename(self.seed / "elsewhere")
+        (self.seed / "Iceland").symlink_to("elsewhere")
+        with self.assertRaisesRegex(SystemExit, "unsafe Field Notes folder"):
+            release.validate_field_notes(self.seed)
+
     def test_packages_every_welcome_asset(self):
         welcome = Path(__file__).resolve().parents[1] / "Sources/NeonInk/Welcome"
         self.assertCountEqual(release.WELCOME_ASSETS, [
@@ -760,6 +805,7 @@ class BuildAppPackagingTests(unittest.TestCase):
             ("Sentry_SentryObjCInternal.bundle", resources / "Sentry_SentryObjCInternal.bundle", True),
             ("releases.md", resources / "releases.md", False),
             *((name, resources / name, False) for name in release.APP_ICONS),
+            *((name, resources / "Field Notes" / name, False) for name in release.FIELD_NOTES),
             *((name, resources / "Welcome" / name, False) for name in release.WELCOME_ASSETS),
             *((name, resources / "AgentIcons" / name, False) for name in release.AGENT_ICONS),
             ("Sparkle-LICENSE", resources / "Licenses/Sparkle-LICENSE", False),

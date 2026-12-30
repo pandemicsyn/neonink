@@ -103,7 +103,7 @@ struct QuickOpenComposePanel: View {
         // and preview views. Swapping any of them must not clear quit protection.
         VStack(spacing: 0) {
             if dictates, transcript == nil {
-                QuickOpenVoiceCapture(store: store, cancel: back) { words in
+                QuickOpenVoiceCapture(store: store, commandName: command?.name, cancel: back) { words in
                     store.hasQuickOpenTranscript = true
                     transcript = words
                 }
@@ -152,7 +152,7 @@ struct QuickOpenComposePanel: View {
         }
         .alert("Discard this transcript?", isPresented: Binding(get: { pendingExit != nil }, set: { if !$0 { pendingExit = nil } }), presenting: pendingExit) { exit in
             Button("Keep Working", role: .cancel) {}
-            Button("Keep Draft") {
+            Button(exit == .quit ? "Keep Transcript & Quit" : "Keep Transcript") {
                 guard let transcript else { return }
                 do {
                     try QuickOpenCreation.keepDraft(transcript, in: store)
@@ -163,7 +163,13 @@ struct QuickOpenComposePanel: View {
             }
             Button(exit == .quit ? "Discard & Quit" : "Discard", role: .destructive) { finish(exit) }
         } message: { _ in
-            Text("Keep your words in a private draft on this Mac, or discard them.")
+            if let transcript, let output,
+               !(material?.markdown(output, format: format, command: reviewedCommand, to: choices.destination, date: outputDate) ?? output)
+                   .utf8.elementsEqual(transcript.utf8) {
+                Text("Keep Transcript saves only your dictated words in an unsaved note on this Mac. Choose Keep Working to keep the formatted result.")
+            } else {
+                Text("Keep your words in an unsaved note on this Mac, or discard them. Discarding can’t be undone.")
+            }
         }
         .alert("Couldn’t keep the transcript", isPresented: Binding(get: { draftError != nil }, set: { if !$0 { draftError = nil } })) {
             Button("Keep Working", role: .cancel) {}
@@ -357,7 +363,7 @@ struct QuickOpenComposePanel: View {
 
     @ViewBuilder private func sharing(_ material: QuickOpenMaterial, proposed: Send?) -> some View {
         if material.input.id == nil, !eligibleLibraries.isEmpty {
-            Picker("Library access", selection: $grantID) {
+            Picker("Allowed library", selection: $grantID) {
                 Text("Choose a library…").tag(nil as UUID?)
                 ForEach(eligibleLibraries, id: \.self) { id in
                     Text(verbatim: store.libraryLabel(for: id)).tag(Optional(id))
@@ -377,27 +383,37 @@ struct QuickOpenComposePanel: View {
                 } else if material.input.id != nil {
                     Text("Only the selected text from \(library) and your instructions will be sent.")
                 } else {
-                    Text("Only this transcript and your instructions will be sent. The open note stays on your Mac.")
+                    Text("Only this transcript and the instructions above will be sent. Your notes stay on this Mac.")
                 }
                 Text(config.usageNotice).foregroundStyle(.secondary)
             }
             .font(.callout).fixedSize(horizontal: false, vertical: true)
         } else if stale {
-            Text("Refresh the input before sending another request.")
-        } else if prompt.utf8.count > 4000 || material.input.text.utf8.count > UtilityRequest.transformTextLimit {
-            Text(command == nil ? "Try a shorter passage or instruction. You can also choose Keep the words to use it as is."
-                : "This is too long to send. Try a shorter passage, or shorten the command’s instructions.")
+            Text("This text changed. Refresh it before you send again.")
+        } else if prompt.utf8.count > 4000 {
+            Text("These instructions are too long to send. Shorten them first.")
+        } else if material.input.text.utf8.count > UtilityRequest.transformTextLimit {
+            if command?.input == .note {
+                Text("This note is too long to send. Edit the command to use selected text instead.")
+            } else if dictates {
+                Text(command == nil ? "This transcript is too long to send. Choose Keep as is, or record a shorter one."
+                    : "This transcript is too long to send. Go back to keep the transcript or record a shorter one.")
+            } else if command?.input == .feedback {
+                Text("This comparison is too long to send. Open Review to compare the versions yourself.")
+            } else {
+                Text("This text is too long to send. Select a shorter passage.")
+            }
         } else if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text("Tell the model what to do with these words.")
         } else if material.input.id == nil, !eligibleLibraries.isEmpty, proposed == nil {
-            Text("Choose a library that allows this model. You’ll choose where to save the note after the preview.")
+            Text("Choose a library this model can use. Only the transcript and instructions will be sent. You can save the result somewhere else.")
                 .foregroundStyle(.secondary)
         } else if material.input.id != nil || eligibleLibraries.isEmpty {
             let message = store.utilityConfiguration == nil
-                ? (command == nil ? "Choose a utility model in Writing settings, or use a local format."
-                    : "Choose a utility model in Writing settings to run this command.")
-                : (command == nil ? "The utility model can’t use this library. Check access in Writing settings or use a local format."
-                    : "The utility model can’t use this library. Check access in Writing settings.")
+                ? (command == nil ? "Set up rewrites in Writing settings, or choose a format that stays on this Mac."
+                    : "Set up questions and rewrites in Writing settings to run this command.")
+                : (command == nil ? "Check library access in Writing settings, or choose a format that stays on this Mac."
+                    : "Check which libraries are turned on for questions and rewrites in Writing settings.")
             Text(message).font(.callout).foregroundStyle(.secondary)
             Button("Open Writing Settings") { leave(.settings) }
         }
@@ -437,7 +453,7 @@ struct QuickOpenComposePanel: View {
         } catch is CancellationError {
             if !Task.isCancelled, send?.id == request.id {
                 stale = material.input.id != nil && (!material.input.matches(store) || material.source?.matchesDisk(in: store) == false)
-                error = "The note or your model access changed. Check both before trying again."
+                error = "The note or your Writing settings changed. Check both before you send again."
             }
         } catch {
             if !Task.isCancelled, send?.id == request.id {

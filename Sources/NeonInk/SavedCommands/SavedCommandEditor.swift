@@ -79,6 +79,7 @@ struct SavedCommandEditor: View {
                         Text(message).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if needsReload {
+                            if store.loadError != nil { Button("Show in Finder", action: store.showInFinder) }
                             Button("Reload", action: reload).help("Check the saved commands again and keep your edits")
                         }
                     }.padding([.horizontal, .top])
@@ -117,8 +118,8 @@ struct SavedCommandEditor: View {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 12) {
-            row("Input") {
-                Picker("Input", selection: Binding(get: { draft.input }, set: changeInput)) {
+            row("Start with") {
+                Picker("Start with", selection: Binding(get: { draft.input }, set: changeInput)) {
                     ForEach(SavedCommandInput.allCases, id: \.self) { Text($0.label).tag($0) }
                 }.labelsHidden()
             }
@@ -140,25 +141,30 @@ struct SavedCommandEditor: View {
                             .lineLimit(2...6).textFieldStyle(.roundedBorder)
                             .accessibilityLabel("What should change?")
                     } else {
-                        Text(prompt).foregroundStyle(colors.mutedText.swiftUIColor)
-                        TextField("Additional instructions", text: $draft.instructions, axis: .vertical)
+                        if let summary = draft.format.instructionSummary {
+                            Text(summary).foregroundStyle(colors.mutedText.swiftUIColor)
+                        }
+                        DisclosureGroup("Show Instructions") {
+                            Text(prompt).textSelection(.enabled)
+                        }
+                        TextField("Extra instructions", text: $draft.instructions, axis: .vertical)
                             .lineLimit(2...5).textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Additional instructions")
+                            .accessibilityLabel("Extra instructions")
                     }
                     if let issue = draft.runIssue {
                         Label(issue, systemImage: "exclamationmark.triangle").font(.callout)
                     }
-                    Label("You’ll review what goes to the Utility model before sending.", systemImage: "arrow.up.circle")
+                    Label("You’ll check the text and service before anything is sent.", systemImage: "arrow.up.circle")
                         .font(.callout)
                 }
                 if draft.input == .feedback {
-                    Label("Private draft · Shared feedback only", systemImage: "lock")
+                    Label("Uses a shared comment and both passages. You can keep the result in an unsaved note.", systemImage: "lock")
                 } else {
                     Divider()
                     DisclosureGroup(isExpanded: $showExtras) {
                         VStack(alignment: .leading, spacing: 8) {
                             if draft.input != .dictation {
-                                Toggle("Source link", isOn: $draft.includeSource)
+                                Toggle("Link to original note", isOn: $draft.includeSource)
                             }
                             Toggle("Today’s date", isOn: $draft.includeDate)
                             TextField("Tag", text: $draft.tag, prompt: Text("Tag, such as research"))
@@ -183,11 +189,11 @@ struct SavedCommandEditor: View {
 
     private var extrasSummary: String {
         var parts: [String] = []
-        if draft.includeSource { parts.append("Source link") }
+        if draft.includeSource { parts.append("Link to original note") }
         if draft.includeDate { parts.append("Today’s date") }
         if let tag = MarkdownMetadata.validTag(draft.tag) { parts.append("#" + tag) }
         if !parts.isEmpty { return parts.joined(separator: " · ") }
-        return draft.input == .dictation ? "Date or tag" : "Source link, date or tag"
+        return draft.input == .dictation ? "Date or tag" : "Link, date or tag"
     }
 
     private var chosenNote: DocumentID? {
@@ -206,7 +212,7 @@ struct SavedCommandEditor: View {
                     }
                     Button(chosenNote == nil ? "Choose Note…" : "Change Note…") { choosing = true }
                 } label: {
-                    Text(chosenNote == nil ? draft.destination.label : "Append to chosen note").lineLimit(1)
+                    Text(chosenNote == nil ? draft.destination.label : "End of chosen note").lineLimit(1)
                 }.accessibilityLabel("Destination, " + draft.destination.label)
             }
             if let id = chosenNote {
@@ -245,7 +251,7 @@ struct SavedCommandEditor: View {
                 Toggle("Show sidebar", isOn: $draft.reading.sidebarVisible).labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .accessibilityLabel("Show sidebar")
             }
-            Text("Your usual view returns when you end the session.").font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+            Text("Your usual view returns when you end the session or open another note.").font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
         }
     }
 
@@ -262,7 +268,7 @@ struct SavedCommandEditor: View {
             if let text = localPreviewInput, !text.isEmpty {
                 if text.utf8.count <= 64_000, let result = draft.localResult(text) {
                     if result.isEmpty {
-                        Text("No matching lines in this input.")
+                        Text(draft.format == .openTasks ? "No open tasks in this text." : "There’s nothing to use in this text.")
                     } else {
                         let source = draft.includeSource ? app.currentDocumentID : nil
                         let link = source.flatMap { QuickOpenTextInput.sourceLink(for: $0, in: app) }
@@ -278,7 +284,7 @@ struct SavedCommandEditor: View {
                         SavedCommandPreview(output: output, markdown: markdown, colors: colors,
                                             sourceLink: link, sourceName: source?.fileName)
                     }
-                } else { Text("Run the command to preview this input.") }
+                } else { Text("Run the command to see the result.") }
             } else {
                 switch draft.input {
                 case .dictation: Label("Dictate when you run the command.", systemImage: "mic")

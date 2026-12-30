@@ -25,7 +25,7 @@ extension SavedCommand {
     /// the limit. Keep it editable, but check this before running it.
     var runIssue: String? {
         guard let modelInstruction, modelInstruction.utf8.count > 4000 else { return nil }
-        return "Shorten the instructions to fit the model’s request limit."
+        return "These instructions are too long to send. Shorten them first."
     }
 
     func validated(against commands: [Self], allowingRunIssue: Bool = false) throws -> Self {
@@ -128,7 +128,12 @@ final class SavedCommandStore {
         catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
+    func showInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+    }
+
     func reload() {
+        let unreadable = "We couldn’t read your saved commands. Check saved-commands.json or restore it from a backup."
         do {
             let data = try read()
             var loaded: [SavedCommand] = []
@@ -143,7 +148,8 @@ final class SavedCommandStore {
                 let contents = try decoder.decode(Contents.self, from: data)
                 loaded = contents.unambiguous
                 if loaded.count != contents.commands.count {
-                    warning = "Some commands couldn’t be read or have conflicts. To edit commands, repair saved-commands.json or restore it from a backup, then reload."
+                    warning = loaded.isEmpty ? unreadable
+                        : "Some commands couldn’t be read or have conflicts. You can run the ones shown. To edit commands, repair saved-commands.json or restore it from a backup, then choose Reload."
                 }
             }
             snapshot = data
@@ -151,8 +157,7 @@ final class SavedCommandStore {
             loadError = warning
         } catch {
             commands = []
-            loadError = (error as? SavedCommandError)?.message
-                ?? "Neon Ink couldn’t read saved-commands.json. Check the file or restore it from a backup."
+            loadError = (error as? SavedCommandError)?.message ?? unreadable
         }
     }
 
@@ -229,7 +234,7 @@ final class SavedCommandStore {
     private func commit(_ next: [SavedCommand]) throws {
         if let loadError { throw SavedCommandError(loadError, needsReload: true) }
         guard try read() == snapshot else {
-            throw SavedCommandError("Saved commands changed on disk. Reload them, then try again.", needsReload: true)
+            throw SavedCommandError("Your saved commands changed somewhere else. Choose Reload, then try again.", needsReload: true)
         }
         let data = try JSONEncoder().encode(Archive(version: 1, commands: next))
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)

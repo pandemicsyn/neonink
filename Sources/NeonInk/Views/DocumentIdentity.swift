@@ -132,7 +132,8 @@ extension AppStore {
     func libraryLabel(for id: UUID) -> String {
         guard let library = library(for: id) else { return "Library" }
         let name = library.displayName
-        guard libraries.contains(where: { $0.id != id && $0.displayName.caseInsensitiveCompare(name) == .orderedSame }) else { return name }
+        if library.isSample { return "\(name) (Sample)" }
+        guard personalLibraries.contains(where: { $0.id != id && $0.displayName.caseInsensitiveCompare(name) == .orderedSame }) else { return name }
         // An alias can coincide with another library's folder name. Compare
         // against every root and display name before using a shortened path.
         let parts = library.rootURL.pathComponents.dropFirst()

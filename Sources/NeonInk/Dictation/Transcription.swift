@@ -10,7 +10,7 @@ enum DictationFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .microphone: "Allow microphone access for Neon Ink in System Settings → Privacy & Security."
-        case .unavailable: "Speech recognition isn’t available for this language. Choose another transcription provider."
+        case .unavailable: "Dictation isn’t available in this language. Try another option in Dictation settings."
         case .overflow: "Recording stopped because transcription couldn’t keep up. Try again with a shorter recording."
         case .input: "Recording stopped. Check your microphone and try again."
         case .empty: "We didn’t hear any words. Check your microphone and try again."

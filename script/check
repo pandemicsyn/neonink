@@ -244,6 +244,10 @@ def git_changed_paths(root: Path) -> list[str] | None:
     return parse_git_status_z(p.stdout) if p.returncode == 0 else None
 
 
+def is_bundled_demo(path: str) -> bool:
+    return path == "demo/FieldNotesResources.swift" or path.startswith("demo/Field Notes/")
+
+
 def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, ...], str, str | None]]:
     full = (str(root / "script" / "test"),)
     if paths is None:
@@ -251,7 +255,8 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
 
     # Match the content-only exclusions in .github/workflows/ci.yml.
     if paths and all(
-        path.startswith(("docs/", "demo/", ".agents/skills/"))
+        path.startswith(("docs/", ".agents/skills/"))
+        or (path.startswith("demo/") and not is_bundled_demo(path))
         or ("/" not in path and path.endswith(".md"))
         for path in paths
     ):
@@ -260,7 +265,7 @@ def plan_from_git(root: Path, paths: list[str] | None) -> list[tuple[tuple[str, 
     scripts, areas, suites, fallback = [], [], [], []
     products = set()
     for path in (p.replace("\\", "/") for p in paths):
-        if path in MANIFESTS:
+        if path in MANIFESTS or is_bundled_demo(path):
             fallback.append(path)
         elif path.startswith("script/"):
             scripts.append(path)
