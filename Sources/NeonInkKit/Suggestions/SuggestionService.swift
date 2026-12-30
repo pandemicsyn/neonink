@@ -132,6 +132,8 @@ public final class SuggestionService {
     private var utilityRevision = UUID()
     @ObservationIgnored private var currentUtility: (id: UUID, task: Task<String, Error>)?
     private var generation = 0
+    private var voiceRevision = UUID()
+    @ObservationIgnored private var activeVoice: [UUID: () -> Void] = [:]
     @ObservationIgnored private var active: [UUID: () -> Void] = [:]
     private var resumesAt: ContinuousClock.Instant?
 
@@ -311,11 +313,15 @@ public final class SuggestionService {
         writing.utility = state.utility
         // Existing chats keep their prompt. Only a voice prompt change can invalidate a voice request.
         writing.askBehavior = state.askBehavior
-        if !voiceUsesTools { writing.generalBehavior = state.generalBehavior }
+        let changedVoice = state.voiceBehavior != next.voiceBehavior || state.voiceInstructions != next.voiceInstructions ||
+            (voiceUsesTools && state.generalBehavior != next.generalBehavior)
+        writing.generalBehavior = state.generalBehavior
+        writing.voiceBehavior = state.voiceBehavior
+        writing.voiceInstructions = state.voiceInstructions
         let changedWriting = writing != state
         state = next
         if changedUtility { invalidateUtility() }
-        if changedWriting { restart() }
+        if changedWriting { restart() } else if changedVoice { invalidateVoice() }
         for (tool, helper) in previousTools where activeTools[tool] == nil {
             Task { [weak self] in
                 if self?.activeTools[tool] == nil { await helper.stop() }
@@ -331,9 +337,15 @@ public final class SuggestionService {
         return tools
     }
 
+    private func invalidateVoice() {
+        voiceRevision = UUID()
+        activeVoice.values.forEach { $0() }
+    }
+
     /// Drops anything in flight and forgets earlier problems.
     private func restart() {
         generation &+= 1
+        invalidateVoice()
         active.values.forEach { $0() }
         problem = nil
         resumesAt = nil
@@ -463,17 +475,17 @@ public final class SuggestionService {
 
     /// Voice editing has its own opt-in, independent of automatic suggestions.
     public func voiceEdit(_ edit: VoiceEdit, for id: UUID, agent: (any VoiceEditProvider)? = nil, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
-        let revision = generation
+        let revision = voiceRevision
         guard let root = registeredRoot(id) else { throw SuggestionError.folder }
         let allowed: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
-            return !Task.isCancelled && revision == generation && voiceEnabled && noteAllowed() && liveRoot(id)?.matches(root) == true
+            return !Task.isCancelled && revision == voiceRevision && voiceEnabled && noteAllowed() && liveRoot(id)?.matches(root) == true
         }
         guard allowed() else { throw CancellationError() }
         let token = UUID()
         let task = Task { try await requestVoiceEdit(edit, agent: agent, allowed: allowed) }
-        active[token] = { task.cancel() }
-        defer { active[token] = nil }
+        activeVoice[token] = { task.cancel() }
+        defer { activeVoice[token] = nil }
         do {
             let response = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             guard allowed() else { throw CancellationError() }
