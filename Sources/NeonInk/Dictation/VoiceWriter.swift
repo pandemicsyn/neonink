@@ -9,15 +9,26 @@ struct VoiceWriter {
 }
 
 extension AppStore {
+    var readingSample: Bool {
+        guard let id = currentDocumentID else { return false }
+        return library(for: id.libraryID)?.isSample == true
+    }
+
+    var writeByVoiceFirst: Bool { suggestionService.voiceEnabled && !readingSample }
+
     func voiceWriter(for document: DocumentID) -> VoiceWriter? {
         let service = suggestionService
         guard service.voiceEnabled, let choice = service.voiceChoice else {
             showBanner("Turn on Write by Voice in Settings → Writing first.", kind: .warning)
             return nil
         }
+        guard library(for: document.libraryID)?.isSample != true else {
+            showBanner("Choose Dictate on This Mac in Field Notes. Write by Voice works in your own libraries.", kind: .warning)
+            return nil
+        }
         let recipient = choice.recipient
         let permitted: @MainActor () -> Bool = { [weak self] in
-            guard let self, let library = library(for: document.libraryID), !offlineLibraryIDs.contains(document.libraryID),
+            guard let self, let library = library(for: document.libraryID), !library.isSample, !offlineLibraryIDs.contains(document.libraryID),
                   !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
             return service.voiceChoice == choice && service.voiceEnabled
         }

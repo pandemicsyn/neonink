@@ -176,14 +176,15 @@ final class SuggestionAccessTests: XCTestCase {
     func testSettingsFitTheMinimumWidthInEveryState() async throws {
         let width: CGFloat = 840 - 195 - 1
         func check(_ name: String, editing: WritingFeature? = nil) throws {
-            let controller = NSHostingController(rootView: SuggestionSettingsView(store: store, editing: editing).frame(width: width, height: 900))
+            let view = SuggestionSettingsView(store: store, editing: editing, probe: { .ready(models: WritingChoice.options($0)) })
+            let controller = NSHostingController(rootView: view.frame(width: width, height: 900))
             let window = NSWindow(contentViewController: controller)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: .aqua)
             defer { window.close() }
             controller.view.frame = NSRect(x: 0, y: 0, width: width, height: 900)
             controller.view.layoutSubtreeIfNeeded()
-            let content = NSHostingController(rootView: SuggestionSettingsView(store: store, editing: editing))
+            let content = NSHostingController(rootView: view)
             XCTAssertLessThanOrEqual(content.sizeThatFits(in: NSSize(width: width, height: 900)).width, width, name)
             guard let shots = ProcessInfo.processInfo.environment["NEONINK_SUGGESTION_SNAPSHOTS"] else { return }
             let image = try XCTUnwrap(controller.view.bitmapImageRepForCachingDisplay(in: controller.view.bounds))

@@ -95,6 +95,8 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
             _ = try? send("thread/unsubscribe", ["threadId": thread])
         }
         return try await withTaskCancellationHandler {
+            // The waiting thread can outlive the ChatGPT sign-in that created it.
+            try await checkAccount()
             guard await allowed() else { throw CancellationError() }
             try Task.checkCancellation()
             turns[thread] = Turn()
@@ -114,7 +116,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
         }
     }
 
-    func stop() {
+    func stop() async {
         expiry?.cancel()
         disconnect(SuggestionError.unavailable)
     }
@@ -154,8 +156,10 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
         return task
     }
 
-    private func startThread(system: String = SuggestionPrompt.system, allowed: @MainActor () -> Bool = { true }) async throws -> String {
+    private func startThread(system: String? = nil, allowed: @MainActor () -> Bool = { true }) async throws -> String {
         let servers = try await connect().value
+        // Unlike the built-in autocomplete prompt, custom instructions can contain private text.
+        if system != nil { try await checkAccount() }
         let off = ["shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "image_generation", "hooks", "memories", "skills", "goals"]
         var config: [String: Any] = [
             "project_doc_max_bytes": 0, "web_search": "disabled",
@@ -169,7 +173,7 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
         try Task.checkCancellation()
         let started: Started = try await call("thread/start", [
             "model": model, "modelProvider": Self.modelProvider, "ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
-            "baseInstructions": system, "developerInstructions": "", "config": config
+            "baseInstructions": system ?? SuggestionPrompt.system, "developerInstructions": "", "config": config
         ])
         // Settings says who receives the text, so a setup that sends it elsewhere can’t be used.
         guard started.modelProvider == Self.modelProvider else {
@@ -196,11 +200,6 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
     }
 
     // MARK: - Connection
-
-    private struct Account: Decodable {
-        struct Details: Decodable { let type: String }
-        let account: Details?
-    }
 
     private struct Settings: Decodable {
         struct Config: Decodable {
@@ -239,12 +238,32 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         let _: Ignored = try await call("initialize", ["clientInfo": ["name": "neon_ink", "title": "Neon Ink", "version": version]])
         try process.send(["method": "initialized"])
-        let account: Account = try await call("account/read", ["refreshToken": false])
-        guard let details = account.account else { throw SuggestionError.signedOut(tool.title) }
-        // Keys and cloud accounts are billed by use, not by the plan Settings describes.
-        guard details.type == "chatgpt" else { throw SuggestionError.notChatGPT }
+        try await checkAccount(newConnection: true)
         let settings: Settings = try await call("config/read", ["includeLayers": false, "excludeOrigins": true])
         return (settings.config.mcp_servers ?? [:]).keys.sorted()
+    }
+
+    private func checkAccount(newConnection: Bool = false) async throws {
+        let epoch = disconnections
+        let running: WritingAccountProbe.CodexAccount = try await call("account/read", ["refreshToken": false])
+        // Check the actual conversation server and the sign-in a new process
+        // sees. The second process never receives a thread or note text.
+        let current = newConnection ? running : try await WritingAccountProbe.currentCodexAccount(using: tool)
+        try Task.checkCancellation()
+        guard epoch == disconnections else { throw SuggestionError.unavailable }
+        let problem: SuggestionError
+        if let active = running.account, let latest = current.account {
+            if active.type != "chatgpt" || latest.type != "chatgpt" {
+                problem = .notChatGPT
+            } else if running != current {
+                problem = .chatGPTAccountChanged
+            } else { return }
+        } else {
+            problem = .signedOut(tool.title)
+        }
+        // Retry with a fresh server after the person signs back in.
+        disconnect(problem)
+        throw problem
     }
 
     private func ended(_ process: JSONLineProcess) {

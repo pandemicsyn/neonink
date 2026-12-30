@@ -41,6 +41,7 @@ enum WritingFeature: String, Identifiable {
 struct SuggestionSettingsView: View {
     let store: AppStore
     @State var editing: WritingFeature? = nil
+    var probe: @Sendable (SuggestionServiceKind) async -> WritingAccountStatus = WritingAccountProbe.check
     @State private var options = false
     @State private var error: String?
     private var service: SuggestionService { store.suggestionService }
@@ -118,7 +119,7 @@ struct SuggestionSettingsView: View {
             }
             if feature == .autocomplete, let problem = service.problem { Text(problem.localizedDescription).writingDetail() }
             if expanded {
-                WritingSetup(store: store, feature: feature, choice: choice) { editing = nil }
+                WritingSetup(store: store, feature: feature, choice: choice, probe: probe) { editing = nil }
             } else if choice == nil, !utility {
                 WritingExample(voice: voice, accent: accent)
             }
@@ -169,7 +170,10 @@ private struct WritingExample: View {
 private struct WritingSetup: View {
     let store: AppStore
     let feature: WritingFeature
+    let probe: @Sendable (SuggestionServiceKind) async -> WritingAccountStatus
     let close: () -> Void
+    @State private var account: WritingAccountStatus = .checking
+    @State private var attempt = UUID()
     @State private var draft: WritingChoice?
     @State private var selected: Set<UUID>
     @State private var prompt: String
@@ -183,9 +187,11 @@ private struct WritingSetup: View {
     private var utility: Bool { feature == .utility }
     private var ids: [UUID] { store.personalLibraries.map(\.id) }
 
-    init(store: AppStore, feature: WritingFeature, choice: WritingChoice?, close: @escaping () -> Void) {
+    init(store: AppStore, feature: WritingFeature, choice: WritingChoice?,
+         probe: @escaping @Sendable (SuggestionServiceKind) async -> WritingAccountStatus, close: @escaping () -> Void) {
         self.store = store
         self.feature = feature
+        self.probe = probe
         self.close = close
         _draft = State(initialValue: choice)
         _prompt = State(initialValue: feature.isVoice ? store.suggestionService.voiceInstructions : "")
@@ -202,7 +208,7 @@ private struct WritingSetup: View {
                     draft = kind.map { WritingChoice(kind: $0) }
                     if utility { draft?.tool = nil }
                     key = ""
-                    message = nil
+                    recheck()
                 })) {
                     Text("Choose a service…").tag(SuggestionServiceKind?.none)
                     ForEach(SuggestionServiceKind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
@@ -211,19 +217,18 @@ private struct WritingSetup: View {
             if let choice = draft {
                 if choice.kind == .openRouter {
                     router
+                    if service.hasKey && !service.keyRejected && choice.model != nil { controls(choice) }
                 } else {
-                    Text(choice.kind == .claude ? "Uses your Claude Code sign-in. Plan limits apply." : "Uses your ChatGPT sign-in through Codex. Plan limits apply.").writingDetail()
-                    LabeledContent("Model") {
-                        Picker("Model", selection: Binding(get: { choice.tool }, set: { draft?.tool = $0 })) {
-                            if utility { Text("Choose a model…").tag(String?.none) }
-                            ForEach(WritingChoice.options(choice.kind), id: \.self) { tool in
-                                Text(WritingChoice(kind: choice.kind, tool: tool).name).tag(Optional(tool))
-                            }
-                        }.labelsHidden()
+                    let models = account.tools(choice.kind)
+                    if models.isEmpty {
+                        WritingAccountHelp(kind: choice.kind, status: account, retry: recheck).id(choice.kind)
+                    } else {
+                        Text(choice.kind == .claude ? "Uses your Claude Code sign-in. Plan limits apply." : "Uses your ChatGPT sign-in through Codex. Plan limits apply.").writingDetail()
+                        LabeledContent("Model") {
+                            WritingModelPicker(kind: choice.kind, models: models, choice: $draft)
+                        }
+                        if let tool = choice.tool, models.contains(tool) { controls(choice) }
                     }
-                }
-                if choice.kind == .openRouter ? service.hasKey && !service.keyRejected && choice.model != nil : choice.tool != nil {
-                    controls(choice)
                 }
             } else {
                 Text("Choose Claude Code or Codex to use your existing sign-in, or OpenRouter to use an API key.").writingDetail()
@@ -232,6 +237,16 @@ private struct WritingSetup: View {
         }
         .disabled(testing || service.changingKey)
         .onDisappear { key = "" }
+        .task(id: attempt) {
+            guard let kind = draft?.kind, kind != .openRouter else { return }
+            let id = attempt
+            let status = await probe(kind)
+            guard !Task.isCancelled, attempt == id, draft?.kind == kind else { return }
+            account = status
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if let kind = draft?.kind, kind != .openRouter { recheck() }
+        }
         .onChange(of: draft) { old, new in
             // A catalog refresh can change prices without changing the user's selection.
             if old?.kind != new?.kind || old?.model?.id != new?.model?.id || old?.routing != new?.routing || old?.tool != new?.tool {
@@ -252,6 +267,12 @@ private struct WritingSetup: View {
             // The public catalog is shared. Switching setup cards must not cancel its download.
             if needsCatalog, service.models.isEmpty { Task { await loadModels() } }
         }
+    }
+
+    private func recheck() {
+        account = .checking
+        message = nil
+        attempt = UUID()
     }
 
     @ViewBuilder private var router: some View {

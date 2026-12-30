@@ -351,6 +351,25 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertNil(service.utilityChoice)
     }
 
+    func testSetupCanChooseADifferentModelAfterTurningVoiceOff() async throws {
+        let service = service()
+        let personal = library
+        try service.configureVoice(codex, instructions: "Keep headings")
+        try service.setVoiceEnabled(false)
+        var draft = WritingSetupDraft()
+        draft.accounts[.codex] = .ready(models: WritingChoice.options(.codex))
+        draft.accounts[.claude] = .ready(models: WritingChoice.options(.claude))
+        XCTAssertNil(draft.configured(.voice, in: service, library: personal))
+        draft.stage(claude, for: .voice)
+        draft.stage(codex, for: .utility)
+        try await draft.save(to: service, library: personal)
+        let restored = self.service()
+        XCTAssertEqual(restored.voiceChoice, claude)
+        XCTAssertTrue(restored.voiceEnabled)
+        XCTAssertEqual(restored.voiceInstructions, "Keep headings")
+        XCTAssertTrue(restored.allowsUtility(in: personal.id))
+    }
+
     func testOverviewReadsSettingsWithoutStagingAndVoiceCannotBeReplaced() async throws {
         let service = service()
         let personal = library

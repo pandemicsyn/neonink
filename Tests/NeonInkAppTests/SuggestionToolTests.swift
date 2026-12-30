@@ -31,8 +31,18 @@ final class SuggestionToolTests: XCTestCase {
         (try? String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)) ?? ""
     }
 
+    private let claudeStatus = """
+    if [ "$3" = auth ] && [ "$4" = status ]; then
+      if [ -f "$LOG/account" ]; then cat "$LOG/account"; else
+        echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}'
+      fi
+      exit 0
+    fi
+    """
+
     private func claude(_ reply: String, model: String = "haiku", timeout: Duration = .seconds(10)) throws -> ClaudeCodeSuggestions {
         try ClaudeCodeSuggestions(model: model, tool: tool("claude", title: "Claude Code", """
+        \(claudeStatus)
         echo start >> "$LOG/starts"
         printf '%s\\n' "$@" > "$LOG/arguments"
         for arg in "$@"; do
@@ -46,16 +56,55 @@ final class SuggestionToolTests: XCTestCase {
         """), timeout: timeout)
     }
 
+    func testClaudeRejectsAChangedBillingMethodBeforeSharingAnyText() async throws {
+        let provider = try claude(#"echo '{"type":"result","result":"Received"}'"#)
+        await provider.prepare()
+        let account = folder.appendingPathComponent("account")
+        try Data(#"{"loggedIn":true,"authMethod":"api_key"}"#.utf8).write(to: account)
+        for mode in ["autocomplete", "voice", "questions"] {
+            do {
+                switch mode {
+                case "autocomplete": _ = try await provider.reply(to: request)
+                case "voice": _ = try await provider.edit("Secret words", system: "Personal vocabulary") { true }
+                default: _ = try await provider.complete("Private question", system: "Instructions", within: .seconds(3)) { true }
+                }
+                XCTFail("Unexpectedly sent \(mode)")
+            } catch {
+                XCTAssertEqual(error as? SuggestionError, .unverifiedClaudePlan)
+            }
+        }
+        XCTAssertEqual(log("input"), "")
+        XCTAssertEqual(log("system"), "")
+        try FileManager.default.removeItem(at: account)
+        let reply = try await provider.reply(to: request)
+        XCTAssertEqual(reply, "Received")
+        await provider.stop()
+    }
+
+    func testClaudeDoesNotPrepareAnUnconfirmedAccount() async throws {
+        let provider = try claude(#"echo '{"type":"result","result":"Received"}'"#)
+        let account = folder.appendingPathComponent("account")
+        try Data(#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":null}"#.utf8).write(to: account)
+        await provider.prepare()
+        let unknown = await failure(provider)
+        XCTAssertEqual(unknown, .unverifiedClaudePlan)
+        try Data(#"{"loggedIn":false}"#.utf8).write(to: account)
+        let signedOut = await failure(provider)
+        XCTAssertEqual(signedOut, .signedOut("Claude Code"))
+        XCTAssertTrue(log("starts").isEmpty)
+    }
+
     private func codex(turn: String, model: String = "gpt-6-luna", account: String = #"{"type":"chatgpt"}"#, provider: String = "openai", timeout: Duration = .seconds(10), idleLimit: Duration = .seconds(120)) throws -> CodexSuggestions {
         try CodexSuggestions(model: model, tool: tool("codex", title: "Codex", """
-        echo start >> "$LOG/starts"
+        if [ -f "$LOG/profile" ]; then profile=$(cat "$LOG/profile"); fi
         while IFS= read -r line; do
           printf '%s\\n' "$line" >> "$LOG/input"
           id=$(printf '%s' "$line" | sed -n 's/.*"id":\\([0-9][0-9]*\\).*/\\1/p')
           case "$line" in
             *'"initialize"'*) echo "{\\"id\\":$id,\\"result\\":{}}" ;;
             *'account\\/read'*) echo '{"id":'$id',"result":{"account":\(account),"requiresOpenaiAuth":true}}' ;;
-            *'config\\/read'*) echo '{"id":'$id',"result":{"config":{"mcp_servers":{"notes":{"command":"x"}}}}}' ;;
+            *'config\\/read'*) echo start >> "$LOG/starts"
+              echo '{"id":'$id',"result":{"config":{"mcp_servers":{"notes":{"command":"x"}}}}}' ;;
             *'thread\\/start'*) n=$((n+1)); [ -f "$LOG/slow" ] && sleep 0.5
               echo '{"id":'$id',"result":{"modelProvider":"\(provider)","thread":{"id":"t'$n'"}}}' ;;
             *'turn\\/start'*) echo '{"id":'$id',"result":{"turn":{"id":"u'$n'"}}}'
@@ -231,7 +280,7 @@ final class SuggestionToolTests: XCTestCase {
         }
     }
 
-    func testCodexUsesOneServerAFreshThreadEachTimeAndNoPersonalServers() async throws {
+    func testCodexReusesOneServerForConversationsWithFreshThreadsAndNoPersonalServers() async throws {
         let provider = try codex(turn: codexAnswer)
         async let first: Void = provider.prepare()
         async let second: Void = provider.prepare()
@@ -295,6 +344,68 @@ final class SuggestionToolTests: XCTestCase {
         let reply = try await provider.reply(to: request)
         XCTAssertEqual(reply, "<fill> stop here</fill>")
         await provider.stop()
+    }
+
+    func testCodexChecksForAccountChangesOnTheRunningServer() async throws {
+        let account = #"'$([ -f "$LOG/changed" ] && echo '{"type":"apiKey"}' || echo '{"type":"chatgpt"}')'"#
+        let changed = folder.appendingPathComponent("changed")
+        for autocomplete in [true, false] {
+            let provider = try codex(turn: codexAnswer, account: account)
+            await provider.prepare()
+            try Data().write(to: changed)
+            do {
+                if autocomplete {
+                    _ = try await provider.reply(to: request)
+                } else {
+                    _ = try await provider.edit("My transcript", system: "Personal instructions") { true }
+                }
+                XCTFail("Unexpectedly sent text after an account change")
+            } catch {
+                XCTAssertEqual(error as? SuggestionError, .notChatGPT)
+            }
+            XCTAssertFalse(log("input").contains("Personal instructions"))
+            XCTAssertFalse(log("input").contains(#"turn\/start"#))
+            try FileManager.default.removeItem(at: changed)
+            let recovery = try await provider.reply(to: request)
+            XCTAssertEqual(recovery, "<fill> stop here</fill>")
+            XCTAssertEqual(log("starts"), "start\nstart\n", "A repaired sign-in needs a fresh server")
+            await provider.stop()
+            for name in ["input", "starts"] { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+        }
+    }
+
+    func testCodexCanCacheThePreviousAccountEvenAfterSignOut() async throws {
+        // Each process reads its profile just once, like Codex 0.180.0.
+        let profile = folder.appendingPathComponent("profile")
+        let initial = Data(#"{"type":"chatgpt","email":"one@example.com","planType":"team","workspaceName":"Lab"}"#.utf8)
+        let changes: [(String, SuggestionError)] = [
+            ("null", .signedOut("Codex")), (#"{"type":"apiKey"}"#, .notChatGPT),
+            (#"{"type":"chatgpt","email":"two@example.com","planType":"team","workspaceName":"Lab"}"#, .chatGPTAccountChanged),
+            (#"{"type":"chatgpt","email":"one@example.com","planType":"plus","workspaceName":"Lab"}"#, .chatGPTAccountChanged),
+            (#"{"type":"chatgpt","email":"one@example.com","planType":"team","workspaceName":"Studio"}"#, .chatGPTAccountChanged),
+            ("{}", .unavailable)
+        ]
+        for (current, error) in changes {
+            try initial.write(to: profile)
+            let provider = try codex(turn: codexAnswer, account: #"'$profile'"#)
+            await provider.prepare()
+            try Data(current.utf8).write(to: profile)
+            do {
+                if error == .chatGPTAccountChanged {
+                    _ = try await provider.reply(to: request)
+                } else {
+                    _ = try await provider.edit("My transcript", system: "Private preferences") { true }
+                }
+                XCTFail("Sent personal text to a stale session")
+            } catch let problem as SuggestionError { XCTAssertEqual(problem, error) }
+            XCTAssertFalse(log("input").contains("Private preferences"))
+            XCTAssertFalse(log("input").contains(#"turn\/start"#))
+            try initial.write(to: profile)
+            let recovery = try await provider.reply(to: request)
+            XCTAssertEqual(recovery, "<fill> stop here</fill>")
+            await provider.stop()
+            try FileManager.default.removeItem(at: folder.appendingPathComponent("input"))
+        }
     }
 
     func testAnInterruptedCodexAnswerIsNotUsed() async throws {
@@ -386,7 +497,7 @@ final class SuggestionToolTests: XCTestCase {
         // Far more than a pipe holds.
         let long = SuggestionRequest(before: String(repeating: "long ", count: 100_000), after: "")
         let stuck = "exec sleep 30"
-        let claude = try ClaudeCodeSuggestions(tool: tool("claude", title: "Claude Code", stuck), timeout: .milliseconds(300))
+        let claude = try ClaudeCodeSuggestions(tool: tool("claude", title: "Claude Code", claudeStatus + "\n" + stuck), timeout: .milliseconds(300))
         let process = try tool("helper", title: "Helper", "trap '' TERM; while :; do sleep 1; done").start([])
         let start = ContinuousClock.now
         do {
