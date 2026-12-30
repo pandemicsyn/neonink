@@ -46,8 +46,6 @@ Save your choices to turn on the tools you picked, or skip this step and set the
 
 To explore a sample library alongside your own notes, check the **Field Notes** box during setup or add it later from **Help → Getting Started…**. To open just your library, make sure the box is unchecked.
 
-In betas 16 and 17, the box starts checked and adding Field Notes starts a short tour. Choose **Skip tour** to go straight to your notes.
-
 Select **Field Notes** in the sidebar, press **⌘K**, type `Shoot-Plan` and press Return to open the photographer’s plan. You can explore and edit the sample without setting up a model. Ask My Notes only searches your own libraries with your permission.
 
 To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Hiding the sample clears its local history, unsaved changes and comments. Adding it again from **Help → Getting Started…** reopens the same files, including your saved edits. Notes you deleted stay deleted.
