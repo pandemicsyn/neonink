@@ -53,3 +53,28 @@ extension AppStore {
                                       suggest: { await service.suggest($0, for: library, noteAllowed: allowed) })
     }
 }
+
+extension AppStore {
+    var utilityConfiguration: UtilityConfiguration? { suggestionService.utilityConfiguration }
+
+    private func utilityIncludes(_ id: DocumentID) -> Bool {
+        guard let library = library(for: id.libraryID), library.pendingReviewReset == nil,
+              !id.relativePath.isEmpty, !id.relativePath.hasPrefix("/"), !id.relativePath.contains("\0") else { return false }
+        return !SearchExclusions.isExcluded(relativePath: id.relativePath, in: library)
+    }
+
+    func allowsUtility(for id: DocumentID) -> Bool {
+        utilityIncludes(id) && suggestionService.allowsUtility(in: id.libraryID)
+    }
+
+    /// Check the sources again after Keychain access or helper startup, and before showing the reply.
+    func runUtility(_ request: UtilityRequest, configuration: UtilityConfiguration, documents: Set<DocumentID>,
+                    libraries: Set<UUID> = [], stillCurrent: @escaping @MainActor () -> Bool) async throws -> String {
+        if case .ask = request, documents.isEmpty { throw UtilityRequest.Failure.access }
+        guard documents.allSatisfy(utilityIncludes) else { throw UtilityRequest.Failure.access }
+        return try await suggestionService.runUtility(request, configuration: configuration, libraries: libraries.union(documents.map(\.libraryID))) { [weak self] in
+            guard let self else { return false }
+            return documents.allSatisfy(utilityIncludes) && stillCurrent()
+        }
+    }
+}

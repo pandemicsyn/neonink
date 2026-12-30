@@ -214,6 +214,9 @@ struct QuickOpenList {
     func list(in store: AppStore) -> QuickOpenList {
         guard route == .search else { return QuickOpenList() }
         let input = QuickOpenQuery(query)
+        if input.mode == .ask {
+            return QuickOpenList(sections: [.init(title: "Questions", commands: [input.question])])
+        }
         let document = store.loadedDocument
         let hasOutline = Self.canShowHeadings(in: store)
         if input.mode == .headings {
@@ -237,10 +240,19 @@ struct QuickOpenList {
 
         let catalog = store.quickOpenCatalog
         let online = catalog.libraries.contains { !catalog.offlineLibraryIDs.contains($0.id) }
-        let commands = input.commands(appearance: store.themes.appearance, current: store.activeThemeSnapshot.theme,
+        var commands = input.commands(appearance: store.themes.appearance, current: store.activeThemeSnapshot.theme,
                                       canCreate: store.canBeginCreation && store.creation == nil && !store.organizingItem,
                                       canSearch: online, hasDocument: hasOutline, writingDetail: { store.quickOpenWritingDetail(for: input.text) })
         var list = QuickOpenList()
+        let selected = hasOutline && (store.sourceEditor.isEditing
+            ? store.sourceEditor.selection.nsRange.length > 0
+            : store.passageSelection.hasActionableSelection)
+        let tools = input.writingActions(selection: selected)
+        if input.mode == .files, input.text.isEmpty, selected {
+            commands = tools + Array(commands.prefix(1))
+        } else {
+            for tool in tools where !commands.contains(where: { $0.id == tool.id }) { commands.append(tool) }
+        }
         if input.mode == .commands {
             if commands.isEmpty { list.message = "No matching actions" }
             list.addActions(commands)

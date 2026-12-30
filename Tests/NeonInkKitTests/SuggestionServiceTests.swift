@@ -573,3 +573,330 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertFalse(service.hasKey)
     }
 }
+
+extension SuggestionServiceTests {
+    private var transformation: UtilityRequest { .transform(instruction: "Make a checklist", text: "Pack the tent") }
+
+    private func utilityService() async throws -> SuggestionService {
+        let service = service()
+        try await service.replaceKey(with: "test-key")
+        try await service.loadModels(selectDefault: false)
+        try service.configureUtility(WritingChoice(kind: .openRouter, model: service.models.first), libraries: [library])
+        return service
+    }
+
+    func testUtilityNeverInheritsExistingWritingPermissions() async throws {
+        let original = try await ready()
+        try original.setVoiceEnabled(true)
+        let restored = service()
+        XCTAssertNil(restored.utilityConfiguration)
+        XCTAssertTrue(restored.utilityLibraries.isEmpty)
+        XCTAssertFalse(restored.allowsUtility(in: library))
+        let choice = try XCTUnwrap(restored.autocomplete)
+        XCTAssertThrowsError(try restored.configureUtility(choice, libraries: []))
+        XCTAssertThrowsError(try restored.configureUtility(WritingChoice(kind: .openRouter), libraries: [library]))
+        try restored.configureUtility(choice, libraries: [library])
+        let enabled = service()
+        XCTAssertEqual(enabled.utilityConfiguration?.libraryIDs, [library])
+        XCTAssertEqual(enabled.utilityConfiguration?.serviceName, "OpenRouter")
+        XCTAssertEqual(enabled.utilityConfiguration?.modelName, choice.name)
+        try enabled.pauseUtility()
+        XCTAssertNil(service().utilityConfiguration)
+        XCTAssertTrue(enabled.isEnabled(for: library))
+        XCTAssertTrue(enabled.voiceEnabled)
+        try editSavedSettings { $0["utility"] = ["choice": ["kind": "future"], "enabled": true] }
+        let damaged = service()
+        XCTAssertNil(damaged.utilityConfiguration)
+        XCTAssertTrue(damaged.voiceEnabled)
+        XCTAssertTrue(damaged.isEnabled(for: library))
+        let count = await sentCount()
+        XCTAssertEqual(count, 0)
+    }
+
+    func testUtilitySendsOnlyApprovedTextAndAccountsForRequests() async throws {
+        let service = try await utilityService()
+        let usage = UsageHistory(stateURL: folder.appendingPathComponent("state.json"))
+        service.usage = usage
+        try service.setVoiceInstructions("Private vocabulary")
+        XCTAssertNil(service.autocomplete)
+        XCTAssertFalse(service.voiceEnabled)
+        let config = try XCTUnwrap(service.utilityConfiguration)
+        await router.set(status: 200, reply: #"{"choices":[{"message":{"content":"  **Rain** [2]\n"},"finish_reason":"stop"}],"usage":{"total_tokens":42,"cost":0.001}}"#)
+        let ask = UtilityRequest.ask(question: "Weather?", excerpts: ["Open [2]", "Rain"], followUp: "On Sunday")
+        for request in [ask, transformation] {
+            let reply = try await service.runUtility(request, configuration: config, libraries: [library]) { true }
+            XCTAssertEqual(reply, request == ask ? "**Rain** [2]" : "  **Rain** [2]")
+            let sent = await router.requests.last
+            let data = try XCTUnwrap(sent?.httpBody)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertNil(body["tools"])
+            XCTAssertEqual(body["max_tokens"] as? Int, request.tokens)
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("Private vocabulary"))
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            XCTAssertEqual(messages.map { $0["role"] }, ["system", "user"])
+            let payload = try XCTUnwrap(messages.last?["content"])
+            let json = try JSONSerialization.jsonObject(with: Data(payload.utf8))
+            if request == ask {
+                let value = try XCTUnwrap(json as? [String: Any])
+                XCTAssertEqual(Set(value.keys), ["question", "excerpts", "followUp"])
+                XCTAssertEqual(value["excerpts"] as? [[String: String]], [["label": "[1]", "text": "Open [2]"], ["label": "[2]", "text": "Rain"]])
+                XCTAssertEqual(value["followUp"] as? String, "On Sunday")
+                XCTAssertTrue(request.system.contains("Cite"))
+            } else {
+                XCTAssertEqual(json as? [String: String], ["instruction": "Make a checklist", "text": "Pack the tent"])
+            }
+        }
+        let rows = await usage.rows(from: .now, through: .now)
+        XCTAssertEqual(rows.first { $0.metric == .utility }?.value, 2)
+        XCTAssertEqual(rows.first { $0.metric == .tokens }?.value, 84)
+        XCTAssertEqual(rows.first { $0.metric == .nanoDollars }?.value, 2_000_000)
+        XCTAssertFalse(rows.contains { $0.metric == .voice || $0.metric == .suggestions })
+    }
+
+    func testUtilityBudgetsAndIncompleteAnswers() async throws {
+        let long = String(repeating: "🌧", count: 16000)
+        let maximum = String(repeating: "🌧", count: 2000)
+        let transform = UtilityRequest.transform(instruction: "Format", text: maximum)
+        XCTAssertNoThrow(try transform.prompt())
+        XCTAssertGreaterThanOrEqual(transform.tokens, maximum.utf8.count)
+        XCTAssertThrowsError(try UtilityRequest.transform(instruction: "Format", text: maximum + "a").prompt())
+        XCTAssertThrowsError(try UtilityRequest.ask(question: "?", excerpts: [long, "a"]).prompt())
+        XCTAssertThrowsError(try UtilityRequest.ask(question: "?", excerpts: [], followUp: "Earlier").prompt())
+        XCTAssertThrowsError(try UtilityRequest.ask(question: "?", excerpts: ["a"], followUp: long).prompt())
+        XCTAssertThrowsError(try UtilityRequest.ask(question: "?", excerpts: Array(repeating: "a", count: 33)).prompt())
+        XCTAssertThrowsError(try UtilityRequest.transform(instruction: long, text: "ok").prompt())
+        for invalid in ["", " \n", "a\0b", long + "a"] {
+            XCTAssertThrowsError(try transformation.response(invalid))
+        }
+        let service = try await utilityService()
+        let config = try XCTUnwrap(service.utilityConfiguration)
+        for reason in ["", #","finish_reason":null"#, #","finish_reason":"length""#] {
+            await router.set(status: 200, reply: #"{"choices":[{"message":{"content":"Partial"}\#(reason)}]}"#)
+            do {
+                _ = try await service.runUtility(transformation, configuration: config, libraries: [library]) { true }
+                XCTFail("Returned a truncated reply")
+            } catch UtilityRequest.Failure.response {}
+        }
+    }
+
+    func testUtilityRechecksPreviewAndRootAfterKeychain() async throws {
+        let service = try await utilityService()
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        var current = true
+        await keys.intercept { @MainActor in current = false }
+        do {
+            _ = try await service.runUtility(transformation, configuration: preview, libraries: [library]) { current }
+            XCTFail("Sent stale text")
+        } catch is CancellationError {}
+        await keys.intercept { @MainActor [weak self] in self?.root = LibraryRootIdentity(systemNumber: 1, fileNumber: 3) }
+        do {
+            _ = try await service.runUtility(transformation, configuration: preview, libraries: [library]) { true }
+            XCTFail("Sent after the folder changed")
+        } catch is CancellationError {}
+        XCTAssertNil(service.utilityConfiguration)
+        XCTAssertFalse(service.allowsUtility(in: library))
+        let count = await sentCount()
+        XCTAssertEqual(count, 0)
+    }
+
+    func testUtilityRevocationCancelsAndInvalidatesOldPreviews() async throws {
+        let service = try await utilityService()
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        let id = library
+        await router.intercept { @MainActor in
+            service.revoke(for: id)
+            XCTAssertTrue(Task.isCancelled)
+        }
+        do {
+            _ = try await service.runUtility(transformation, configuration: preview, libraries: [id]) { true }
+            XCTFail("Accepted a revoked reply")
+        } catch is CancellationError {}
+        XCTAssertNil(service.utilityConfiguration)
+        try service.configureUtility(try XCTUnwrap(service.utilityChoice), libraries: [id])
+        XCTAssertNotEqual(service.utilityConfiguration, preview)
+        do {
+            _ = try await service.runUtility(transformation, configuration: preview, libraries: [id]) { true }
+            XCTFail("Accepted a preview with an old grant")
+        } catch UtilityRequest.Failure.access {}
+    }
+
+    func testUtilityRejectsMissingAndRevokedKeys() async throws {
+        for removed in [true, false] {
+            let service = try await utilityService()
+            let preview = try XCTUnwrap(service.utilityConfiguration)
+            if removed { await keys.remove() }
+            await router.set(status: 401, reply: "{}")
+            do {
+                _ = try await service.runUtility(transformation, configuration: preview, libraries: [library]) { true }
+                XCTFail("Accepted a missing or revoked key")
+            } catch SuggestionError.key {}
+            XCTAssertNil(service.utilityConfiguration)
+            XCTAssertEqual(service.keyRejected, !removed)
+            XCTAssertEqual(service.hasKey, !removed)
+            try await service.replaceKey(with: "replacement")
+            XCTAssertNil(service.utilityConfiguration)
+        }
+        let count = await sentCount()
+        XCTAssertEqual(count, 1)
+    }
+}
+
+private actor UtilityTool: SuggestionProvider, UtilityProvider {
+    var timeouts: [Duration] = []
+    var failure: SuggestionError?
+    func fail(_ error: SuggestionError) { failure = error }
+    var inputs: [(String, String)] = []
+    func reply(to _: SuggestionRequest, allowed _: @escaping @MainActor () -> Bool) async throws -> String {
+        XCTFail("Utility must not use autocomplete")
+        return ""
+    }
+
+    func complete(_ prompt: String, system: String, within timeout: Duration, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        if let failure { throw failure }
+        timeouts.append(timeout)
+        guard await allowed() else { throw CancellationError() }
+        inputs.append((prompt, system))
+        if inputs.count == 1 { try await Task.sleep(for: .seconds(10)) }
+        return "A full sentence. Another sentence."
+    }
+}
+
+extension SuggestionServiceTests {
+    func testUtilitySupersedesAnIsolatedHelperRequest() async throws {
+        let service = service()
+        let tool = UtilityTool()
+        service.alternateTools["sonnet"] = tool
+        try service.configureVoice(WritingChoice(kind: .claude, tool: "sonnet"), instructions: "Secret instructions")
+        try service.configureUtility(WritingChoice(kind: .claude, tool: "sonnet"), libraries: [library])
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        let first = Task { try await service.runUtility(transformation, configuration: preview, libraries: [library]) { true } }
+        for _ in 0..<200 where await tool.inputs.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        let started = await tool.inputs.count
+        XCTAssertEqual(started, 1)
+        let ask = UtilityRequest.ask(question: "When?", excerpts: ["Sunday"])
+        let reply = try await service.runUtility(ask, configuration: preview, libraries: [library]) { true }
+        XCTAssertEqual(reply, "A full sentence. Another sentence.")
+        do {
+            _ = try await first.value
+            XCTFail("Returned a superseded reply")
+        } catch is CancellationError {}
+        let inputs = await tool.inputs
+        let deadlines = await tool.timeouts
+        XCTAssertEqual(deadlines, [.seconds(300), .seconds(150)])
+        XCTAssertEqual(inputs.map { $0.1 }, [transformation.system, ask.system])
+        XCTAssertFalse(inputs.last?.0.contains("tent") == true)
+        XCTAssertFalse(inputs.last?.0.contains("followUp") == true)
+        XCTAssertTrue(service.voiceEnabled)
+    }
+}
+
+extension SuggestionServiceTests {
+    func testUtilityPreservesMarkdownIndentationAndHardBreaks() throws {
+        for text in ["    - Pack the tent  \n    - Pack the poles", "    let a = 1\r\n    print(a)  "] {
+            XCTAssertEqual(try transformation.response(" \n\r\n" + text + "\r\n  "), text)
+        }
+    }
+
+    func testUtilityThinkingAllowanceAndTimeoutBeforeDispatch() async throws {
+        let service = try await utilityService()
+        let thinker = try XCTUnwrap(service.models.first { $0.id == "a/thinker" })
+        try service.configureUtility(WritingChoice(kind: .openRouter, model: thinker), libraries: [library])
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        let text = String(repeating: "a", count: UtilityRequest.transformTextLimit)
+        do {
+            _ = try await service.runUtility(.transform(instruction: "Clean", text: text + "!"), configuration: preview, libraries: [library]) { true }
+            XCTFail("Sent oversized text")
+        } catch UtilityRequest.Failure.transformTooLong {}
+        let count = await sentCount()
+        XCTAssertEqual(count, 0)
+        await router.set(status: 200, reply: #"{"choices":[{"message":{"content":"Answer"},"finish_reason":"stop"}]}"#)
+        let ask = UtilityRequest.ask(question: "When?", excerpts: ["Friday"])
+        for request in [ask, .transform(instruction: "Clean", text: text)] {
+            _ = try await service.runUtility(request, configuration: preview, libraries: [library]) { true }
+            let sent = await router.requests.last
+            let data = try XCTUnwrap(sent?.httpBody)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(body["max_tokens"] as? Int, request == ask ? 4096 : 10240)
+            XCTAssertEqual(sent?.timeoutInterval, request == ask ? 150 : 300)
+        }
+    }
+
+    func testUtilityCatalogRefreshKeepsPreviewAndInFlightRequest() async throws {
+        let service = service()
+        try await service.replaceKey(with: "test")
+        let stale = SuggestionModel(id: "a/plain", name: "Old", reasoning: nil, promptPrice: 1, completionPrice: 1)
+        let choice = WritingChoice(kind: .openRouter, model: stale)
+        try service.configureUtility(choice, libraries: [library])
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        await router.set(status: 200, reply: #"{"choices":[{"message":{"content":"Done"},"finish_reason":"stop"}]}"#)
+        await router.intercept { @MainActor in
+            try? await service.loadModels(selectDefault: false)
+            XCTAssertFalse(Task.isCancelled)
+        }
+        for _ in 0..<2 {
+            let result = try await service.runUtility(transformation, configuration: preview, libraries: [library]) { true }
+            XCTAssertEqual(result, "Done")
+            XCTAssertEqual(service.utilityConfiguration, preview)
+            XCTAssertEqual(service.utilityConfiguration?.modelName, "Plain")
+        }
+        let id = library
+        await router.intercept { @MainActor in
+            var changed = choice
+            changed.routing = .balanced
+            try? service.configureUtility(changed, libraries: [id])
+            XCTAssertTrue(Task.isCancelled)
+        }
+        do {
+            _ = try await service.runUtility(transformation, configuration: preview, libraries: [id]) { true }
+            XCTFail("Accepted the wrong routing")
+        } catch is CancellationError {}
+        XCTAssertNotEqual(service.utilityConfiguration, preview)
+    }
+
+    func testUtilityDelistedModelStaysPausedAfterRelaunch() async throws {
+        let initial = service()
+        try await initial.replaceKey(with: "test")
+        let missing = SuggestionModel(id: "a/removed", name: "Removed", reasoning: nil, promptPrice: nil, completionPrice: nil)
+        try initial.configureUtility(WritingChoice(kind: .openRouter, model: missing), libraries: [library])
+        XCTAssertNotNil(initial.utilityConfiguration)
+        try await initial.loadModels(selectDefault: false)
+        XCTAssertNil(initial.utilityConfiguration)
+        let restored = service()
+        XCTAssertNil(restored.utilityConfiguration)
+        XCTAssertEqual(restored.utilityLibraries, [library])
+        XCTAssertEqual(restored.utilityChoice?.model?.id, missing.id)
+    }
+
+    func testUtilityKeyErrorSurvivesFailedSettingsWrite() async throws {
+        let service = try await utilityService()
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        await router.set(status: 401, reply: "{}")
+        let file = folder.appendingPathComponent("suggestions.json")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        do {
+            _ = try await service.runUtility(transformation, configuration: preview, libraries: [library]) { true }
+            XCTFail("Accepted a rejected key")
+        } catch SuggestionError.key {}
+        XCTAssertTrue(service.keyRejected)
+        XCTAssertNil(service.utilityConfiguration)
+    }
+
+    func testUtilityErrorsNeverPromiseAutomaticRetries() async throws {
+        let service = service()
+        let helper = UtilityTool()
+        service.alternateTools["sonnet"] = helper
+        try service.configureUtility(WritingChoice(kind: .claude, tool: "sonnet"), libraries: [library])
+        let preview = try XCTUnwrap(service.utilityConfiguration)
+        for failure in [SuggestionError.usageLimit("Claude Code"), .busy, .unavailable] {
+            await helper.fail(failure)
+            do {
+                _ = try await service.runUtility(transformation, configuration: preview, libraries: [library]) { true }
+                XCTFail("Expected a service failure")
+            } catch let failure as UtilityRequest.Failure {
+                XCTAssertFalse(failure.localizedDescription.contains("resume"))
+                XCTAssertTrue(failure.localizedDescription.contains("Try again") || failure.localizedDescription.contains("try again"))
+            }
+        }
+    }
+}

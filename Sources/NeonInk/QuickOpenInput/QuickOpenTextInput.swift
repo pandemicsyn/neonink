@@ -1,0 +1,159 @@
+import AppKit
+import NeonInkCore
+import NeonInkKit
+import NeonInkRendering
+
+/// A short-lived approval for one command. Never retain the editor or the rest
+/// of the document when only a passage was requested.
+@MainActor
+struct QuickOpenTextInput {
+    enum Kind { case selection, note }
+
+    enum Failure: LocalizedError {
+        case note, unavailable, selection, changed, composition, folded, empty
+        var errorDescription: String? {
+            switch self {
+            case .note: "Open a Markdown note first."
+            case .unavailable: "This note isn’t available for commands. Check the library and any unsaved changes."
+            case .selection: "Select some text in the note first."
+            case .changed: "The note or selection changed. Preview the command again."
+            case .composition: "Finish entering text in the note first."
+            case .folded: "Expand the folded sections and select the text again."
+            case .empty: "Add some text to the note first."
+            }
+        }
+    }
+
+    let documentID: DocumentID
+    let text: String
+    /// For local checklist formatting only. Keep model input byte-for-byte as selected.
+    let checklistText: String
+    let sourceLink: String?
+    let revision: String
+    private let root: String
+    private let rootIdentity: LibraryRootIdentity?
+    private let editorSelection: CommandSelection?
+    private let load: UInt64
+    private let mode: MarkdownWorkspaceMode
+    private let generation: UInt64
+    private let edit: UInt64?
+    private let reset: Int?
+    private let range: NSRange?
+
+    var canReplaceSelection: Bool { range != nil && mode != .read }
+
+    static func capture(_ kind: Kind, in store: AppStore) throws -> Self {
+        let editor = store.sourceEditor
+        guard let id = store.currentDocumentID, let document = store.loadedDocument,
+              document.id == id, document.format == .markdown, !store.isPresentingWhatsNew, !store.researchCoversReader,
+              store.noteDrafts.active == nil else { throw Failure.note }
+        guard !store.isLoadingDocument, !store.hasPendingReaderOpen, !editor.isOpening,
+              !document.isTruncatedExcerpt, document.fallbackReason == nil,
+              let library = store.library(for: id.libraryID), !store.offlineLibraryIDs.contains(id.libraryID),
+              !SearchExclusions.isExcluded(relativePath: id.relativePath, in: library),
+              !editor.hasRecoverableDraft, !editor.session.hasActiveConflict else { throw Failure.unavailable }
+
+        let text: String
+        var checklist: String?
+        let range: NSRange?
+        let revision: String
+        let session = editor.session
+        let passage = store.passageSelection
+        if editor.isEditing {
+            guard editor.canInsertAttachment, session.documentID == id, let base = session.baseRevision,
+                  let view = editor.readingPosition.view, view.window != nil, view.isEditable,
+                  !view.isHiddenOrHasHiddenAncestor else { throw Failure.unavailable }
+            guard !view.hasMarkedText() else { throw Failure.composition }
+            guard let coordinator = view.delegate as? EditorTextViewBridge.Coordinator,
+                  coordinator.undoController.activeCoordinator === coordinator,
+                  coordinator.textView === view, let pane = editor.paneState,
+                  coordinator.undoController.isEchoText(session.text, documentID: pane.documentID, undoResetRevision: session.undoResetRevision)
+            else { throw Failure.changed }
+            revision = base
+            if kind == .selection {
+                let selected = view.selectedRange()
+                guard view.selectedRanges.count == 1, selected.length > 0, selected == session.selection.nsRange,
+                      let storage = view.textStorage, NSMaxRange(selected) <= storage.length else { throw Failure.selection }
+                guard view.foldFilter?.hidden.contains(where: { $0.overlaps(selected.location..<NSMaxRange(selected)) }) != true else { throw Failure.folded }
+                text = storage.mutableString.substring(with: selected)
+                range = selected
+            } else {
+                text = session.text
+                range = nil
+            }
+        } else {
+            guard !editor.hasUnpersistedBuffer, store.currentDocumentRevision == document.contentRevision else { throw Failure.changed }
+            revision = document.contentRevision
+            if kind == .selection {
+                let summary = passage.selectionSummary
+                guard passage.isReady, summary.isActionable, summary.documentGeneration == passage.documentGeneration,
+                      summary.documentURL == document.fileURL.standardizedFileURL, summary.contentRevision == revision,
+                      let full = summary.utf16Range, let view = passage.linkView, view.window != nil,
+                      !view.isHiddenOrHasHiddenAncestor, view.selectedRanges.count == 1,
+                      let reader = view.delegate as? SelectableReaderView.Coordinator, reader.textView === view,
+                      let storage = view.textStorage else { throw Failure.selection }
+                // The reader preserves its selection when focus moves to Quick Open.
+                let displayed = reader.projection.displayed(full)
+                guard reader.projection.selection(displayed) == full, NSMaxRange(displayed) <= storage.length,
+                      view.selectedRange() == displayed || (view.selectedRange().length == 0 && summary.source == .preservedAcrossFocusLoss)
+                else { throw Failure.changed }
+                text = storage.mutableString.substring(with: displayed)
+                if let rendered = reader.parent.effectiveRenderedDocument {
+                    checklist = Self.indentedSelection(text, range: full, folds: rendered.foldRanges)
+                }
+                range = full
+            } else {
+                text = document.sourceText
+                range = nil
+            }
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw kind == .note ? Failure.empty : Failure.selection }
+        let link = store.noteLink(for: id).map { "[Source](<\($0.absoluteString)>)" }
+        return Self(documentID: id, text: text, checklistText: checklist ?? text, sourceLink: link, revision: revision, root: library.rootPath, rootIdentity: library.rootIdentity,
+                    editorSelection: CommandSelection(store), load: store.activeLoadToken, mode: editor.mode, generation: editor.isEditing ? session.sessionGeneration : passage.documentGeneration,
+                    edit: editor.isEditing ? session.localEditSequence : nil, reset: editor.isEditing ? session.undoResetRevision : nil, range: range)
+    }
+
+    func stillCurrent(in store: AppStore) -> Bool {
+        guard let current = try? Self.capture(range == nil ? .note : .selection, in: store) else { return false }
+        return current.documentID == documentID && current.root == root && current.rootIdentity == rootIdentity &&
+            (editorSelection?.matches(store) ?? (current.load == load && current.revision == revision)) &&
+            current.mode == mode && current.generation == generation && current.edit == edit && current.reset == reset &&
+            current.range == range && current.text.utf8.elementsEqual(text.utf8) &&
+            current.checklistText.utf8.elementsEqual(checklistText.utf8)
+    }
+
+    /// The renderer records nested list bodies in full UTF-16 coordinates,
+    /// outermost first. Paragraph indents alone can flatten deeper levels.
+    private static func indentedSelection(_ text: String, range: NSRange, folds: [RenderedFold]) -> String {
+        let bodies = folds.compactMap { fold in
+            fold.kind == .listItem && NSIntersectionRange(fold.body, range).length > 0 ? fold.body : nil
+        }
+        guard !bodies.isEmpty else { return text }
+        let selected = text as NSString
+        var result = ""
+        var ends: [Int] = []
+        var next = 0
+        var offset = 0
+        var minimum = Int.max
+        while offset < selected.length {
+            let line = selected.lineRange(for: NSRange(location: offset, length: 0))
+            let position = range.location + offset
+            while next < bodies.count, bodies[next].location <= position {
+                ends.append(NSMaxRange(bodies[next]))
+                next += 1
+            }
+            while let end = ends.last, end <= position { ends.removeLast() }
+            let value = selected.substring(with: line)
+            if !value.allSatisfy(\.isWhitespace) {
+                // A selection can start several levels in. Indenting its
+                // first task by four spaces makes it a Markdown code block.
+                minimum = min(minimum, ends.count)
+                result += String(repeating: "  ", count: ends.count - minimum)
+            }
+            result += value
+            offset = NSMaxRange(line)
+        }
+        return result
+    }
+}

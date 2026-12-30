@@ -82,6 +82,27 @@ Press `⌘K` to pick up a recent note or type part of a filename or folder. Pres
 - **Find a setting.** Try `>writing` or `>settings`. The `>` shows just the actions, even if you have a note called Settings. Choose a result to open that part of Settings.
 - **Try a different look.** Type `set text to 20 pt` or `>theme`. Use ← and → to preview changes. Choose **Apply** to keep the new look or press Escape to bring the previous one back.
 
+### Ask my notes
+
+Press `⌘K` and type `?` followed by a question, such as `? Which ferry did we choose?`. Press Return to look for passages in your saved notes. This search happens on your Mac.
+
+1. Choose **Utility model** in **Settings → Writing**. Pick the service and model you want to use for questions and writing commands, then choose the libraries it can use. You can leave it off and still search, make a checklist or dictate a note.
+2. Choose **Full Passage** to see the exact wording. Uncheck anything you want to leave out. Check the service, model and usage details, then choose **Ask** or press `⌘Return`.
+3. Follow a source link to check the answer. You can copy the answer or preview adding it to the note you’re editing. For a follow-up, find new passages or choose **Use the same passages**. Include the previous answer only if you need it.
+
+Questions use the words you choose to send. If the answer has no sources, try a more specific question. Opening a note or typing in Quick Open never sends your search to the utility model.
+
+### Work with selected text or a voice memo
+
+Select a few lines, press `⌘K` and type `>checklist`. Check the preview, then choose where the result goes. You can replace complete lines in Live or Source, add to the note, create a note, keep a private draft or copy the Markdown. Press `⌘Z` in the editor to undo a replacement or addition.
+
+- **Rewrite selection** lets you describe the change. Only the selected words and your request go to the utility model when you choose **Send for Preview**.
+- **Dictate a note** starts with a fresh recording. Use the transcript as it is, make a checklist on your Mac or ask the utility model to pull out decisions and action items. If you send it for formatting, the model gets the transcript and instructions. The open note stays out of that request.
+
+If you need to leave before you finish a voice memo, choose **Keep Draft** to keep the transcript on your Mac. Look for it at the top of the note list.
+
+Choosing a utility model leaves your Autocomplete and Write by Voice choices alone. To change access later, return to **Settings → Writing**.
+
 ### iCloud Drive
 
 Add an ordinary folder in iCloud Drive or [open an Obsidian vault](#import-obsidian-vaults) in place. macOS handles syncing.

@@ -1,0 +1,177 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import NeonInkKit
+import NeonInkLinks
+import XCTest
+
+final class QuickOpenAskTests: XCTestCase {
+    private let library = UUID()
+
+    private func read(_ text: String, path: String = "A.md", revision: String = "r1",
+                      inode: UInt64 = 10, root: UInt64 = 1) -> HumanMarkdownReadResult {
+        .init(data: Data(text.utf8), revision: revision, canonicalRelativePath: path, onDiskFileName: path,
+              filesystemIdentity: .init(systemNumber: 1, fileNumber: inode), modifiedAt: nil,
+              rootIdentity: .init(systemNumber: 1, fileNumber: root))
+    }
+
+    private func source(_ path: String, _ text: String) throws -> AskExcerpt {
+        try XCTUnwrap(AskExcerpt(id: DocumentID(libraryID: library, relativePath: path),
+                                 libraryName: "Trips", read: read(text, path: path), terms: [], allowFallback: true))
+    }
+
+    @MainActor
+    func testLocalSearchHonorsScopeExclusionsAndRevocation() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let allowed = LibraryRecord(displayName: "Trips", rootPath: base.path, exclusions: ["Private"],
+                                    rootIdentity: LibraryRootIdentity.capture(at: base))
+        let index = try SearchIndex(databaseURL: base.appendingPathComponent("index.sqlite"))
+        for (id, path, text) in [(allowed.id, "A.md", "Frame"), (allowed.id, "B.md", "Frame shutter"),
+                                 (allowed.id, "Private/C.md", "Frame shutter"), (UUID(), "D.md", "Frame shutter")] {
+            try await index.upsert(SearchRecord(libraryID: id, relativePath: path, revision: "r", title: path,
+                                                headings: [], body: text, outboundLinks: []))
+        }
+        let terms = ["frame", "shutter"]
+        let hits = try await AskSession.candidates(index: index, libraries: [allowed], terms: terms) { true }
+        XCTAssertEqual(hits.map(\.relativePath), ["B.md", "A.md"])
+        try await index.upsert(SearchRecord(libraryID: allowed.id, relativePath: "Z.md", revision: "r",
+                                            title: "Frame", headings: [], body: "Other", outboundLinks: []))
+        let ranked = try await AskSession.candidates(index: index, libraries: [allowed], terms: ["frame"]) { true }
+        XCTAssertEqual(ranked.first?.relativePath, "Z.md")
+        var checks = 0
+        do {
+            _ = try await AskSession.candidates(index: index, libraries: [allowed], terms: terms) {
+                checks += 1
+                return checks == 1
+            }
+            XCTFail("Search continued after revocation")
+        } catch is CancellationError {
+            XCTAssertEqual(checks, 2)
+        }
+    }
+
+    func testExtractsMatchingSavedPassageAndHighlightAfterUnicode() throws {
+        let terms = AskExcerpt.terms("Which frame did we pick? Frame?")
+        XCTAssertEqual(terms, ["frame", "pick"])
+        let id = DocumentID(libraryID: library, relativePath: "A.md")
+        let file = read(String(repeating: "💡", count: 700) + " Frame 17 " + String(repeating: "a", count: 900))
+        let excerpt = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Trips", read: file, terms: terms, allowFallback: false))
+        XCTAssertEqual(excerpt.text.count, 520)
+        XCTAssertEqual(excerpt.passage.snippetSegments().first(where: \.isHighlighted)?.text, "Frame")
+        XCTAssertNil(AskExcerpt(id: id, libraryName: "Trips", read: read("unrelated"), terms: terms, allowFallback: false))
+        XCTAssertNil(AskExcerpt(id: id, libraryName: "Trips", read: read("  "), terms: terms, allowFallback: true))
+    }
+
+    func testWordStartsAndMostDistinctTermsWin() throws {
+        let id = DocumentID(libraryID: library, relativePath: "A.md")
+        let gap = String(repeating: "x ", count: 400)
+        let file = read("scar " + gap + "car " + gap + "scar car ferry")
+        let excerpt = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Trips", read: file, terms: ["car", "ferry"], allowFallback: false))
+        XCTAssertTrue(excerpt.text.hasSuffix("scar car ferry"))
+        XCTAssertTrue(excerpt.summary.contains("car ferry"))
+        XCTAssertLessThan(excerpt.summary.count, 50)
+        let priority = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Trips",
+                                                read: read("Lake plans\n" + String(repeating: "Pack ", count: 50) + "\n\n## Last ferry\nMeet at the pier."),
+                                                terms: ["ferry", "lake"], allowFallback: false))
+        XCTAssertEqual(priority.summary, "Last ferry · Meet at the pier.")
+        XCTAssertTrue(priority.text.hasPrefix("Lake plans"))
+        let plan = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Trips",
+                                            read: read(gap + "lake " + String(repeating: "x ", count: 200) + "planning"),
+                                            terms: ["planning", "lake", "plan"], allowFallback: false))
+        XCTAssertTrue(plan.text.hasSuffix("planning"))
+        XCTAssertEqual(plan.passage.snippetSegments().first(where: \.isHighlighted)?.text, "planning")
+        XCTAssertEqual(excerpt.highlight.location, excerpt.text.utf16.count - "car ferry".utf16.count)
+        XCTAssertNil(AskExcerpt(id: id, libraryName: "Trips", read: read("scar"), terms: ["car"], allowFallback: false))
+        let titleHit = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Trips", read: read("# Trip plan\n\nOperators"),
+                                                terms: ["ferry"], allowFallback: true))
+        XCTAssertEqual(titleHit.passage.snippetSegments().first(where: \.isHighlighted)?.text, "Trip")
+    }
+
+    func testRefreshAndExplicitReuse() {
+        let original = AskSearchInput(question: "When?", keywords: "", currentOnly: false, document: nil)
+        let next = AskSearchInput(question: "Where?", keywords: "", currentOnly: false, document: nil)
+        XCTAssertTrue(original.accepts(original, reusing: false, configurationCurrent: true))
+        XCTAssertFalse(original.accepts(next, reusing: false, configurationCurrent: true))
+        XCTAssertTrue(original.accepts(next, reusing: true, configurationCurrent: true))
+        XCTAssertFalse(original.accepts(next, reusing: true, configurationCurrent: false))
+        for input in [AskSearchInput(question: "When?", keywords: "ferry", currentOnly: false, document: nil),
+                      AskSearchInput(question: "When?", keywords: "", currentOnly: true, document: nil),
+                      AskSearchInput(question: "When?", keywords: "", currentOnly: false, document: DocumentID(libraryID: library, relativePath: "B.md"))] {
+            XCTAssertFalse(original.accepts(input, reusing: true, configurationCurrent: true))
+        }
+    }
+
+    @MainActor
+    func testKeyErrorSurvivesConfigurationChange() {
+        XCTAssertEqual(AskSession.failure(SuggestionError.key) { false }, SuggestionError.key.localizedDescription)
+        XCTAssertEqual(AskSession.failure(CancellationError()) { false }, AskSession.stale)
+        XCTAssertNil(AskSession.failure(CancellationError()) { true })
+    }
+
+    func testPinnedReadRechecksSavedTextAndRegistration() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let notes = base.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let file = notes.appendingPathComponent("Test.md")
+        try Data("First".utf8).write(to: file)
+        let record = LibraryRecord(displayName: "Notes", rootPath: notes.path, rootIdentity: LibraryRootIdentity.capture(at: notes))
+        let state = PersistenceStore(fileURL: base.appendingPathComponent("Profile/state.json"))
+        try state.save(AppStateSnapshot(libraries: [record]))
+        let id = DocumentID(libraryID: record.id, relativePath: "Test.md")
+        func load() throws -> HumanMarkdownReadResult {
+            try AskExcerpt.read(id, library: record, state: state.fileURL)
+        }
+        let excerpt = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Notes", read: load(), terms: [], allowFallback: true))
+        XCTAssertEqual(excerpt.text, "First")
+        try Data("Second".utf8).write(to: file)
+        XCTAssertFalse(try excerpt.matches(load()))
+        try state.save(AppStateSnapshot(libraries: []))
+        XCTAssertThrowsError(try load())
+    }
+
+    func testRejectsReplacementsEvenWithIdenticalContent() throws {
+        let excerpt = try source("A.md", "Original")
+        XCTAssertTrue(excerpt.matches(read("Original")))
+        XCTAssertFalse(excerpt.matches(read("Changed", revision: "r2")))
+        XCTAssertFalse(excerpt.matches(read("Original", inode: 2)))
+        XCTAssertFalse(excerpt.matches(read("Original", root: 2)))
+        XCTAssertFalse(excerpt.matches(read("Original", path: "B.md")))
+    }
+
+    func testOnlySelectedTextAndExplicitContextLeaveThePanel() throws {
+        let a = try source("A.md", "One")
+        let b = try source("B.md", "Two")
+        let answer = AskAnswer(text: "Earlier [1]", sources: [b, a])
+        func submit(_ sources: [AskExcerpt], include: Bool = false, question: String = " Why? ") -> AskSubmission? {
+            AskSubmission(question: question, sources: sources, previous: answer, includePrevious: include)
+        }
+        XCTAssertEqual(submit([b])?.request, .ask(question: "Why?", excerpts: ["Two"], followUp: nil))
+        XCTAssertEqual(submit([b, a], include: true)?.request, .ask(question: "Why?", excerpts: ["Two", "One"], followUp: "Earlier [1]"))
+        XCTAssertNil(submit([a], include: true))
+        XCTAssertNil(submit([a, b], include: true))
+        XCTAssertNil(submit([]))
+        XCTAssertNil(submit([a], question: "  "))
+        XCTAssertNil(submit([a], question: String(repeating: "💡", count: 1001)))
+    }
+
+    func testOnlyInRangeCitationsBecomeLocalLinks() throws {
+        let a = try source("A.md", "One")
+        let b = try source("B (draft).md", "Two")
+        let answer = AskAnswer(text: "See [2] [3] [2] [0] [01] [1](https://example.com) ![1] <img src=x> [[1]]", sources: [a, b])
+        XCTAssertEqual(answer.citations, [2])
+        XCTAssertEqual(AskAnswer(text: "[1][2]", sources: [a, b]).citations, [1, 2])
+        XCTAssertEqual(AskAnswer(text: "[1][2, 3]", sources: [a, b, a]).citations, [1, 2, 3])
+        XCTAssertEqual(AskAnswer(text: "[2, 1, 3]", sources: [a, b]).citations, [2, 1])
+        XCTAssertTrue(AskAnswer(text: "[1][ref] [2](url)", sources: [a, b]).citations.isEmpty)
+        let markdown = answer.markdown
+        XCTAssertFalse(markdown.contains("](https:"))
+        XCTAssertFalse(markdown.contains("<img"))
+        XCTAssertFalse(markdown.contains("A.md"))
+        let link = try XCTUnwrap(NoteLink(library: library, path: b.id.relativePath, heading: nil).url)
+        XCTAssertTrue(markdown.hasSuffix("[2](\(link.absoluteString))"))
+        XCTAssertTrue(AskAnswer(text: "No evidence [9]", sources: [a]).citations.isEmpty)
+    }
+}

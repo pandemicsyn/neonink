@@ -423,6 +423,9 @@ public final class AppStore {
 
     var showsTagBrowser = false
     public var isQuickOpenPresented: Bool = false
+    var hasQuickOpenTranscript = false
+    var quitAfterQuickOpen = false
+    var quickOpenQuitRequest = 0
     @ObservationIgnored weak var editorAfterQuickOpen: NSTextView?
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false

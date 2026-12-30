@@ -50,7 +50,7 @@ final class SuggestionAccessTests: XCTestCase {
                                   return (Data(#"{"data":[{"id":"anthropic/claude-haiku-5.5","name":"Anthropic: Claude Haiku 5.5","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"pricing":{"prompt":"0.0000001","completion":"0.0000005"}}]}"#.utf8), 200)
                               }
                               await sent.add()
-                              return (Data(#"{"choices":[{"message":{"content":"<fill> stop</fill>"}}]}"#.utf8), 200)
+                              return (Data(#"{"choices":[{"message":{"content":"<fill> stop</fill>"},"finish_reason":"stop"}]}"#.utf8), 200)
                           })
     }
 
@@ -147,6 +147,32 @@ final class SuggestionAccessTests: XCTestCase {
         try await settle(false)
     }
 
+    func testUtilityRequiresAllAskSourcesAndAllowsOnlyExplicitTranscriptLibraries() async throws {
+        try await turnOn()
+        let service = store.suggestionService
+        try service.configureUtility(try XCTUnwrap(service.autocomplete), libraries: [library.id])
+        let config = try XCTUnwrap(store.utilityConfiguration)
+        let ask = UtilityRequest.ask(question: "When?", excerpts: ["Friday"])
+        let sources: [Set<DocumentID>] = [[], [note("Plan.md"), note("Private.md")], [note("Journal/Sky.md")]]
+        for ids in sources {
+            do {
+                _ = try await store.runUtility(ask, configuration: config, documents: ids, libraries: [library.id]) { true }
+                XCTFail("Sent without access to every source")
+            } catch UtilityRequest.Failure.access {}
+        }
+        let transform = UtilityRequest.transform(instruction: "Sort", text: "Rain, clouds")
+        let scopes: [Set<UUID>] = [[], [UUID()], [library.id, UUID()]]
+        for ids in scopes {
+            do {
+                _ = try await store.runUtility(transform, configuration: config, documents: [], libraries: ids) { true }
+                XCTFail("Sent without a library grant")
+            } catch UtilityRequest.Failure.access {}
+        }
+        _ = try await store.runUtility(transform, configuration: config, documents: [], libraries: [library.id]) { true }
+        let count = await sent.count
+        XCTAssertEqual(count, 1)
+    }
+
     func testSettingsFitTheMinimumWidthInEveryState() async throws {
         let width: CGFloat = 840 - 195 - 1
         func check(_ name: String, editing: WritingFeature? = nil) throws {
@@ -165,16 +191,21 @@ final class SuggestionAccessTests: XCTestCase {
             try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: shots).appendingPathComponent("settings-\(name).png"))
         }
         try check("off")
+        try check("utility-setup", editing: .utility)
         try await store.suggestionService.setKind(.openRouter)
         try check("no-key", editing: .autocomplete)
         try await turnOn()
         try check("ready", editing: .autocomplete)
         try store.suggestionService.setVoiceEnabled(true)
         try check("voice-router", editing: .voice)
+        try store.suggestionService.configureUtility(try XCTUnwrap(store.suggestionService.autocomplete), libraries: [library.id])
+        try check("utility-router", editing: .utility)
         store.suggestionService = service(external: [.claude: ClaudeCodeSuggestions(), .codex: CodexSuggestions()])
         try await store.suggestionService.setKind(.claude)
         try check("claude", editing: .autocomplete)
         try store.suggestionService.configureVoice(WritingChoice(kind: .codex), instructions: "")
         try check("voice-codex", editing: .voice)
+        try store.suggestionService.configureUtility(WritingChoice(kind: .claude, tool: "haiku"), libraries: [library.id])
+        try check("utility-claude", editing: .utility)
     }
 }

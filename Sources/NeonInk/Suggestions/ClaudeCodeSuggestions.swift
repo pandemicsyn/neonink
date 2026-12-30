@@ -3,7 +3,7 @@ import NeonInkKit
 
 /// Asks the Claude Code someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// Each process answers once, so notes never share a conversation. One waits ready while you type.
-actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
+actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
     private let model: String
     private var baseArguments: [String] { [
         "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -57,6 +57,10 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
     }
 
     func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        try await complete(prompt, system: system, within: .seconds(60), allowed: allowed)
+    }
+
+    func complete(_ prompt: String, system: String, within timeout: Duration, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard await allowed() else { throw CancellationError() }
         try Task.checkCancellation()
         // Custom instructions can contain private vocabulary. Keep them out of process arguments.
@@ -68,7 +72,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider {
         guard await allowed() else { throw CancellationError() }
         try Task.checkCancellation()
         let process = try tool.start(baseArguments + ["--system-prompt-file", file.path])
-        return try await send(prompt, to: process, within: .seconds(60), allowed: allowed)
+        return try await send(prompt, to: process, within: timeout, allowed: allowed)
     }
 
     private func send(_ prompt: String, to process: JSONLineProcess, within timeout: Duration,

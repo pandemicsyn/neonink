@@ -317,6 +317,89 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(try Data(contentsOf: url), Data("Before\r\n\r\nNext\r\n".utf8))
     }
 
+    func testChecklistPreviewUsesOnlySelectionSurvivesAutosaveAndCanUndo() async throws {
+        let (store, id, _) = try fixture("Private\n\nBring lens\nCheck tide\n\nHidden")
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving(after: .seconds(30))
+        let window = mount(store)
+        defer { window.contentView = nil }
+        await openFromStore(id, in: store)
+        let ready = await waitUntil {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return store.sourceEditor.readingPosition.view != nil
+        }
+        XCTAssertTrue(ready)
+        let view = try XCTUnwrap(store.sourceEditor.readingPosition.view)
+        XCTAssertTrue(view.insertPlainLFText("New ", replacing: NSRange(location: 0, length: 0)))
+        let original = view.string
+        let body = "Bring lens\nCheck tide\n"
+        for partial in ["ring lens\nCheck tide\n", "Bring lens\nCheck"] {
+            view.setSelectedRange((original as NSString).range(of: partial))
+            let snapshot = try await QuickOpenMaterial.capture(.text(QuickOpenTextInput.capture(.selection, in: store)), in: store)
+            XCTAssertFalse(snapshot.outputs(for: .checklist).contains(.replace))
+            XCTAssertFalse(snapshot.outputs(for: .meeting).contains(.replace))
+            XCTAssertTrue(snapshot.outputs(for: .rewrite).contains(.replace))
+        }
+        view.setSelectedRange((original as NSString).range(of: body))
+        let material = try await QuickOpenMaterial.capture(.text(QuickOpenTextInput.capture(.selection, in: store)), in: store)
+        XCTAssertEqual(material.input.text, body)
+        XCTAssertEqual(material.outputs.first, .replace)
+        XCTAssertNil(store.utilityConfiguration)
+        let result = QuickOpenChecklist.render(material.input.text)
+        XCTAssertEqual(result, "- [ ] Bring lens\n- [ ] Check tide\n")
+        XCTAssertEqual(view.string, original)
+        await store.sourceEditor.session.flushAutosave()
+        try await material.validateSource(in: store)
+        let source = try XCTUnwrap(material.source)
+        try await source.replaceSelection(with: result, in: store, action: "Replace Selection")
+        XCTAssertEqual(view.string, original.replacingOccurrences(of: body, with: result))
+        XCTAssertFalse(material.input.matches(store))
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, original)
+        _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    func testPreviewSuggestsTheLatestTitleUntilItIsEdited() {
+        var choices = QuickOpenReviewChoices()
+        choices.suggest("Recap")
+        choices.suggest("Decisions")
+        XCTAssertEqual(choices.name, "Decisions")
+        choices.name = "Monday"
+        choices.suggest("Update")
+        XCTAssertEqual(choices.name, "Monday")
+    }
+
+    func testLocalChecklistPreservesCompletedItemsAndQuestionIsExplicit() async throws {
+        let (store, _, _) = try fixture()
+        defer { store.shutdownMonitoring() }
+        XCTAssertEqual(QuickOpenChecklist.render("- [x] Check tide\r\n2) Pack lens\n\n+ Buy a map"),
+                       "- [x] Check tide\n- [ ] Pack lens\n- [ ] Buy a map")
+        XCTAssertEqual(QuickOpenChecklist.render("  \n "), "")
+        XCTAssertEqual(QuickOpenChecklist.render("- Pack\n  - Lens\n☑ Charge\n☐ Confirm\n• Walk"),
+                       "- [ ] Pack\n  - [ ] Lens\n- [x] Charge\n- [ ] Confirm\n- [ ] Walk")
+        for left in ["", "\n", "\n\n", "\t\n  ", " \r\n\t\r\n", "  "] {
+            for right in ["", "\n", "\n\n", "\n   \n", "\n  ", "\r\n\t\r\n", " "] {
+                let original = left + "First" + right
+                XCTAssertEqual(QuickOpenChecklist.render(original), left + "- [ ] First" + right)
+                XCTAssertEqual(QuickOpenChecklist.preservingBreaks(of: original, around: "New\n"), left + "New" + right)
+            }
+        }
+        let search = QuickOpenStore()
+        search.query = "Blue hour?"
+        XCTAssertEqual(QuickOpenQuery(search.query).mode, .files)
+        search.query = "? When is the ferry?"
+        XCTAssertEqual(search.list(in: store).first, .ask("When is the ferry?"))
+        search.query = ">utility model"
+        XCTAssertEqual(search.list(in: store).first, .settings(.suggestions))
+        search.query = ">checklist"
+        XCTAssertEqual(search.list(in: store).first, .compose(.checklist))
+        let memo = try await QuickOpenMaterial.capture(.dictation("Just my words."), in: store)
+        XCTAssertEqual(memo.input.text, "Just my words.")
+        XCTAssertNil(memo.source)
+        XCTAssertFalse(memo.input.canReplace)
+        XCTAssertNil(store.utilityConfiguration)
+    }
+
     private func mount(_ store: AppStore) -> NSWindow {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 490), styleMask: .borderless, backing: .buffered, defer: true)
         window.contentView = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession())

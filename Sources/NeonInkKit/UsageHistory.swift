@@ -28,7 +28,7 @@ package final class RequestMeter: Sendable {
 package enum UsageMetric: String, Sendable {
     case words, notes, opens, readingSeconds, shown, accepted, acceptedWords
     case recordings, seconds, spokenWords, edits, searches, previews, articles
-    case suggestions, voice, tokens, nanoDollars, unpriced
+    case suggestions, voice, utility, tokens, nanoDollars, unpriced
 }
 
 package struct UsageRow: Sendable {

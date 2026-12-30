@@ -1,0 +1,264 @@
+import Foundation
+import NeonInkCore
+import NeonInkKit
+import Observation
+
+struct AskSubmission: Equatable {
+    let question: String
+    let sources: [AskExcerpt]
+    let context: String?
+
+    init?(question: String, sources: [AskExcerpt], previous: AskAnswer?, includePrevious: Bool) {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= 4000, !sources.isEmpty else { return nil }
+        if includePrevious {
+            guard let previous, previous.sources == sources, previous.text.utf8.count <= 12000 else { return nil }
+            context = previous.text
+        } else {
+            context = nil
+        }
+        self.question = trimmed
+        self.sources = sources
+    }
+
+    var request: UtilityRequest {
+        .ask(question: question, excerpts: sources.map(\.text), followUp: context)
+    }
+}
+
+struct AskSearchInput: Equatable {
+    let question: String
+    let keywords: String
+    let currentOnly: Bool
+    let document: DocumentID?
+
+    func accepts(_ input: Self, reusing: Bool, configurationCurrent: Bool) -> Bool {
+        configurationCurrent && (reusing || question == input.question) && keywords == input.keywords &&
+            currentOnly == input.currentOnly && document == input.document
+    }
+}
+
+@MainActor @Observable
+final class AskSession {
+    let store: AppStore
+    var question: String
+    var keywords = "" { didSet { if keywords != oldValue { reuseSources = false } } }
+    var currentOnly = false { didSet { if currentOnly != oldValue { reuseSources = false } } }
+    var includePrevious = false
+    var excluded = Set<DocumentID>()
+    private(set) var excerpts: [AskExcerpt] = []
+    private(set) var configuration: UtilityConfiguration?
+    private(set) var answer: AskAnswer?
+    private(set) var previous: AskAnswer?
+    var notice: String?
+    private(set) var busy = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var generation = UUID()
+
+    init(store: AppStore, question: String) {
+        self.store = store
+        self.question = question
+        configuration = store.utilityConfiguration
+    }
+
+    var selected: [AskExcerpt] { excerpts.filter { !excluded.contains($0.id) } }
+
+    private var searched: AskSearchInput?
+    private var input: AskSearchInput {
+        .init(question: question, keywords: keywords, currentOnly: currentOnly, document: store.currentDocumentID)
+    }
+
+    private var configurationCurrent: Bool {
+        configuration != nil && configuration == store.utilityConfiguration
+    }
+
+    var needsRefresh: Bool {
+        searched?.accepts(input, reusing: reuseSources, configurationCurrent: configurationCurrent) != true
+    }
+
+    var canReuseSources: Bool {
+        guard let previous, configurationCurrent else { return false }
+        return previous.sources.allSatisfy { available($0.id) && (!currentOnly || $0.id == store.currentDocumentID) }
+    }
+
+    private var reusing = false
+    var reuseSources: Bool {
+        get { reusing }
+        set {
+            guard newValue != reusing else { return }
+            if newValue {
+                guard !busy, canReuseSources, let previous else { return }
+                excerpts = previous.sources
+                excluded.subtract(previous.sources.map(\.id))
+                searched = input
+            } else {
+                excerpts = []
+                searched = nil
+            }
+            includePrevious = false
+            reusing = newValue
+        }
+    }
+
+    var submission: AskSubmission? {
+        guard !needsRefresh else { return nil }
+        return AskSubmission(question: question, sources: selected, previous: previous, includePrevious: includePrevious)
+    }
+
+    func cancel() {
+        generation = UUID()
+        task?.cancel()
+        task = nil
+        busy = false
+    }
+
+    static func candidates(index: SearchIndex, libraries: [LibraryRecord], terms: [String],
+                           authorized: () -> Bool) async throws -> [DocumentID] {
+        var scores: [DocumentID: (count: Int, rank: Int)] = [:]
+        for term in terms {
+            try Task.checkCancellation()
+            guard authorized() else { throw CancellationError() }
+            let hits = try await index.search(term, in: libraries, limit: 20)
+            for (rank, hit) in hits.enumerated() where hit.documentID.format == .markdown {
+                scores[hit.documentID, default: (0, 0)].count += 1
+                scores[hit.documentID, default: (0, 0)].rank += rank
+            }
+        }
+        guard authorized() else { throw CancellationError() }
+        return scores.keys.sorted {
+            let lhs = scores[$0, default: (0, 0)], rhs = scores[$1, default: (0, 0)]
+            if lhs.count != rhs.count { return lhs.count > rhs.count }
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
+            return $0.libraryID.uuidString < $1.libraryID.uuidString
+        }
+    }
+
+    func refresh() {
+        cancel()
+        notice = nil
+        includePrevious = false
+        excerpts = []
+        searched = nil
+        reusing = false
+        let query = input
+        let latest = store.utilityConfiguration
+        if configuration != latest { previous = nil }
+        configuration = latest
+        guard let configuration else { return }
+        let run = generation
+        let terms = AskExcerpt.terms(keywords.isEmpty ? question : keywords)
+        let current = store.currentDocumentID
+        let only = currentOnly
+        let useCurrentFallback = terms.isEmpty || only
+        let libraries = store.libraries.filter {
+            configuration.libraryIDs.contains($0.id) && !store.offlineLibraryIDs.contains($0.id) &&
+                $0.pendingReviewReset == nil && $0.pendingCollectionIndex == nil
+        }
+        busy = true
+        task = Task {
+            defer { if generation == run { busy = false } }
+            var candidates: [DocumentID] = []
+            var indexed = Set<DocumentID>()
+            if let current, configuration.libraryIDs.contains(current.libraryID) { candidates.append(current) }
+            if !only {
+                do {
+                    guard let index = await store.searchCoordinator.currentIndex() else { throw CommandDestination.Failure.unavailable }
+                    let matches = try await Self.candidates(index: index, libraries: libraries, terms: terms) {
+                        generation == run && store.utilityConfiguration == configuration &&
+                            libraries.allSatisfy { !store.offlineLibraryIDs.contains($0.id) && store.library(for: $0.id) == $0 }
+                    }
+                    indexed = Set(matches)
+                    candidates += matches.filter { $0 != current }
+                } catch {
+                    guard generation == run else { return }
+                    notice = "Search couldn’t check all your notes. Try finding the passages again."
+                }
+            }
+            var found: [AskExcerpt] = []
+            for id in candidates.prefix(18) {
+                guard generation == run, configuration == store.utilityConfiguration else { return }
+                guard id.format == .markdown, let library = libraries.first(where: { $0.id == id.libraryID }),
+                      available(id) else { continue }
+                let label = store.libraryLabel(for: id.libraryID)
+                let state = store.persistence.fileURL
+                let fallback = indexed.contains(id) || (current == id && useCurrentFallback)
+                let excerpt = await Task.detached(priority: .userInitiated) {
+                    let read = try AskExcerpt.read(id, library: library, state: state)
+                    return AskExcerpt(id: id, libraryName: label, read: read, terms: terms, allowFallback: fallback)
+                }.result
+                guard generation == run else { return }
+                if let value = try? excerpt.get(), available(id) { found.append(value) }
+                if found.count == 6 { break }
+            }
+            guard generation == run, configuration == store.utilityConfiguration, store.currentDocumentID == current else { return }
+            guard input == query else { return }
+            searched = query
+            excerpts = found.filter { available($0.id) }
+        }
+    }
+
+    private func available(_ id: DocumentID) -> Bool {
+        guard !store.offlineLibraryIDs.contains(id.libraryID), store.library(for: id.libraryID)?.pendingCollectionIndex == nil,
+              let snapshot = store.latestSnapshotsByLibrary[id.libraryID]?.documents[id],
+              !snapshot.item.isCloudOnly else { return false }
+        return store.allowsUtility(for: id)
+    }
+
+    func current(_ source: AskExcerpt) -> Bool {
+        guard available(source.id), let library = store.library(for: source.id.libraryID),
+              let read = try? AskExcerpt.read(source.id, library: library, state: store.persistence.fileURL) else { return false }
+        return source.matches(read)
+    }
+
+    func send() {
+        guard !busy, answer == nil, let submission, let configuration else { return }
+        cancel()
+        let run = generation
+        let valid: @MainActor () -> Bool = { [weak self] in
+            guard let self, generation == run, self.configuration == configuration, store.utilityConfiguration == configuration,
+                  self.submission == submission else { return false }
+            // The utility callback runs synchronously after service setup. Reopen the bounded
+            // files here too, since filesystem notifications can lag behind an external save.
+            return submission.sources.allSatisfy { self.current($0) }
+        }
+        busy = true
+        notice = nil
+        task = Task {
+            defer { if generation == run { busy = false } }
+            do {
+                guard generation == run else { return }
+                guard valid() else { notice = Self.stale; return }
+                let result = try await store.runUtility(submission.request, configuration: configuration,
+                                                        documents: Set(submission.sources.map(\.id)), stillCurrent: valid)
+                guard generation == run else { return }
+                guard valid() else { notice = Self.stale; return }
+                answer = AskAnswer(text: result, sources: submission.sources)
+            } catch {
+                guard generation == run else { return }
+                notice = Self.failure(error, valid: valid)
+            }
+        }
+    }
+
+    static func failure(_ error: Error, valid: () -> Bool) -> String? {
+        if error as? SuggestionError == .key { return error.localizedDescription }
+        guard valid() else { return stale }
+        return error is CancellationError ? nil : error.localizedDescription
+    }
+
+    static let stale = "A note or your writing settings changed. Find the passages again and check them before asking again."
+
+    func followUp() {
+        guard let answer, !busy else { return }
+        previous = answer
+        searched = nil
+        excerpts = []
+        reusing = false
+        keywords = ""
+        self.answer = nil
+        question = ""
+        includePrevious = false
+        notice = nil
+    }
+}

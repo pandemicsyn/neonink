@@ -133,6 +133,24 @@ struct CommandDestination {
         return result
     }
 
+    /// A provider can spend time loading a key or starting a helper. Repeat
+    /// the bounded file check at its last synchronous permission checkpoint.
+    @MainActor func matchesDisk(in store: AppStore) -> Bool {
+        guard id.format == .markdown, DocumentDownload.matches(library, store.library(for: id.libraryID)),
+              !store.offlineLibraryIDs.contains(id.libraryID) else { return false }
+        let active = selection?.resolved(in: store)
+        if selection != nil, active == nil { return false }
+        return (try? ICloudDrive.withoutMaterializing {
+            let info = ICloudDrive.current.metadata(in: library, relativePath: id.relativePath)
+            guard info.isLocal, !info.needsDownload,
+                  let result = try? HumanMarkdownReadService.read(library: library, path: id.relativePath,
+                                                                  maxBytes: DocumentLoader.defaultMaxRenderBytes, stateURL: store.persistence.fileURL)
+            else { return false }
+            return result.canonicalRelativePath.utf8.elementsEqual(id.relativePath.utf8) &&
+                result.filesystemIdentity == (active?.identity ?? identity) && result.revision == (active?.revision ?? revision)
+        }) ?? false
+    }
+
     @MainActor private func validate(in store: AppStore) throws {
         try Task.checkCancellation()
         guard DocumentDownload.matches(library, store.library(for: id.libraryID)),
@@ -201,7 +219,7 @@ struct CommandDestination {
 
     /// Opening through the reader preserves navigation history and draft recovery.
     /// Never write around an unmounted editor or a pending conflict.
-    @MainActor func append(_ input: String, in store: AppStore) async throws {
+    @MainActor func append(_ input: String, in store: AppStore, stillCurrent: @MainActor () -> Bool = { true }) async throws {
         guard !hasDraft else { throw Failure.draft }
         guard writable else { throw Failure.readOnly }
         guard let addition = addition(input) else { throw Failure.empty }
@@ -233,6 +251,7 @@ struct CommandDestination {
             }
         }
         let current = try await checked(in: store)
+        guard stillCurrent() else { throw Failure.changed }
         try current.apply(addition, preservingSelection: true, range: NSRange(location: text.utf16.count, length: 0), in: store, action: "Append to Note")
     }
 

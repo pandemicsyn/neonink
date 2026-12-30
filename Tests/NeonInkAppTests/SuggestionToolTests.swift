@@ -46,7 +46,7 @@ final class SuggestionToolTests: XCTestCase {
         """), timeout: timeout)
     }
 
-    private func codex(turn: String, model: String = "gpt-6-luna", account: String = #"{"type":"chatgpt"}"#, provider: String = "openai", timeout: Duration = .seconds(10)) throws -> CodexSuggestions {
+    private func codex(turn: String, model: String = "gpt-6-luna", account: String = #"{"type":"chatgpt"}"#, provider: String = "openai", timeout: Duration = .seconds(10), idleLimit: Duration = .seconds(120)) throws -> CodexSuggestions {
         try CodexSuggestions(model: model, tool: tool("codex", title: "Codex", """
         echo start >> "$LOG/starts"
         while IFS= read -r line; do
@@ -63,7 +63,7 @@ final class SuggestionToolTests: XCTestCase {
               \(turn) ;;
           esac
         done
-        """), timeout: timeout)
+        """), timeout: timeout, idleLimit: idleLimit)
     }
 
     private let codexAnswer = """
@@ -147,6 +147,13 @@ final class SuggestionToolTests: XCTestCase {
         let codex = try codex(turn: codexAnswer, model: "gpt-6-sol")
         _ = try await codex.edit("spoken", system: "instructions") { true }
         XCTAssertTrue(log("input").contains(#""model":"gpt-6-sol""#))
+        await codex.stop()
+    }
+
+    func testUtilityCompletionOutlivesCodexIdleTimer() async throws {
+        let codex = try codex(turn: "sleep 0.2\n" + codexAnswer, idleLimit: .milliseconds(50))
+        let reply = try await codex.complete("approved text", system: "Format", within: .seconds(5)) { true }
+        XCTAssertEqual(reply, "<fill> stop here</fill>")
         await codex.stop()
     }
 
