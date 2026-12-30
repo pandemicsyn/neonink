@@ -7,7 +7,9 @@ import SwiftUI
 /// The local search and the request have separate actions. Even a held
 /// Return key can only look for passages. Sending requires ⌘Return or Ask.
 struct QuickOpenAskPanel: View {
-    @State private var session: AskSession
+    let session: AskSession
+    let inspector: Bool
+    @State private var recording = false
     @State private var insertion: CommandDestination?
     @State private var operation: Edit?
     @State private var refining = false
@@ -19,14 +21,6 @@ struct QuickOpenAskPanel: View {
 
     private enum Edit: Hashable { case preview, append }
 
-    init(store: AppStore, initialQuestion: String, back: @escaping () -> Void,
-         dismiss: @escaping () -> Void, openWritingSettings: @escaping () -> Void) {
-        _session = State(initialValue: AskSession(store: store, question: initialQuestion))
-        self.back = back
-        self.dismiss = dismiss
-        self.openWritingSettings = openWritingSettings
-    }
-
     private var store: AppStore { session.store }
     private var muted: Color { store.activeColors.mutedText.swiftUIColor }
     private var emptyQuestion: Bool { session.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -35,21 +29,38 @@ struct QuickOpenAskPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Button("Back", systemImage: "chevron.left", action: goBack)
-                    .labelStyle(.iconOnly).buttonStyle(.plain).help("Back (Esc)")
-                    .keyboardShortcut(.cancelAction)
+                Button(inspector ? "Show Note" : "Back", systemImage: inspector ? "sidebar.right" : "chevron.left", action: goBack)
+                    .labelStyle(.iconOnly).buttonStyle(.plain).help(inspector ? "Hide Ask (Esc)" : "Back (Esc)")
+                    .keyboardShortcut(inspector || recording ? nil : .cancelAction)
                 Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if !noModel, !session.busy {
+                if session.origin != nil, !recording {
+                    Button("Return", systemImage: "arrow.uturn.backward", action: session.returnToReading)
+                        .help("Return to the original paragraph")
+                }
+                if !recording, !inspector, !noModel, !session.busy {
                     Button("Writing Settings", systemImage: "gearshape", action: openWritingSettings)
                         .labelStyle(.iconOnly).buttonStyle(.plain).help("Writing Settings")
                 }
-                Button("Close", systemImage: "xmark.circle.fill") { session.cancel(); dismiss() }
-                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(muted).help("Close Quick Open")
+                Button("End Conversation", systemImage: "xmark.circle.fill") { store.endAsk(); dismiss() }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(muted).help("End conversation and discard the draft")
             }.padding(16).disabled(operation != nil)
             Divider()
-            if let answer = session.answer {
+            if recording, !inspector {
+                voice
+            } else if let pending = session.pendingQuestion {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Replace your draft?").font(.headline)
+                    Text(verbatim: session.question).lineLimit(3)
+                    Text("New question").foregroundStyle(muted)
+                    Text(verbatim: pending).lineLimit(3)
+                    HStack {
+                        Button("Keep Draft") { session.resolveDraft(replace: false) }
+                        Button("Replace Draft") { session.resolveDraft(replace: true) }
+                    }
+                }.padding(16)
+            } else if let answer = session.answer {
                 response(answer)
             } else if noModel {
                 setup
@@ -62,27 +73,58 @@ struct QuickOpenAskPanel: View {
                     .padding(.horizontal, 16).padding(.bottom, 12)
             }
         }
-        .frame(height: noModel ? nil : 454)
+        .frame(height: inspector || noModel ? nil : 454)
+        .frame(maxWidth: .infinity, maxHeight: inspector ? .infinity : nil, alignment: .top)
+        .background(store.activeColors.windowBackground.swiftUIColor)
+        .simultaneousGesture(TapGesture().onEnded { session.touch() })
         .interactiveDismissDisabled(operation != nil)
         .task {
-            if !emptyQuestion { session.refresh() }
+            if !inspector, !emptyQuestion, session.pendingQuestion == nil, session.answer == nil, session.needsRefresh, !noModel { session.refresh() }
             await Task.yield()
-            if !session.busy { focused = true }
+            if !inspector, !session.busy { focused = true }
+        }
+        .sheet(isPresented: Binding(get: { inspector && recording }, set: { recording = $0 })) {
+            voice.frame(width: 380)
+        }
+        .onExitCommand {
+            if inspector, !recording, operation == nil { goBack() }
+        }
+        .onChange(of: session.configuration) {
+            insertion = nil
+            operation = nil
+            recording = false
         }
         .task(id: operation) { if let operation { await edit(operation) } }
         .onChange(of: session.busy) {
-            if !session.busy, session.answer == nil { focused = true }
+            if !inspector, !session.busy, session.answer == nil { focused = true }
         }
         .onChange(of: session.notice) {
             if let notice = session.notice { AccessibilityNotification.Announcement(notice).post() }
         }
-        .onDisappear { session.cancel() }
+        .onDisappear {
+            if !inspector, session.surface == .sheet { session.hide() }
+        }
+    }
+
+    private var voice: some View {
+        QuickOpenVoiceCapture(store: store, commandName: "Dictate a question", cancel: { recording = false }) { text in
+            guard store.askSession === session else { return }
+            session.dictate(text)
+            recording = false
+            focused = true
+        }
     }
 
     private func goBack() {
-        if session.busy { session.cancel() }
+        if recording { recording = false }
         else if insertion != nil { insertion = nil }
-        else { back() }
+        else if inspector, store.readerContainerWidth < 760 {
+            session.cancel()
+            session.surface = .note
+        } else {
+            session.hide()
+            back()
+        }
     }
 
     private var setup: some View {
@@ -102,14 +144,18 @@ struct QuickOpenAskPanel: View {
     private var compose: some View {
         @Bindable var model = session
         return VStack(spacing: 0) {
-            TextField(session.previous == nil ? "What would you like to know?" : "Ask a follow-up…",
-                      text: $model.question, axis: .vertical)
-                .textFieldStyle(.plain).font(.title3).lineLimit(1...3).focused($focused)
-                .onSubmit { if !session.reuseSources, !session.busy { session.refresh() } }
-                .padding(16).disabled(session.busy)
+            HStack {
+                TextField(session.previous == nil ? "What would you like to know?" : "Ask a follow-up…",
+                          text: $model.question, axis: .vertical)
+                    .textFieldStyle(.plain).font(.title3).lineLimit(1...3).focused($focused)
+                    .onSubmit { if !session.reuseSources, !session.busy { session.refresh() } }
+                Button("Dictate Question", systemImage: "mic") { recording = true }
+                    .labelStyle(.iconOnly).help("Dictate on this Mac").buttonStyle(.plain)
+            }.padding(16).disabled(session.busy)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    earlierAnswers
                     if let config = session.configuration {
                         let names = store.libraries.filter { config.libraryIDs.contains($0.id) }.map { store.libraryLabel(for: $0.id) }
                         HStack {
@@ -183,8 +229,8 @@ struct QuickOpenAskPanel: View {
             HStack {
                 Label("Search stays on this Mac", systemImage: "laptopcomputer").font(.callout).foregroundStyle(muted)
                 Spacer()
-                Button("Find Passages") { if !QuickOpenSheet.repeatingKey { session.refresh() } }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Choose Passages") { if !QuickOpenSheet.repeatingKey { session.refresh() } }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(inspector ? nil : .defaultAction)
                     .disabled(emptyQuestion)
             }.padding(16)
         } else if let config = session.configuration {
@@ -196,9 +242,9 @@ struct QuickOpenAskPanel: View {
                         .font(.headline).lineLimit(2).help(config.modelName)
                     Spacer()
                     Button("Find Passages Again", systemImage: "arrow.clockwise") { session.refresh() }
-                        .labelStyle(.iconOnly).help("Find passages again (⌘R)").buttonStyle(.plain).keyboardShortcut("r")
+                        .labelStyle(.iconOnly).help("Find passages again (⌘R)").buttonStyle(.plain).keyboardShortcut(inspector ? nil : KeyboardShortcut("r"))
                     Button("Ask") { if !QuickOpenSheet.repeatingKey { session.send() } }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent).keyboardShortcut(inspector && !focused ? nil : KeyboardShortcut(.return, modifiers: .command))
                         .help("Send question (⌘Return)").disabled(session.submission == nil)
                         .accessibilityHint(session.includePrevious
                             ? "Sends your question, the previous answer and \(pieces) to \(config.serviceName)."
@@ -243,6 +289,50 @@ struct QuickOpenAskPanel: View {
         }
     }
 
+    private var earlierAnswers: some View {
+        ForEach(session.history) { turn in
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    evidence(turn.answer)
+                }.padding(.vertical, 8)
+            } label: {
+                Text(verbatim: turn.question).fontWeight(.medium).lineLimit(2)
+            }
+            Divider()
+        }
+    }
+
+    @ViewBuilder private func evidence(_ answer: AskAnswer) -> some View {
+        Text(verbatim: answer.text).textSelection(.enabled)
+        if answer.citations.isEmpty {
+            Text("This answer doesn’t cite your notes. Check it before you use it, or ask a more specific question.").foregroundStyle(muted)
+        } else {
+            Divider()
+            ForEach(answer.citations, id: \.self) { number in
+                let source = answer.sources[number - 1]
+                Button {
+                    session.open(source)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Text(verbatim: "[\(number)] \(source.title)")
+                                .fontWeight(.medium).foregroundStyle(store.activeColors.accent.swiftUIColor)
+                                .lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                            Text(verbatim: source.folder).font(.callout).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Image(systemName: "arrow.up.right").font(.callout)
+                        }
+                        Text(verbatim: source.summary).multilineTextAlignment(.leading).lineLimit(2)
+                    }.foregroundStyle(muted).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Open \(source.fullName)")
+                .accessibilityLabel(Text(verbatim: "[\(number)] \(source.fullName)"))
+                .accessibilityValue(Text(verbatim: source.summary)).accessibilityHint("Open this passage in the note.")
+                .accessibilityAddTraits(.isLink)
+            }
+        }
+    }
+
     private func response(_ answer: AskAnswer) -> some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -252,41 +342,9 @@ struct QuickOpenAskPanel: View {
                             .font(.headline).lineLimit(2).truncationMode(.middle)
                         Text(verbatim: insertion.addition(answer.markdown) ?? "").font(.body.monospaced()).textSelection(.enabled)
                     } else {
+                        earlierAnswers
                         Text(verbatim: session.question).font(.headline)
-                        Text(verbatim: answer.text).textSelection(.enabled)
-                        if answer.citations.isEmpty {
-                            Text("This answer doesn’t cite your notes. Check it before you use it, or ask a more specific question.").foregroundStyle(muted)
-                        } else {
-                            Divider()
-                            ForEach(answer.citations, id: \.self) { number in
-                                let source = answer.sources[number - 1]
-                                Button {
-                                    guard session.current(source) else {
-                                        session.notice = "This source changed or is unavailable. Find the passages again."
-                                        return
-                                    }
-                                    dismiss()
-                                    if store.researchCoversReader { store.closeResearch(restore: false) }
-                                    store.openSearchResult(source.passage)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        HStack(spacing: 8) {
-                                            Text(verbatim: "[\(number)] \(source.title)")
-                                                .fontWeight(.medium).foregroundStyle(store.activeColors.accent.swiftUIColor)
-                                                .lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                                            Text(verbatim: source.folder).font(.callout).lineLimit(1).truncationMode(.middle)
-                                            Spacer()
-                                            Image(systemName: "arrow.up.right").font(.callout)
-                                        }
-                                        Text(verbatim: source.summary).multilineTextAlignment(.leading).lineLimit(2)
-                                    }.foregroundStyle(muted).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain).help("Open \(source.fullName)")
-                                .accessibilityLabel(Text(verbatim: "[\(number)] \(source.fullName)"))
-                                .accessibilityValue(Text(verbatim: source.summary)).accessibilityHint("Open this passage in the note.")
-                                .accessibilityAddTraits(.isLink)
-                            }
-                        }
+                        evidence(answer)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
             }
@@ -299,18 +357,19 @@ struct QuickOpenAskPanel: View {
                     Button("Cancel") { insertion = nil }
                     Button("Add Answer") {
                         if !QuickOpenSheet.repeatingKey, operation == nil { operation = .append }
-                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    }.buttonStyle(.borderedProminent).keyboardShortcut(inspector ? nil : .defaultAction)
                 } else {
-                    Button("Copy Markdown") {
+                    Button("Copy Markdown", systemImage: "doc.on.doc") {
                         let board = NSPasteboard.general
                         board.clearContents()
                         session.notice = board.setString(answer.markdown, forType: .string) ? "Answer copied." : "Couldn’t copy the answer. Select the text and press ⌘C."
                     }
+                    .labelStyle(.iconOnly).help("Copy Markdown")
                     if CommandSelection(store) != nil {
                         Button("Add to Note…") { if operation == nil { operation = .preview } }
                     }
                     Spacer()
-                    Button("Ask a Follow-up") {
+                    Button(inspector ? "Follow Up" : "Ask a Follow-up") {
                         refining = false
                         session.followUp()
                         focused = true
@@ -336,12 +395,12 @@ struct QuickOpenAskPanel: View {
                 guard let origin = CommandSelection(store) else { throw CommandDestination.Failure.editor }
                 let destination = try await CommandDestination.preview(origin.id, in: store, origin: origin)
                 try Task.checkCancellation()
-                guard origin.matches(store) else { throw CommandDestination.Failure.changed }
+                guard origin.matches(store), session.answer == answer else { throw CommandDestination.Failure.changed }
                 insertion = destination
             case .append:
                 guard let insertion, insertion.selection != nil else { throw CommandDestination.Failure.editor }
                 try await insertion.append(answer.markdown, in: store) {
-                    answer.sources.allSatisfy(session.current)
+                    store.askSession === session && session.answer == answer && answer.sources.allSatisfy(session.current)
                 }
                 dismiss()
             }

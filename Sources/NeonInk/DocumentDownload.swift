@@ -14,6 +14,7 @@ struct DocumentOpenRequest {
     var compareLastRead = false
     var userInitiated = true
     var passage: SearchResultRowItem?
+    var askSource: AskExcerpt?
     var navigation: NavigationEntry?
     var diagram: DiagramWindowOrigin?
     var direction: Direction?

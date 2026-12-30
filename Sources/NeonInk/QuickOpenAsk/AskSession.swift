@@ -40,8 +40,128 @@ struct AskSearchInput: Equatable {
 
 @MainActor @Observable
 final class AskSession {
-    let store: AppStore
-    var question: String
+    unowned let store: AppStore
+    struct Turn: Identifiable {
+        let id = UUID()
+        let question: String
+        let answer: AskAnswer
+    }
+
+    enum Surface { case hidden, sheet, beside, note }
+    var surface: Surface = .hidden
+    private(set) var origin: NavigationEntry?
+    private var checkedOrigin = false
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+    private(set) var history: [Turn] = []
+    private(set) var pendingQuestion: String?
+    private(set) var lastInteraction = Date.now
+
+    func touch() {
+        lastInteraction = .now
+        guard expiry == nil else { return }
+        expiry = Task { [weak self, weak store] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard let self, let store, store.askSession === self else { return }
+                if expireIfIdle(at: .now) { return }
+            }
+        }
+    }
+
+    @discardableResult func expireIfIdle(at date: Date) -> Bool {
+        guard date.timeIntervalSince(lastInteraction) >= 1800, store.askSession === self else { return false }
+        store.endAsk()
+        return true
+    }
+
+    func end() {
+        cancel()
+        expiry?.cancel()
+        expiry = nil
+        surface = .hidden
+    }
+
+    func hide() {
+        cancel()
+        surface = .hidden
+        origin = nil
+        checkedOrigin = false
+        touch()
+    }
+
+    func resume(_ text: String) {
+        cancel()
+        touch()
+        pendingQuestion = nil
+        surface = .sheet
+        if configuration != store.utilityConfiguration { resetAccess() }
+        guard !text.isEmpty else { return }
+        if answer != nil { followUp() }
+        if !question.isEmpty && question != text {
+            pendingQuestion = text
+        } else {
+            question = text
+        }
+    }
+
+    func resolveDraft(replace: Bool) {
+        if replace, let pendingQuestion { question = pendingQuestion }
+        pendingQuestion = nil
+    }
+
+    func dictate(_ text: String) {
+        guard !busy, answer == nil else { return }
+        if !question.isEmpty, question.last?.isWhitespace == false { question += " " }
+        question += text
+    }
+
+    func resetAccess() {
+        cancel()
+        if answer != nil { question = "" }
+        configuration = store.utilityConfiguration
+        history = []
+        previous = nil
+        answer = nil
+        searched = nil
+        excerpts = []
+        includePrevious = false
+        reusing = false
+        excluded = []
+        notice = Self.stale
+    }
+
+    func open(_ source: AskExcerpt) {
+        guard configurationCurrent, current(source) else {
+            notice = "This source changed or is unavailable. Find the passages again."
+            return
+        }
+        cancel()
+        touch()
+        notice = nil
+        if !checkedOrigin {
+            origin = store.currentDocumentID.map(store.navigationEntry)
+            checkedOrigin = true
+        }
+        if store.passageResearch != nil { store.closeResearch(restore: false) }
+        surface = store.readerContainerWidth < 760 ? .note : .beside
+        store.isQuickOpenPresented = false
+        store.startDocumentOpen(DocumentOpenRequest(id: source.id, keepMiddlePane: true, passage: source.passage, askSource: source))
+    }
+
+    func returnToReading() {
+        guard let origin else { return }
+        guard store.library(for: origin.documentID.libraryID) != nil else {
+            if surface == .note { surface = .beside }
+            notice = "The original note is no longer available."
+            return
+        }
+        self.origin = nil
+        hide()
+        store.isQuickOpenPresented = false
+        store.restoreNavigation(origin)
+    }
+
+    var question: String { didSet { touch() } }
     var keywords = "" { didSet { if keywords != oldValue { reuseSources = false } } }
     var currentOnly = false { didSet { if currentOnly != oldValue { reuseSources = false } } }
     var includePrevious = false
@@ -72,7 +192,7 @@ final class AskSession {
 
     private var searched: AskSearchInput?
     private var input: AskSearchInput {
-        .init(question: question, keywords: keywords, currentOnly: currentOnly, document: store.currentDocumentID)
+        .init(question: question, keywords: keywords, currentOnly: currentOnly, document: currentOnly ? store.currentDocumentID : nil)
     }
 
     private var configurationCurrent: Bool {
@@ -149,7 +269,7 @@ final class AskSession {
         reusing = false
         let query = input
         let latest = store.utilityConfiguration
-        if configuration != latest { previous = nil }
+        if configuration != latest { resetAccess() }
         configuration = latest
         guard let configuration else { return }
         let run = generation
@@ -162,7 +282,7 @@ final class AskSession {
                 $0.pendingReviewReset == nil && $0.pendingCollectionIndex == nil
         }
         activity = .searching
-        task = Task {
+        task = Task { [store] in
             defer { if generation == run { activity = nil } }
             var candidates: [DocumentID] = []
             var indexedRevisions: [DocumentID: String] = [:]
@@ -202,7 +322,7 @@ final class AskSession {
                 if let value = try? excerpt.get(), available(id) { found.append(value) }
                 if found.count == 6 { break }
             }
-            guard generation == run, configuration == store.utilityConfiguration, store.currentDocumentID == current else { return }
+            guard generation == run, configuration == store.utilityConfiguration, !only || store.currentDocumentID == current else { return }
             guard input == query else { return }
             searched = query
             excerpts = found.filter { available($0.id) }
@@ -235,7 +355,7 @@ final class AskSession {
         }
         activity = .asking(usageNotice: configuration.usageNotice)
         notice = nil
-        task = Task {
+        task = Task { [store] in
             defer { if generation == run { activity = nil } }
             do {
                 guard generation == run else { return }
@@ -262,6 +382,8 @@ final class AskSession {
 
     func followUp() {
         guard let answer, !busy else { return }
+        history.append(Turn(question: question, answer: answer))
+        if history.count > 12 { history.removeFirst() }
         previous = answer
         searched = nil
         excerpts = []
@@ -271,5 +393,19 @@ final class AskSession {
         question = ""
         includePrevious = false
         notice = nil
+    }
+}
+
+extension AppStore {
+    func beginAsk(_ question: String) {
+        askSession?.expireIfIdle(at: .now)
+        let session = askSession ?? AskSession(store: self, question: "")
+        askSession = session
+        session.resume(question)
+    }
+
+    func endAsk() {
+        askSession?.end()
+        askSession = nil
     }
 }

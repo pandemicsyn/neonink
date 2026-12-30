@@ -48,6 +48,9 @@ public final class AppStore {
     let looseDrafts: EditorDraftStore
     weak var standaloneWindows: MarkdownWindows?
     @ObservationIgnored weak var incomingFiles: FileOpenQueue?
+    var askSession: AskSession?
+    var showsAskInspector: Bool { askSession?.surface == .beside && passageResearch == nil }
+    var inspectorVisible: Bool { showsAskInspector || passageResearch != nil || (showOutline && !isDistractionFree) }
     var passageResearch: PassageResearch?
     var readerContainerWidth: CGFloat = 720
     var researchCoversReader: Bool { passageResearch != nil && readerContainerWidth < 760 }
@@ -203,6 +206,7 @@ public final class AppStore {
 
     var queryFocusRequest = 0
     private var searchDestination: SearchResultRowItem?
+    @ObservationIgnored private var askDestination: AskExcerpt?
     @ObservationIgnored private var resumeDestination: NavigationEntry?
     private var pendingLivePreviewID: DocumentID?
     private var openingInEditorID: DocumentID?
@@ -379,6 +383,7 @@ public final class AppStore {
     }
 
     func selectInspector(_ tab: ReaderInspectorTab, pin: Bool = false) {
+        if pin { askSession?.hide() }
         closeResearch(restore: false)
         isDistractionFree = false
         selectedInspectorTab = tab
@@ -477,6 +482,7 @@ public final class AppStore {
         isQuickOpenPresented = true
     }
 
+    var requestsWritingSettings = false
     var requestsAppearanceSettings = false
     public var availableUpdate: AvailableUpdateReminder?
     @ObservationIgnored public var onOpenAvailableUpdate: (@MainActor () -> Void)?
@@ -920,6 +926,7 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        endAsk()
         welcomeFlow.preparation?.cancel()
         flushReadingPositions()
         readingPositions.finishWriting()
@@ -1696,8 +1703,22 @@ public final class AppStore {
             let slug = destination.matchedHeadingSlug.map { loadedDocument?.readerSlug(indexed: $0, title: destination.matchedHeading) ?? $0 }
             let start = rendered.headings.first { $0.outline.slug == slug }?.range.location ?? 0
             let text = rendered.attributedString.string as NSString
-            guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
-            range = match
+            if let source = askDestination {
+                askDestination = nil
+                guard source.id == destination.documentID, source.revision == currentDocumentRevision,
+                      askSession?.current(source) == true else {
+                    showBanner("This source changed or is unavailable. Find the passages again.", kind: .warning)
+                    return
+                }
+                guard let match = source.renderedRange(in: text) else {
+                    showBanner("We couldn’t locate this passage in the note. Check the original wording in Ask.", kind: .warning)
+                    return
+                }
+                range = match
+            } else {
+                guard let match = SearchPassage.match(destination, in: text, from: start) else { return }
+                range = match
+            }
         }
         find.highlight(range, backlink: backlink != nil)
         seedNavigationAnchor(at: range.location, in: rendered)
@@ -2848,6 +2869,7 @@ public final class AppStore {
             self.navigationDestination = request.navigation
             self.passageSelection.returningSelection = request.navigation?.mode == .read ? request.navigation : nil
             self.searchDestination = request.passage
+            self.askDestination = request.askSource
             self.beginDocumentLoad(request)
             await self.documentLoadTask?.value
         }
