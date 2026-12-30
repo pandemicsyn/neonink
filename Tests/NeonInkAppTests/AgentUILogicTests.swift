@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import NeonInk
 @testable import NeonInkCore
@@ -77,7 +78,7 @@ final class AgentUILogicTests: XCTestCase {
 
     // MARK: - Service Status & Menu Bar Presentation
 
-    func testStatusToneAndMenuBarSymbolReflectServerState() {
+    func testStatusToneReflectsServerState() {
         XCTAssertEqual(
             AgentServicePresentation.statusTone(
                 enabled: false,
@@ -139,47 +140,61 @@ final class AgentUILogicTests: XCTestCase {
             ),
             .error
         )
+    }
 
-        XCTAssertEqual(
-            AgentServicePresentation.menuBarSymbolName(
-                enabled: true,
-                isRunning: true,
-                isPaused: false,
-                isBusy: false,
-                errorMessage: nil
-            ),
-            "dot.radiowaves.left.and.right"
-        )
-        XCTAssertEqual(
-            AgentServicePresentation.menuBarSymbolName(
-                enabled: true,
-                isRunning: true,
-                isPaused: true,
-                isBusy: false,
-                errorMessage: nil
-            ),
-            "pause.circle"
-        )
-        XCTAssertEqual(
-            AgentServicePresentation.menuBarSymbolName(
-                enabled: true,
-                isRunning: false,
-                isPaused: true,
-                isBusy: false,
-                errorMessage: nil
-            ),
-            "pause.circle"
-        )
-        XCTAssertEqual(
-            AgentServicePresentation.menuBarSymbolName(
-                enabled: true,
-                isRunning: false,
-                isPaused: false,
-                isBusy: false,
-                errorMessage: "Keychain locked"
-            ),
-            "exclamationmark.triangle"
-        )
+    func testMenuBarKeepsTheDropAndPrioritizesServerStateOverUpdates() {
+        typealias Menu = AgentServicePresentation.MenuBar
+        let reminder = AvailableUpdateReminder(version: "1.0.0-beta.16", build: "1100.0.16")
+        let running = Menu(status: .running, update: nil)
+        XCTAssertEqual(running.icon, .drop)
+        XCTAssertEqual(running.accessibilityTitle, "Neon Ink Agents")
+        let available = Menu(status: .running, update: reminder)
+        XCTAssertEqual(available.icon, .update)
+        XCTAssertEqual(available.accessibilityTitle, "Neon Ink Agents, Update available (1.0 beta 16)")
+        let unversioned = Menu(status: .running, update: AvailableUpdateReminder(version: "", build: ""))
+        XCTAssertEqual(unversioned.accessibilityTitle, "Neon Ink Agents, Update available")
+
+        for update in [nil, reminder] {
+            let paused = Menu(status: .paused, update: update)
+            XCTAssertEqual(paused.icon, .dimmed)
+            XCTAssertTrue(paused.accessibilityTitle.contains("Paused"))
+            let error = Menu(status: .error, update: update)
+            XCTAssertEqual(error.icon, .warning)
+            XCTAssertTrue(error.accessibilityTitle.contains("Server error"))
+            XCTAssertEqual(error.accessibilityTitle.contains("Update available"), update != nil)
+            XCTAssertEqual(Menu(status: .busy, update: update).icon, .drop)
+            XCTAssertEqual(Menu(status: .inactive, update: update).icon, .dimmed)
+        }
+    }
+
+    func testMenuBarMasksKeepTheSameFootprintAndDifferentiateTheBadges() throws {
+        func mask(_ icon: AgentMenuBarIcon) throws -> NSBitmapImageRep {
+            let image = icon.image
+            XCTAssertTrue(image.isTemplate)
+            XCTAssertEqual(image.size, NSSize(width: 18, height: 18))
+            return try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(image.tiffRepresentation)))
+        }
+        func alpha(_ mask: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
+            let color = try XCTUnwrap(mask.colorAt(
+                x: Int(x * CGFloat(mask.pixelsWide) / 18), y: Int(y * CGFloat(mask.pixelsHigh) / 18)
+            ))
+            return color.alphaComponent
+        }
+
+        let drop = try mask(.drop)
+        let paused = try mask(.dimmed)
+        let update = try mask(.update)
+        let warning = try mask(.warning)
+        for icon in [drop, paused, update, warning] {
+            XCTAssertGreaterThan(try alpha(icon, 9, 11), 0.45)
+            XCTAssertEqual(try alpha(icon, 1, 1), 0)
+        }
+        XCTAssertLessThan(try alpha(paused, 9, 11), try alpha(drop, 9, 11))
+        // The update dot is solid. The warning has an exclamation mark cut out of it.
+        XCTAssertEqual(try alpha(drop, 14.5, 3.5), 0)
+        XCTAssertGreaterThan(try alpha(update, 14.5, 3.5), 0.9)
+        XCTAssertLessThan(try alpha(warning, 14.5, 3.5), 0.4)
+        XCTAssertGreaterThan(try alpha(warning, 12.5, 3.5), 0.8)
     }
 
     func testMenuBarStatusSummaryAndSubscriptionsPluralization() {
