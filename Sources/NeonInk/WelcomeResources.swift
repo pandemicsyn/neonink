@@ -18,27 +18,31 @@ enum WelcomeResources {
 @Observable
 final class WelcomeMusic: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
-    private(set) var isPlaying = false
     private(set) var failed = false
 
-    func toggle(_ url: URL) {
-        if isPlaying {
-            stop()
-            return
-        }
+    static func makePlayer(_ url: URL) throws -> AVAudioPlayer {
+        let player = try AVAudioPlayer(contentsOf: url)
+        player.numberOfLoops = -1
+        player.volume = 0
+        return player
+    }
+
+    func play(_ url: URL) {
         do {
-            let candidate = try AVAudioPlayer(contentsOf: url)
+            let candidate = try player ?? Self.makePlayer(url)
             candidate.delegate = self
-            candidate.volume = 0
-            isPlaying = candidate.play()
-            failed = !isPlaying
-            if isPlaying {
+            failed = !candidate.play()
+            if !failed {
                 candidate.setVolume(0.25, fadeDuration: 0.6)
                 player = candidate
             }
         } catch {
             failed = true
         }
+    }
+
+    func pause() {
+        player?.pause()
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -51,16 +55,15 @@ final class WelcomeMusic: NSObject, AVAudioPlayerDelegate {
     }
 
     func stop(fade: Bool = false) {
-        if fade, let current = player {
-            current.setVolume(0, fadeDuration: 0.25)
+        if fade, let current = player, current.isPlaying {
+            current.setVolume(0, fadeDuration: 0.8)
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(260))
+                try? await Task.sleep(for: .milliseconds(850))
                 current.stop()
             }
         } else {
             player?.stop()
         }
         player = nil
-        isPlaying = false
     }
 }

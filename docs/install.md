@@ -24,7 +24,11 @@ Save the [matching SHA-256 checksum](https://neonink.app/download/checksum) besi
 
 On first launch, choose **Choose Folder…** for notes you already have or **New Library…** to create an empty folder. Your files stay in place. You can also [open an Obsidian vault](features.md#import-obsidian-vaults) or [import from Bear](features.md#import-from-bear).
 
-**Preview themes** lets you try a different look. **Mute music** remembers your choice, and **Pause motion** stops the northern lights. If you’d rather look around first, choose **Skip setup**. Add a folder later with **File → Add Library…**.
+The welcome music loops until you choose a library or skip setup. **Mute music** remembers your choice. **Pause motion** stops the northern lights on both setup screens.
+
+To try a theme with a note open, go to [Settings → Appearance](themes.md#settings--appearance) and choose **Preview in Reader** from the theme’s menu.
+
+If you’d rather look around first, choose **Skip setup**. Add a folder later with **File → Add Library…**.
 
 ### Choose your models
 
