@@ -284,7 +284,7 @@ Start after more hands-on testing of dictation and voice editing.
 
 ## 13. Quick Open and saved commands
 
-Press **⌘K** to find a note, act on a passage or change how you read. Once you’ve done something worth repeating, give it a name. Try the [two interactive studies](docs/design/command-palette/README.md) or follow the [milestone on GitHub](https://github.com/pandemicsyn/neonink/milestone/1).
+Press **⌘K** to find a note, act on a passage or change how you read. Once you’ve done something worth repeating, give it a name. Try the [interactive studies](docs/design/command-palette/README.md) or follow the [milestone on GitHub](https://github.com/pandemicsyn/neonink/milestone/1).
 
 ### Find notes, actions and settings
 
