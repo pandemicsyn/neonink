@@ -133,7 +133,7 @@ struct OpenRouterClient: Sendable {
         let error: Failure?
     }
 
-    func complete(_ request: URLRequest) async throws -> String {
+    func complete(_ request: URLRequest, requireComplete: Bool = false) async throws -> String {
         let (data, status) = try await perform(request, meter: RequestMeter.current)
         if let meter = RequestMeter.current {
             struct Receipt: Decodable {
@@ -163,6 +163,7 @@ struct OpenRouterClient: Sendable {
         default: throw SuggestionError.unavailable
         }
         guard let choice, choice.finish_reason != "error" else { throw SuggestionError.unavailable }
+        if requireComplete, choice.finish_reason != "stop" { throw UtilityRequest.Failure.response }
         return choice.message?.content ?? ""
     }
 

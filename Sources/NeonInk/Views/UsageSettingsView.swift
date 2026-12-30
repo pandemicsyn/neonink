@@ -91,7 +91,7 @@ struct UsageSettingsView: View {
             }
             ForEach(providers, id: \.self) { name in
                 let data = rows.filter { $0.provider == name }
-                let count = data.total(.suggestions) + data.total(.voice) + data.total(.searches) + data.total(.previews)
+                let count = data.total(.suggestions) + data.total(.voice) + data.total(.utility) + data.total(.searches) + data.total(.previews)
                 Divider()
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
@@ -147,6 +147,7 @@ struct UsageSettingsView: View {
             LabeledContent("Recordings", value: "\(total(.recordings)) · \(duration(.seconds))")
             LabeledContent("Words transcribed", value: total(.spokenWords).formatted())
             LabeledContent("Voice edits applied", value: "\(total(.edits)) of \(total(.voice)) requests")
+            LabeledContent("Utility model requests", value: total(.utility).formatted())
             Divider()
             LabeledContent("Research searches", value: total(.searches).formatted())
             LabeledContent("Articles saved", value: total(.articles).formatted())

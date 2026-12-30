@@ -50,13 +50,29 @@ package struct WritingChoice: Codable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class SuggestionService {
+    private enum UtilityKeyError: Error { case missing }
+
+    private struct UtilitySettings: Codable, Equatable {
+        var choice: WritingChoice
+        var libraries: [UUID: LibraryRootIdentity]
+        var enabled: Bool
+
+        func hasSameAccess(as other: Self?) -> Bool {
+            guard let other else { return false }
+            return enabled == other.enabled && libraries == other.libraries && choice.kind == other.choice.kind
+                && choice.model?.id == other.choice.model?.id && choice.tool == other.choice.tool && choice.routing == other.choice.routing
+        }
+    }
+
     private struct State: Codable, Equatable {
         // A service from a newer version reads as off instead of losing the other settings.
         var service: String?
         var hasKey = false
+        var rejectedKey: Bool?
         var model: SuggestionModel?
         var routing: String?
         var voiceInstructions: String?
+        var utility: UtilitySettings?
         var voiceEnabled: Bool?
         var voiceChoice: WritingChoice?
         var tool: String?
@@ -70,11 +86,13 @@ public final class SuggestionService {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             service = try values.decodeIfPresent(String.self, forKey: .service)
             hasKey = try values.decode(Bool.self, forKey: .hasKey)
+            rejectedKey = try values.decodeIfPresent(Bool.self, forKey: .rejectedKey)
             model = try values.decodeIfPresent(SuggestionModel.self, forKey: .model)
             routing = try values.decodeIfPresent(String.self, forKey: .routing)
             tool = try values.decodeIfPresent(String.self, forKey: .tool)
             paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
             libraries = try values.decode([UUID: LibraryRootIdentity].self, forKey: .libraries)
+            utility = try? values.decode(UtilitySettings.self, forKey: .utility)
             voiceInstructions = try values.decodeIfPresent(String.self, forKey: .voiceInstructions)
             voiceEnabled = try values.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
             // Only a missing choice can inherit the legacy shared provider.
@@ -82,6 +100,7 @@ public final class SuggestionService {
                 voiceChoice = try? values.decode(WritingChoice.self, forKey: .voiceChoice)
                 if voiceChoice == nil { voiceEnabled = false }
             }
+            if !hasKey || rejectedKey == true, utility?.choice.kind == .openRouter { utility?.enabled = false }
             if service == SuggestionServiceKind.openRouter.rawValue && !hasKey { paused = true }
         }
     }
@@ -96,6 +115,8 @@ public final class SuggestionService {
     private let registeredRoot: (UUID) -> LibraryRootIdentity?
     private let liveRoot: (UUID) -> LibraryRootIdentity?
     private let isWord: (String) -> Bool
+    private var utilityRevision = UUID()
+    @ObservationIgnored private var currentUtility: (id: UUID, task: Task<String, Error>)?
     private var generation = 0
     @ObservationIgnored private var active: [UUID: () -> Void] = [:]
     private var resumesAt: ContinuousClock.Instant?
@@ -155,7 +176,7 @@ public final class SuggestionService {
 
     private func ready(_ choice: WritingChoice?) -> Bool {
         guard let choice else { return false }
-        return choice.kind == .openRouter ? state.hasKey && choice.model != nil && !changingKey : provider(choice) != nil
+        return choice.kind == .openRouter ? state.hasKey && !keyRejected && choice.model != nil && !changingKey : provider(choice) != nil
     }
 
     package func configureVoice(_ choice: WritingChoice, instructions: String) throws {
@@ -203,6 +224,7 @@ public final class SuggestionService {
         try update { $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text }
     }
 
+    package var keyRejected: Bool { state.rejectedKey == true }
     public var hasKey: Bool { state.hasKey }
     public var model: SuggestionModel? { state.model }
     public var routing: SuggestionRouting { state.routing.flatMap(SuggestionRouting.init) ?? .speed }
@@ -232,14 +254,28 @@ public final class SuggestionService {
             next.voiceChoice = voiceChoice
             next.voiceEnabled = nil
         }
+        if !next.hasKey || next.rejectedKey == true, next.utility?.choice.kind == .openRouter { next.utility?.enabled = false }
         guard next != state else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(next).write(to: file, options: .atomic)
-        } catch { throw SuggestionError.storage }
+        } catch {
+            // A failed preference write cannot make a known bad key usable again in this session.
+            if state.hasKey && !keyRejected && (!next.hasKey || next.rejectedKey == true) && !changingKey {
+                state = next
+                if utilityChoice?.kind == .openRouter { invalidateUtility() }
+                restart()
+            }
+            throw SuggestionError.storage
+        }
         let previousTools = activeTools
+        let changedUtility = !(next.utility?.hasSameAccess(as: state.utility) ?? (state.utility == nil))
+        var writing = next
+        writing.utility = state.utility
+        let changedWriting = writing != state
         state = next
-        restart()
+        if changedUtility { invalidateUtility() }
+        if changedWriting { restart() }
         for (tool, helper) in previousTools where activeTools[tool] == nil {
             Task { [weak self] in
                 if self?.activeTools[tool] == nil { await helper.stop() }
@@ -249,7 +285,7 @@ public final class SuggestionService {
 
     private var activeTools: [String: any SuggestionProvider] {
         var tools: [String: any SuggestionProvider] = [:]
-        for choice in [autocompletePaused ? nil : autocomplete, voiceEnabled ? voiceChoice : nil] {
+        for choice in [autocompletePaused ? nil : autocomplete, voiceEnabled ? voiceChoice : nil, state.utility?.enabled == true ? utilityChoice : nil] {
             if let tool = choice?.tool, let helper = provider(choice) { tools[tool] = helper }
         }
         return tools
@@ -278,32 +314,38 @@ public final class SuggestionService {
         try update { $0.libraries[id] = root }
     }
 
-    public func revoke(for id: UUID) { try? setOn(false, for: id) }
+    public func revoke(for id: UUID) {
+        try? update {
+            $0.libraries[id] = nil
+            $0.utility?.libraries[id] = nil
+        }
+    }
 
     public func replaceKey(with value: String?) async throws {
         guard !changingKey else { return }
         let key = value?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let key, !Self.isValid(key) { throw SuggestionError.key }
+        if utilityChoice?.kind == .openRouter { invalidateUtility() }
         changingKey = true
         defer { changingKey = false }
         restart()
         // Settings and Keychain have to agree, even if one of them fails.
         guard let key else {
             let previous = state
-            try update { $0.hasKey = false }
+            try update { $0.hasKey = false; $0.rejectedKey = nil }
             let removed = state
             do { try await keys.replace(with: nil) } catch {
                 try? update {
                     // Never roll back a concurrent preference change or library revocation.
                     if $0 == removed { $0 = previous }
-                    else { $0.hasKey = previous.hasKey }
+                    else { $0.hasKey = previous.hasKey; $0.rejectedKey = previous.rejectedKey }
                 }
                 throw SuggestionError.keychain
             }
             return
         }
         do { try await keys.replace(with: key) } catch { throw SuggestionError.keychain }
-        do { try update { $0.hasKey = true } } catch {
+        do { try update { $0.hasKey = true; $0.rejectedKey = nil } } catch {
             try? await keys.replace(with: nil)
             throw error
         }
@@ -327,6 +369,10 @@ public final class SuggestionService {
                 if let updated = latest.first(where: { $0.id == id }) { settings.model = updated }
             } else if selectDefault {
                 settings.model = Self.recommendedModels.lazy.compactMap { id in latest.first { $0.id == id } }.first
+            }
+            if let id = settings.utility?.choice.model?.id {
+                if let updated = latest.first(where: { $0.id == id }) { settings.utility?.choice.model = updated }
+                else if !latest.isEmpty { settings.utility?.enabled = false }
             }
             if let id = settings.voiceChoice?.model?.id, let updated = latest.first(where: { $0.id == id }) {
                 settings.voiceChoice?.model = updated
@@ -367,6 +413,7 @@ public final class SuggestionService {
         } catch {
             guard revision == generation, !(error is CancellationError), !Task.isCancelled else { return nil }
             let reason = error as? SuggestionError ?? .unavailable
+            if reason == .key { try? update { $0.rejectedKey = true } }
             problem = reason
             resumesAt = .now + reason.pause
             return nil
@@ -386,9 +433,14 @@ public final class SuggestionService {
         let task = Task { try await requestVoiceEdit(edit, allowed: allowed) }
         active[token] = { task.cancel() }
         defer { active[token] = nil }
-        let response = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
-        guard allowed() else { throw CancellationError() }
-        return response
+        do {
+            let response = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+            guard allowed() else { throw CancellationError() }
+            return response
+        } catch SuggestionError.key {
+            if allowed() { try? update { $0.rejectedKey = true } }
+            throw SuggestionError.key
+        }
     }
 
     private func measured<T>(_ metric: UsageMetric, _ choice: WritingChoice, _ work: @MainActor () async throws -> T) async rethrows -> T {
@@ -477,5 +529,107 @@ public final class SuggestionService {
             let reply = try await measured(.suggestions, choice) { try await provider.reply(to: request, allowed: allowed) }
             return SuggestionText.clean(reply, for: request, isWord: isWord)
         }
+    }
+}
+
+package extension SuggestionService {
+    var utilityChoice: WritingChoice? { state.utility?.choice }
+
+    var utilityLibraries: Set<UUID> {
+        guard let settings = state.utility else { return [] }
+        return Set(settings.libraries.compactMap { id, root in registeredRoot(id)?.matches(root) == true ? id : nil })
+    }
+
+    private func utilityReady(_ choice: WritingChoice) -> Bool {
+        guard ready(choice) else { return false }
+        if choice.kind == .openRouter {
+            guard let model = choice.model, !model.id.isEmpty else { return false }
+            return models.isEmpty || models.contains { $0.id == model.id }
+        }
+        return provider(choice) is any UtilityProvider
+    }
+
+    var utilityConfiguration: UtilityConfiguration? {
+        guard let settings = state.utility, settings.enabled, utilityReady(settings.choice) else { return nil }
+        let ids = utilityLibraries
+        guard !ids.isEmpty else { return nil }
+        return UtilityConfiguration(revision: utilityRevision, choice: settings.choice, libraryIDs: ids)
+    }
+
+    func configureUtility(_ choice: WritingChoice, libraries: Set<UUID>) throws {
+        guard utilityReady(choice), !libraries.isEmpty else { throw UtilityRequest.Failure.access }
+        var grants: [UUID: LibraryRootIdentity] = [:]
+        for id in libraries {
+            guard let root = registeredRoot(id), liveRoot(id)?.matches(root) == true else { throw SuggestionError.folder }
+            grants[id] = root
+        }
+        try update { $0.utility = UtilitySettings(choice: choice, libraries: grants, enabled: true) }
+    }
+
+    func pauseUtility() throws { try update { $0.utility?.enabled = false } }
+
+    private func invalidateUtility() {
+        utilityRevision = UUID()
+        currentUtility?.task.cancel()
+        currentUtility = nil
+    }
+
+    func allowsUtility(in id: UUID) -> Bool {
+        guard let settings = state.utility, settings.enabled, utilityReady(settings.choice),
+              let grant = settings.libraries[id], registeredRoot(id)?.matches(grant) == true else { return false }
+        return liveRoot(id)?.matches(grant) == true
+    }
+
+    func runUtility(_ request: UtilityRequest, configuration: UtilityConfiguration, libraries: Set<UUID>,
+                    stillCurrent: @escaping @MainActor () -> Bool) async throws -> String {
+        try Task.checkCancellation()
+        guard !libraries.isEmpty, configuration == utilityConfiguration, libraries.allSatisfy(allowsUtility) else {
+            throw UtilityRequest.Failure.access
+        }
+        guard stillCurrent() else { throw CancellationError() }
+        let prompt = try request.prompt()
+        currentUtility?.task.cancel()
+        let id = UUID()
+        let allowed: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return !Task.isCancelled && currentUtility?.id == id && configuration == utilityConfiguration
+                && libraries.allSatisfy(allowsUtility) && stillCurrent()
+        }
+        let task = Task {
+            guard allowed() else { throw CancellationError() }
+            guard let choice = utilityChoice else { throw CancellationError() }
+            let reply: String
+            switch choice.kind {
+            case .openRouter:
+                let key: String?
+                do { key = try await keys.load() }
+                catch is CancellationError { throw CancellationError() }
+                catch { throw SuggestionError.keychain }
+                guard allowed(), let model = choice.model else { throw CancellationError() }
+                guard let key, Self.isValid(key) else { throw UtilityKeyError.missing }
+                let body = try OpenRouterClient.request(system: request.system, user: prompt, model: model, routing: choice.routing,
+                                                        key: key, tokens: request.tokens + (model.alwaysThinks ? 2048 : 0), timeout: TimeInterval(request.timeoutSeconds))
+                reply = try await measured(.utility, choice) { try await client.complete(body, requireComplete: true) }
+            case .claude, .codex:
+                guard let helper = provider(choice) as? any UtilityProvider else { throw UtilityRequest.Failure.unavailable }
+                // Like a voice request, each call gets fresh instructions and an isolated conversation.
+                reply = try await measured(.utility, choice) { try await helper.complete(prompt, system: request.system, within: .seconds(request.timeoutSeconds), allowed: allowed) }
+            }
+            return try request.response(reply)
+        }
+        currentUtility = (id, task)
+        defer { if currentUtility?.id == id { currentUtility = nil } }
+        let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+        guard allowed() else { throw CancellationError() }
+        do { return try result.get() }
+        catch UtilityKeyError.missing {
+            try? update { $0.hasKey = false }
+            throw SuggestionError.key
+        } catch SuggestionError.key {
+            try? update { $0.rejectedKey = true }
+            throw SuggestionError.key
+        } catch SuggestionError.usageLimit(let name) { throw UtilityRequest.Failure.planLimit(name) }
+        catch SuggestionError.busy { throw UtilityRequest.Failure.busy }
+        catch SuggestionError.unavailable { throw UtilityRequest.Failure.unavailable }
     }
 }

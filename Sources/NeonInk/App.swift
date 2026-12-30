@@ -363,6 +363,11 @@ struct NeonInkApp: App {
             return !coordinator.openMainWindow()
         }
         delegate.onShouldTerminate = {
+            if store.isQuickOpenPresented, store.hasQuickOpenTranscript {
+                NSApp.activate(ignoringOtherApps: true)
+                store.quickOpenQuitRequest &+= 1
+                return .terminateCancel
+            }
             guard coordinator.files.canQuit() else { return .terminateCancel }
             coordinator.files.quitting = true
             let reply = quitCoordinator.handleApplicationShouldTerminate(
@@ -436,6 +441,15 @@ struct NeonInkCommands: Commands {
     @Environment(\.openSettings) private var openSettings
 
     var body: some Commands {
+        // A normal Quit dismisses a sheet before the app delegate can ask
+        // about its contents. Route this one directly to the draft owner.
+        if store.isQuickOpenPresented && store.hasQuickOpenTranscript {
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit Neon Ink") { store.quickOpenQuitRequest &+= 1 }
+                    .keyboardShortcut("q")
+            }
+        }
+
         CommandGroup(replacing: .appInfo) {
             Button("About Neon Ink") {
                 NSApp.orderFrontStandardAboutPanel(options: AppVersionDisplay().aboutPanelOptions)
@@ -740,9 +754,11 @@ struct NeonInkCommands: Commands {
                         : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
                 )
 
-                ResearchReturnCommand(submit: researchQueryFocused == true ? { store.submitResearch() } : nil, editing: store.sourceEditor.isEditing,
-                                      canReturn: store.sourceEditor.paneState?.canReturnToReader ?? true) {
-                    store.sourceEditor.returnToReader()
+                if !store.isQuickOpenPresented {
+                    ResearchReturnCommand(submit: researchQueryFocused == true ? { store.submitResearch() } : nil, editing: store.sourceEditor.isEditing,
+                                          canReturn: store.sourceEditor.paneState?.canReturnToReader ?? true) {
+                        store.sourceEditor.returnToReader()
+                    }
                 }
 
                 if store.sourceEditor.isEditing {
@@ -1191,6 +1207,12 @@ struct MainContentView: View {
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
+            store.hasQuickOpenTranscript = false
+            if store.quitAfterQuickOpen {
+                store.quitAfterQuickOpen = false
+                NSApp.terminate(nil)
+                return
+            }
             if let editor = store.editorAfterQuickOpen {
                 store.editorAfterQuickOpen = nil
                 if store.sourceEditor.readingPosition.view === editor, !editor.isHiddenOrHasHiddenAncestor {

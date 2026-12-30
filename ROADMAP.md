@@ -288,9 +288,9 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 
 ### Ask about notes and work with selected words
 
-- [ ] Offer an optional **Utility model** in Writing settings for explicit questions and transformations. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
-- [ ] Ask a question with `?` or **Ask my notes**. Find passages locally, let people inspect and exclude excerpts, and show a short answer with links back to the evidence. Support follow-ups, missing evidence and copying or inserting the answer. Recheck the sources and access before each request.
-- [ ] Turn selected words into a checklist locally or preview a rewrite using only those words and the request. Capture a fresh voice memo on this Mac, keep its words or format just the transcript. Preview the destination and the change. Let people cancel, retry or undo without losing newer edits.
+- [x] Offer an optional **Utility model** in Writing settings for explicit questions and transformations. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
+- [x] Ask a question with `?` or **Ask my notes**. Find passages locally, let people inspect and exclude excerpts, and show a short answer with links back to the evidence. Support follow-ups, missing evidence and copying or inserting the answer. Recheck the sources and access before each request.
+- [x] Turn selected words into a checklist locally or preview a rewrite using only those words and the request. Capture a fresh voice memo on this Mac, keep its words or format just the transcript. Preview the destination and the change. Let people cancel, retry or undo without losing newer edits.
 
 ### Save a command for next time
 

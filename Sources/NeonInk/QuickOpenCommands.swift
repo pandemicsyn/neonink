@@ -5,6 +5,8 @@ enum QuickOpenRoute: Equatable {
     case search
     case actions(DocumentID)
     case preview(QuickOpenAdjustment)
+    case ask(String)
+    case compose(QuickOpenComposition)
 }
 
 enum QuickOpenAdjustment: Hashable {
@@ -21,6 +23,8 @@ enum QuickOpenAction: Hashable {
     case searchText(String)
     case settings(NeonInkSettingsTab?)
     case preview(QuickOpenAdjustment)
+    case ask(String)
+    case compose(QuickOpenComposition)
 }
 
 struct QuickOpenCommand: Identifiable {
@@ -30,6 +34,7 @@ struct QuickOpenCommand: Identifiable {
     var detail = ""
     var shortcut = ""
     var aliases = ""
+    var available = true
 
     func matches(_ terms: String) -> Bool {
         let text = title + " " + aliases
@@ -38,7 +43,7 @@ struct QuickOpenCommand: Identifiable {
 }
 
 struct QuickOpenQuery: Equatable {
-    enum Mode { case files, commands, headings }
+    enum Mode { case files, commands, headings, ask }
     let mode: Mode
     let text: String
 
@@ -47,6 +52,7 @@ struct QuickOpenQuery: Equatable {
         switch raw.first {
         case ">": mode = .commands
         case "#": mode = .headings
+        case "?": mode = .ask
         default: mode = .files
         }
         text = mode == .files ? raw : raw.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,6 +63,30 @@ struct QuickOpenQuery: Equatable {
             .replacing(/^((where|how) (do|can) i )?(change|find|set up|edit|configure|open|show|go to|take me to|switch to|try|use|set) (my |the )?/, with: "")
             .replacing(/^(theme to |settings |preferences )/, with: "")
             .replacing(/\ (settings|preferences|theme)$/, with: "")
+    }
+
+    var question: QuickOpenCommand {
+        QuickOpenCommand(id: .ask(mode == .ask ? text : ""), title: "Ask my notes", symbol: "text.bubble",
+                         detail: mode == .ask ? "Choose passages before sending your question." : "",
+                         shortcut: "?", aliases: "chat question answer research")
+    }
+
+    func writingActions(selection: Bool) -> [QuickOpenCommand] {
+        let actions: [QuickOpenComposition] = [.checklist, .rewrite, .memo]
+        let edits = actions.map { action in
+            let available = action == .memo || selection
+            return QuickOpenCommand(id: .compose(action), title: action.title, symbol: action.symbol,
+                                    detail: available ? "" : "Select text in a note first.", aliases: action.aliases, available: available)
+        }
+        if mode == .files && text.isEmpty {
+            return selection ? Array(edits.prefix(2)) : [question, edits[2]]
+        }
+        var matches = ([question] + edits).filter { $0.matches(terms) }
+        if terms.count >= 2, "utility model".hasPrefix(terms) {
+            matches.append(.init(id: .settings(.suggestions), title: "Utility Model…", symbol: "gearshape",
+                                 detail: "Choose a service, model and libraries in Writing settings."))
+        }
+        return matches
     }
 
     func headings(in id: DocumentID, outline: [OutlineHeading]) -> [QuickOpenCommand] {

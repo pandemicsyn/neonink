@@ -22,6 +22,12 @@ struct QuickOpenSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             switch search.route {
+            case let .ask(question):
+                QuickOpenAskPanel(store: store, initialQuestion: question, back: back,
+                                  dismiss: dismiss, openWritingSettings: writingSettings)
+            case let .compose(action):
+                QuickOpenComposePanel(store: store, action: action, back: back,
+                                      dismiss: dismiss, openWritingSettings: writingSettings)
             case let .preview(adjustment):
                 QuickOpenPreviewPane(store: store.themes, adjustment: adjustment, change: change, cancel: back) {
                     preview.apply(adjustment, in: store.themes)
@@ -61,7 +67,7 @@ struct QuickOpenSheet: View {
                         showActions(id)
                         return .handled
                     }
-                    .accessibilityHint("Type > for actions or # for headings. Press Right Arrow at the end to see file actions.")
+                    .accessibilityHint("Type > for actions, # for headings or ? for a question. Press Right Arrow at the end to see file actions.")
                 if QuickOpenQuery(search.query).mode == .files, let library { scopeMenu(library) }
                 Button("Close", systemImage: "xmark.circle.fill", action: back)
                     .keyboardShortcut(.cancelAction).labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
@@ -143,6 +149,8 @@ struct QuickOpenSheet: View {
             if QuickOpenStore.canShowHeadings(in: store) {
                 Button("# Headings") { search.query = "#"; focus = .search }
             }
+            Button("? Ask") { search.route = .ask("") }
+
             Spacer(minLength: 0)
             if case let .open(id) = search.selection, results.contains(.open(id)) {
                 Button { store.revealInFinder(id) } label: {
@@ -208,7 +216,7 @@ struct QuickOpenSheet: View {
                 if selected { Image(systemName: "return").foregroundStyle(.secondary).accessibilityHidden(true) }
             }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
                 .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
-        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        }.buttonStyle(.plain).disabled(!command.available).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func showActions(_ id: DocumentID) {
@@ -222,6 +230,7 @@ struct QuickOpenSheet: View {
         case .search: dismiss(); return
         case let .actions(id): search.select(.open(id))
         case .preview: preview.cancel(in: store.themes)
+        case .ask, .compose: break
         }
         focus = nil
         search.route = .search
@@ -232,9 +241,20 @@ struct QuickOpenSheet: View {
         preview.show(adjustment, in: store.themes)
     }
 
+    private func writingSettings() {
+        settings(.suggestions)
+        dismiss()
+    }
+
     private func dismiss() { store.isQuickOpenPresented = false }
 
+    static var repeatingKey: Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+        return event.isARepeat
+    }
+
     private func submit() {
+        guard !Self.repeatingKey else { return }
         search.submit(in: list, perform: run)
     }
 
@@ -246,6 +266,13 @@ struct QuickOpenSheet: View {
     private func run(_ action: QuickOpenAction) {
         guard store.isQuickOpenPresented else { return }
         switch action {
+        case let .ask(question): search.route = .ask(question)
+        case let .compose(action):
+            guard list.sections.flatMap(\.commands).contains(where: { $0.id == .compose(action) && $0.available }) else {
+                AccessibilityNotification.Announcement("Select text in a note first.").post()
+                return
+            }
+            search.route = .compose(action)
         case let .open(id): store.openQuickOpenResult(id)
         case let .heading(_, heading): dismiss(); store.jumpToHeading(heading)
         case .headings: search.query = "#"; focus = .search

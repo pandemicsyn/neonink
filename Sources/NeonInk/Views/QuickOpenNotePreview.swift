@@ -19,14 +19,14 @@ struct QuickOpenNotePreview: View {
         } else if let match = text.firstMatch(of: /^(#{1,6}) (.*)/) {
             Text(verbatim: String(match.2)).font(match.1.count == 1 ? .title2.weight(.semibold) : .headline)
                 .accessibilityAddTraits(.isHeader)
-        } else if let task = text.firstMatch(of: /^- \[([ xX])\] (.*)/) {
-            let checked = task.1 != " "
+        } else if let task = text.firstMatch(of: /^([ \t]*)- \[([ xX])\] (.*)/) {
+            let checked = task.2 != " "
             Label {
-                Text(verbatim: String(task.2))
+                Text(verbatim: String(task.3))
             } icon: {
                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                     .accessibilityLabel(checked ? "Done" : "Open")
-            }
+            }.padding(.leading, CGFloat(min(12, task.1.replacingOccurrences(of: "\t", with: "    ").count)) * 6)
         } else if text.hasPrefix("> ") {
             HStack {
                 Rectangle().frame(width: 2).foregroundStyle(.secondary)

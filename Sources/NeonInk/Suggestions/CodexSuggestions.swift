@@ -4,7 +4,7 @@ import Synchronization
 
 /// Asks the Codex someone already installed and signed in to. Neon Ink never sees the sign-in.
 /// One background server answers, with a fresh, unsaved thread for each request.
-actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
+actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
     private let model: String
     private static let modelProvider = "openai"
 
@@ -59,10 +59,19 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
     }
 
     func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        try await complete(prompt, system: system, within: .seconds(60), allowed: allowed)
+    }
+
+    func complete(_ prompt: String, system: String, within timeout: Duration, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard await allowed() else { throw CancellationError() }
         try Task.checkCancellation()
-        extendLife()
-        return try await answer(within: .seconds(60)) {
+        activeCompletions += 1
+        expiry?.cancel()
+        defer {
+            activeCompletions -= 1
+            extendLife()
+        }
+        return try await answer(within: timeout) {
             try await self.ask(prompt, on: self.startThread(system: system, allowed: allowed), allowed: allowed)
         }
     }
@@ -110,7 +119,10 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider {
         disconnect(SuggestionError.unavailable)
     }
 
+    private var activeCompletions = 0
+
     private func extendLife() {
+        guard activeCompletions == 0 else { return }
         expiry?.cancel()
         expiry = Task { [weak self, idleLimit] in
             do { try await Task.sleep(for: idleLimit) } catch { return }
