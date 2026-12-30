@@ -5,6 +5,7 @@ import NeonInkKit
 struct VoiceWriter {
     var serviceID: String?
     var tools = false
+    var agentSubmitted: () -> Bool = { false }
     let recipient: String
     let send: (VoiceEdit, @escaping @MainActor () -> Bool) async throws -> String
 }
@@ -45,8 +46,10 @@ extension AppStore {
             return nil
         }
         let serviceID = choice.model?.id ?? choice.tool
-        return VoiceWriter(serviceID: serviceID, tools: tools, recipient: recipient) { request, current in
+        var submitted = false
+        return VoiceWriter(serviceID: serviceID, tools: tools, agentSubmitted: { submitted }, recipient: recipient) { request, current in
             let connection = try scope.map { try AgentConnection(choice: choice, port: $0.port, document: document) }
+            connection?.submitted = { submitted = true }
             defer {
                 if let paths = connection?.saves.paths, !paths.isEmpty {
                     self.showBanner("Saved changes to " + paths.joined(separator: ", "))

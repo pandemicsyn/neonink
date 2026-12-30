@@ -198,6 +198,7 @@ final class AgentConversation {
         let id = UUID()
         run = id
         error = nil
+        notice = nil
         activity = "Working…"
         task = Task { [self] in
             guard run == id, !Task.isCancelled else { return }
@@ -227,7 +228,12 @@ final class AgentConversation {
             } catch {
                 guard run == id else { return }
                 stop()
-                let problem = (error as? SuggestionError)?.voiceMessage ?? (error as? LocalizedError)?.errorDescription
+                let problem: String?
+                if case SuggestionError.noAnswer = error {
+                    problem = "The agent didn’t return an answer."
+                } else {
+                    problem = (error as? SuggestionError)?.voiceMessage ?? (error as? LocalizedError)?.errorDescription
+                }
                 self.error = (problem ?? "The agent stopped.") + " Check any saved changes before starting again."
             }
         }

@@ -20,6 +20,8 @@ final class AgentConnection: VoiceEditProvider {
     private var active = false
     private var instructionsFolder: URL?
     private var workspace: URL?
+    private var stoppedFor: Failure?
+    var submitted: () -> Void = {}
     var waiting = false
     var notice: (String) -> Void = { _ in }
     var saves = AgentSaves()
@@ -68,8 +70,17 @@ final class AgentConnection: VoiceEditProvider {
             while !Task.isCancelled {
                 try await Task.sleep(for: .milliseconds(250))
                 guard let self else { return }
-                if !waiting { ticks += 1 }
-                if !allowed() || ticks >= 1200 { stop(); return }
+                if !allowed() {
+                    stoppedFor = .accessChanged
+                    stop()
+                    return
+                }
+                if document != nil, !waiting { ticks += 1 }
+                if ticks >= 1200 {
+                    stoppedFor = .voiceTimeout
+                    stop()
+                    return
+                }
             }
         }
         defer { access.cancel() }
@@ -84,6 +95,8 @@ final class AgentConnection: VoiceEditProvider {
             return result
         } catch {
             stop()
+            if let stoppedFor { throw stoppedFor }
+            if !allowed() { throw Failure.accessChanged }
             throw error
         }
     }
@@ -130,9 +143,11 @@ final class AgentConnection: VoiceEditProvider {
     }
 
     enum Failure: LocalizedError {
-        case signIn, disconnected
+        case signIn, disconnected, voiceTimeout, accessChanged
         var errorDescription: String? {
             switch self {
+            case .voiceTimeout: "The voice edit stopped after five minutes."
+            case .accessChanged: "The request stopped because access or the active note changed."
             case .signIn: "Choose Save Sign-In in Settings → Agents → Command Line and check your shared libraries."
             case .disconnected: "Claude Code couldn’t connect to Neon Ink. Check Settings → Agents."
             }
@@ -230,6 +245,7 @@ final class AgentConnection: VoiceEditProvider {
         } else {
             try process.send(["type": "user", "message": ["role": "user", "content": input]])
         }
+        submitted()
         RequestMeter.current?.sent()
         var last = ""
         var changes: [String: [Object]] = [:]

@@ -329,7 +329,7 @@ private struct WritingSetup: View {
         if voice {
             if choice.kind != .openRouter {
                 Toggle("Use agent tools while writing", isOn: $useTools)
-                Text("Requires Agents and a saved Command Line sign-in. Your agent can search shared libraries, save changes to other writable notes and use its other configured tools. These may share data with other services. ⌘Z only undoes the active note edit.")
+                Text("Requires Agents and a saved Command Line sign-in. The request includes the note’s relative path and library ID. Your agent can search shared libraries, save changes to other writable notes and use its other configured tools. These may share data with other services. ⌘Z only undoes the active note edit.")
                     .foregroundStyle(.secondary).writingNotice()
             }
             DisclosureGroup("Editing instructions") {

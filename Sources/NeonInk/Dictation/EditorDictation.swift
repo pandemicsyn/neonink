@@ -46,7 +46,7 @@ final class EditorDictation {
     }
 
     func send() {
-        guard phase == .retry, sameSession, let editor, var selected = writer,
+        guard phase == .retry, sameSession, let editor, var selected = writer, !selected.agentSubmitted(),
               let document = editor.session.documentID, editor.store?.currentDocumentID == document,
               let view, let window = view.window, canRecord(in: window) else { return }
         if selected.serviceID != nil {
@@ -58,6 +58,7 @@ final class EditorDictation {
             }
             // The same editing session can follow a rename. Recheck the current path.
             selected = latest
+            writer = latest
         }
         let range = anchor?.range ?? NSRange(location: view.selectedRange().location, length: 0)
         let revision = editor.session.undoResetRevision

@@ -159,4 +159,43 @@ final class AgentConversationTests: XCTestCase {
         saves.claudeResult(event)
         XCTAssertEqual(saves.paths, ["Plan.md", "Print.md"])
     }
+
+    func testVoiceSubmissionAndUnsupportedCompletion() async throws {
+        for connected in [true, false] {
+            let status = connected ? "connected" : "failed"
+            let (agent, _) = try connection(.claude, voice: true, script: #"""
+            if [ "$3" = auth ] && [ "$2" = user ]; then
+              echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}'
+              exit 0
+            fi
+            IFS= read -r line || exit 1
+            echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"neonink_mac","status":"\#(status)"}]}'
+            printf '%s\n' '{"type":"result","is_error":false,"result":"{\"completedElsewhere\":true}"}'
+            """#)
+            var sent = false
+            agent.submitted = { sent = true }
+            do {
+                _ = try await agent.edit("{}", system: "Edit") { true }
+                XCTFail("An unverified save must leave the transcript available")
+            } catch AgentConnection.Failure.disconnected {
+                XCTAssertFalse(connected)
+            } catch VoiceEdit.Failure.invalid {
+                XCTAssertTrue(connected)
+            }
+            XCTAssertTrue(sent)
+            XCTAssertTrue(agent.closed)
+        }
+    }
+
+    func testVoicePreflightFailureHasNoSubmission() async throws {
+        let (agent, _) = try connection(.claude, voice: true, script: """
+        echo '{"loggedIn":false}'
+        exit 1
+        """)
+        agent.submitted = { XCTFail("No request should be sent") }
+        do {
+            _ = try await agent.edit("{}", system: "Edit") { true }
+            XCTFail("Expected sign-in error")
+        } catch SuggestionError.signedOut {}
+    }
 }
