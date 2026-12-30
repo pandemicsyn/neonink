@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ask, then keep writing · Neon Ink</title>
+    <link rel="icon" href="../../../site/src/assets/logo.svg" />
+    <link rel="stylesheet" href="conversation.css" />
+  </head>
+  <body>
+    <main class="study" id="study">
+      <header class="intro">
+        <div class="brand">
+          <img src="../../../site/src/assets/logo.svg" alt="" width="28" height="28" />
+          <b>Neon Ink</b><span>Design study</span>
+        </div>
+        <h1>Ask, then keep writing</h1>
+        <p>Follow one conversation from ⌘K into a note. Try a voice request, pick a photo and check the edit.</p>
+      </header>
+
+      <div class="controls">
+        <nav id="scenes" aria-label="Mockups"></nav>
+        <div class="options" id="options"></div>
+      </div>
+      <section id="mac" data-theme="Neon" aria-label="Interactive Neon Ink mockup">
+        <div id="window"></div>
+        <div id="announce" class="sr" role="status" aria-atomic="true"></div>
+      </section>
+      <section id="trials" aria-label="Try another path"></section>
+      <section class="caption" id="caption" aria-label="Design notes"></section>
+      <section class="notes">
+        <details id="mechanics">
+          <summary>How would this step work?</summary>
+          <ol id="trace"></ol>
+        </details>
+        <details>
+          <summary>What would leave my Mac?</summary>
+          <p>Keep the option to choose passages for each question. For a longer conversation, offer to search one library until the conversation ends. Explain that matching titles and passages may go to the selected service, including on follow-ups.</p>
+          <p>When you speak a follow-up, the transcript joins the same conversation. An ordinary voice edit still uses the service you chose for Write by Voice, which receives the transcript and the open note. Keep local dictation separate.</p>
+          <p>For a photo, let Neon Ink find the file on your Mac and add a link. Sending a picture for analysis would be a separate decision. Stop sharing to end the conversation and cancel pending requests. A service may already have received earlier text.</p>
+        </details>
+        <details>
+          <summary>Why three places to work?</summary>
+          <p><b>Quick Open</b> is for a short exchange. A source opens beside the conversation, with the passage highlighted. In a narrow window, switch between the two. <b>The inspector</b> keeps the thread in reach while you read. <b>The editor</b> shows exactly what will change, with one way to apply it and one way to undo it.</p>
+          <p>Try the same question in Quick Open and the inspector. Can you find the lines behind the answer, add the right photo and get back to the paragraph where you started?</p>
+        </details>
+        <details>
+          <summary>What’s new in this study?</summary>
+          <p>In beta 17 you can already ask about chosen excerpts, edit the open note by voice and run saved commands. Here we’re exploring a conversation that can find its own sources, follow you into the inspector, find attachments and turn repeated requests into commands.</p>
+          <p>The Iceland journal is a fictional personal library inspired by Field Notes. The actual bundled sample stays local. These are scripted replies. Try the suggested questions or ask about the lens, the time or frame 29. The six tabs jump to fresh examples. Reset or reload to start over.</p>
+        </details>
+      </section>
+      <p class="foot">Scripted mockups. No microphone, account or real notes are used.</p>
+      <noscript>This local study uses JavaScript to move between mockups.</noscript>
+    </main>
+    <script src="shared.js"></script>
+    <script src="conversation.js"></script>
+  </body>
+</html>

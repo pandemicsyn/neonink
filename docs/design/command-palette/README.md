@@ -9,7 +9,21 @@ node docs/design/command-palette/export.mjs > ~/Downloads/Neon-Ink-Command-Palet
 node docs/design/command-palette/export.mjs --saved > ~/Downloads/Neon-Ink-Saved-Commands.html
 ```
 
-## Things to try
+## Ask, then keep writing
+
+The [third study](conversation.html) explores how Ask and Write by Voice could share one conversation. Read the [design notes and Codex example](conversation.md) or try the mockups directly. The six tabs open fresh examples. The controls inside the window carry your choices forward.
+
+- Ask why frame 29 didn’t make the cut. Open **Night watch**, then use the microphone to add the chosen shot to a print list. Pick the square crop, check the Markdown and try Undo.
+- Try **Start at ⌘K** and enter `? Which shot did we pick for the print?`. Compare searching Iceland with choosing the passages yourself.
+- Try **A newer edit** in Review. Save a command and run it for a different frame. Switch between Neon and Paper with the sun or moon.
+
+Export this study as one offline file with the same [exporter](export.mjs).
+
+```sh
+node docs/design/command-palette/export.mjs --conversation > ~/Downloads/Neon-Ink-Ask-and-Voice.html
+```
+
+## Things to try in Beyond Quick Open
 
 - Type `Aurora` and compare List, Preview and One line. Press → on a note to see what you can do with it.
 - Try `Settings` for the sample note, `>settings` for the command, and `set text to 20 pt` for a preview. Escape cancels the change.

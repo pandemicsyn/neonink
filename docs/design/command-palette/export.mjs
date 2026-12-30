@@ -6,17 +6,18 @@ const data = (file, type) => 'data:' + type + ';base64,' + read(file, 'base64');
 const logo = '../../../site/src/assets/logo.svg';
 const sky = '../../../demo/Field%20Notes/Iceland/sky.png';
 const font = 'instrument-serif-latin-400-normal.woff2';
-const saved = process.argv.includes('--saved');
-const css = read(saved ? 'saved.css' : 'palette.css')
+const name = process.argv.includes('--conversation') ? 'conversation' :
+  process.argv.includes('--saved') ? 'saved' : 'palette';
+const css = read(name + '.css')
   .replaceAll(sky, data(sky, 'image/png'))
   .replaceAll(font, data(font, 'font/woff2'));
-let html = read(saved ? 'saved.html' : 'index.html')
+let html = read(name === 'palette' ? 'index.html' : name + '.html')
   .replaceAll(logo, data(logo, 'image/svg+xml'))
   .replace(
-    /<link rel="stylesheet" href="(?:palette|saved)\.css"\s*\/?>/,
+    /<link rel="stylesheet" href="(?:palette|saved|conversation)\.css"\s*\/?>/,
     () => '<style>\n/* ' + read('OFL.txt') + ' */\n' + css + '</style>'
   )
-  .replace(/<script src="(shared|saved|palette)\.js"><\/script>/g, (_, name) =>
+  .replace(/<script src="(shared|saved|palette|conversation)\.js"><\/script>/g, (_, name) =>
     '<script>\n' + read(name + '.js') + '</script>'
   );
 if (process.argv.includes('--inline'))
