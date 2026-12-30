@@ -18,9 +18,11 @@ You can also dictate a recap and turn it into decisions and next steps. If you a
 
 ### Ask your notes a question
 
-Type `? Which ferry did we choose?` in Quick Open. Neon Ink finds passages on your Mac. [Review the passages](features.md#ask-my-notes), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
+In **Settings → Writing**, set up **Questions and rewrites** and choose which libraries to search. Then try a question in Quick Open, like `? Which ferry did we choose?`. Press Return to find passages on your Mac.
 
-After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes. You can change your choices in **Settings → Writing**.
+[Review the passages](features.md#ask-my-notes), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
+
+After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes.
 
 Already using Neon Ink? Open **Help → Getting Started…** to try the [Field Notes tour](install.md#try-quick-open-with-field-notes). The sample sits alongside your libraries and includes an offline answer. Finish or skip the tour to return to your note.
 
