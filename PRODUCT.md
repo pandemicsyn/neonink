@@ -58,6 +58,13 @@ Close the reader window and leave Neon Ink in the menu bar while the agent works
 
 Before adding a permanent control, ask when someone needs it. A first-time reader should be able to find an action at that moment without knowing a shortcut. Keep keyboard and VoiceOver access, preserve the reading position and leave important warnings visible. Show costs and sharing choices before anyone commits.
 
+### Sidebar navigation
+
+**Help people recognize where they’re going first.** Give names priority over counts and management controls. “Field Notes” should still read “Field Notes” when you select it, hover over it or move keyboard focus to it.
+
+- **Keep rows steady.** Show counts when they fit. On hover or keyboard focus, let the menu take the count’s place without shifting or shortening the name. Put actions like New Folder and Rename in that menu.
+- **Manage sharing in Settings → Agents.** Avoid repeating routine permissions on every row. Describe current access in plain language in the library menu and for VoiceOver, including when access is paused or off. Keep **Agent Access…** in the menu as a shortcut. Keep warnings visible when someone needs to act.
+
 ### Reader toolbar
 
 - **Mode.** Show the current mode in one compact menu. List Read, Live and Source as plain names with a checkmark beside the active mode. Any menu indicator belongs on the closed control only.
