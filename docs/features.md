@@ -84,9 +84,9 @@ Press `⌘K` to pick up a recent note or type part of a filename or folder. Pres
 
 ### Ask my notes
 
-Press `⌘K` and type `?` followed by a question, such as `? Which ferry did we choose?`. Press Return to look for passages in your saved notes. This search happens on your Mac.
+In **Settings → Writing**, open **Questions and rewrites**. Choose a service, a model and the libraries to search. With this off, you can still find notes, make a checklist or dictate a note.
 
-1. In **Settings → Writing**, open **Questions and rewrites**. Choose a service, a model and the libraries it can use. You can leave it off and still search, make a checklist or dictate a note.
+1. Press `⌘K` and type `?` followed by a question, such as `? Which ferry did we choose?`. Press Return to look for passages in your saved notes. This search happens on your Mac.
 2. Choose **Full Passage** to see the exact wording. Uncheck anything you want to leave out. Check the service, model and usage details, then choose **Ask** or press `⌘Return`.
 3. Follow a source link to check the answer. You can copy the answer or preview adding it to the note you’re editing. For a follow-up, find new passages or choose **Use the same passages**. Include the previous answer only if you need it.
 

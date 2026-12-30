@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 15](docs/releases.md#10-beta-15)** lets you dictate on your Mac, edit by voice, accept writing suggestions and check usage. Agents can move and rename Markdown notes in shared writable libraries after a preview.
+**[1.0 beta 16](docs/releases.md#10-beta-16)** expands [Quick Open](#13-quick-open-and-saved-commands). Press ⌘K to preview a note, change a setting, ask about a passage or run a command you’ve saved. The optional [Field Notes tour](docs/install.md#try-quick-open-with-field-notes) shows you how to find a note and follow a sample answer back to its source.
+
+[1.0 beta 15](docs/releases.md#10-beta-15) added dictation, voice edits, writing suggestions and usage history. Agents can move and rename Markdown notes in shared writable libraries after a preview.
 
 [1.0 beta 14](docs/releases.md#10-beta-14) keeps Neon Ink in the Dock when you close its window and stops the title flickering when you click into a note.
 
@@ -12,7 +14,7 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 [1.0 beta 11](docs/releases.md#10-beta-11) added [smart collections and vault improvements](#7-navigate-and-organize-your-workspace), [Changes and optional review requests](#85-working-with-agents) and [new writing tools](#9-writing-and-everyday-editing).
 
-**Up next** we’ll expand [Quick Open with ⌘K](#13-quick-open-and-saved-commands) and check [Claude Desktop and Cursor setup](#connect-an-agent). [Voice dictation and editing](#11-voice-dictation-and-editing) are ready for hands-on testing. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling).
+**Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent). [Voice dictation and editing](#11-voice-dictation-and-editing) are ready for hands-on testing. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling).
 
 **The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
 

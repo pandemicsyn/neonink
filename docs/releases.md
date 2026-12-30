@@ -1,5 +1,33 @@
 # Release notes
 
+## 1.0 beta 16
+
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13, 14 or 15, your workspace carries over.
+
+### Do more from ⌘K
+
+Press **⌘K** to open [Quick Open](features.md#quick-open). Find a note and press → to preview it, copy a link or add a thought without leaving the note you’re writing. If you quit with an unfinished addition, Neon Ink asks what you’d like to do.
+
+Try `#` to jump to a heading, `>writing` to open Writing settings or `>theme` to preview a different look. Select a few lines and type `>checklist` to turn them into tasks right on your Mac.
+
+### Save a command for next time
+
+Select a passage, press **⌘K** and type `>saved`. Try [Clip to research](features.md#save-a-command-for-next-time) to collect quotes in one note with a link back to each source. Give the command a name and run it on a new passage whenever you like.
+
+You can also dictate a recap and turn it into decisions and next steps. If you ask a model to format it from Quick Open, it receives the transcript and instructions. The open note stays out of that request.
+
+### Ask your notes a question
+
+In **Settings → Writing**, set up **Questions and rewrites** and choose which libraries to search. Then try a question in Quick Open, like `? Which ferry did we choose?`. Press Return to find passages on your Mac.
+
+[Review the passages](features.md#ask-my-notes), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
+
+After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes.
+
+Already using Neon Ink? Open **Help → Getting Started…** to try the [Field Notes tour](install.md#try-quick-open-with-field-notes). The sample sits alongside your libraries and includes an offline answer. Finish or skip the tour to return to your note.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.16
+
 ## 1.0 beta 15
 
 **Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or 14, your workspace carries over.
