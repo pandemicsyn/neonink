@@ -242,7 +242,7 @@ struct ReaderContainerView: View {
                 Divider()
             }
 
-            if let preview = store.themes.livePreviewOverride {
+            if let preview = store.themes.livePreviewOverride, !store.isQuickOpenPresented {
                 livePreviewBanner(preview: preview, colors: colors)
                 Rectangle()
                     .fill(colors.border.swiftUIColor)

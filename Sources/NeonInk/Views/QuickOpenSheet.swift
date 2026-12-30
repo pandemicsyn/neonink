@@ -1,201 +1,273 @@
 import Accessibility
+import AppKit
 import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
 struct QuickOpenSheet: View {
-    let catalog: () -> QuickOpenCatalog
-    let colors: ThemePaletteColors
-    let libraryLabel: (UUID) -> String
-    let displayLocation: (DocumentID) -> String
-    let isCloudLibrary: (UUID) -> Bool
-    let cancel: () -> Void
-    let chooseFolder: () -> Void
-    let searchText: (String, FullTextSearchScope?) -> Void
-    let reveal: (DocumentID) -> Void
-    let open: (DocumentID) -> Void
+    let store: AppStore
+    let width: CGFloat
+    let settings: (NeonInkSettingsTab?) -> Void
+    let focusSearch: () -> Void
     @State private var search = QuickOpenStore()
-    @FocusState private var isSearchFocused: Bool
+    @State private var preview = QuickOpenPreview()
+    @FocusState private var focus: Focus?
+    @State private var origin: CommandSelection?
+    private enum Focus { case search, preview }
 
-    private var library: UUID? { catalog().libraryID }
-    private var matches: QuickOpenMatches {
-        search.matches(in: catalog())
-    }
+    private var colors: ThemePaletteColors { store.activeColors }
+    private var library: UUID? { store.quickOpenCatalog.libraryID }
+    private var list: QuickOpenList { search.list(in: store) }
 
     var body: some View {
-        let results = matches
-        let rows = results.rows
-        let selected = results.selectedRow(preferred: search.id)
-        let crossLibrary = results.isElsewhere || library == nil || search.scope == .all
-        let sharedLibrary = crossLibrary ? results.sharedLibraryID.map { libraryLabel($0) } : nil
-        let selectedLibrary = search.scope == .all ? nil : library.map { libraryLabel($0) }
-        let searchLocation = selectedLibrary ?? "All Libraries"
+        VStack(spacing: 0) {
+            switch search.route {
+            case let .preview(adjustment):
+                QuickOpenPreviewPane(store: store.themes, adjustment: adjustment, change: change, cancel: back) {
+                    preview.apply(adjustment, in: store.themes)
+                    dismiss()
+                }
+                .focused($focus, equals: .preview)
+                .onAppear { focus = .preview }
+            case let .actions(id):
+                QuickOpenDocumentPanel(store: store, id: id, origin: origin, back: back, dismiss: dismiss).id(id)
+                    .frame(height: 454)
+            case .search:
+                browser(list)
+            }
+        }
+        .frame(width: width > 0 ? min(640, max(360, width - 40)) : 600)
+        .foregroundStyle(colors.text.swiftUIColor)
+        .tint(colors.accent.swiftUIColor)
+        .background(colors.windowBackground.swiftUIColor)
+        .onAppear { origin = CommandSelection(store) }
+        .onDisappear { preview.cancel(in: store.themes) }
+    }
+
+    private func browser(_ results: QuickOpenList) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Quick Open", text: $search.query)
-                    .textFieldStyle(.plain)
-                    .font(.title3)
-                    .focused($isSearchFocused)
-                    .onSubmit { activate() }
-                    .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                        guard let target = search.move(by: key.key == .upArrow ? -1 : 1, in: results) else { return .ignored }
-                        let cloud = results.selectedRow(preferred: target)?.item.isCloudOnly == true ? ", in iCloud" : ""
-                        AccessibilityNotification.Announcement("\(target.fileName), \(displayLocation(target))" + cloud).post()
+                    .textFieldStyle(.plain).font(.title3)
+                    .focused($focus, equals: .search)
+                    .onSubmit { submit() }
+                    .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat], action: moveSelection)
+                    .onKeyPress(keys: [.rightArrow]) { key in
+                        guard key.modifiers.intersection([.command, .shift, .option, .control]).isEmpty,
+                              let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText(),
+                              Self.canShowActions(query: search.query, text: editor.string, selection: editor.selectedRange()),
+                              case let .open(id) = search.selection else { return .ignored }
+                        showActions(id)
                         return .handled
                     }
-                Button("Cancel") { cancel() }.keyboardShortcut(.cancelAction)
-            }
-            .padding(16)
+                    .accessibilityHint("Type > for actions or # for headings. Press Right Arrow at the end to see file actions.")
+                if QuickOpenQuery(search.query).mode == .files, let library { scopeMenu(library) }
+                Button("Close", systemImage: "xmark.circle.fill", action: back)
+                    .keyboardShortcut(.cancelAction).labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("Close Quick Open")
+            }.padding(16)
             Divider()
-            HStack {
-                if let library {
-                    Menu {
-                        Button(libraryLabel(library)) { search.scope = .local }
-                        Button("All Libraries") { search.scope = .all }
-                    } label: {
-                        Label(searchLocation, systemImage: search.scope.symbol(isCloud: isCloudLibrary(library)))
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 300, alignment: .leading)
-                    .accessibilityLabel("Search in")
-                    .accessibilityValue(searchLocation)
-                } else if !catalog().libraries.isEmpty {
-                    Label("All Libraries", systemImage: "books.vertical")
-                }
-                Spacer()
-                if !rows.isEmpty { Text(rows.count == 1 ? "1 matching file" : "\(rows.count) matching files") }
-            }
-            .foregroundStyle(colors.mutedText.swiftUIColor)
-            .font(.callout)
-            .padding(.horizontal, 16).padding(.vertical, 9)
-
-            if catalog().libraries.isEmpty {
-                Button { chooseFolder() } label: {
-                    Label("Choose a folder…", systemImage: "folder.badge.plus")
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                        .background(colors.selection.swiftUIColor, in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain).padding(.horizontal, 12)
-                Spacer()
-            } else if rows.isEmpty {
-                Spacer()
-                let emptyTitle = selectedLibrary.map { "No documents in “\($0)”" } ?? "No documents in your libraries"
-                Text(search.query.isEmpty ? emptyTitle : "No matching names or paths")
-                    .font(.headline)
-                if results.canExpand {
-                    Button("Search all libraries for “\(search.query)”") { search.scope = .all }
-                        .buttonStyle(.borderedProminent).padding(.top, 8).lineLimit(2)
-                } else if !search.query.isEmpty {
-                    Button("Search text for “\(search.query)”") {
-                        cancel()
-                        searchText(search.query, search.scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
-                    }.padding(.top, 8).lineLimit(2)
-                }
-                Spacer()
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 3) {
-                            if results.isElsewhere || sharedLibrary != nil {
-                                Text([results.isElsewhere ? "Elsewhere" : nil, sharedLibrary].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
-                            }
-                            if results.outsideCount > 0 {
-                                Text("Exact filename elsewhere").font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
-                                ForEach(rows.prefix(results.outsideCount)) { row in
-                                    resultRow(row, selected: row.id == selected?.id, showLibrary: true)
-                                        .id(row.id)
-                                }
-                                Text(Self.localMatchesHeader(for: searchLocation)).font(.headline).padding(.leading, 10).accessibilityAddTraits(.isHeader)
-                            }
-                            ForEach(rows.dropFirst(results.outsideCount)) { row in
-                                resultRow(row, selected: row.id == selected?.id, showLibrary: crossLibrary && sharedLibrary == nil)
-                                    .id(row.id)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if let message = results.message {
+                            Text(message).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor).padding(10)
+                            if results.canExpand {
+                                Button("Search all libraries for “\(search.query)”") { search.scope = .all }
+                                    .lineLimit(2).padding(.horizontal, 10)
                             }
                         }
-                        .padding(.horizontal, 10)
-                    }
-                    .onChange(of: selected?.id, initial: true) { _, id in
-                        if let id { proxy.scrollTo(id) }
-                    }
+                        ForEach(results.sections, id: \.title) { section in
+                            Text(section.title).font(.callout.weight(.medium)).foregroundStyle(colors.mutedText.swiftUIColor)
+                                .lineLimit(1).truncationMode(.middle).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(section.files) { row in
+                                fileRow(row).id(QuickOpenAction.open(row.id))
+                            }
+                            ForEach(section.commands) { command in
+                                commandRow(command).id(command.id)
+                            }
+                        }
+                    }.padding(.horizontal, 10).padding(.bottom, 10)
+                }
+                .onChange(of: search.selection, initial: true) { _, target in
+                    if let target { proxy.scrollTo(target) }
                 }
             }
             Divider()
-            if let selected {
-                let id = selected.id
-                Text("\(libraryLabel(id.libraryID)) › \(id.relativePath.replacingOccurrences(of: "/", with: " › "))")
-                    .font(.callout).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14).background(colors.listBackground.swiftUIColor)
-                Divider()
-            }
-            HStack {
-                Text("Esc to return").foregroundStyle(colors.mutedText.swiftUIColor)
-                Spacer()
-                if let selected {
-                    Button("Show in Finder") { reveal(selected.id) }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                    Button(selected.item.isCloudOnly ? "Download & Open" : "Open") { activate() }.buttonStyle(.borderedProminent)
-                }
-            }.padding(14)
+            footer(results)
         }
-        .foregroundStyle(colors.text.swiftUIColor)
-        .frame(width: 640, height: catalog().libraries.isEmpty ? 228 : 490)
-        .background(colors.windowBackground.swiftUIColor)
-        .onAppear { isSearchFocused = true }
-        .onChange(of: selected?.id, initial: true) { _, id in
-            if results.activationTarget(displayed: search.id) == nil { search.id = id }
+        .frame(height: store.libraries.isEmpty ? 310 : 454)
+        .onChange(of: results.first, initial: true) { search.reconcile(results) }
+        .onChange(of: search.selection.map(results.contains)) { _, present in
+            if present == false { search.reconcile(results) }
         }
-        .onChange(of: search.query) { _, _ in search.id = results.selectedRow(preferred: nil)?.id }
-        .onChange(of: search.scope) { _, _ in
-            search.id = results.selectedRow(preferred: nil)?.id
-            isSearchFocused = true
+        .task {
+            // Wait until the newly mounted field can receive focus. In particular,
+            // the inspector's Escape event still owns the previous responder.
+            await Task.yield()
+            if !Task.isCancelled, search.route == .search { focus = .search }
         }
+        .onChange(of: search.query) { search.reconcile(list, reset: true) }
+        .onChange(of: search.scope) { search.reconcile(list, reset: true); focus = .search }
     }
 
-    private func resultRow(_ row: QuickOpenResult, selected: Bool, showLibrary: Bool) -> some View {
-        let location = catalog().documentLocations.location(row.id, library: showLibrary ? libraryLabel(row.id.libraryID) : nil)
-        return Button { open(row.id) } label: {
-            HStack(spacing: 10) {
-                if row.id.format == .html { HTMLFileIcon() }
-                else { Image(systemName: "doc.text").foregroundStyle(.secondary).accessibilityHidden(true) }
-                VStack(alignment: .leading, spacing: 4) {
-                    MatchedName(name: row.id.fileName, query: search.query).lineLimit(1).truncationMode(.middle)
-                    if let path = QuickOpenPath.evidence(for: row, query: search.query, library: libraryLabel(row.id.libraryID)) {
-                        Text(path).font(.callout).lineLimit(3).multilineTextAlignment(.leading)
-                    } else if !location.isEmpty {
-                        MatchedName(name: location, query: search.query)
-                            .font(.callout).lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(selected ? colors.text.swiftUIColor : colors.mutedText.swiftUIColor)
+    private func moveSelection(_ key: KeyPress) -> KeyPress.Result {
+        let live = list
+        guard let next = search.move(by: key.key == .upArrow ? -1 : 1, in: live) else { return .ignored }
+        if let command = live.sections.lazy.flatMap(\.commands).first(where: { $0.id == next }) {
+            AccessibilityNotification.Announcement(command.title + " " + command.detail).post()
+        } else if case let .open(id) = next {
+            let cloud = search.matches(in: store.quickOpenCatalog).rows.first { $0.id == id }?.item.isCloudOnly == true
+            AccessibilityNotification.Announcement("\(id.fileName), \(store.displayLocation(id))" + (cloud ? ", in iCloud" : "")).post()
+        }
+        return .handled
+    }
+
+    private func scopeMenu(_ library: UUID) -> some View {
+        let name = store.libraryLabel(for: library)
+        let label = search.scope == .all ? "All Libraries" : name
+        return Menu {
+            Button(name) { search.scope = .local }
+            Button("All Libraries") { search.scope = .all }
+        } label: {
+            Label(label, systemImage: search.scope.symbol(isCloud: store.latestSnapshotsByLibrary[library]?.isICloudDrive == true))
+                .lineLimit(1).truncationMode(.middle)
+        }.frame(maxWidth: 162).accessibilityLabel("Search in").accessibilityValue(label)
+    }
+
+    private func footer(_ results: QuickOpenList) -> some View {
+        HStack(spacing: 14) {
+            Button("> Commands") { search.query = ">"; focus = .search }
+            if QuickOpenStore.canShowHeadings(in: store) {
+                Button("# Headings") { search.query = "#"; focus = .search }
+            }
+            Spacer(minLength: 0)
+            if case let .open(id) = search.selection, results.contains(.open(id)) {
+                Button { store.revealInFinder(id) } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Show in Finder  ⌘↩").fixedSize()
+                        Text("⌘↩").fixedSize()
                     }
+                }.keyboardShortcut(.return, modifiers: .command).accessibilityLabel("Show in Finder").help("Show in Finder (⌘↩)")
+                Button("Actions  →") { showActions(id) }.fixedSize()
+            }
+        }.font(.callout).buttonStyle(.plain).foregroundStyle(colors.mutedText.swiftUIColor)
+            .padding(.horizontal, 18).frame(height: 42).background(colors.listBackground.swiftUIColor)
+    }
+
+    private func fileRow(_ row: QuickOpenResult) -> some View {
+        let selected = search.selection == .open(row.id)
+        let location = store.displayLocation(row.id)
+        let fullPath = store.quickOpenCatalog.documentLocations.breadcrumbs(row.id, library: store.libraryLabel(for: row.id.libraryID)).first ?? location
+        return HStack(spacing: 4) {
+            Button { perform(.open(row.id)) } label: {
+                HStack(spacing: 10) {
+                    if row.id.format == .html { HTMLFileIcon() }
+                    else { Image(systemName: "doc.text").foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 3) {
+                        MatchedName(name: row.id.fileName, query: search.query).lineLimit(1).truncationMode(.middle)
+                        Group {
+                            if let path = QuickOpenPath.evidence(for: row, query: search.query, library: store.libraryLabel(for: row.id.libraryID)) {
+                                Text(path).lineLimit(3).multilineTextAlignment(.leading)
+                            } else {
+                                ViewThatFits(in: .horizontal) {
+                                    MatchedName(name: fullPath, query: search.query).fixedSize()
+                                    MatchedName(name: location, query: search.query).lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                        }.font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                    }
+                    Spacer()
+                    if row.item.isCloudOnly { Image(systemName: "icloud.and.arrow.down") }
+                    if selected { Image(systemName: "return").foregroundStyle(.secondary) }
+                }.contentShape(Rectangle())
+            }.accessibilityLabel("\(row.id.fileName), \(location), \(row.id.relativePath)" + (row.item.isCloudOnly ? ", in iCloud" : ""))
+                .accessibilityHint(row.item.isCloudOnly ? "Download and open" : "Open document in the reader")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(row.id.relativePath + (row.item.isCloudOnly ? " · Download from iCloud to open" : ""))
+            Button { showActions(row.id) } label: {
+                Image(systemName: "chevron.right").frame(width: 28, height: 28).contentShape(Rectangle())
+            }.accessibilityLabel("Actions for \(row.id.fileName)").help("Show file actions (→)")
+        }.buttonStyle(.plain).padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 8)
+            .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
+    }
+
+    private func commandRow(_ command: QuickOpenCommand) -> some View {
+        let selected = search.selection == command.id
+        return Button { perform(command.id) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: command.symbol).frame(width: 18).foregroundStyle(.secondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(command.title).lineLimit(1).truncationMode(.middle)
+                    if !command.detail.isEmpty { Text(command.detail).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor).lineLimit(2) }
                 }
                 Spacer()
-                if row.item.isCloudOnly {
-                    Image(systemName: "icloud.and.arrow.down")
-                        .foregroundStyle(colors.mutedText.swiftUIColor)
-                        .accessibilityHidden(true)
-                } else if selected {
-                    Image(systemName: "return").accessibilityHidden(true)
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .contentShape(Rectangle())
-            .background(selected ? colors.selection.swiftUIColor : .clear, in: RoundedRectangle(cornerRadius: 8))
+                if !command.shortcut.isEmpty { Text(command.shortcut).foregroundStyle(.secondary).lineLimit(1) }
+                if selected { Image(systemName: "return").foregroundStyle(.secondary).accessibilityHidden(true) }
+            }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
+                .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func showActions(_ id: DocumentID) {
+        guard list.contains(.open(id)) else { return }
+        search.route = .actions(id)
+        focus = nil
+    }
+
+    private func back() {
+        switch search.route {
+        case .search: dismiss(); return
+        case let .actions(id): search.select(.open(id))
+        case .preview: preview.cancel(in: store.themes)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(row.id.fileName), \(displayLocation(row.id)), \(row.id.relativePath)" + (row.item.isCloudOnly ? ", in iCloud" : ""))
-        .accessibilityHint(row.item.isCloudOnly ? "Download and open" : "Open document in the reader")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .help(row.id.relativePath + (row.item.isCloudOnly ? " · Download from iCloud to open" : ""))
+        focus = nil
+        search.route = .search
     }
 
-    private func activate() {
-        if catalog().libraries.isEmpty { chooseFolder(); return }
-        search.submit(in: matches, open: open)
+    private func change(_ adjustment: QuickOpenAdjustment) {
+        search.route = .preview(adjustment)
+        preview.show(adjustment, in: store.themes)
     }
 
-    static func localMatchesHeader(for location: String) -> String {
-        "More matches in \(location)"
+    private func dismiss() { store.isQuickOpenPresented = false }
+
+    private func submit() {
+        search.submit(in: list, perform: run)
     }
+
+    private func perform(_ action: QuickOpenAction) {
+        guard list.contains(action) else { return }
+        run(action)
+    }
+
+    private func run(_ action: QuickOpenAction) {
+        guard store.isQuickOpenPresented else { return }
+        switch action {
+        case let .open(id): store.openQuickOpenResult(id)
+        case let .heading(_, heading): dismiss(); store.jumpToHeading(heading)
+        case .headings: search.query = "#"; focus = .search
+        case .newNote: dismiss(); store.beginCreation(.note)
+        case .chooseFolder: store.chooseFolderAfterQuickOpen = true; dismiss()
+        case let .searchText(query):
+            dismiss()
+            store.isDistractionFree = false
+            if query.isEmpty {
+                store.startTextSearch(filterFocused: false)
+            } else {
+                store.replaceSearchQuery(query, scope: search.scope == .local ? library.map(FullTextSearchScope.library) : .allLibraries)
+            }
+            focusSearch()
+        case let .settings(tab): settings(tab); dismiss()
+        case let .preview(adjustment): change(adjustment)
+        }
+    }
+
+    static func canShowActions(query: String, text: String, selection: NSRange) -> Bool {
+        query == text && selection.length == 0 && selection.location == text.utf16.count
+    }
+
+    static func localMatchesHeader(for location: String) -> String { "More matches in \(location)" }
 }

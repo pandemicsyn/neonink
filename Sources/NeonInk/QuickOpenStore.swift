@@ -34,13 +34,6 @@ struct QuickOpenMatches {
         preferred.flatMap { id in rows.first { $0.id == id } } ?? rows.dropFirst(outsideCount).first
     }
 
-    /// Only the explicit expansion button may lift a restriction. A disappearing
-    /// item must never redirect Return to a different document mid-keystroke.
-    func activationTarget(displayed: DocumentID?) -> DocumentID? {
-        guard let displayed, rows.contains(where: { $0.id == displayed }) else { return nil }
-        return displayed
-    }
-
     init(query: String, scope: QuickOpenScope, library: UUID?, libraries: [LibraryRecord], catalog: [UUID: [DocumentItem]], locations: DocumentLocations? = nil) {
         let local = scope == .all ? nil : library
         let first = QuickOpenEngine.search(query: query, libraries: libraries, documentsByLibrary: catalog, scopeLibraryID: local)
@@ -105,24 +98,200 @@ struct QuickOpenMatches {
 @MainActor @Observable final class QuickOpenStore {
     var query = ""
     var scope: QuickOpenScope = .automatic
-    private let cache = QuickOpenCache()
+    private let cache: QuickOpenCache
+
+    init(cache: QuickOpenCache = QuickOpenCache()) { self.cache = cache }
+
+    var route = QuickOpenRoute.search
+    var selection: QuickOpenAction?
+    private var userSelected = false
+
+    func reconcile(_ results: QuickOpenList, reset: Bool = false) {
+        if !reset, userSelected, let selection, results.contains(selection) { return }
+        selection = results.first
+        userSelected = false
+    }
+
+    func select(_ action: QuickOpenAction?) {
+        selection = action
+        userSelected = action != nil
+    }
+
+    @ObservationIgnored private var recentRevision: Int?
+    @ObservationIgnored private var recent: [QuickOpenResult] = []
+    @ObservationIgnored private var remaining: [QuickOpenResult] = []
+    @ObservationIgnored private var headingSource: String?
+    @ObservationIgnored private var headingDialect: MarkdownDialect?
+    @ObservationIgnored private var editorOutline: [OutlineHeading] = []
 
     func matches(in catalog: QuickOpenCatalog) -> QuickOpenMatches {
         cache.matches(query: query, scope: scope, catalog: catalog)
     }
 
-    var id: DocumentID?
-
-    func move(by delta: Int, in matches: QuickOpenMatches) -> DocumentID? {
-        guard let selected = matches.selectedRow(preferred: id),
-              let index = matches.rows.firstIndex(where: { $0.id == selected.id }) else { return nil }
-        let next = M2KeyboardNavigation.movedIndex(current: index, delta: delta, count: matches.rows.count)
-        id = matches.rows[next].id
-        return id
+    @discardableResult func move(by delta: Int, in list: QuickOpenList) -> QuickOpenAction? {
+        select(list.move(from: selection, by: delta))
+        return selection
     }
 
-    func submit(in matches: QuickOpenMatches, open: (DocumentID) -> Void) {
-        guard let target = matches.activationTarget(displayed: id) else { return }
-        open(target)
+    /// A removed match must never redirect Return to a different document or
+    /// command. Recheck the exact selection when its action fires.
+    func submit(in list: QuickOpenList, perform: (QuickOpenAction) -> Void) {
+        guard let selection, list.contains(selection) else { return }
+        perform(selection)
+    }
+}
+
+struct QuickOpenSection {
+    let title: String
+    var files: ArraySlice<QuickOpenResult> = []
+    var commands: [QuickOpenCommand] = []
+
+    var count: Int { files.count + commands.count }
+
+    func index(of action: QuickOpenAction) -> Int? {
+        if case let .open(id) = action, let index = files.firstIndex(where: { $0.id == id }) {
+            return index - files.startIndex
+        }
+        return commands.firstIndex(where: { $0.id == action }).map { files.count + $0 }
+    }
+
+    subscript(index: Int) -> QuickOpenAction {
+        index < files.count ? .open(files[files.startIndex + index].id) : commands[index - files.count].id
+    }
+}
+
+struct QuickOpenList {
+    var sections: [QuickOpenSection] = []
+    var preferred: QuickOpenAction?
+    var message: String?
+    var canExpand = false
+
+    var first: QuickOpenAction? { preferred ?? sections.first(where: { $0.count > 0 })?[0] }
+
+    mutating func addActions(_ commands: [QuickOpenCommand]) {
+        var actions: [QuickOpenCommand] = []
+        var settings: [QuickOpenCommand] = []
+        for item in commands {
+            if case .settings = item.id { settings.append(item) }
+            else { actions.append(item) }
+        }
+        if settings.count == 1, settings[0].id == .settings(nil) {
+            actions += settings
+            settings = []
+        }
+        if !actions.isEmpty { sections.append(.init(title: "Actions", commands: actions)) }
+        if !settings.isEmpty { sections.append(.init(title: "Settings", commands: settings)) }
+    }
+
+    func contains(_ action: QuickOpenAction) -> Bool {
+        sections.contains { $0.index(of: action) != nil }
+    }
+
+    func move(from action: QuickOpenAction?, by delta: Int) -> QuickOpenAction? {
+        guard let action else { return first }
+        var offset = 0
+        for section in sections {
+            if let index = section.index(of: action) {
+                var next = M2KeyboardNavigation.movedIndex(current: offset + index, delta: delta, count: sections.reduce(0) { $0 + $1.count })
+                for group in sections {
+                    if next < group.count { return group[next] }
+                    next -= group.count
+                }
+            }
+            offset += section.count
+        }
+        return first
+    }
+}
+
+@MainActor extension QuickOpenStore {
+    static func canShowHeadings(in store: AppStore) -> Bool {
+        guard store.noteDrafts.active == nil, !store.isPresentingWhatsNew, !store.researchCoversReader,
+              let document = store.loadedDocument else { return false }
+        return document.canRenderRichMarkdown && document.id == store.currentDocumentID && (!store.showSourceView || store.sourceEditor.isEditing)
+    }
+
+    func list(in store: AppStore) -> QuickOpenList {
+        guard route == .search else { return QuickOpenList() }
+        let input = QuickOpenQuery(query)
+        let document = store.loadedDocument
+        let hasOutline = Self.canShowHeadings(in: store)
+        if input.mode == .headings {
+            guard hasOutline, let document else { return QuickOpenList(message: "Open a Markdown note to jump to a heading.") }
+            let outline: [OutlineHeading]
+            if store.sourceEditor.isEditing {
+                let source = store.sourceEditor.text
+                if headingSource != source || headingDialect != document.dialect {
+                    headingSource = source
+                    headingDialect = document.dialect
+                    editorOutline = SourceHeadingExtractor.readerHeadings(in: source, dialect: document.dialect).map {
+                        OutlineHeading(index: $0.index, level: $0.level, title: $0.title, slug: OutlineHeading.makeSlug(from: $0.title), headingPath: $0.headingPath)
+                    }
+                }
+                outline = editorOutline
+            } else { outline = document.outline }
+            let hits = input.headings(in: document.id, outline: outline)
+            if hits.isEmpty { return QuickOpenList(message: outline.isEmpty ? "This note has no headings." : "No matching headings") }
+            return QuickOpenList(sections: [.init(title: document.id.fileName, commands: hits)])
+        }
+
+        let catalog = store.quickOpenCatalog
+        let online = catalog.libraries.contains { !catalog.offlineLibraryIDs.contains($0.id) }
+        let commands = input.commands(appearance: store.themes.appearance, current: store.activeThemeSnapshot.theme,
+                                      canCreate: store.canBeginCreation && store.creation == nil && !store.organizingItem,
+                                      canSearch: online, hasDocument: hasOutline, writingDetail: { store.quickOpenWritingDetail(for: input.text) })
+        var list = QuickOpenList()
+        if input.mode == .commands {
+            if commands.isEmpty { list.message = "No matching actions" }
+            list.addActions(commands)
+            return list
+        }
+        let results = matches(in: catalog)
+        let rows = results.rows
+        if catalog.libraries.isEmpty {
+            if !input.text.isEmpty { list.preferred = commands.first?.id }
+            list.sections.append(.init(title: "Libraries", commands: [.init(id: .chooseFolder, title: "Choose a Folder…", symbol: "folder.badge.plus")]))
+        } else if rows.isEmpty {
+            let offline = !online || (scope != .all && catalog.libraryID.map(catalog.offlineLibraryIDs.contains) == true)
+            list.message = offline ? "Library offline" : input.text.isEmpty ? "No documents here yet" : "No matching names or paths"
+            list.canExpand = results.canExpand
+        } else if input.text.isEmpty {
+            if recentRevision != cache.computationCount {
+                var seen = Set<DocumentID>()
+                let history = store.backHistory.reversed().map(\.documentID)
+                    + store.forwardHistory.reversed().map(\.documentID)
+                    + [store.currentDocumentID].compactMap { $0 }
+                let wanted = history.filter { seen.insert($0).inserted }
+                var available: [DocumentID: QuickOpenResult] = [:]
+                if !seen.isEmpty {
+                    for row in rows where seen.contains(row.id) { available[row.id] = row }
+                }
+                recent = Array(wanted.lazy.compactMap { available[$0] }.prefix(3))
+                let ids = Set(recent.map(\.id))
+                remaining = ids.isEmpty ? rows : rows.filter { !ids.contains($0.id) }
+                recentRevision = cache.computationCount
+            }
+            let top = recent.isEmpty ? remaining.prefix(3) : recent[...]
+            list.sections.append(.init(title: recent.isEmpty ? "Files" : "Recent Notes", files: top))
+        } else {
+            if results.outsideCount > 0 {
+                list.sections.append(.init(title: "Exact filename elsewhere", files: rows.prefix(results.outsideCount)))
+            }
+            let title = results.outsideCount > 0 ? QuickOpenSheet.localMatchesHeader(for: catalog.libraryID.map(store.libraryLabel) ?? "All Libraries") : results.isElsewhere ? "Elsewhere" : "Files"
+            list.sections.append(.init(title: title, files: rows.dropFirst(results.outsideCount)))
+            list.preferred = results.selectedRow(preferred: nil).map { .open($0.id) }
+        }
+        let actions = catalog.libraries.isEmpty ? commands.filter { $0.id != .chooseFolder } : commands
+        if !actions.isEmpty {
+            if online, !list.canExpand, !input.text.isEmpty { list.message = nil }
+            list.addActions(actions)
+        }
+        if input.text.isEmpty {
+            let rest = remaining.dropFirst(recent.isEmpty ? 3 : 0)
+            if !rows.isEmpty, !rest.isEmpty { list.sections.append(.init(title: "More Files", files: rest)) }
+        } else if online {
+            list.sections.append(.init(title: "Search", commands: [.init(id: .searchText(input.text), title: "Search text for “\(input.text)”", symbol: "magnifyingglass")]))
+        }
+        return list
     }
 }

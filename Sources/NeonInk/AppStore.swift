@@ -423,6 +423,7 @@ public final class AppStore {
 
     var showsTagBrowser = false
     public var isQuickOpenPresented: Bool = false
+    @ObservationIgnored weak var editorAfterQuickOpen: NSTextView?
     var chooseFolderAfterQuickOpen = false
     var showsKeyboardHelp = false
     var showsVaultImport = false
@@ -438,6 +439,7 @@ public final class AppStore {
 
     func openQuickOpenResult(_ id: DocumentID) {
         isQuickOpenPresented = false
+        if researchCoversReader { closeResearch(restore: false) }
         openDocument(id)
     }
 

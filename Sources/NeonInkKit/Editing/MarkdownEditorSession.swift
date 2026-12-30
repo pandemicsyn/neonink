@@ -241,6 +241,14 @@ public final class MarkdownEditorSession {
     @ObservationIgnored private let nowProvider: @Sendable () -> Date
 
     @ObservationIgnored private var activeDocument: ActiveDocumentContext?
+    package var editingFileIdentity: FilesystemIdentity? { activeDocument?.baseFilesystemIdentity }
+
+    /// Proof of a single transition for a selection held across autosave.
+    /// The reader's pending receipts can disappear before a sheet closes.
+    @ObservationIgnored package private(set) var lastEditorWrite: (
+        generation: UInt64, sequence: UInt64, previous: String, previousIdentity: FilesystemIdentity,
+        revision: String, identity: FilesystemIdentity
+    )?
     @ObservationIgnored private var comparedDiskState: DiskDocumentSnapshot?
     @ObservationIgnored private var pendingRecoverableDraft: PendingRecoverableDraft?
 
@@ -1960,6 +1968,14 @@ public final class MarkdownEditorSession {
             }
 
             externalRefreshToken += 1
+
+            lastEditorWrite = nil
+            if !isConflictReviewSave, let previous = currentActive.baseFilesystemIdentity,
+               writeResult.previousRevision == currentActive.baseRevision,
+               let identity = writeResult.filesystemIdentity,
+               SourceTextCodec.utf8BytesEqual(text, savedEditorText) {
+                lastEditorWrite = (saveGeneration, localEditSequence, currentActive.baseRevision, previous, writeResult.revision, identity)
+            }
 
             currentActive.baseRawData = savedData
             currentActive.baseRevision = writeResult.revision

@@ -247,16 +247,22 @@ final class WorkspaceNavigationTests: XCTestCase {
         store.documentsByLibrary = [field.id: [local], studio.id: [other]]
         store.quickOpen()
         let cache = QuickOpenCache()
-        let cursor = QuickOpenStore()
+        let cursor = QuickOpenStore(cache: cache)
+        cursor.query = "Prints"
         func results() -> QuickOpenMatches {
             cache.matches(query: "Prints", scope: .automatic, catalog: store.quickOpenCatalog)
         }
-        cursor.id = results().selectedRow(preferred: nil)?.id
-        XCTAssertEqual(cursor.id, local.id)
-        let submit = { cursor.submit(in: results(), open: store.openQuickOpenResult) }
+        cursor.selection = cursor.list(in: store).first
+        XCTAssertEqual(cursor.selection, .open(local.id))
+        let submit = {
+            cursor.submit(in: cursor.list(in: store)) { action in
+                guard case let .open(id) = action else { return XCTFail("Don’t run another action.") }
+                store.openQuickOpenResult(id)
+            }
+        }
         for _ in 0..<20 {
-            XCTAssertEqual(cursor.move(by: -1, in: results()), other.id)
-            XCTAssertEqual(cursor.move(by: 1, in: results()), local.id)
+            XCTAssertEqual(cursor.move(by: -1, in: cursor.list(in: store)), .open(other.id))
+            XCTAssertEqual(cursor.move(by: 1, in: cursor.list(in: store)), .open(local.id))
         }
         XCTAssertEqual(cache.computationCount, 1)
 
@@ -347,20 +353,28 @@ final class WorkspaceNavigationTests: XCTestCase {
             QuickOpenMatches(query: "Prints", scope: .local, library: field.id, libraries: [field, studio],
                              catalog: [field.id: items, studio.id: [elsewhere]])
         }
+        let cursor = QuickOpenStore()
+        func activate(_ matches: QuickOpenMatches, displayed: DocumentID?) -> DocumentID? {
+            cursor.selection = displayed.map(QuickOpenAction.open)
+            let list = QuickOpenList(sections: [.init(title: "Files", files: matches.rows[...])])
+            var opened: DocumentID?
+            cursor.submit(in: list) { if case let .open(id) = $0 { opened = id } }
+            return opened
+        }
         let original = local([first, second])
         let displayed = original.selectedRow(preferred: second.id)?.id
-        XCTAssertEqual(original.activationTarget(displayed: displayed), second.id)
+        XCTAssertEqual(activate(original, displayed: displayed), second.id)
 
         let refreshed = local([first])
-        XCTAssertNil(refreshed.activationTarget(displayed: displayed))
+        XCTAssertNil(activate(refreshed, displayed: displayed))
         let replacement = refreshed.selectedRow(preferred: second.id)?.id
-        XCTAssertEqual(refreshed.activationTarget(displayed: replacement), first.id)
+        XCTAssertEqual(activate(refreshed, displayed: replacement), first.id)
 
         let empty = local([])
         XCTAssertTrue(empty.canExpand)
         XCTAssertNil(empty.selectedRow(preferred: nil))
-        XCTAssertNil(empty.activationTarget(displayed: nil))
-        XCTAssertNil(empty.activationTarget(displayed: elsewhere.id))
+        XCTAssertNil(activate(empty, displayed: nil))
+        XCTAssertNil(activate(empty, displayed: elsewhere.id))
     }
 
     func testFilterMovesIntoTextSearchAndEscapesBackWithoutOpeningFiles() throws {

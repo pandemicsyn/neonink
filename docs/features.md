@@ -59,7 +59,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 - Open **Exclusions…** to preview which documents a folder name or pattern would hide from scanning, search, Inbox checks and agents. Paths start at the library folder. Use **Add Rule** or **Update Rule** before saving. Custom rules appear first. Expand **Default rules** to inspect the built-in exclusions. Removing rules can make current and future files visible. Cancel leaves your settings unchanged, and saving never edits source files.
 - Watch for external changes and remember each library’s last open document and reading position.
 - Use **Filter names and paths** for the current list, **Search text** (`⌥⌘F`) for passages and **Find** (`⌘F`) for the open document.
-- In **Quick Open** (`⌘K`), use the arrow keys to select a file. Check its full path at the bottom, then press Return to open it. Libraries with the same name show enough of the parent path to tell them apart.
+- In [Quick Open](#quick-open) (`⌘K`), use the arrow keys to select a file. Check the library and folder, then press Return to open it. Libraries with the same name show enough of the parent path to tell them apart.
 - **Search text** lets you type just the start of the last word. Try `roll` to find “rollback” and “rollout”, or `release pla` to find “release plan”. Earlier words must match in order with no words in between.
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Identical mentions in one note are numbered in reading order. Select a reference to jump to that link, then use Back to return to your paragraph and restore the filter and selected reference in Backlinks. If the source changed or the rendered links don’t match the index, Neon Ink opens the source at the recorded heading when available and skips the highlight.
@@ -70,6 +70,17 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 - Stars stay in local app data, outside your folders and private from agents. They follow files and folders you move or rename in Neon Ink. Copies start without a star. Offline and excluded documents stay out of the list. Removing a library clears its stars. If another editor replaces a file when saving, you may need to star it again.
 - Save searches as [smart collections](#tags-and-smart-collections).
 - **Future ideas.** Recents, YAML frontmatter filters, broken-link and unlinked-mention discovery, templates, daily notes and global quick capture.
+
+### Quick Open
+
+Press `⌘K` to pick up a recent note or type part of a filename or folder. Press Return to open the selected file, or `⌘Return` to show it in Finder. If you want to find a phrase inside your notes, choose **Search text** below the matches.
+
+- **Take a look first.** Choose **Actions** beside the selected note, or press → at the end of your search. Check the preview, copy a link or add a thought. Review the addition before appending it. Press `⌘Z` in the editor to undo it.
+- **Link two notes.** In Live or Source, select a few words in a paragraph or place the cursor where the link should go. Press `⌘K`, find the other note and open its actions. Choose **Insert Link…** to preview the change. Links within a library use the file’s relative path. Links between libraries open in Neon Ink.
+- **Catch up.** When an earlier version is available, **Compare with Last Read** shows what changed. You decide whether to approve a change or resolve a comment.
+- **Jump to a section.** Type `#` followed by part of a heading in the open note. Select the section and press Return.
+- **Find a setting.** Try `>writing` or `>settings`. The `>` shows just the actions, even if you have a note called Settings. Choose a result to open that part of Settings.
+- **Try a different look.** Type `set text to 20 pt` or `>theme`. Use ← and → to preview changes. Choose **Apply** to keep the new look or press Escape to bring the previous one back.
 
 ### iCloud Drive
 

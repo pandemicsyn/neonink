@@ -974,6 +974,7 @@ struct MainContentView: View {
     @State private var columns = WorkspaceColumns()
     @State private var isNarrow = false
     @State private var workspaceWidth: CGFloat = 0
+    @State private var quickOpenSettings: NeonInkSettingsTab?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
 
@@ -1190,24 +1191,25 @@ struct MainContentView: View {
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
+            if let editor = store.editorAfterQuickOpen {
+                store.editorAfterQuickOpen = nil
+                if store.sourceEditor.readingPosition.view === editor, !editor.isHiddenOrHasHiddenAncestor {
+                    editor.window?.makeFirstResponder(editor)
+                }
+            }
+            if let tab = quickOpenSettings {
+                quickOpenSettings = nil
+                presentSettings(tab: tab)
+            }
             if store.chooseFolderAfterQuickOpen {
                 store.chooseFolderAfterQuickOpen = false
                 store.presentAddLibraryPanel()
             }
         }) {
-            QuickOpenSheet(
-                catalog: { store.quickOpenCatalog }, colors: store.activeColors,
-                libraryLabel: store.libraryLabel, displayLocation: store.displayLocation,
-                isCloudLibrary: { store.latestSnapshotsByLibrary[$0]?.isICloudDrive == true },
-                cancel: { store.isQuickOpenPresented = false },
-                chooseFolder: {
-                    store.chooseFolderAfterQuickOpen = true
-                    store.isQuickOpenPresented = false
-                },
-                searchText: { store.replaceSearchQuery($0, scope: $1) },
-                reveal: store.revealInFinder, open: store.openQuickOpenResult
-            )
-            .preferredColorScheme(store.preferredSwiftUIColorScheme)
+            QuickOpenSheet(store: store, width: workspaceWidth, settings: {
+                quickOpenSettings = $0 ?? coordinator.selectedSettingsTab
+            }, focusSearch: { coordinator.requestedPaneFocus = .search })
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
         .sheet(item: $store.linkSheet) { choice in
             LinkChoiceView(store: store, choice: choice)
