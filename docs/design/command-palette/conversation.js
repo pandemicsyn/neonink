@@ -47,7 +47,6 @@ const scenes = [
 
 let s;
 let book;
-let parked;
 let generation = 0;
 let command = '';
 const service = 'Codex · GPT-6 Luna';
@@ -63,7 +62,6 @@ function fresh() {
 
 function scene(name) {
   book = { prints: [], updated: false, localText: '', offsets: {} };
-  parked = null;
   s = fresh();
   switch (name) {
     case 'start':
@@ -446,7 +444,8 @@ function content() {
       <div class="document" ${floating ? 'inert' : ''}>${doc}
         ${docked ? btn('switch', ic('ask') + 'Conversation', 'switch') : ''}
         ${s.view === 'read' ? btn(s.peek ? 'unpeek' : 'resume', ic(s.peek ? 'back' : 'ask') +
-          (s.peek ? (s.peek === 'review' ? 'Back to preview' : 'Back to Print list') : s.thread.length ? 'Continue conversation' : 'Ask my notes'), 'resume') : ''}
+          (s.peek ? (s.peek === 'review' ? 'Back to preview' : 'Back to Print list') : s.earlier ? 'Continue earlier conversation' :
+            s.thread.length || s.text ? 'Continue conversation' : 'Ask my notes'), 'resume') : ''}
       </div>
       ${docked ? `<aside>${btn('switch', ic('paper') + 'Show ' + title[s.doc], 'switch')}${panel}</aside>` :
         panel ? `<div class="layer ${editing ? 'edits' : ''} ${s.view}">${panel}</div>` : ''}
@@ -484,6 +483,7 @@ function render(focus = '', status = '') {
 }
 
 function change(view, focus, status) {
+  if (view === 'ask') s.earlier = false;
   s.view = view;
   render(focus, status);
 }
@@ -539,6 +539,8 @@ function start(q) {
       s.markup = false;
       change('photo', '', 'Two versions found');
     } else {
+      // A spoken question becomes its own conversation until explicitly closed.
+      if (s.origin === 'editor') s.origin = 'ask';
       if (add) s.pending = q;
       s.thread.push(pair(q, add ? 'limited' : answer, add ? [] : used));
       change('ask', 'message', 'Answer ready');
@@ -547,23 +549,32 @@ function start(q) {
 }
 
 // The editor and a saved command get fresh access. The sample notebook survives both.
+function isSeparateRun() {
+  return ['command', 'editor', 'local'].includes(s.origin);
+}
+
 function separateRun(origin) {
-  const leadsBack = s.view === 'quick' || ['saved', 'applied'].includes(s.view);
-  if (leadsBack && (s.thread.length || s.text)) {
-    parked = { ...s, view: s.view === 'quick' && s.beforeQuick === 'ask' ? 'ask' : 'read' };
-  }
-  s = { ...fresh(), origin, thread: [], access: 'none' };
+  // A confirmation can start another command before the first one is dismissed.
+  const caller = isSeparateRun() ? s.previous : s;
+  const leadsBack = ['quick', 'saved', 'applied'].includes(s.view);
+  const previous = leadsBack && caller && (caller.thread.length || caller.text) ?
+    { ...caller, view: s.view === 'quick' && s.beforeQuick === 'ask' ? 'ask' : 'read' } : null;
+  s = { ...fresh(), origin, thread: [], access: 'none', previous };
+}
+
+function finishSeparateRun() {
+  if (!isSeparateRun()) return;
+  endAccess();
+  if (s.previous) s = s.previous;
+  else s.origin = 'ask';
 }
 
 function leaveRun(status, cancelled = false) {
-  if (['command', 'editor', 'local'].includes(s.origin)) endAccess();
-  if (parked) {
-    const destination = s.doc;
-    s = parked;
-    parked = null;
-    if (cancelled) return change(s.view, s.view === 'ask' ? 'message' : '', status);
-    s.doc = destination;
-  }
+  const destination = s.doc;
+  const goBack = cancelled && s.previous?.view === 'ask';
+  finishSeparateRun();
+  if (goBack) return returnThread();
+  if (!cancelled) s.doc = destination;
   s.dock = false;
   s.reading = false;
   change('read', '', status);
@@ -628,12 +639,14 @@ function runAction(cmd) {
       s.beforeQuick = s.view;
       return change('quick', 'find');
     case 'note':
+      finishSeparateRun();
       s.doc = value;
       s.home = value;
       s.dock = false;
       s.peek = false;
       return change('read');
     case 'prepare': {
+      finishSeparateRun();
       const query = $('find').value.trimStart().replace(/^\?/, '').trim();
       s.origin = 'typed';
       s.reading = false;
@@ -656,7 +669,7 @@ function runAction(cmd) {
       s.access = 'library';
       return s.text.trim() ? start(s.text) : returnThread();
     case 'revoke':
-      parked = null;
+      s.previous = null;
       endAccess();
       return change('offline');
     case 'passages': return change('passages');
@@ -769,9 +782,17 @@ function runAction(cmd) {
       s.dock = false;
       return change('read');
     case 'dismiss':
-      if (s.view === 'quick' && s.beforeQuick === 'ask') return returnThread();
-      if (s.view === 'quick' && ['saved', 'applied'].includes(s.beforeQuick)) return change(s.beforeQuick);
-      if (s.view === 'ask') endAccess();
+      if (s.view === 'quick') {
+        if (s.beforeQuick === 'ask') return returnThread();
+        return change(s.beforeQuick || 'read');
+      }
+      if (s.view === 'ask') {
+        endAccess();
+        if (s.previous) {
+          s = s.previous;
+          s.earlier = true;
+        }
+      }
       return leaveRun('', s.view === 'again');
   }
 }
