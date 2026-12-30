@@ -1,5 +1,23 @@
 # Release notes
 
+## 1.0 beta 18
+
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
+
+### A little help choosing a model
+
+After you open your first folder, [writing setup](install.md#choose-your-models) explains what each tool does. Choose **Set up…** beside a tool. If you’re signed in or have added an OpenRouter key, you may see a suggested model. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
+
+You can pick a different model for each tool or skip setup. Only the tools you choose turn on when you save. Already using Neon Ink? Change your models anytime in **Settings → Writing**.
+
+### Explore at your own pace
+
+The welcome music fades as you move into writing setup. You can pause the northern lights on either screen.
+
+Add [Field Notes](install.md#try-quick-open-with-field-notes) alongside your own library during setup or later from **Help → Getting Started…**. The guided tour is gone. Open a sample note and press **⌘K** to try Quick Open for yourself.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.18
+
 ## 1.0 beta 17
 
 **Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
