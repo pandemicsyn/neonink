@@ -76,6 +76,15 @@ struct QuickOpenTextInput {
                       let storage = view.textStorage, NSMaxRange(selected) <= storage.length else { throw Failure.selection }
                 guard view.foldFilter?.hidden.contains(where: { $0.overlaps(selected.location..<NSMaxRange(selected)) }) != true else { throw Failure.folded }
                 text = storage.mutableString.substring(with: selected)
+                // A drag can start at the first word of a nested item.
+                // Recover just its missing indentation for local lists,
+                // keeping the selection sent to a model exactly as seen.
+                let line = storage.mutableString.lineRange(for: NSRange(location: selected.location, length: 0))
+                if line.location < selected.location, text.contains(where: \.isNewline) {
+                    let prefix = storage.mutableString.substring(with: NSRange(location: line.location, length: selected.location - line.location))
+                    let indent = prefix.prefix { $0 == " " || $0 == "\t" }
+                    if !indent.isEmpty { checklist = String(indent) + text }
+                }
                 range = selected
             } else {
                 text = session.text

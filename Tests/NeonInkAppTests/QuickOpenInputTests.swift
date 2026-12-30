@@ -191,6 +191,14 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertEqual(checklist, "    - [ ] Lens\n        - [ ] Cap\n    - [ ] Camera")
         XCTAssertEqual(QuickOpenChecklist.standalone(checklist), "- [ ] Lens\n    - [ ] Cap\n- [ ] Camera")
         XCTAssertEqual(QuickOpenChecklist.standalone("\t- [x] Cap\n- [ ] Camera"), "- [x] Cap\n- [ ] Camera")
+        for start in ["Lens", "  - Lens"] {
+            let offset = (source as NSString).range(of: start).location
+            let partial = NSRange(location: offset, length: source.utf16.count - offset)
+            view.setSelectedRange(partial)
+            let input = try QuickOpenTextInput.capture(.selection, in: store)
+            XCTAssertEqual(input.text, (source as NSString).substring(with: partial))
+            XCTAssertEqual(QuickOpenChecklist.standalone(QuickOpenChecklist.render(input.checklistText)), "- [ ] Lens\n    - [ ] Cap\n- [ ] Camera")
+        }
         view.setSelectedRange(range)
         let selection = try QuickOpenTextInput.capture(.selection, in: store)
         view.setSelectedRange(NSRange(location: 0, length: 2))
