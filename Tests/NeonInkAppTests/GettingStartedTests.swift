@@ -88,7 +88,7 @@ final class GettingStartedTests: XCTestCase {
         XCTAssertEqual(store.noteDestination(for: nil)?.library.displayName, "Journal")
     }
 
-    func testTourUsesRealSampleIDsAndNeverGrantsAccessToTheExample() async throws {
+    func testAddingFieldNotesKeepsThePersonalLibrarySelectedAndSamplePrivate() async throws {
         let (store, base) = try workspace()
         defer { store.shutdownMonitoring() }
         let personal = base.appending(path: "Field Notes")
@@ -97,58 +97,49 @@ final class GettingStartedTests: XCTestCase {
         let home = try XCTUnwrap(store.addChosenLibrary(url: personal))
         store.finishWritingSetup(includeSample: true)
         await store.welcomeFlow.preparation?.value
-        let tour = try XCTUnwrap(store.welcomeFlow.tour, store.statusBanner?.message ?? "")
-        let sample = try XCTUnwrap(store.sampleLibrary)
-        XCTAssertEqual(tour.sampleID, sample.id)
-        XCTAssertEqual(tour.homeID, home.id)
+        let sample = try XCTUnwrap(store.sampleLibrary, store.statusBanner?.message ?? "")
+        let plan = DocumentID(libraryID: sample.id, relativePath: "Iceland/Shoot-Plan.md")
+        let aurora = DocumentID(libraryID: sample.id, relativePath: "Iceland/Aurora.md")
+        XCTAssertNil(store.welcomeFlow.setupLibraryID)
+        XCTAssertEqual(store.selectedSidebar, .library(home.id))
+        XCTAssertNil(store.currentDocumentID)
+        XCTAssertEqual(store.noteDestination(for: nil)?.library.id, home.id)
+        XCTAssertFalse(store.isQuickOpenPresented)
+        XCTAssertEqual(store.quickOpenCatalog.libraries.map(\.id), [home.id])
+        guard case .loaded(let snapshot) = store.persistence.loadResult() else { return XCTFail("Missing workspace") }
+        XCTAssertEqual(snapshot.selectedSidebar, .library(home.id))
+        XCTAssertNil(snapshot.currentDocument)
+        XCTAssertEqual(snapshot.libraries.first(where: \.isSample)?.id, sample.id)
         XCTAssertEqual(store.libraries.map(\.id), [home.id, sample.id])
         XCTAssertEqual(store.libraryLabel(for: home.id), "Field Notes")
         XCTAssertEqual(store.libraryLabel(for: sample.id), "Field Notes (Sample)")
-        XCTAssertEqual(store.selectedSidebar, .library(sample.id))
-        try await waitFor { store.loadedDocument?.id == tour.aurora && store.documentsByLibrary[sample.id] != nil }
-        XCTAssertEqual(store.welcomeFlow.tour?.step, .find)
-        XCTAssertFalse(store.showSourceView)
+        try await waitFor { store.documentsByLibrary[sample.id] != nil && store.documentsByLibrary[home.id]?.count == 1 }
+        store.selectSidebar(.library(sample.id))
         XCTAssertNil(store.noteDestination(for: nil))
         XCTAssertEqual(store.searchLibraryOptions.map(\.id), [home.id])
         XCTAssertEqual(try store.mcpAccessStore.accessLevel(for: sample.id), .off)
         XCTAssertFalse(store.setMCPAccessLevel(.readWrite, for: sample.id))
         XCTAssertThrowsError(try store.mcpAccessStore.setAccessLevel(.readOnly, for: sample.id, matching: sample))
         XCTAssertThrowsError(try store.suggestionService.configureUtility(WritingChoice(kind: .codex), libraries: [sample.id]))
-        XCTAssertNil(store.savedCommandDestination(for: tour.plan))
-        XCTAssertFalse(store.canToggleFavorite(tour.aurora))
-        store.toggleFavorite(tour.aurora)
-        XCTAssertNil(store.favorites[tour.aurora])
+        XCTAssertNil(store.savedCommandDestination(for: plan))
+        XCTAssertFalse(store.canToggleFavorite(aurora))
+        store.toggleFavorite(aurora)
+        XCTAssertNil(store.favorites[aurora])
         let search = QuickOpenStore()
-        for query in ["? where is my packing list", ">Settings", "/Commands"] {
-            search.query = query
-            XCTAssertTrue(search.list(in: store).sections.allSatisfy { $0.commands.isEmpty })
-        }
         search.query = "Shoot-Plan"
-        let results = search.list(in: store)
-        XCTAssertEqual(results.first, .open(tour.plan))
-        XCTAssertEqual(results.sections.flatMap(\.files).map(\.id), [tour.plan])
+        XCTAssertEqual(search.list(in: store).first, .open(plan))
         store.quickOpen()
         XCTAssertTrue(store.isQuickOpenPresented)
-        store.openQuickOpenResult(tour.plan)
-        try await waitFor { store.loadedDocument?.id == tour.plan }
-        XCTAssertEqual(store.welcomeFlow.tour?.step, .ask)
+        store.openQuickOpenResult(plan)
+        try await waitFor { store.loadedDocument?.id == plan }
         store.quickOpen()
-        XCTAssertFalse(store.isQuickOpenPresented)
-        XCTAssertTrue(store.showsSampleQuestion)
-        store.openTourSource(tour.watch)
-        try await waitFor { store.loadedDocument?.id == tour.watch }
-        XCTAssertEqual(store.welcomeFlow.tour?.step, .finished)
-        XCTAssertFalse(store.showsSampleQuestion)
-        store.saveImmediately()
-        guard case .loaded(let snapshot) = store.persistence.loadResult() else { return XCTFail("Missing workspace") }
-        XCTAssertEqual(snapshot.selectedSidebar, .library(home.id))
-        XCTAssertNil(snapshot.currentDocument)
-        XCTAssertEqual(snapshot.libraries.first(where: \.isSample)?.id, sample.id)
-        store.finishFieldNotesTour()
-        XCTAssertNil(store.welcomeFlow.tour)
-        XCTAssertEqual(store.selectedSidebar, .library(home.id))
-        XCTAssertTrue(store.backHistory.allSatisfy { $0.documentID.libraryID != sample.id })
-        try await waitFor { store.documentsByLibrary[home.id]?.count == 1 }
+        XCTAssertTrue(store.isQuickOpenPresented)
+        search.query = "? Which frame did we keep?"
+        XCTAssertEqual(search.list(in: store).first, .ask("Which frame did we keep?"))
+        search.query = ">settings"
+        XCTAssertFalse(search.list(in: store).sections.flatMap(\.commands).isEmpty)
+        store.isQuickOpenPresented = false
+        search.query = "Shoot-Plan"
         store.selectSidebar(.allLibraries)
         XCTAssertEqual(store.visibleDocuments.map(\.libraryID), [home.id])
         XCTAssertEqual(store.connectedDocumentCount, 1)
@@ -157,7 +148,7 @@ final class GettingStartedTests: XCTestCase {
         XCTAssertEqual(try directorySnapshot(at: personal), before)
     }
 
-    func testHideAndReplayReuseEditedFilesAndNeverResurrectDeletedNotes() async throws {
+    func testHideAndReopenReuseEditedFilesAndNeverResurrectDeletedNotes() async throws {
         let (store, base) = try workspace()
         defer { store.shutdownMonitoring() }
         store.createFirstLibrary(at: base.appending(path: "Personal"))
@@ -166,23 +157,21 @@ final class GettingStartedTests: XCTestCase {
         let first = try XCTUnwrap(store.sampleLibrary)
         let plan = first.rootURL.appending(path: "Iceland/Shoot-Plan.md")
         let draft = try writeUTF8("My edits", to: "Iceland/Lagoon.md", in: first.rootURL)
-        store.finishFieldNotesTour()
         store.removeLibrary(id: first.id)
         await store.flushPendingLibraryRemovalCleanup()
         XCTAssertNil(store.sampleLibrary)
         XCTAssertTrue(FileManager.default.fileExists(atPath: plan.path))
-        store.startFieldNotesTour()
+        store.addFieldNotes()
         await store.welcomeFlow.preparation?.value
         let next = try XCTUnwrap(store.sampleLibrary)
         XCTAssertNotEqual(first.id, next.id)
         XCTAssertEqual(first.rootPath, next.rootPath)
         XCTAssertEqual(try String(contentsOf: draft, encoding: .utf8), "My edits")
-        XCTAssertNotNil(store.welcomeFlow.tour)
-        store.finishFieldNotesTour()
+        store.removeLibrary(id: next.id)
+        await store.flushPendingLibraryRemovalCleanup()
         try FileManager.default.removeItem(at: plan)
-        store.startFieldNotesTour()
+        store.addFieldNotes()
         await store.welcomeFlow.preparation?.value
-        XCTAssertNil(store.welcomeFlow.tour)
         XCTAssertEqual(store.libraries.count, 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: plan.path))
         XCTAssertEqual(store.selectedSidebar.libraryID, store.personalLibraries.first?.id)
@@ -202,15 +191,14 @@ final class GettingStartedTests: XCTestCase {
         XCTAssertEqual(store.welcomeFlow.sampleRecovery?.path, root.deletingLastPathComponent().path)
         XCTAssertEqual(try directorySnapshot(at: root), before)
         try FileManager.default.removeItem(at: root.deletingLastPathComponent())
-        store.startFieldNotesTour()
+        store.addFieldNotes()
         store.selectSidebar(.allLibraries)
         await store.welcomeFlow.preparation?.value
         XCTAssertEqual(store.selectedSidebar, .allLibraries)
-        XCTAssertNil(store.welcomeFlow.tour)
-        XCTAssertNil(store.sampleLibrary)
+        XCTAssertNotNil(store.sampleLibrary)
     }
 
-    func testExternalOpenRevealsTheNoteAndClearsSetupOrSampleSheets() async throws {
+    func testExternalOpenRevealsTheNoteAndClearsSetup() async throws {
         let (store, base) = try workspace()
         defer { store.shutdownMonitoring() }
         let personal = base.appending(path: "Personal")
@@ -221,18 +209,8 @@ final class GettingStartedTests: XCTestCase {
         store.openDocument(target)
         try await waitFor { store.loadedDocument?.id == target }
         XCTAssertNil(store.welcomeFlow.setupLibraryID)
-        store.startFieldNotesTour()
-        await store.welcomeFlow.preparation?.value
-        let tour = try XCTUnwrap(store.welcomeFlow.tour)
-        try await waitFor { store.loadedDocument?.id == tour.aurora }
-        store.openQuickOpenResult(tour.plan)
-        try await waitFor { store.loadedDocument?.id == tour.plan }
-        store.quickOpen()
-        XCTAssertTrue(store.showsSampleQuestion)
-        store.openDocument(target)
-        try await waitFor { store.loadedDocument?.id == target }
-        XCTAssertNil(store.welcomeFlow.tour)
-        XCTAssertFalse(store.showsSampleQuestion)
+        XCTAssertFalse(store.isQuickOpenPresented)
+        XCTAssertNil(store.sampleLibrary)
     }
 
     func testFreshSampleAfterRestorePreservesOldFolderAndSurvivesHiding() async throws {
@@ -245,30 +223,28 @@ final class GettingStartedTests: XCTestCase {
         store.presentReconnectPanel(for: old.id)
         XCTAssertEqual(store.welcomeFlow.sampleRecovery?.path, old.rootURL.deletingLastPathComponent().path)
         store.welcomeFlow.sampleRecovery = nil
-        store.finishFieldNotesTour()
         store.removeLibrary(id: old.id)
         await store.flushPendingLibraryRemovalCleanup()
         let edited = try writeUTF8("My edits", to: "Iceland/Lagoon.md", in: old.rootURL)
         let moved = old.rootURL.deletingLastPathComponent().appending(path: "Moved")
         try FileManager.default.moveItem(at: old.rootURL, to: moved)
         try FileManager.default.copyItem(at: moved, to: old.rootURL)
-        store.startFieldNotesTour()
+        store.addFieldNotes()
         await store.welcomeFlow.preparation?.value
         XCTAssertNotNil(store.welcomeFlow.sampleRecovery)
         XCTAssertNil(store.sampleLibrary)
-        store.startFieldNotesTour(freshCopy: true)
+        store.addFieldNotes(freshCopy: true)
         await store.welcomeFlow.preparation?.value
         let fresh = try XCTUnwrap(store.sampleLibrary)
         XCTAssertNotEqual(fresh.rootPath, old.rootPath)
         XCTAssertNil(store.welcomeFlow.sampleRecovery)
         XCTAssertEqual(try String(contentsOf: edited, encoding: .utf8), "My edits")
-        store.finishFieldNotesTour()
         store.removeLibrary(id: fresh.id)
         await store.flushPendingLibraryRemovalCleanup()
         store.shutdownMonitoring()
         let reopened = AppStore(persistence: store.persistence, autoLaunchRestore: false, currentAppVersion: nil)
         defer { reopened.shutdownMonitoring() }
-        reopened.startFieldNotesTour()
+        reopened.addFieldNotes()
         await reopened.welcomeFlow.preparation?.value
         XCTAssertEqual(reopened.sampleLibrary?.rootPath, fresh.rootPath)
     }

@@ -128,10 +128,10 @@ struct WritingSetupView: View {
             row(.voice, "waveform", Color(red: 0.84, green: 0.67, blue: 1), "Edit an open note by speaking.", compact)
             Label("Dictation works on this Mac without a service.", systemImage: "mic")
                 .foregroundStyle(detail).padding(.top, 11)
-            Toggle(isOn: $draft.includeTour) {
+            Toggle(isOn: $draft.includeSample) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Add Field Notes for a two-step tour").fontWeight(.semibold)
-                    Text("A separate sample library. Hide it anytime.").foregroundStyle(detail)
+                    Text("Add Field Notes to the sidebar").fontWeight(.semibold)
+                    Text("A sample library to explore alongside your notes.").foregroundStyle(detail)
                 }
                 .padding(.leading, 5)
             }
@@ -150,11 +150,10 @@ struct WritingSetupView: View {
                 Spacer(minLength: 0)
                 if saving { ProgressView().controlSize(.small) }
                 if !draft.choices.isEmpty {
-                    Button(configured ? "Skip changes" : "Skip models") { finish(draft.includeTour) }.buttonStyle(.plain).foregroundStyle(detail)
+                    Button(configured ? "Skip changes" : "Skip models") { finish(draft.includeSample) }.buttonStyle(.plain).foregroundStyle(detail)
                 }
                 Button(action: save) {
-                    WritingSetupStyle.action(configured && draft.choices.isEmpty
-                        ? (draft.includeTour ? "Start tour" : "Open library") : draft.action)
+                    WritingSetupStyle.action(configured && draft.choices.isEmpty ? "Open library" : draft.action)
                 }
                 .buttonStyle(.plain).keyboardShortcut(.defaultAction)
                 .disabled(!draft.choices.values.allSatisfy(draft.available))
@@ -206,14 +205,14 @@ struct WritingSetupView: View {
 
     private func save() {
         guard !saving, draft.choices.values.allSatisfy(draft.available) else { return }
-        guard !draft.choices.isEmpty else { return finish(draft.includeTour) }
+        guard !draft.choices.isEmpty else { return finish(draft.includeSample) }
         saving = true
         failure = nil
         Task {
             defer { saving = false }
             do {
                 try await draft.save(to: store.suggestionService, library: library)
-                finish(draft.includeTour)
+                finish(draft.includeSample)
             } catch {
                 failure = error.localizedDescription
                 AccessibilityNotification.Announcement(error.localizedDescription).post()

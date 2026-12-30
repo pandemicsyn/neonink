@@ -1050,15 +1050,6 @@ extension AppStore {
         for path in plan.paths where expandedFolderIDs.remove(prefix + path) != nil {
             if let new = mapping[path] { expandedFolderIDs.insert(prefix + new) }
         }
-        if plan.action == .move, let note = welcomeFlow.tour?.origin.entry?.documentID,
-           note.libraryID == id, let path = mapping[note.relativePath] {
-            let renamed = [note: DocumentID(libraryID: id, relativePath: path)]
-            history.remap(renamed)
-            welcomeFlow.tour?.origin.entry?.remap(renamed)
-        }
-        if plan.action != .copy, case .folder(id, let path) = welcomeFlow.tour?.origin.sidebar, plan.paths.contains(path) {
-            welcomeFlow.tour?.origin.sidebar = mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id)
-        }
         if case .folder(id, let path) = selectedSidebar, plan.paths.contains(path) {
             reconcileSidebar(mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id))
             if path == plan.source, let moved = mapping[path], noteDrafts.active == nil, middlePane == .documents {

@@ -3,7 +3,7 @@ import NeonInkCore
 import NeonInkKit
 
 struct WritingSetupDraft {
-    var includeTour = true
+    var includeSample = false
     private(set) var choices: [WritingFeature: WritingChoice] = [:]
     private(set) var key = ""
     private(set) var keyRevision: UUID?
@@ -40,20 +40,16 @@ struct WritingSetupDraft {
 
     var summary: String {
         guard settled else { return "Checking sign-in… You can skip this step anytime." }
-        let ready = [SuggestionServiceKind.codex, .claude].filter {
-            if case .ready = accounts[$0] { return true }
-            return false
-        }
+        let ready = [SuggestionServiceKind.codex, .claude].filter { !tools($0).isEmpty }
         if !ready.isEmpty {
-            return "You’re signed in to " + ready.map(\.title).joined(separator: " and ") + ". Choose a tool or skip for now."
+            return "You’re signed in to " + ready.map(\.title).joined(separator: " and ") + ". Choose a default model for each tool you’d like to use."
         }
         if accounts[.codex] == .unsupported { return "You’re signed in to Codex, but no supported models are available. Try updating Codex." }
-        return "Choose a tool to get started, or skip for now."
+        return "Choose a default model for each tool you’d like to use. You can also set this up later in Settings → Writing."
     }
 
     var action: String {
-        if choices.isEmpty { return includeTour ? "Skip models and start tour" : "Open without models" }
-        return includeTour ? "Save and start tour" : "Save and open library"
+        choices.isEmpty ? "Open without models" : "Save and open library"
     }
 
     func tools(_ kind: SuggestionServiceKind) -> [String] {

@@ -125,7 +125,7 @@ final class WritingSetupTests: XCTestCase {
 
     func testSuggestionsNeverOptInOrOverwriteChoices() {
         var draft = WritingSetupDraft()
-        XCTAssertTrue(draft.includeTour)
+        XCTAssertFalse(draft.includeSample)
         XCTAssertTrue(draft.choices.isEmpty)
         draft.accounts[.codex] = .ready(models: ["unsupported", "gpt-6-sol"])
         let sol = WritingChoice(kind: .codex, tool: "gpt-6-sol")
@@ -150,8 +150,36 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertEqual(draft.choices[.utility], sol)
         XCTAssertFalse(draft.available(sol))
         draft.stage(nil, for: .utility)
-        draft.includeTour = false
         XCTAssertEqual(draft.action, "Open without models")
+    }
+
+    func testTwoSignInsStillRequireChoosingAndSavingEachTool() async throws {
+        let service = service()
+        let personal = library
+        var draft = WritingSetupDraft()
+        draft.accounts = [.codex: .ready(models: WritingChoice.options(.codex)), .claude: .ready(models: WritingChoice.options(.claude))]
+        XCTAssertTrue(draft.summary.contains("default model"))
+        XCTAssertTrue(draft.summary.contains("Codex and Claude Code"))
+        XCTAssertNil(draft.suggestion(for: .utility, savedKey: false))
+        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertFalse(draft.includeSample)
+        draft.includeSample = true
+        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertTrue(draft.choices.isEmpty)
+
+        service.alternateTools["sonnet"] = SetupProvider()
+        let selected = WritingChoice(kind: .claude, tool: "sonnet")
+        draft.stage(selected, for: .utility)
+        XCTAssertEqual(draft.action, "Save and open library")
+        XCTAssertNil(service.utilityChoice)
+        XCTAssertEqual(draft.suggestion(for: .voice, savedKey: false), selected)
+        try await draft.save(to: service, library: personal)
+        let saved = self.service()
+        saved.alternateTools["sonnet"] = SetupProvider()
+        XCTAssertEqual(saved.utilityChoice, selected)
+        XCTAssertTrue(saved.allowsUtility(in: personal.id))
+        XCTAssertNil(saved.autocomplete)
+        XCTAssertFalse(saved.voiceEnabled)
     }
 
     func testSaveOnlyGrantsChosenLibraryAndPreservesExistingTools() async throws {

@@ -908,8 +908,6 @@ struct LibraryActions: View {
 
     var body: some View {
         if library.isSample {
-            Button("Replay tour", systemImage: "play") { store.startFieldNotesTour() }
-                .disabled(store.personalLibraries.isEmpty || store.welcomeFlow.isPreparingSample)
             Button("Show in Finder", systemImage: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([library.rootURL])
             }

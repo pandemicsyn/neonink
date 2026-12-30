@@ -24,15 +24,11 @@ extension SavedCommandShortcut {
         !isQuickOpenPresented && welcomeFlow.setupLibraryID == nil
     }
 
-    var canOpenSavedCommands: Bool {
-        canPresentWorkspaceSheet && welcomeFlow.tour == nil
-    }
-
     /// SwiftUI can queue one sheet behind another. Don't let a shortcut run
     /// later, when that sheet closes. Views with their own sheets are covered
     /// by the window check when the action fires.
     var canPresentWorkspaceSheet: Bool {
-        canUseWorkspaceCommands && !showsGettingStarted && !showsSampleQuestion &&
+        canUseWorkspaceCommands && !showsGettingStarted &&
             creation == nil && !organizingItem && collectDraft == nil && choosingLibraryFor == nil && newNotePermit == nil &&
             !showsVaultImport && !showsBearImport && !showsKeyboardHelp && !showsTagBrowser && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
@@ -46,7 +42,7 @@ extension SavedCommandShortcut {
     }
 
     func manageSavedCommands() {
-        guard canOpenSavedCommands, itemReaderWindow?.attachedSheet == nil else { return }
+        guard canPresentWorkspaceSheet, itemReaderWindow?.attachedSheet == nil else { return }
         savedCommandRequest = .manage
         isQuickOpenPresented = true
     }
@@ -55,7 +51,7 @@ extension SavedCommandShortcut {
     /// and other windows can be in front while this menu is available.
     @discardableResult
     func runSavedCommand(_ id: UUID, shortcut: SavedCommandShortcut? = nil, event: NSEvent? = nil) -> Bool {
-        guard canOpenSavedCommands, let window = itemReaderWindow, window.isKeyWindow, window.attachedSheet == nil,
+        guard canPresentWorkspaceSheet, let window = itemReaderWindow, window.isKeyWindow, window.attachedSheet == nil,
               let command = savedCommands.commands.first(where: { $0.id == id }) else { return false }
         // A native menu can still hold the old button after a shortcut changes.
         if let shortcut, command.shortcut != shortcut { return false }
@@ -143,7 +139,7 @@ struct SavedCommandsMenu: View {
                     }
                 }
             }
-            .disabled(!store.canOpenSavedCommands)
+            .disabled(!store.canPresentWorkspaceSheet)
         }
     }
 }

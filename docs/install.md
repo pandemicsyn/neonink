@@ -38,20 +38,19 @@ After you pick your first library, you can set up any of these tools or skip the
 - **Autocomplete** sends nearby text from this library when you pause while typing.
 - **Write by Voice** works in your own libraries. The Field Notes sample stays private. When you finish speaking, it sends the transcript, full note, selection, cursor position and instructions. Regular dictation works on this Mac without a model.
 
-Choose a tool, pick a service and model, then choose **Use model**. Save your choices when you’re ready. You can change them later in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
+**Signed in** means a service is available. Click **Set up…** beside a tool. If you see a list of services, click **Choose model…** next to the one you want. Pick a default for that tool and click **Use model**.
+
+Choose **Save and open library** to turn on the tools you picked, or **Open without models** to set them up later. You can change your choices in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
 
 ### Try Quick Open with Field Notes
 
-Leave **Add Field Notes for a two-step tour** checked to put a sample library beside yours. You can take the tour with all writing tools off. Uncheck it to go straight to your own notes.
+Check **Add Field Notes to the sidebar** during setup, or choose **Help → Getting Started… → Add Field Notes** later. The sample appears alongside your own library, which stays selected.
 
-1. In **Field Notes**, press **⌘K**. Quick Open fills in `Shoot-Plan` for you. Press Return.
-2. Press **⌘K** again. Choose **See sample answer** and follow the link to see how the photographer chose a frame. The answer comes with the tour. Nothing leaves your Mac.
+Select **Field Notes** in the sidebar, press **⌘K**, type `Shoot-Plan` and press Return to open the photographer’s plan. You can explore and edit the sample without setting up a model. Ask My Notes only searches your own libraries with your permission.
 
-Choose **Go to my library** or **Skip tour** to go back to your notes. If you replay the tour later, you’ll return to the note you were reading. After the first step, you can also find your own notes from Field Notes with **⌘K**.
+To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Your saved edits stay on this Mac. Hiding the sample clears its local history, unsaved changes and comments. You can add it again from **Help → Getting Started…**.
 
-To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Your saved edits stay on this Mac. Hiding the sample clears its local history, unsaved changes and comments. **Help → Getting Started…** brings the sample back and lets you replay the tour.
-
-If a tour note is missing, hide the sample and try the tour again. Choose **Make a Fresh Copy** to keep your original files and start over with the sample.
+If Neon Ink can’t reopen the sample, choose **Make a Fresh Copy** to start over. The original folder and your edits stay in place.
 
 ### Open more notes
 

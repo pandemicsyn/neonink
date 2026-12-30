@@ -78,17 +78,7 @@ struct WritingSetupPanel: View {
                 VStack(spacing: 0) {
                     ForEach(kinds, id: \.self) { kind in
                         Divider()
-                        Button {
-                            select(kind)
-                        } label: {
-                            HStack {
-                                Text(kind.title).fontWeight(.medium)
-                                Spacer()
-                                Text(status(kind)).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, 12).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        serviceRow(kind)
                     }
                 }
             }
@@ -109,17 +99,42 @@ struct WritingSetupPanel: View {
                 }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if let choice, canUse(choice) {
+                if let choice {
                     Button {
                         draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision)
                         dismiss()
                     } label: { WritingSetupStyle.action("Use model") }
                         .buttonStyle(.plain).keyboardShortcut(.defaultAction)
+                        .disabled(!canUse(choice))
                 }
             }
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func serviceRow(_ kind: SuggestionServiceKind) -> some View {
+        let ready = kind == .openRouter ? savedKey || (!service.keyRejected && validKey) : !draft.tools(kind).isEmpty
+        let needsKey = kind == .openRouter && !service.hasKey && !service.keyRejected && key.isEmpty
+        let detail = needsKey ? "API key required" : status(kind)
+        let action = ready ? "Choose model…" : needsKey ? "Add key…" : "Set up…"
+        return Button { select(kind) } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(kind.title).fontWeight(.medium)
+                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(action).fontWeight(.medium).fixedSize()
+                    .foregroundStyle(ready ? WritingSetupStyle.mint : .white)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .background(ready ? WritingSetupStyle.mint.opacity(0.11) : .white.opacity(0.075),
+                                in: .rect(cornerRadius: 7))
+            }
+            .padding(.vertical, 10).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(kind.title), \(detail), \(action)")
     }
 
     private func field(_ title: String, @ViewBuilder control: () -> some View) -> some View {

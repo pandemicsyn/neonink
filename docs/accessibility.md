@@ -2,7 +2,7 @@
 
 **Favorites.** Press **⌘D** or choose **Library → Add to Favorites** for the open document. Press it again to remove the star without leaving the page. The star beside the title fills in, and VoiceOver identifies starred rows as “Favorite”. To star a different document without opening it, use its context menu in Documents. Choose **Favorites** in the sidebar, then press **⇧⌘L** to focus the filter.
 
-On first launch, press Return for **Choose Folder…**. Use **Mute music** and **Pause motion** independently. The music fades out when you reach model setup. You can pause or resume the northern lights on either screen. You can skip model setup and use **⌘K** for both steps of the [Field Notes tour](install.md#try-quick-open-with-field-notes).
+On first launch, press Return for **Choose Folder…**. Use **Mute music** and **Pause motion** independently. The music fades out when you reach model setup. You can pause or resume the northern lights on either screen. You can skip model setup and choose your defaults later in **Settings → Writing**.
 
 Press **⌘K** for [Quick Open](features.md#quick-open). Type a name or path, press ↑ or ↓ to select a match and Return to open it. If a search starts in your current library and has no match there, **In other libraries** lists matching files from other libraries. Choosing a specific library keeps the results there until you expand the search. Press **⌘Return** to reveal the selected file in Finder.
 

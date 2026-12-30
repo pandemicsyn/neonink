@@ -169,13 +169,13 @@ final class WelcomeFlowTests: XCTestCase {
         """#.utf8)
     }
 
-    func testPreTourEmptyWorkspaceBypassesSetup() throws {
+    func testLegacyEmptyWorkspaceBypassesSetup() throws {
         let persistence = try makePersistence()
         try persistence.save(AppStateSnapshot())
         XCTAssertTrue(launch(persistence).welcomeFlow.isComplete)
     }
 
-    func testRemovingLastFolderDoesNotReplayTour() async throws {
+    func testRemovingLastFolderDoesNotReplayWelcome() async throws {
         let persistence = try makePersistence()
         let root = try makePersistence().fileURL.deletingLastPathComponent()
         let store = launch(persistence)
