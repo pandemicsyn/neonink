@@ -193,6 +193,19 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertTrue(restored.voiceEnabled)
     }
 
+    func testVoiceAgentNeedsSeparateOptIn() async throws {
+        let initial = try await ready()
+        XCTAssertFalse(initial.voiceUsesTools)
+        let choice = WritingChoice(kind: .claude, tool: "sonnet")
+        initial.alternateTools = ["sonnet": WritingToolSpy()]
+        try initial.configureVoice(choice, instructions: "", tools: true)
+        XCTAssertTrue(service().voiceUsesTools)
+        try initial.configureVoice(choice, instructions: "")
+        XCTAssertFalse(initial.voiceUsesTools)
+        try initial.configureVoice(WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.model)), instructions: "", tools: true)
+        XCTAssertFalse(initial.voiceUsesTools)
+    }
+
     func testAlternateToolsStopOnlyAfterTheirLastFeatureIsDisabled() async throws {
         let service = service()
         let claude = WritingToolSpy()

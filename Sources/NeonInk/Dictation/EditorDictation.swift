@@ -393,6 +393,10 @@ final class EditorDictation {
                 let reply = try await writer.send(request, current)
                 try Task.checkCancellation()
                 guard current() else { throw VoiceEdit.Failure.changed }
+                if writer.tools, VoiceEdit.completedElsewhere(reply) {
+                    clear()
+                    return
+                }
                 let edit = try request.replacement(for: reply)
                 guard Self.apply(edit, in: view, current: current) else {
                     throw VoiceEdit.Failure.changed
@@ -402,7 +406,7 @@ final class EditorDictation {
             } catch {
                 guard run == id else { return }
                 failure = !current() ? VoiceEdit.Failure.changed.localizedDescription :
-                    (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Writing and try again."
+                    (error as? AgentConnection.Failure)?.localizedDescription ?? (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Writing and try again."
                 phase = .retry
             }
         }

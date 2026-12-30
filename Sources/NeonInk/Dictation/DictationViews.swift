@@ -110,14 +110,22 @@ struct DictationOverlay: View {
                     .frame(maxHeight: 90)
                     .fixedSize(horizontal: false, vertical: true)
                     if let failure = voice.failure { Text(failure).fontWeight(.medium) }
+                    if writer.tools { Text("Check other notes for changes before trying again.") }
                     Text(writer.recipient)
                         .font(.callout).foregroundStyle(.primary.opacity(0.84)).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Spacer()
                         Button("Cancel") { voice.cancel() }.keyboardShortcut(.cancelAction)
-                        Button("Retry") { voice.send() }
-                            .disabled(!voice.available)
-                            .buttonStyle(.borderedProminent).tint(accent)
+                        if writer.tools {
+                            Button("Copy Transcript") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(voice.fallback, forType: .string)
+                            }
+                        } else {
+                            Button("Retry") { voice.send() }
+                                .disabled(!voice.available)
+                                .buttonStyle(.borderedProminent).tint(accent)
+                        }
                     }
                 }
                 .padding(14).frame(maxWidth: 380)

@@ -53,7 +53,7 @@ final class AgentServerModel {
     private var stopping: Task<Void, Never>?
     @ObservationIgnored private var helperSignIn: Task<URL?, Error>?
     @ObservationIgnored private var waitingTransitions: [CheckedContinuation<Void, Never>] = []
-    private var generation = 0
+    private(set) var generation = 0
     private var didStart = false
     private var terminating = false
     private let setupPasteboard: NSPasteboard

@@ -6,6 +6,7 @@ enum QuickOpenRoute: Equatable {
     case actions(DocumentID)
     case preview(QuickOpenAdjustment)
     case ask(String)
+    case agent(String)
     case askByVoice
     case compose(QuickOpenComposition)
     case savedCommands

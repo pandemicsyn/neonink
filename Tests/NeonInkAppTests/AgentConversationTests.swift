@@ -1,0 +1,162 @@
+import Foundation
+@testable import NeonInk
+import NeonInkCore
+import NeonInkKit
+import XCTest
+
+@MainActor
+final class AgentConversationTests: XCTestCase {
+    private let document = DocumentID(libraryID: UUID(), relativePath: "Iceland/Print list.md")
+
+    private func connection(_ kind: SuggestionServiceKind, voice: Bool, script: String) throws -> (AgentConnection, URL) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("synthetic-agent")
+        try Data("#!/bin/sh\nLOG='\(folder.path)'\n\(script)\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        let tool = CommandLineTool(command: file.lastPathComponent, title: "Synthetic", directories: [folder])
+        let agent = try AgentConnection(choice: WritingChoice(kind: kind), port: 7854, document: voice ? document : nil,
+                                        tool: tool, resolveHelper: { _ in folder.appendingPathComponent("helper") })
+        return (agent, folder)
+    }
+
+    func testCodexUsesOneThreadForTwoTurnsAndSeparatesInstructions() async throws {
+        let (agent, folder) = try connection(.codex, voice: false, script: #"""
+        while IFS= read -r line; do
+          printf '%s\n' "$line" >> "$LOG/log"
+          id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+          case "$line" in
+            *'"initialize"'*) echo '{"id":'$id',"result":{}}' ;;
+            *'account\/read'*) echo '{"id":'$id',"result":{"account":{"type":"chatgpt"}}}' ;;
+            *'thread\/start'*) echo '{"id":'$id',"result":{"modelProvider":"openai","thread":{"id":"t"}}}' ;;
+            *'turn\/start'*)
+              n=$((n+1))
+              echo '{"id":'$id',"result":{"turn":{"id":"u"}}}'
+              echo '{"method":"item/completed","params":{"threadId":"t","item":{"type":"agentMessage","phase":"commentary","text":"Ignore"}}}'
+              echo '{"method":"item/completed","params":{"threadId":"t","item":{"type":"agentMessage","text":"Answer '$n'"}}}'
+              echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}}' ;;
+          esac
+        done
+        """#)
+        defer { agent.stop() }
+        for i in 1...2 {
+            let text = try await agent.turn("Question \(i)") { true }
+            XCTAssertEqual(text, "Answer \(i)")
+        }
+        let lines = try String(contentsOf: folder.appendingPathComponent("log"), encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.filter { $0.contains("mcp_servers.neonink_mac") }.count, 1)
+        XCTAssertEqual(lines.filter { $0.contains("additionalContext") }.count, 2)
+        XCTAssertTrue(lines.contains { $0.contains("experimentalApi") })
+        XCTAssertFalse(lines.contains { $0.contains("baseInstructions") || $0.contains("read-only") })
+    }
+
+    func testClaudeVoiceDeclinesPromptsAndEditsTheSnapshot() async throws {
+        let (agent, folder) = try connection(.claude, voice: true, script: #"""
+        if [ "$3" = auth ]; then
+          echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}'
+          exit 0
+        fi
+        printf '%s\n' "$@" > "$LOG/arguments"
+        for arg in "$@"; do
+          if [ -f "$arg" ]; then cat "$arg" > "$LOG/system"; fi
+        done
+        IFS= read -r line || exit 1
+        printf '%s' "$line" > "$LOG/request"
+        echo '{"type":"system","subtype":"init","mcp_servers":[{"name":"neonink_mac","status":"connected"}]}'
+        echo '{"type":"control_request","request_id":"1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{}}}'
+        IFS= read -r response || exit 1
+        printf '%s' "$response" > "$LOG/response"
+        printf '%s\n' '{"type":"result","is_error":false,"result":"{\"insert\":\"Frame 17\"}"}'
+        """#)
+        agent.approve = { _, _ in XCTFail("Voice must not ask questions"); return true }
+        let edit = try VoiceEdit(note: "Print: ", selection: NSRange(location: 7, length: 0), transcript: "Add the chosen frame")
+        let system = VoiceEdit.system(instructions: "Synthetic vocabulary", tools: true)
+        let reply = try await agent.edit(edit.prompt, system: system) { true }
+        XCTAssertEqual(try edit.replacement(for: reply).text, "Frame 17")
+        func log(_ name: String) throws -> String { try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
+        XCTAssertTrue(try log("response").contains("deny"))
+        XCTAssertTrue(try log("request").contains("Print list.md"))
+        XCTAssertTrue(try log("system").contains("Never ask questions"))
+        XCTAssertTrue(try log("system").contains("Synthetic vocabulary"))
+        XCTAssertFalse(try log("arguments").contains("Synthetic vocabulary"))
+        XCTAssertTrue(try log("arguments").contains("--append-system-prompt-file"))
+        XCTAssertTrue(agent.closed)
+    }
+
+    func testInstructionsStayBoundedAndContextIsData() throws {
+        let text = String(repeating: "🌊", count: 2500)
+        let context = AgentInstructions.context(text)
+        XCTAssertTrue(context.values.allSatisfy { ($0["value"]?.utf8.count ?? .max) <= 3900 })
+        XCTAssertEqual(context.keys.sorted().compactMap { context[$0]?["value"] }.joined(), text)
+        let request = try AgentInstructions.input("Where?", document: nil, selection: "Excluded")
+        XCTAssertFalse(request.contains("Excluded"))
+        XCTAssertFalse(VoiceEdit.completedElsewhere(#"{"completedElsewhere":true,"insert":"wrong"}"#))
+        XCTAssertTrue(VoiceEdit.completedElsewhere(#"{"completedElsewhere":true}"#))
+    }
+
+    func testApprovalsRequireFileDetailsAndCurrentAccess() async throws {
+        let (agent, _) = try connection(.codex, voice: false, script: "")
+        let method = "item/fileChange/requestApproval"
+        let missing = await agent.codexDecision(method, [:], files: nil) { true }
+        XCTAssertEqual(missing?["decision"] as? String, "decline")
+        XCTAssertEqual(agent.waiting, false)
+        var access = true
+        agent.approve = { _, details in
+            XCTAssertTrue(details.contains("Plan.md"))
+            XCTAssertTrue(details.contains("+Frame 17"))
+            access = false
+            return true
+        }
+        let declined = await agent.codexDecision(method, [:], files: [["path": "Plan.md", "diff": "+Frame 17"]]) { access }
+        XCTAssertEqual(declined?["decision"] as? String, "decline")
+        agent.approve = { _, _ in true }
+        let allowed = await agent.codexDecision("item/permissions/requestApproval", ["permissions": ["network": ["enabled": true]]], files: nil) { true }
+        XCTAssertEqual(allowed?["scope"] as? String, "turn")
+    }
+
+    func testStopPreservesEarlierAnswersAndIgnoresLateResponse() async throws {
+        let conversation = AgentConversation()
+        conversation.stop()
+        XCTAssertNil(conversation.error)
+        let (agent, _) = try connection(.codex, voice: false, script: "")
+        conversation.send("First", connect: { agent }) { _ in "Saved" }
+        while conversation.busy { await Task.yield() }
+        conversation.send("Next", connect: { agent }) { _ in
+            try? await Task.sleep(for: .seconds(2))
+            return "Late"
+        }
+        await Task.yield()
+        conversation.stop()
+        await Task.yield()
+        XCTAssertTrue(agent.closed)
+        XCTAssertTrue(conversation.ended)
+        XCTAssertEqual(conversation.messages.map(\.answer), ["Saved"])
+        conversation.reset()
+        XCTAssertTrue(conversation.messages.isEmpty)
+        XCTAssertFalse(conversation.ended)
+    }
+
+    func testReceiptsRequireActualNeonInkWrites() {
+        var saves = AgentSaves()
+        let saved = #"{"path":"Plan.md","resulting_revision":"r1","applied":true,"preview":false}"#
+        var item: [String: Any] = ["type": "mcpToolCall", "server": "other", "tool": "update_section", "status": "completed",
+                                   "result": ["content": [["text": saved]]]]
+        saves.codex(item)
+        item["server"] = "neonink_mac"
+        item["status"] = "failed"
+        saves.codex(item)
+        XCTAssertTrue(saves.paths.isEmpty)
+        item["status"] = "completed"
+        saves.codex(item)
+        XCTAssertEqual(saves.paths, ["Plan.md"])
+        let call = ["type": "tool_use", "name": "mcp__neonink_mac__create_document", "id": "1"]
+        let event = ["message": ["content": [["type": "tool_result", "tool_use_id": "1",
+                                              "content": saved.replacingOccurrences(of: "Plan", with: "Print")]]]]
+        saves.claudeResult(event)
+        XCTAssertEqual(saves.paths, ["Plan.md"])
+        saves.claudeCall(call)
+        saves.claudeResult(event)
+        XCTAssertEqual(saves.paths, ["Plan.md", "Print.md"])
+    }
+}

@@ -25,6 +25,8 @@ struct QuickOpenSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             switch search.route {
+            case let .agent(question):
+                AgentPanel(store: store, question: question) { store.beginAsk(""); search.route = .ask("") }
             case .askByVoice:
                 AskVoiceStart(store: store, back: back) { transcript in
                     freshQuestion(transcript, command: nil)
@@ -32,8 +34,11 @@ struct QuickOpenSheet: View {
             case .ask:
                 if let session = store.askSession {
                     QuickOpenAskPanel(session: session, inspector: false, back: back, dismiss: dismiss,
-                                      openWritingSettings: writingSettings)
-                        .id(ObjectIdentifier(session))
+                                      openWritingSettings: writingSettings, openAgent: {
+                                          session.cancel()
+                                          search.route = .agent(session.answer == nil && session.recipe == nil ? session.question : "")
+                                      })
+                                      .id(ObjectIdentifier(session))
                 } else {
                     Color.clear.frame(height: 1).onAppear { back() }
                 }
@@ -360,7 +365,7 @@ struct QuickOpenSheet: View {
         case .search: dismiss(); return
         case let .actions(id): search.select(.open(id))
         case .preview: preview.cancel(in: store.themes)
-        case .ask, .askByVoice, .compose: break
+        case .ask, .agent, .askByVoice, .compose: break
         }
         focus = nil
         search.route = .search

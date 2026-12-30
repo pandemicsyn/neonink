@@ -40,14 +40,15 @@ enum WritingAccountProbe {
         await check(kind, tool: nil, timeout: .seconds(10))
     }
 
-    static func check(_ kind: SuggestionServiceKind, tool: CommandLineTool?, timeout: Duration) async -> WritingAccountStatus {
+    static func check(_ kind: SuggestionServiceKind, tool: CommandLineTool?, timeout: Duration, agentSettings: Bool = false) async -> WritingAccountStatus {
         do {
             try Task.checkCancellation()
             return try await answer(within: timeout) {
                 guard kind != .openRouter, let tool = tool ?? CommandLineTool.writingTool(kind) else { return .unknown }
                 try Task.checkCancellation()
                 // Claude treats --setting-sources as a global option, before the auth subcommand.
-                let process = try tool.start(kind == .claude ? ["--setting-sources", "", "auth", "status"] : ["app-server"])
+                let claudeArguments = ["--setting-sources", agentSettings ? "user" : "", "auth", "status"]
+                let process = try tool.start(kind == .claude ? claudeArguments : ["app-server"])
                 defer { process.stop() }
                 if kind == .claude { return try await claude(process) }
                 return try await codex(process)

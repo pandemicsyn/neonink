@@ -21,6 +21,7 @@ struct QuickOpenAskPanel: View {
     let back: () -> Void
     let dismiss: () -> Void
     let openWritingSettings: () -> Void
+    var openAgent: (() -> Void)?
 
     private enum Edit: Hashable { case preview, append }
 
@@ -38,6 +39,9 @@ struct QuickOpenAskPanel: View {
                 Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
+                if let openAgent, !recording, !session.busy, insertion == nil {
+                    Button("Use Agent…", action: openAgent).help("Start a separate conversation with tools and shared libraries")
+                }
                 if session.parkedDraft != nil, session.pendingQuestion == nil, !recording, insertion == nil {
                     Button("Previous Draft", systemImage: "arrow.counterclockwise") {
                         if session.hasAnswers { restoring = true } else { session.restoreDraft() }

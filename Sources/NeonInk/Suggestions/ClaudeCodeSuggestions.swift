@@ -142,7 +142,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvi
         }
     }
 
-    private static func problem(_ text: String) -> SuggestionError {
+    static func problem(_ text: String) -> SuggestionError {
         func mentions(_ words: String...) -> Bool { words.contains { text.localizedCaseInsensitiveContains($0) } }
         if mentions("/login", "logged in", "log in", "authenticat", "401") { return .signedOut("Claude Code") }
         if mentions("usage limit", "hit your limit", "limit reached", "credit balance") { return .usageLimit("Claude Code") }

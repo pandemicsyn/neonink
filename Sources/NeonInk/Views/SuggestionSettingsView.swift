@@ -176,6 +176,7 @@ private struct WritingSetup: View {
     @State private var attempt = UUID()
     @State private var draft: WritingChoice?
     @State private var selected: Set<UUID>
+    @State private var useTools: Bool
     @State private var prompt: String
     @State private var key = ""
     @State private var picking = false
@@ -194,6 +195,7 @@ private struct WritingSetup: View {
         self.probe = probe
         self.close = close
         _draft = State(initialValue: choice)
+        _useTools = State(initialValue: store.suggestionService.voiceUsesTools)
         _prompt = State(initialValue: feature.isVoice ? store.suggestionService.voiceInstructions : "")
         _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.personalLibraries.map(\.id).filter {
             store.suggestionService.preselectLibraries ? !store.offlineLibraryIDs.contains($0) : store.suggestionService.isOn(for: $0)
@@ -325,6 +327,11 @@ private struct WritingSetup: View {
 
     @ViewBuilder private func controls(_ choice: WritingChoice) -> some View {
         if voice {
+            if choice.kind != .openRouter {
+                Toggle("Use agent tools while writing", isOn: $useTools)
+                Text("Requires Agents and a saved Command Line sign-in. Your agent can search shared libraries, save changes to other writable notes and use its other configured tools. These may share data with other services. ⌘Z only undoes the active note edit.")
+                    .foregroundStyle(.secondary).writingNotice()
+            }
             DisclosureGroup("Editing instructions") {
                 TextEditor(text: $prompt).frame(height: 84).padding(6).accessibilityLabel("Editing instructions")
                 Button("Restore Default") { prompt = VoiceEdit.defaultInstructions }
@@ -372,7 +379,7 @@ private struct WritingSetup: View {
                 Button(active ? "Save Changes" : "Enable \(feature.title)") {
                     do {
                         switch feature {
-                        case .voice: try service.configureVoice(choice, instructions: prompt)
+                        case .voice: try service.configureVoice(choice, instructions: prompt, tools: useTools)
                         case .utility: try service.configureUtility(choice, libraries: selected)
                         case .autocomplete: try service.configureAutocomplete(choice, libraries: selected)
                         }
