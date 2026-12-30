@@ -5,42 +5,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.16</title>
-      <pubDate>Wed, 30 Dec 2026 16:01:18 GMT</pubDate>
-      <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13, 14 or 15, your workspace carries over.
+      <title>Neon Ink 1.0.0-beta.17</title>
+      <pubDate>Wed, 30 Dec 2026 17:34:15 GMT</pubDate>
+      <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
 
-### Do more from ⌘K
+### Look for the drop in your menu bar
 
-Press **⌘K** to open [Quick Open](https://neonink.app/features/#quick-open). Find a note and press → to preview it, copy a link or add a thought without leaving the note you’re writing. If you quit with an unfinished addition, Neon Ink asks what you’d like to do.
+When you [turn on the agent server](https://neonink.app/mcp/#set-up-access), the Neon Ink drop now takes the place of the radio icon. Click it to open your **Inbox** or pause agent access, even with the reader window closed.
 
-Try `#` to jump to a heading, `&gt;writing` to open Writing settings or `&gt;theme` to preview a different look. Select a few lines and type `&gt;checklist` to turn them into tasks right on your Mac.
+The drop dims when access is paused. A dot means an update is ready. If you see an exclamation mark, click the drop to see what needs attention.
 
-### Save a command for next time
-
-Select a passage, press **⌘K** and type `&gt;saved`. Try [Clip to research](https://neonink.app/features/#save-a-command-for-next-time) to collect quotes in one note with a link back to each source. Give the command a name and run it on a new passage whenever you like.
-
-You can also dictate a recap and turn it into decisions and next steps. If you ask a model to format it from Quick Open, it receives the transcript and instructions. The open note stays out of that request.
-
-### Ask your notes a question
-
-In **Settings → Writing**, set up **Questions and rewrites** and choose which libraries to search. Then try a question in Quick Open, like `? Which ferry did we choose?`. Press Return to find passages on your Mac.
-
-[Review the passages](https://neonink.app/features/#ask-my-notes), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
-
-After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes.
-
-Already using Neon Ink? Open **Help → Getting Started…** to try the [Field Notes tour](https://neonink.app/install/#try-quick-open-with-field-notes). The sample sits alongside your libraries and includes an offline answer. Finish or skip the tour to return to your note.
-
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.16</description>
-      <sparkle:version>1100.0.16</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.16</sparkle:shortVersionString>
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.17</description>
+      <sparkle:version>1100.0.17</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.17</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.16/NeonInk-1.0.0-beta.16-arm64.dmg" type="application/octet-stream" length="50340209" sparkle:edSignature="qqJPnvvKo6pki+B3cPbsu6G3/r6ZPAoBmQW3FKDgiBHj+EEWw4snp74ce4cZPjyWEvXRKBMJvk7jzYou+kYYBg=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.17/NeonInk-1.0.0-beta.17-arm64.dmg" type="application/octet-stream" length="50341496" sparkle:edSignature="wqQpN9zFMGif4a+PMoy25PC5Jk0e6IPcSNRVe4xIqw25OH+ul5RPx2uKPINjk8krx5xS7LOwcOYDNwrWkKTZCw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Jwln1QI5ldNLyvm8/3dD8NNW084F1Y2X4dUt6BRMYerUey9+szCYZnYHXPGKKLw42MXat8BMOWkuB6uQLYNyAA==
-length: 3679
+edSignature: pEd067yk/gruQFlngmM9RdarXm3vmTwFxkT8HLsthFWfFkhIhQ7wFO2teNrR6sw0TqDxxPJsQhlLxNz7Xb6sAw==
+length: 2135
 -->

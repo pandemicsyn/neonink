@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.0 beta 17
+
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
+
+### Look for the drop in your menu bar
+
+When you [turn on the agent server](mcp.md#set-up-access), the Neon Ink drop now takes the place of the radio icon. Click it to open your **Inbox** or pause agent access, even with the reader window closed.
+
+The drop dims when access is paused. A dot means an update is ready. If you see an exclamation mark, click the drop to see what needs attention.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.17
+
 ## 1.0 beta 16
 
 **Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13, 14 or 15, your workspace carries over.
