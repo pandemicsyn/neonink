@@ -18,21 +18,21 @@ enum WritingSetupStyle {
 struct WritingSetupView: View {
     let store: AppStore
     let library: LibraryRecord
+    let motionAvailable: Bool
     let changeFolder: () -> Void
     let finish: (Bool) -> Void
     let probe: @Sendable (SuggestionServiceKind) async -> WritingAccountStatus
 
-    init(store: AppStore, library: LibraryRecord, changeFolder: @escaping () -> Void, finish: @escaping (Bool) -> Void,
+    init(store: AppStore, library: LibraryRecord, motionAvailable: Bool, changeFolder: @escaping () -> Void, finish: @escaping (Bool) -> Void,
          probe: @escaping @Sendable (SuggestionServiceKind) async -> WritingAccountStatus = WritingAccountProbe.check) {
         self.store = store
         self.library = library
+        self.motionAvailable = motionAvailable
         self.changeFolder = changeFolder
         self.finish = finish
         self.probe = probe
     }
 
-    @AppStorage("NeonInk.welcomeMuted") private var muted = false
-    @State private var music = WelcomeMusic()
     @State private var draft = WritingSetupDraft()
     @State private var editing: WritingFeature?
     @State private var saving = false
@@ -53,9 +53,9 @@ struct WritingSetupView: View {
                         .padding(.vertical, 18)
                         .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
+                .background(WritingSetupStyle.navy)
             }
         }
-        .background(WritingSetupStyle.navy)
         .foregroundStyle(.white)
         .tint(accent)
         .disabled(saving)
@@ -66,8 +66,6 @@ struct WritingSetupView: View {
         .environment(\.colorScheme, .dark)
         .task(id: draft.checkID) { await check(.codex) }
         .task(id: draft.checkID) { await check(.claude) }
-        .onDisappear { music.stop(fade: true) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in music.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in draft.recheck() }
     }
 
@@ -80,10 +78,7 @@ struct WritingSetupView: View {
 
     private func hero(_ size: CGSize) -> some View {
         ZStack {
-            AuroraLandscape(paused: true)
-                .frame(width: size.height * 1.35, height: size.height)
-                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .center, endPoint: .bottom))
-                .frame(width: size.width / 3).clipped()
+            LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .center, endPoint: .bottom)
             VStack(spacing: 9) {
                 Image(systemName: "folder").font(.system(size: 34, weight: .light))
                     .foregroundStyle(accent).accessibilityHidden(true)
@@ -97,19 +92,9 @@ struct WritingSetupView: View {
             .offset(y: -size.height * 0.09)
         }
         .overlay(alignment: .bottomLeading) {
-            if let url = WelcomeResources.soundtrack {
-                HStack {
-                    if music.failed {
-                        Text("Music unavailable")
-                    } else if !muted && !music.isPlaying {
-                        Button("Replay", systemImage: "play") { music.toggle(url) }
-                    }
-                    Button(muted ? "Unmute music" : "Mute music", systemImage: muted ? "speaker.slash" : "speaker.wave.2") {
-                        muted.toggle()
-                        if muted { music.stop() } else { music.toggle(url) }
-                    }
-                }
-                .buttonStyle(.plain).font(.callout).padding(18)
+            if motionAvailable {
+                WelcomeMotionButton(flow: store.welcomeFlow)
+                    .buttonStyle(.plain).font(.callout).padding(18)
             }
         }
         .overlay(alignment: .topTrailing) {

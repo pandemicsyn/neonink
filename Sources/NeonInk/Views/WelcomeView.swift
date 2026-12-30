@@ -1,74 +1,95 @@
 import AppKit
+import NeonInkCore
 import SwiftUI
-
-struct WelcomeMotion {
-    var paused = false
-    var lowPower: Bool
-
-    func available(reduceMotion: Bool) -> Bool {
-        !reduceMotion && !lowPower
-    }
-}
 
 struct WelcomeView: View {
     let store: AppStore
-    @State private var selection = 0
-    @State private var motion = WelcomeMotion(lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+    let library: LibraryRecord?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+    var body: some View {
+        let flow = store.welcomeFlow
+        let motionAvailable = !reduceMotion && !lowPower
+        GeometryReader { geometry in
+            let size = geometry.size
+            let panel = library == nil ? size.width : size.width / 3
+            ZStack(alignment: .leading) {
+                // Keep the same Metal canvas and animation clock as the sky narrows.
+                AuroraLandscape(paused: !motionAvailable || flow.motionPaused || store.showsBearImport || store.showsVaultImport)
+                    .frame(width: library == nil ? size.width : size.height * 1.35, height: size.height)
+                    .frame(width: panel).clipped()
+                if let library {
+                    WritingSetupView(store: store, library: library, motionAvailable: motionAvailable, changeFolder: {
+                        store.changeFirstLibrary(library.id)
+                    }, finish: { store.finishWritingSetup(includeSample: $0) }).id(library.id)
+                } else {
+                    WelcomeActions(store: store, motionAvailable: motionAvailable)
+                }
+            }
+        }
+        .background(WritingSetupStyle.navy)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: library?.id)
+        .onReceive(NotificationCenter.default.landscapePowerChanges) { _ in
+            lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        }
+    }
+}
+
+struct WelcomeMotionButton: View {
+    let flow: WelcomeFlow
+
+    var body: some View {
+        Button(flow.motionPaused ? "Play motion" : "Pause motion", systemImage: flow.motionPaused ? "play" : "pause") {
+            flow.motionPaused.toggle()
+        }
+    }
+}
+
+private struct WelcomeActions: View {
+    let store: AppStore
+    let motionAvailable: Bool
     @State private var music = WelcomeMusic()
     @AppStorage("NeonInk.welcomeMuted") private var muted = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.appearsActive) private var active
+    @State private var active = NSApp.isActive
     @FocusState private var primaryFocused: Bool
 
     private var flow: WelcomeFlow { store.welcomeFlow }
-    private var opening: Bool { flow.step != .appearance }
 
     var body: some View {
         ZStack {
-            AuroraLandscape(paused: !motion.available(reduceMotion: reduceMotion) || motion.paused || store.showsBearImport || store.showsVaultImport)
-                .opacity(opening ? 1 : 0.36)
             RadialGradient(colors: [.black.opacity(0.56), .clear], center: .center, startRadius: 24, endRadius: 370)
                 .allowsHitTesting(false)
             VStack(spacing: 24) {
-                switch flow.step {
-                case .welcome:
-                    HStack(spacing: 9) {
-                        Image(nsImage: AppIcon.neon.image ?? NSApp.applicationIconImage)
-                            .resizable().frame(width: 46, height: 46).accessibilityHidden(true)
-                        Text("Neon Ink").font(.system(size: 27, weight: .semibold))
-                    }
-                    heading("Welcome", size: 72)
-                    Text("Choose a folder of notes or start a new one.\nYour files stay in place.")
-                        .font(.system(size: 18)).lineSpacing(4)
-                    HStack(spacing: 16) {
-                        primary("Choose Folder…") {
-                            store.presentAddLibraryPanel()
-                            primaryFocused = true
-                        }
-                        Button("New Library…") {
-                            store.presentNewLibraryPanel()
-                            primaryFocused = true
-                        }
-                        .buttonStyle(WelcomePrimaryStyle(secondary: true))
-                    }
-                    HStack(spacing: 12) {
-                        Button("Open Obsidian Vault…") { store.showsVaultImport = true }
-                            .help("Edit the same files you use in Obsidian.")
-                        Text("·").accessibilityHidden(true)
-                        Button("Import from Bear…") { store.showsBearImport = true }
-                            .help("Make Markdown copies in a new folder.")
-                    }
-                    .buttonStyle(WelcomeControlStyle())
-                    .font(.system(size: 14, weight: .medium))
-                case .appearance:
-                    heading("Find your reading light")
-                    WelcomePaletteView(store: store, selection: $selection)
-                    primary("Use theme") {
-                        WelcomePaletteView.apply(selection, to: store)
-                        selection = 0
-                        flow.back()
-                    }
+                HStack(spacing: 9) {
+                    Image(nsImage: AppIcon.neon.image ?? NSApp.applicationIconImage)
+                        .resizable().frame(width: 46, height: 46).accessibilityHidden(true)
+                    Text("Neon Ink").font(.system(size: 27, weight: .semibold))
                 }
+                Text("Welcome").font(.system(size: 72, design: .serif))
+                    .accessibilityAddTraits(.isHeader)
+                Text("A library is a folder of Markdown files.\nOpen one you already have or start fresh.")
+                    .font(.system(size: 18)).lineSpacing(4)
+                HStack(spacing: 16) {
+                    primary("Choose Folder…") {
+                        store.presentAddLibraryPanel()
+                        primaryFocused = true
+                    }
+                    Button("New Library…") {
+                        store.presentNewLibraryPanel()
+                        primaryFocused = true
+                    }
+                    .buttonStyle(WelcomePrimaryStyle(secondary: true))
+                }
+                HStack(spacing: 12) {
+                    Button("Open Obsidian Vault…") { store.showsVaultImport = true }
+                        .help("Edit the same files you use in Obsidian.")
+                    Text("·").accessibilityHidden(true)
+                    Button("Import from Bear…") { store.showsBearImport = true }
+                        .help("Make Markdown copies in a new folder.")
+                }
+                .buttonStyle(WelcomeControlStyle())
+                .font(.system(size: 14, weight: .medium))
                 if let banner = store.statusBanner { Text(banner.message).frame(maxWidth: 440) }
             }
             .multilineTextAlignment(.center)
@@ -80,66 +101,41 @@ struct WelcomeView: View {
             }
             .padding(26)
         }
-        .background(Color(red: 0.024, green: 0.027, blue: 0.1))
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.32), value: flow.step)
-        .onReceive(NotificationCenter.default.landscapePowerChanges) { _ in
-            motion.lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
         .onAppear {
             primaryFocused = true
         }
-        .onChange(of: active, initial: true) { _, visible in
-            if !visible {
-                music.stop()
-            } else if flow.shouldStartMusic(active: visible, muted: muted), let url = WelcomeResources.soundtrack {
-                music.toggle(url)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in active = false }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in active = true }
+        .onChange(of: active && !muted, initial: true) { _, playing in
+            if playing, let url = WelcomeResources.soundtrack {
+                music.play(url)
+            } else {
+                music.pause()
             }
         }
-        .onChange(of: flow.step) { primaryFocused = true }
-        .onDisappear { music.stop(fade: active) }
+        .onDisappear { music.stop(fade: true) }
     }
 
     private var controls: some View {
         HStack(spacing: 4) {
-            if flow.canGoBack {
-                Button("Back", systemImage: "chevron.left") {
-                    selection = 0
-                    flow.back()
-                }
-            } else {
-                Button("Preview themes", systemImage: "paintpalette", action: flow.previewThemes)
-            }
             Spacer()
-            if motion.available(reduceMotion: reduceMotion) {
-                Button(motion.paused ? "Play motion" : "Pause motion", systemImage: motion.paused ? "play" : "pause") {
-                    motion.paused.toggle()
-                }
-            }
-            if !flow.isComplete, let url = WelcomeResources.soundtrack {
-                if music.failed { Text("Music unavailable") }
-                if !muted, !music.isPlaying {
-                    Button("Replay", systemImage: "play") { music.toggle(url) }
-                }
+            if motionAvailable { WelcomeMotionButton(flow: flow) }
+            if music.failed {
+                Text("Music unavailable")
+            } else if WelcomeResources.soundtrack != nil {
                 Button(muted ? "Unmute music" : "Mute music", systemImage: muted ? "speaker.slash" : "speaker.wave.2") {
                     muted.toggle()
-                    if muted { music.stop() } else { music.toggle(url) }
                 }
             }
             if !flow.isComplete {
                 Button("Skip setup") {
-                    music.stop(fade: true)
                     flow.complete()
                 }
             }
         }
         .buttonStyle(WelcomeControlStyle())
-    }
-
-    private func heading(_ title: LocalizedStringKey, size: CGFloat = 42) -> some View {
-        Text(title).font(.system(size: size, design: .serif))
-            .accessibilityAddTraits(.isHeader)
     }
 
     private func primary(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -149,20 +145,6 @@ struct WelcomeView: View {
         .buttonStyle(WelcomePrimaryStyle())
         .keyboardShortcut(.defaultAction)
         .focused($primaryFocused)
-        .background {
-            // Keep Return on the primary action while arrows browse the preview.
-            Group {
-                if flow.step == .appearance {
-                    let count = WelcomePaletteView.themes.count + 1
-                    Button("Previous theme") { selection = (selection + count - 1) % count }
-                        .keyboardShortcut(.leftArrow, modifiers: [])
-                    Button("Next theme") { selection = (selection + 1) % count }
-                        .keyboardShortcut(.rightArrow, modifiers: [])
-                }
-            }
-            .hidden()
-            .accessibilityHidden(true)
-        }
     }
 }
 
