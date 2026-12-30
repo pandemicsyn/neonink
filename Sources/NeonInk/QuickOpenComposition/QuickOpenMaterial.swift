@@ -7,9 +7,9 @@ enum QuickOpenComposition: Hashable {
 
     var title: String {
         switch self {
-        case .checklist: "Turn selection into a checklist"
-        case .rewrite: "Rewrite selection"
-        case .memo: "Dictate a note"
+        case .checklist: "Make a Checklist"
+        case .rewrite: "Rewrite Selection"
+        case .memo: "Dictate a Note"
         }
     }
 
@@ -23,9 +23,9 @@ enum QuickOpenComposition: Hashable {
 
     var aliases: String {
         switch self {
-        case .checklist: "tasks to do selected words list"
+        case .checklist: "turn selection into tasks to do selected words list"
         case .rewrite: "edit shorter shorten rephrase selected text model"
-        case .memo: "voice memo dictate meeting record transcript speech"
+        case .memo: "voice memo dictate dictation meeting record transcript speech"
         }
     }
 }
@@ -94,7 +94,7 @@ enum QuickOpenOutput: Hashable {
         case .current: "End of this note"
         case .chosen: "End of the chosen note"
         case .newNote: "New note"
-        case .privateDraft: "Private draft"
+        case .privateDraft: "Unsaved note"
         case .clipboard: "Clipboard"
         case .undecided: "Choose a destination…"
         }
@@ -106,7 +106,7 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
 
     var title: String {
         switch self {
-        case .original: "Keep the words"
+        case .original: "Keep as is"
         case .checklist: "Checklist"
         case .meeting: "Decisions and action items"
         case .rewrite: "Rewrite"

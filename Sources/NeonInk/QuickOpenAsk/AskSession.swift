@@ -51,7 +51,14 @@ final class AskSession {
     private(set) var answer: AskAnswer?
     private(set) var previous: AskAnswer?
     var notice: String?
-    private(set) var busy = false
+
+    enum Activity {
+        case searching
+        case asking(usageNotice: String)
+    }
+
+    private(set) var activity: Activity?
+    var busy: Bool { activity != nil }
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
 
@@ -109,7 +116,7 @@ final class AskSession {
         generation = UUID()
         task?.cancel()
         task = nil
-        busy = false
+        activity = nil
     }
 
     static func candidates(index: SearchIndex, libraries: [LibraryRecord], terms: [String],
@@ -155,9 +162,9 @@ final class AskSession {
             configuration.libraryIDs.contains($0.id) && !store.offlineLibraryIDs.contains($0.id) &&
                 $0.pendingReviewReset == nil && $0.pendingCollectionIndex == nil
         }
-        busy = true
+        activity = .searching
         task = Task {
-            defer { if generation == run { busy = false } }
+            defer { if generation == run { activity = nil } }
             var candidates: [DocumentID] = []
             var indexed = Set<DocumentID>()
             if let current, configuration.libraryIDs.contains(current.libraryID) { candidates.append(current) }
@@ -222,10 +229,10 @@ final class AskSession {
             // files here too, since filesystem notifications can lag behind an external save.
             return submission.sources.allSatisfy { self.current($0) }
         }
-        busy = true
+        activity = .asking(usageNotice: configuration.usageNotice)
         notice = nil
         task = Task {
-            defer { if generation == run { busy = false } }
+            defer { if generation == run { activity = nil } }
             do {
                 guard generation == run else { return }
                 guard valid() else { notice = Self.stale; return }
@@ -247,7 +254,7 @@ final class AskSession {
         return error is CancellationError ? nil : error.localizedDescription
     }
 
-    static let stale = "A note or your writing settings changed. Find the passages again and check them before asking again."
+    static let stale = "A note or your Writing settings changed. Find the passages again before you ask."
 
     func followUp() {
         guard let answer, !busy else { return }

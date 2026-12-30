@@ -57,13 +57,13 @@ struct CommandDestination {
         var errorDescription: String? {
             switch self {
             case .empty: "Write something before adding it to the note."
-            case .unavailable: "Can’t preview this file. Check its location and access in Finder."
+            case .unavailable: "We can’t open this file. Check that it’s still there and that you can open it in Finder."
             case .cloud: "Open this file to download it from iCloud."
-            case .changed: "The note changed. Refresh the preview and check it again."
-            case .editor: "Check the note and selection in Live or Source, then try again."
+            case .changed: "The note changed. Check it again before you continue."
+            case .editor: "We couldn’t make this change. Open the note in Live or Source, check your selection and try again."
             case .currentEdit: "Finish saving your current note before adding to another note."
             case .draft: "Open the note and check your unsaved changes first."
-            case .readOnly: "Check that you can edit this file in Finder."
+            case .readOnly: "You can’t edit this note. Check its permissions in Finder."
             case .tooLarge: "This note is too large to edit here. Copy your text and open the file."
             }
         }
@@ -252,7 +252,7 @@ struct CommandDestination {
         }
         let current = try await checked(in: store)
         guard stillCurrent() else { throw Failure.changed }
-        try current.apply(addition, preservingSelection: true, range: NSRange(location: text.utf16.count, length: 0), in: store, action: "Append to Note")
+        try current.apply(addition, preservingSelection: true, range: NSRange(location: text.utf16.count, length: 0), in: store, action: "Add to Note")
     }
 
     @MainActor private func apply(_ replacement: String, preservingSelection: Bool = false, range: NSRange, in store: AppStore, action: String) throws {

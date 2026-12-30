@@ -14,8 +14,8 @@ struct QuickOpenTextInput {
         var errorDescription: String? {
             switch self {
             case .note: "Open a Markdown note first."
-            case .unavailable: "This note isn’t available for commands. Check the library and any unsaved changes."
-            case .selection: "Select some text in the note first."
+            case .unavailable: "We can’t use this note yet. Check its library, exclusions and unsaved changes, then try again."
+            case .selection: "Select text in a note first."
             case .changed: "The note or selection changed. Preview the command again."
             case .composition: "Finish entering text in the note first."
             case .folded: "Expand the folded sections and select the text again."

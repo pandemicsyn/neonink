@@ -125,7 +125,7 @@ struct QuickOpenSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Quick Open", text: $search.query)
+                TextField("Quick Open", text: $search.query, prompt: Text("Find a note, action or setting"))
                     .textFieldStyle(.plain).font(.title3)
                     .focused($focus, equals: .search)
                     .onSubmit { submit() }
@@ -138,7 +138,7 @@ struct QuickOpenSheet: View {
                         showActions(id)
                         return .handled
                     }
-                    .accessibilityHint("Type > for actions, # for headings or ? for a question. Press Right Arrow at the end to see file actions.")
+                    .accessibilityHint("Type > for actions, # for headings or ? for a question. Press Right Arrow at the end of your search to preview a file.")
                 if QuickOpenQuery(search.query).mode == .files, let library { scopeMenu(library) }
                 Button("Close", systemImage: "xmark.circle.fill", action: back)
                     .keyboardShortcut(.cancelAction).labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
@@ -216,7 +216,7 @@ struct QuickOpenSheet: View {
 
     private func footer(_ results: QuickOpenList) -> some View {
         HStack(spacing: 14) {
-            Button("> Commands") { search.query = ">"; focus = .search }
+            Button("> Actions") { search.query = ">"; focus = .search }
             if QuickOpenStore.canShowHeadings(in: store) {
                 Button("# Headings") { search.query = "#"; focus = .search }
             }
@@ -230,7 +230,7 @@ struct QuickOpenSheet: View {
                         Text("⌘↩").fixedSize()
                     }
                 }.keyboardShortcut(.return, modifiers: .command).accessibilityLabel("Show in Finder").help("Show in Finder (⌘↩)")
-                Button("Actions  →") { showActions(id) }.fixedSize()
+                Button("Preview  →") { showActions(id) }.fixedSize()
             }
         }.font(.callout).buttonStyle(.plain).foregroundStyle(colors.mutedText.swiftUIColor)
             .padding(.horizontal, 18).frame(height: 42).background(colors.listBackground.swiftUIColor)
@@ -268,7 +268,7 @@ struct QuickOpenSheet: View {
                 .help(row.id.relativePath + (row.item.isCloudOnly ? " · Download from iCloud to open" : ""))
             Button { showActions(row.id) } label: {
                 Image(systemName: "chevron.right").frame(width: 28, height: 28).contentShape(Rectangle())
-            }.accessibilityLabel("Actions for \(row.id.fileName)").help("Show file actions (→)")
+            }.accessibilityLabel("Preview \(row.id.fileName) and see actions").help("Preview and actions (→)")
         }.buttonStyle(.plain).padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 8)
             .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
     }

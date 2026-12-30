@@ -85,7 +85,10 @@ extension SavedCommandShortcut {
             return nil
         case .reading:
             if canStartReadingSetup { return nil }
-            return currentDocumentID == nil ? "Open a note first." : "A reading session can’t start here right now."
+            if currentDocumentID == nil || loadedDocument?.format != .markdown { return "Open a Markdown note first." }
+            if isDistractionFree { return "Leave Focus to start a reading session." }
+            if sourceEditor.paneState?.conflict != nil { return "Review conflicting changes before starting a reading session." }
+            return "A reading session can’t start here right now."
         }
     }
 

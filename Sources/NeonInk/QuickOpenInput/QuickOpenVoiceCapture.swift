@@ -6,6 +6,7 @@ import SwiftUI
 
 struct QuickOpenVoiceCapture: View {
     let store: AppStore
+    let commandName: String?
     let cancel: () -> Void
     let captured: (String) -> Void
     @State private var recording = QuickOpenRecording()
@@ -15,8 +16,9 @@ struct QuickOpenVoiceCapture: View {
         let colors = store.activeColors
         let voice = store.sourceEditor.dictation
         VStack(alignment: .leading, spacing: 12) {
-            Label(recording.phase.title, systemImage: recording.phase == .listening ? "mic.fill" : "mic")
-                .font(.headline).accessibilityAddTraits(.isHeader)
+            let title = recording.phase == .idle ? commandName ?? recording.phase.title : recording.phase.title
+            Label(title, systemImage: recording.phase == .listening ? "mic.fill" : "mic")
+                .font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
             if recording.phase == .idle {
                 Text("Audio stays on this Mac. Review the transcript before you use it.")
                     .fixedSize(horizontal: false, vertical: true)
@@ -104,9 +106,9 @@ final class QuickOpenRecording {
         case idle, authorizing, preparing, listening, finishing
         var title: String {
             switch self {
-            case .idle: "Voice memo"
+            case .idle: QuickOpenComposition.memo.title
             case .authorizing: "Checking microphone access…"
-            case .preparing: "Preparing speech recognition…"
+            case .preparing: "Getting ready to record…"
             case .listening: "Recording on this Mac"
             case .finishing: "Finishing the transcript…"
             }
@@ -152,7 +154,7 @@ final class QuickOpenRecording {
 
     private func interrupt() {
         cancel()
-        failure = "Recording canceled. Start again when you’re ready."
+        failure = "Recording stopped and wasn’t kept. Leave this window in front and start again."
     }
 
     func cancel() {

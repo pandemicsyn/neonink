@@ -90,7 +90,7 @@ struct SavedDestinationPicker: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading) {
-                        if results.isEmpty { Text("No matching Markdown notes available on this Mac.") }
+                        if results.isEmpty { Text("No matching notes on this Mac. Offline notes and notes still in iCloud don’t appear here.") }
                         ForEach(visible) { id in
                             Button { select(id) } label: {
                                 VStack(alignment: .leading, spacing: 4) {

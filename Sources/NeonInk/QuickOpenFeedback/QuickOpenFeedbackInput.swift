@@ -68,14 +68,14 @@ struct QuickOpenFeedbackInput: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .document: "Open a saved Markdown note in a library agents can read."
+            case .document: "Open a saved Markdown note in a library you share with agents. Check sharing in Settings → Agents."
             case .comments: "There are no open shared comments to compare. Add one in Review."
             case .earlier: "The version you commented on isn’t available. Open Review to check the saved versions."
             case .unchanged: "This note hasn’t changed since you commented. Try again after the next edit."
             case .passage: "We couldn’t match the commented passage in both versions. Open Review to compare them yourself."
             case .content: "The comment or its passage includes a link, file path or markup we can’t include here. Open Review to compare the versions yourself."
             case .tooLong: "The comment or its passage is too long to compare here. Open Review to compare the versions yourself."
-            case .changed: "The note, comments or sharing settings changed. Open Check my feedback again."
+            case .changed: "The note, comments or sharing settings changed. Check the feedback again before you continue."
             }
         }
     }
@@ -102,7 +102,7 @@ struct QuickOpenFeedbackInput: Sendable {
             if content > 0 { reasons.append("\(content) with a link, file path or markup in the comment or passage") }
             if tooLong > 0 { reasons.append("\(tooLong) with a comment or passage that’s too long") }
             let list = reasons.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
-            return "\(total) open comments aren’t shown: \(list). You can read them in Review."
+            return "\(total) open comments aren’t shown. We left out \(list). You can read them in Review."
         }
     }
 

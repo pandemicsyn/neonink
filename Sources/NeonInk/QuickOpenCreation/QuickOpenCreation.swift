@@ -72,7 +72,7 @@ struct QuickOpenCreation {
             throw Failure("We couldn’t check for earlier notes with this name. Try again.")
         }
         try Task.checkCancellation()
-        guard !hasHistory else { throw Failure("An earlier note has history here. Choose another file name.") }
+        guard !hasHistory else { throw Failure("An earlier note used this name and still has history. Choose another name.") }
         guard store.monitoringGeneration == generation, store.creationLibraries.contains(where: location.matches) else { throw Failure.changed }
         return Self(libraryName: store.libraryLabel(for: library.id), relativePath: path, location: location,
                     parent: inventory.identity, generation: generation, workspace: store)
@@ -158,7 +158,7 @@ struct QuickOpenCreation {
 
     static func keepDraft(_ markdown: String, in store: AppStore) throws {
         try Task.checkCancellation()
-        guard !markdown.isEmpty else { throw Failure("Add text before keeping a draft.") }
+        guard !markdown.isEmpty else { throw Failure("Add text before keeping an unsaved note.") }
         let drafts = store.noteDrafts
         let draft = NoteDraft(NoteBuffer(id: UUID(), requiresChoice: true, text: markdown))
         draft.owner = drafts

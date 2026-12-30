@@ -47,7 +47,7 @@ package enum UtilityRequest: Equatable, Sendable {
             case .input: "Check your request and choose some text to send."
             case .tooLong: "This request is too long. Shorten the instructions or choose less text."
             case .response: "The model didn’t return a complete answer. Try a shorter request or choose another model."
-            case .access: "Check the Utility model and allowed libraries in Writing settings, then try again."
+            case .access: "Check your service and allowed libraries in Writing settings, then try again."
             case .busy: "The service is busy. Try again in a moment."
             case .unavailable: "Neon Ink couldn’t reach the service. Check your connection and try again."
             }

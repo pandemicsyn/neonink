@@ -10,7 +10,7 @@ enum SavedCommandInput: String, CaseIterable, Codable, Sendable {
         case .selection: "Selected text"
         case .note: "Current note"
         case .dictation: "New dictation"
-        case .feedback: "Review follow-up"
+        case .feedback: "Shared comment"
         case .reading: "Reading session"
         }
     }
@@ -32,7 +32,7 @@ enum SavedCommandFormat: String, CaseIterable, Codable, Sendable {
 
     var label: String {
         switch self {
-        case .original: "Keep the words"
+        case .original: "Keep as is"
         case .quote: "Quote"
         case .openTasks: "Open tasks"
         case .checklist: "Checklist"
@@ -48,6 +48,18 @@ enum SavedCommandFormat: String, CaseIterable, Codable, Sendable {
     }
 
     var requiresModel: Bool { prompt != nil }
+
+    var instructionSummary: String? {
+        switch self {
+        case .review: "Asks about risks, how you’d notice a problem and how you’d undo it."
+        case .followUp: "Compares both versions with your comment. You decide whether to resolve or approve."
+        case .recap: "Asks for the main points, with facts and suggestions kept apart."
+        case .bugReport: "Asks for a title, steps, expected and actual behavior. Missing details should be marked unknown."
+        case .weekly: "Asks for what shipped, what’s blocked and what’s next."
+        case .meeting: "Asks for decisions and tasks. Owners and dates should appear only if you mention them."
+        case .original, .quote, .openTasks, .checklist, .rewrite, .reading: nil
+        }
+    }
 
     var prompt: String? {
         switch self {
@@ -80,10 +92,10 @@ enum SavedCommandDestination: Codable, Hashable, Sendable {
 
     var label: String {
         switch self {
-        case .current: "Append to current note"
-        case .chosen(let id, _, _): "Append to \(id.relativePath)"
+        case .current: "End of current note"
+        case .chosen(let id, _, _): "End of \(id.relativePath)"
         case .newNote: "New note"
-        case .privateDraft: "Private draft"
+        case .privateDraft: "Unsaved note"
         case .clipboard: "Clipboard"
         case .ask: "Ask each time"
         }

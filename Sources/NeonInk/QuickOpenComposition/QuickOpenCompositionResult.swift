@@ -74,8 +74,8 @@ struct QuickOpenCompositionResult: View {
     private var label: String? {
         switch destination {
         case .replace: "Replace Selection"
-        case .current, .chosen: target?.selection == nil ? "Open & Append" : "Append to Note"
-        case .privateDraft: "Keep Draft"
+        case .current, .chosen: target?.selection == nil ? "Open & Add" : "Add to Note"
+        case .privateDraft: "Keep Unsaved Note"
         case .newNote: "Create Note"
         case .clipboard: "Copy"
         case .undecided: nil
@@ -174,11 +174,10 @@ struct QuickOpenCompositionResult: View {
             if command == nil || command?.destination == .ask,
                command?.needsWholeLines ?? (format == .checklist || format == .meeting),
                material.outputs.contains(.replace), !outputs.contains(.replace) {
-                Text("Select complete lines to replace text with this format.").font(.callout).foregroundStyle(.secondary)
+                Text("To replace text in this format, select whole lines.").font(.callout).foregroundStyle(.secondary)
             }
             if let error = warning {
                 Text(error).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Couldn’t finish. \(error)")
             }
             ViewThatFits(in: .horizontal) {
                 HStack {
@@ -271,7 +270,7 @@ struct QuickOpenCompositionResult: View {
             EmptyView()
         case .newNote:
             if store.creationLibraries.isEmpty {
-                Text("Connect a folder first, or keep a private draft.").foregroundStyle(.secondary)
+                Text("Add a library first, or keep an unsaved note.").foregroundStyle(.secondary)
             } else {
                 Picker("Folder", selection: $choices.location) {
                     Text("Choose a folder…").tag(nil as NoteLocation?)
@@ -290,7 +289,7 @@ struct QuickOpenCompositionResult: View {
                 }
             }
         case .privateDraft:
-            Text("Keep a copy on this Mac, outside your libraries.").foregroundStyle(.secondary).font(.callout)
+            Text("Keep a copy on this Mac, outside your libraries. You can save it to a folder later.").foregroundStyle(.secondary).font(.callout)
         case .clipboard:
             Text("Copy as Markdown. Your notes stay as they are.").foregroundStyle(.secondary).font(.callout)
         }

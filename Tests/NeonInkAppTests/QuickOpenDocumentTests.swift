@@ -312,7 +312,7 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         try await preview.append("Next", in: store)
         let view = try XCTUnwrap(store.sourceEditor.readingPosition.view)
         XCTAssertEqual(view.string, "Before\n\nNext\n")
-        XCTAssertEqual(view.undoManager?.undoActionName, "Append to Note")
+        XCTAssertEqual(view.undoManager?.undoActionName, "Add to Note")
         await store.sourceEditor.session.flushAutosave()
         XCTAssertEqual(try Data(contentsOf: url), Data("Before\r\n\r\nNext\r\n".utf8))
     }
@@ -396,10 +396,17 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(QuickOpenQuery(search.query).mode, .files)
         search.query = "? When is the ferry?"
         XCTAssertEqual(search.list(in: store).first, .ask("When is the ferry?"))
-        search.query = ">utility model"
-        XCTAssertEqual(search.list(in: store).first, .settings(.suggestions))
-        search.query = ">checklist"
-        XCTAssertEqual(search.list(in: store).first, .compose(.checklist))
+        for query in [">utility model", ">questions and rewrites", ">rewrites"] {
+            search.query = query
+            let list = search.list(in: store)
+            XCTAssertEqual(list.first, .settings(.suggestions), query)
+            let matches = list.sections.flatMap(\.commands).filter { $0.id == .settings(.suggestions) }
+            XCTAssertEqual(matches.map(\.title), ["Questions and Rewrites…"], query)
+        }
+        for query in [">checklist", ">turn selection into a checklist"] {
+            search.query = query
+            XCTAssertEqual(search.list(in: store).first, .compose(.checklist), query)
+        }
         let memo = try await QuickOpenMaterial.capture(.dictation("Just my words."), in: store)
         XCTAssertEqual(memo.input.text, "Just my words.")
         XCTAssertNil(memo.source)

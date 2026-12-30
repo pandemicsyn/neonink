@@ -17,13 +17,14 @@ enum WritingFeature: String, Identifiable {
     case utility = "Utility model"
     case voice = "Write by Voice"
     var id: String { rawValue }
+    var title: String { self == .utility ? "Questions and rewrites" : rawValue }
     var isVoice: Bool { self == .voice }
 
     var description: String {
         switch self {
         case .autocomplete: "See the next few words as you type."
         case .voice: "Talk naturally to write or edit your note."
-        case .utility: "Ask about your notes or format text in ⌘K. Searches stay on your Mac."
+        case .utility: "Ask about your notes or rewrite text from Quick Open. Searches stay on this Mac."
         }
     }
 
@@ -59,7 +60,7 @@ struct SuggestionSettingsView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Dictation").font(.headline).accessibilityAddTraits(.isHeader)
                         Text("\(speech.models.provider.rawValue) · ⌃⇧\(speech.commandShortcut(write: false, writeFirst: service.voiceEnabled).uppercased())").writingDetail()
-                        Text("Insert what you say. Dictation runs on this Mac and needs no AI provider.").writingDetail()
+                        Text("Insert what you say. Dictation runs on this Mac and needs no AI service.").writingDetail()
                     }
                     Spacer()
                     Button("Options…") { options = true }
@@ -88,7 +89,7 @@ struct SuggestionSettingsView: View {
             HStack(spacing: 12) {
                 symbol(utility ? "text.bubble" : voice ? "waveform" : "text.append", accent)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(feature.rawValue).font(.headline).accessibilityAddTraits(.isHeader)
+                    Text(feature.title).font(.headline).accessibilityAddTraits(.isHeader)
                     if let choice {
                         let scope = voice ? "Default · ⌃⇧\(speech.shortcut.uppercased())" : (count == 1 ? "1 library" : "\(count) libraries")
                         Text("\(choice.kind.title) · \(choice.name) · \(enabled ? scope : "Off")").writingDetail()
@@ -100,9 +101,9 @@ struct SuggestionSettingsView: View {
                 Button(expanded ? "Close" : (choice == nil ? "Set Up…" : "Edit…")) {
                     error = nil
                     editing = expanded ? nil : feature
-                }.accessibilityLabel("\(expanded ? "Close" : "Configure") \(feature.rawValue)")
+                }.accessibilityLabel("\(expanded ? "Close" : "Configure") \(feature.title)")
                 if !expanded, choice != nil {
-                    Toggle(feature.rawValue, isOn: Binding(get: { enabled }, set: { value in
+                    Toggle(feature.title, isOn: Binding(get: { enabled }, set: { value in
                         error = nil
                         if value { editing = feature; return }
                         do {
@@ -196,14 +197,14 @@ private struct WritingSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Divider()
-            LabeledContent("Provider") {
-                Picker("Provider", selection: Binding(get: { draft?.kind }, set: { kind in
+            LabeledContent("Service") {
+                Picker("Service", selection: Binding(get: { draft?.kind }, set: { kind in
                     draft = kind.map { WritingChoice(kind: $0) }
                     if utility { draft?.tool = nil }
                     key = ""
                     message = nil
                 })) {
-                    Text("Choose a provider…").tag(SuggestionServiceKind?.none)
+                    Text("Choose a service…").tag(SuggestionServiceKind?.none)
                     ForEach(SuggestionServiceKind.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }.labelsHidden().accessibilityIdentifier("settings.suggestions.service")
             }
@@ -311,7 +312,7 @@ private struct WritingSetup: View {
             Text("When you finish recording, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(choice.recipient). Audio stays on your Mac. Undo changes with ⌘Z.").foregroundStyle(.secondary).writingNotice()
         } else {
             if utility {
-                Text("When you confirm in ⌘K, Neon Ink sends your request and the text you choose to \(choice.recipient). Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
+                Text("When you send from Quick Open, your request and the text you reviewed go to \(choice.recipient). Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
             } else {
                 Text(choice.kind.disclosure + " Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
             }
@@ -344,10 +345,10 @@ private struct WritingSetup: View {
                 }.help("Send a sample sentence to this model.")
             }
             if !voice, selected.isEmpty {
-                Text(utility ? "Choose a library to use this model." : "Choose a library to enable Autocomplete.").writingDetail()
+                Text(utility ? "Choose at least one library." : "Choose a library to enable Autocomplete.").writingDetail()
             } else {
                 let active = feature.enabled(in: store)
-                Button(active ? "Save Changes" : "Enable \(feature.rawValue)") {
+                Button(active ? "Save Changes" : "Enable \(feature.title)") {
                     do {
                         switch feature {
                         case .voice: try service.configureVoice(choice, instructions: prompt)

@@ -48,7 +48,7 @@ struct QuickOpenDocumentPanel: View {
                         .foregroundStyle(colors.mutedText.swiftUIColor).textSelection(.enabled)
                 }.lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if operation != nil { ProgressView().controlSize(.small).accessibilityLabel("Checking note") }
+                if operation != nil { ProgressView().controlSize(.small).accessibilityLabel("Checking file") }
                 if step == .inspect {
                     Button("Show in Finder", systemImage: "folder") { store.revealInFinder(id) }
                         .labelStyle(.iconOnly).buttonStyle(.plain).help("Show in Finder (⌘↩)")
@@ -96,7 +96,7 @@ struct QuickOpenDocumentPanel: View {
                             .keyboardShortcut(.return, modifiers: .command)
                             .disabled(preview?.addition(thought) == nil || preview?.writable != true || offline)
                     } else {
-                        Button(preview?.selection == nil ? "Open & Append" : "Append to Note") { operation = .append }
+                        Button(preview?.selection == nil ? "Open & Add" : "Add to Note") { operation = .append }
                             .keyboardShortcut(.defaultAction).disabled(offline || preview == nil)
                     }
                 }
@@ -114,7 +114,7 @@ struct QuickOpenDocumentPanel: View {
                 message = nil
                 step = .inspect
             }
-        } message: { Text("Your words haven’t been added to the note yet.") }
+        } message: { Text("The text you wrote here will be lost. The note stays unchanged.") }
         .task(id: operation) { if let operation { await run(operation) } }
     }
 
@@ -166,7 +166,7 @@ struct QuickOpenDocumentPanel: View {
             if let item {
                 let row = RecentlyChangedRowItem(item: item, libraryName: store.libraryLabel(for: id.libraryID))
                 if store.canCompareChange(row) {
-                    Button("Compare with Last Read") {
+                    Button("Compare with Last Read Version") {
                         dismiss()
                         store.compareChange(row)
                     }.keyboardShortcut("d", modifiers: [.shift, .command])
@@ -180,7 +180,7 @@ struct QuickOpenDocumentPanel: View {
             if step == .compose {
                 Text("What would you like to add?").font(.headline)
                 TextEditor(text: $thought).font(.body).focused($composing)
-                    .accessibilityLabel("Text to append").scrollContentBackground(.hidden)
+                    .accessibilityLabel("Text to add").scrollContentBackground(.hidden)
                     .padding(8).background(colors.listBackground.swiftUIColor, in: RoundedRectangle(cornerRadius: 9))
                     .task {
                         await Task.yield()
@@ -194,7 +194,7 @@ struct QuickOpenDocumentPanel: View {
                             Text(verbatim: String(preview.text.suffix(260))).foregroundStyle(colors.mutedText.swiftUIColor)
                             Divider()
                         }
-                        Text("Addition").font(.headline)
+                        Text("What you’ll add").font(.headline)
                         Text(verbatim: preview.addition(thought) ?? "").textSelection(.enabled)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -225,7 +225,7 @@ struct QuickOpenDocumentPanel: View {
                         Text("Selected text").font(.subheadline.weight(.medium))
                         Text(verbatim: String(origin.text[range]))
                     }
-                    Text("After insertion").font(.subheadline.weight(.medium))
+                    Text("With the link").font(.subheadline.weight(.medium))
                     HStack {
                         let prefix = String(before.suffix(110).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? "")
                         let suffix = String(after.prefix(110).prefix { !$0.isNewline })

@@ -56,6 +56,13 @@ struct QuickOpenPreviewPane: View {
 
     private var themes: [ThemeDefinition] { ThemeCatalog.builtInThemes + store.appearance.customThemes }
 
+    private var applyTitle: LocalizedStringKey {
+        switch adjustment {
+        case .theme: "Use Theme"
+        case .size: "Use Text Size"
+        }
+    }
+
     var body: some View {
         let snapshot = store.activeThemeSnapshot
         VStack(alignment: .leading, spacing: 18) {
@@ -96,11 +103,15 @@ struct QuickOpenPreviewPane: View {
                 .font(Font(snapshot.typography.typeface.nsFont(size: snapshot.typography.fontSize, weight: .regular)))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                 .background(snapshot.colors.listBackground.swiftUIColor, in: .rect(cornerRadius: 10))
+            if case let .theme(theme) = adjustment, store.appearance.mode == .system {
+                Text("Neon Ink will stay in \(theme.appearance.displayName). To follow your Mac again, choose System in Appearance settings.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Text("← → to preview").foregroundStyle(.secondary)
+                Text("Press ← or → to preview").foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Apply", action: apply).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                Button(applyTitle, action: apply).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
             }
         }.padding(20)
             .focusable().focusEffectDisabled()

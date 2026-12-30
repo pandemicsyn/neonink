@@ -71,7 +71,7 @@ struct QuickOpenQuery: Equatable {
     }
 
     var question: QuickOpenCommand {
-        QuickOpenCommand(id: .ask(mode == .ask ? text : ""), title: "Ask my notes", symbol: "text.bubble",
+        QuickOpenCommand(id: .ask(mode == .ask ? text : ""), title: "Ask My Notes", symbol: "text.bubble",
                          detail: mode == .ask ? "Choose passages before sending your question." : "",
                          shortcut: "?", aliases: "chat question answer research")
     }
@@ -87,9 +87,10 @@ struct QuickOpenQuery: Equatable {
             return selection ? Array(edits.prefix(2)) : [question, edits[2]]
         }
         var matches = ([question] + edits).filter { $0.matches(terms) }
-        if terms.count >= 2, "utility model".hasPrefix(terms) {
-            matches.append(.init(id: .settings(.suggestions), title: "Utility Model…", symbol: "gearshape",
-                                 detail: "Choose a service, model and libraries in Writing settings."))
+        let settingsTerms = ["utility model", "questions and rewrites", "rewrites"]
+        if terms.count >= 2, settingsTerms.contains(where: { $0.hasPrefix(terms) }) {
+            matches.append(.init(id: .settings(.suggestions), title: "Questions and Rewrites…", symbol: "gearshape",
+                                 detail: "Choose a service and which libraries it can use."))
         }
         return matches
     }
@@ -116,7 +117,7 @@ struct QuickOpenQuery: Equatable {
         return matches.prefix(mode == .files ? 3 : matches.count).map { command in
             let hint = hint(command)
             return QuickOpenCommand(id: .savedCommand(command.id), title: command.name, symbol: command.symbol,
-                                    detail: hint ?? command.input.label + " · " + (command.format.requiresModel ? "Utility model" : "On this Mac"),
+                                    detail: hint ?? command.input.label + " · " + (command.format.requiresModel ? "Uses AI" : "On this Mac"),
                                     shortcut: command.shortcut?.label ?? "", available: hint == nil,
                                     spokenShortcut: command.shortcut?.spokenLabel ?? "")
         }
@@ -124,7 +125,7 @@ struct QuickOpenQuery: Equatable {
 
     func manageSavedCommands(isEmpty: Bool, failed: Bool) -> QuickOpenCommand? {
         let command = QuickOpenCommand(id: .savedCommands, title: "Saved Commands…", symbol: "command",
-                                       detail: failed ? "Neon Ink couldn’t load your commands. Open to see why." : isEmpty ? "Name something you do often and run it again." : "",
+                                       detail: failed ? "Your commands need attention. Open to see why." : isEmpty ? "Save steps you use often." : "",
                                        aliases: "my manage new create edit delete shortcut repeat")
         return command.matches(terms) ? command : nil
     }
@@ -178,7 +179,7 @@ struct QuickOpenQuery: Equatable {
         let service = suggestionService
         if query.localizedCaseInsensitiveContains("voice") {
             if service.voiceChoice == nil { return "Choose a writing service to set up Write by Voice." }
-            return service.voiceEnabled ? "Write by Voice is on." : "Write by Voice is off. Check your service and model."
+            return service.voiceEnabled ? "Write by Voice is on." : "Write by Voice is off. Turn it on or check its service in Writing settings."
         }
         if service.autocomplete == nil { return "Choose a writing service to set up Autocomplete." }
         if service.autocompletePaused { return "Autocomplete is paused." }

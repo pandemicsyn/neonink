@@ -260,7 +260,7 @@ struct QuickOpenList {
                 outline = editorOutline
             } else { outline = document.outline }
             let hits = input.headings(in: document.id, outline: outline)
-            if hits.isEmpty { return QuickOpenList(message: outline.isEmpty ? "This note has no headings." : "No matching headings") }
+            if hits.isEmpty { return QuickOpenList(message: outline.isEmpty ? "This note has no headings." : "No matching headings.") }
             return QuickOpenList(sections: [.init(title: document.id.fileName, commands: hits)])
         }
 
@@ -275,7 +275,14 @@ struct QuickOpenList {
         if input.mode == .files, input.text.isEmpty, selected {
             commands = tools + Array(commands.prefix(1))
         } else {
-            for tool in tools where !commands.contains(where: { $0.id == tool.id }) { commands.append(tool) }
+            for tool in tools {
+                // A specific Writing feature can also match the general settings pane.
+                if let index = commands.firstIndex(where: { $0.id == tool.id }) {
+                    commands[index] = tool
+                } else {
+                    commands.append(tool)
+                }
+            }
         }
         let library = store.savedCommands
         var saved = input.savedCommands(library.commands) { store.savedCommandHint(for: $0, hasSelection: selected) }
@@ -284,7 +291,7 @@ struct QuickOpenList {
         }
         let savedSection = saved.isEmpty ? [] : [QuickOpenSection(title: "Saved Commands", commands: saved)]
         if input.mode == .commands {
-            if commands.isEmpty, saved.isEmpty { list.message = "No matching actions" }
+            if commands.isEmpty, saved.isEmpty { list.message = "No matching actions." }
             // A typed name is a better match than the words in a built-in action.
             if !input.text.isEmpty { list.sections += savedSection }
             list.addActions(commands)
@@ -298,7 +305,13 @@ struct QuickOpenList {
             list.sections.append(.init(title: "Libraries", commands: [.init(id: .chooseFolder, title: "Choose a Folder…", symbol: "folder.badge.plus")]))
         } else if rows.isEmpty {
             let offline = !online || (scope != .all && catalog.libraryID.map(catalog.offlineLibraryIDs.contains) == true)
-            list.message = offline ? "Library offline" : input.text.isEmpty ? "No documents here yet" : "No matching names or paths"
+            if offline {
+                list.message = !online && catalog.libraries.count > 1
+                    ? "Your libraries are offline. Reconnect one to see its files."
+                    : "This library is offline. Reconnect it to see its files."
+            } else {
+                list.message = input.text.isEmpty ? "No notes here yet" : "No matching names or paths."
+            }
             list.canExpand = results.canExpand
         } else if input.text.isEmpty {
             if recentRevision != cache.computationCount {
@@ -317,12 +330,12 @@ struct QuickOpenList {
                 recentRevision = cache.computationCount
             }
             let top = recent.isEmpty ? remaining.prefix(3) : recent[...]
-            list.sections.append(.init(title: recent.isEmpty ? "Files" : "Recent Notes", files: top))
+            list.sections.append(.init(title: recent.isEmpty ? "Files" : "Recent", files: top))
         } else {
             if results.outsideCount > 0 {
-                list.sections.append(.init(title: "Exact filename elsewhere", files: rows.prefix(results.outsideCount)))
+                list.sections.append(.init(title: "Exact match in another library", files: rows.prefix(results.outsideCount)))
             }
-            let title = results.outsideCount > 0 ? QuickOpenSheet.localMatchesHeader(for: catalog.libraryID.map(store.libraryLabel) ?? "All Libraries") : results.isElsewhere ? "Elsewhere" : "Files"
+            let title = results.outsideCount > 0 ? QuickOpenSheet.localMatchesHeader(for: catalog.libraryID.map(store.libraryLabel) ?? "All Libraries") : results.isElsewhere ? "In other libraries" : "Files"
             list.sections.append(.init(title: title, files: rows.dropFirst(results.outsideCount)))
             list.preferred = results.selectedRow(preferred: nil).map { .open($0.id) }
         }

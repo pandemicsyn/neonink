@@ -13,7 +13,7 @@ import NeonInkKit
 
     static func pin(_ rule: SavedCommandDestination, in store: AppStore) async throws -> Self? {
         guard case let .chosen(id, root, number) = rule else { return nil }
-        let unavailable = "\(id.fileName) moved, changed or isn’t available. Check the file, choose another destination or edit the command to pick the note again."
+        let unavailable = "“\(id.fileName)” moved, changed or isn’t available. Choose another destination or edit the command to pick the note again."
         guard store.matchesSavedDestination(rule) else { return Self(id: id, note: nil, issue: unavailable) }
         do {
             let note = try await CommandDestination.preview(id, in: store)
