@@ -32,7 +32,7 @@ After you pick your first library, you can set up any of these tools or skip the
 
 - **Questions and rewrites** lets you review the text you’ll send from [Quick Open](features.md#quick-open).
 - **Autocomplete** sends nearby text from this library when you pause while typing.
-- **Write by Voice** can edit a note in any library. When you finish speaking, it sends the transcript, full note, selection, cursor position and instructions. Regular dictation works on this Mac without a model.
+- **Write by Voice** works in your own libraries. The Field Notes sample stays private. When you finish speaking, it sends the transcript, full note, selection, cursor position and instructions. Regular dictation works on this Mac without a model.
 
 Choose a tool, pick a service and model, then choose **Use model**. Save your choices when you’re ready. You can change them later in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
 
@@ -43,7 +43,11 @@ Leave **Add Field Notes for a two-step tour** checked to put a sample library be
 1. In **Field Notes**, press **⌘K**. Quick Open fills in `Shoot-Plan` for you. Press Return.
 2. Press **⌘K** again. Choose **See sample answer** and follow the link to see how the photographer chose a frame. The answer comes with the tour. Nothing leaves your Mac.
 
-Choose **Go to my library** or **Skip tour** to return to your folder. To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Your saved edits stay on this Mac. Hiding the sample clears its local history, unsaved changes and comments. **Help → Getting Started…** brings the sample back and lets you replay the tour.
+Choose **Go to my library** or **Skip tour** to go back to your notes. If you replay the tour later, you’ll return to the note you were reading. After the first step, you can also find your own notes from Field Notes with **⌘K**.
+
+To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Your saved edits stay on this Mac. Hiding the sample clears its local history, unsaved changes and comments. **Help → Getting Started…** brings the sample back and lets you replay the tour.
+
+If a tour note is missing, hide the sample and try the tour again. Choose **Make a Fresh Copy** to keep your original files and start over with the sample.
 
 ### Open more notes
 

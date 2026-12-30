@@ -245,6 +245,15 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         - [ ] Book ferry
 
         We leave on Friday.
+
+        - [ ] Collect tickets<br>before noon
+        - [ ] Pack the bag\("  ")
+          and the map
+        - [x] Find keys
+
+        See you soon.
+
+        Apples<br>Oranges
         """
         _ = try writeUTF8(source, to: "Sky.md", in: root)
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
@@ -305,5 +314,12 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let wrapped = "- [ ] Book ferry\n  before Friday"
         XCTAssertEqual(openTasks.localResult(wrapped), "- Book ferry\n  before Friday")
         XCTAssertEqual(SavedCommand(input: .note, format: .openTasks).localResult(wrapped, mergeContinuations: false), "- Book ferry\n  before Friday")
+        let more = try select(from: "☐ Collect", through: NSMaxRange(visible.range(of: "soon.")))
+        let unfinished = try await openTasks.runLocally(text: more.text, checklistText: more.checklistText, mergeContinuations: more.canReplaceSelection)
+        XCTAssertEqual(unfinished, "- Collect tickets before noon\n- Pack the bag and the map", more.text.debugDescription)
+        XCTAssertEqual(command.localResult(more.checklistText, mergeContinuations: more.canReplaceSelection),
+                       "- [ ] Collect tickets before noon\n- [ ] Pack the bag and the map\n- [x] Find keys\n- [ ] See you soon.")
+        let plain = try select(from: "Apples", through: NSMaxRange(visible.range(of: "Oranges")))
+        XCTAssertEqual(command.localResult(plain.checklistText, mergeContinuations: plain.canReplaceSelection), "- [ ] Apples\n- [ ] Oranges")
     }
 }

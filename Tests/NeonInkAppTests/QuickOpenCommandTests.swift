@@ -65,6 +65,34 @@ import XCTest
         XCTAssertEqual(saves, 2)
     }
 
+    func testChangingTypographyInSettingsDoesNotStrandQuickOpenPreview() {
+        let store = AppearanceStore()
+        let preview = QuickOpenPreview()
+        let dark = store.appearance.resolvedTheme(for: .dark)
+        preview.show(.theme(dark), in: store)
+        _ = store.updateTypography { $0.fontSize = 23 }
+        preview.cancel(in: store)
+        XCTAssertNil(store.livePreviewOverride)
+        XCTAssertEqual(store.currentTypography.fontSize, 23)
+        preview.show(.theme(dark), in: store)
+        _ = store.updateTypography { $0.fontSize = 24 }
+        preview.apply(.theme(dark), in: store)
+        XCTAssertNil(store.livePreviewOverride)
+        XCTAssertEqual(store.appearance.mode, .dark)
+        XCTAssertEqual(store.currentTypography.fontSize, 24)
+
+        store.beginLivePreview(theme: dark, useExtendedPalette: false)
+        preview.show(.size(21), in: store)
+        _ = store.updateTypography { $0.fontSize = 17 }
+        preview.cancel(in: store)
+        XCTAssertEqual(store.livePreviewOverride?.typography.fontSize, 17)
+        preview.show(.size(19), in: store)
+        store.endLivePreview()
+        preview.apply(.size(19), in: store)
+        XCTAssertNil(store.livePreviewOverride)
+        XCTAssertEqual(store.currentTypography.fontSize, 19)
+    }
+
     func testFileFirstCommandFilterAndRevokedTarget() throws {
         let folder = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }

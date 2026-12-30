@@ -23,6 +23,10 @@ public struct NavigationEntry: Equatable {
     var inspector: Inspector?
     var backlink: BacklinkOccurrence?
     var linkHeading: NoteLink.Heading?
+
+    mutating func remap(_ renamed: [DocumentID: DocumentID]) {
+        if let target = renamed[documentID] { documentID = target }
+    }
 }
 
 @MainActor @Observable final class ReaderHistory {
@@ -34,6 +38,10 @@ public struct NavigationEntry: Equatable {
         forwardHistory.removeAll()
     }
 
+    func discardReturn(to id: DocumentID) {
+        if backHistory.last?.documentID == id { backHistory.removeLast() }
+    }
+
     func removeLibrary(_ id: UUID) {
         backHistory.removeAll { $0.documentID.libraryID == id }
         forwardHistory.removeAll { $0.documentID.libraryID == id }
@@ -41,9 +49,8 @@ public struct NavigationEntry: Equatable {
 
     func remap(_ renamed: [DocumentID: DocumentID]) {
         func update(_ entry: NavigationEntry) -> NavigationEntry {
-            guard let id = renamed[entry.documentID] else { return entry }
             var updated = entry
-            updated.documentID = id
+            updated.remap(renamed)
             return updated
         }
         backHistory = backHistory.map(update)

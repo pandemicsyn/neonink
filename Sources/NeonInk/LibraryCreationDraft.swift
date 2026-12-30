@@ -114,7 +114,7 @@ extension AppStore {
     }
 
     func beginCreation(_ kind: LibraryCreation, at destination: SidebarSelection? = nil) {
-        guard welcomeFlow.setupLibraryID == nil, collectDraft == nil, creation == nil, !organizingItem, choosingLibraryFor == nil else { return }
+        guard canUseWorkspaceCommands, collectDraft == nil, creation == nil, !organizingItem, choosingLibraryFor == nil else { return }
         if kind == .note {
             beginNote(at: destination)
             return

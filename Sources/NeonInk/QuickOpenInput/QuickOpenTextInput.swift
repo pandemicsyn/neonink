@@ -114,7 +114,7 @@ struct QuickOpenTextInput {
                 else { throw Failure.changed }
                 text = storage.mutableString.substring(with: displayed)
                 if let rendered = reader.parent.effectiveRenderedDocument {
-                    checklist = Self.indentedSelection(text, range: full, folds: rendered.foldRanges)
+                    checklist = Self.indentedSelection(text, range: full, rendered: rendered)
                 }
                 range = full
             } else {
@@ -140,11 +140,17 @@ struct QuickOpenTextInput {
 
     /// The renderer records nested list bodies in full UTF-16 coordinates,
     /// outermost first. Paragraph indents alone can flatten deeper levels.
-    private static func indentedSelection(_ text: String, range: NSRange, folds: [RenderedFold]) -> String {
-        let bodies = folds.compactMap { fold in
+    private static func indentedSelection(_ text: String, range: NSRange, rendered: RenderedMarkdownDocument) -> String {
+        guard text.contains(where: \.isNewline) else { return text }
+        let bodies = rendered.foldRanges.compactMap { fold in
             fold.kind == .listItem && NSIntersectionRange(fold.body, range).length > 0 ? fold.body : nil
         }
-        guard !bodies.isEmpty else { return text }
+        var listInteriors = IndexSet()
+        for block in rendered.blocks where block.kind == .list {
+            let visible = NSIntersectionRange(block.range, range)
+            if visible.length > 1 { listInteriors.insert(integersIn: (visible.location + 1)..<NSMaxRange(visible)) }
+        }
+        guard !bodies.isEmpty || !listInteriors.isEmpty else { return text }
         let selected = text as NSString
         var result = ""
         var ends: [Int] = []
@@ -160,6 +166,15 @@ struct QuickOpenTextInput {
             }
             while let end = ends.last, end <= position { ends.removeLast() }
             let value = selected.substring(with: line)
+            // Line breaks and <br> can wrap a task. Join only unmarked
+            // lines inside a list. Other paragraphs keep their own lines.
+            if listInteriors.contains(position), result.last?.isNewline == true, !value.allSatisfy(\.isWhitespace),
+               value.firstMatch(of: /^\s*(?:[☐☑•]|[0-9]+\.)\s+/) == nil {
+                result.removeLast()
+                result += " " + value.drop(while: \.isWhitespace)
+                offset = NSMaxRange(line)
+                continue
+            }
             if !value.allSatisfy(\.isWhitespace) {
                 // A selection can start several levels in. Indenting its
                 // first task by four spaces makes it a Markdown code block.

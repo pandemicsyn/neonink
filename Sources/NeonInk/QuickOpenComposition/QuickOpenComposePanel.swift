@@ -240,8 +240,8 @@ struct QuickOpenComposePanel: View {
             let input = snapshot.input
             try Task.checkCancellation()
             if let command, !needsModel, output == nil {
-                // Only editor selections retain Markdown paragraph boundaries. In Read
-                // mode each displayed line is already a separate block.
+                // Read selections already used the rendered list boundaries
+                // to join wrapped lines. Only editor selections need parsing.
                 let value = try await command.runLocally(text: input.text, checklistText: input.checklistText, mergeContinuations: input.canReplace)
                 try Task.checkCancellation()
                 showResult(value, for: snapshot)

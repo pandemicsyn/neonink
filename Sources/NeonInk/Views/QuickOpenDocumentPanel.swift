@@ -13,7 +13,8 @@ struct QuickOpenDocumentPanel: View {
     @State private var preview: CommandDestination?
     @State private var message: String?
     @State private var thought = ""
-    @State private var discard = false
+    private enum Exit { case back, quit }
+    @State private var pendingExit: Exit?
     @State private var step = Step.inspect
     @State private var operation: Operation? = .load
     @FocusState private var composing: Bool
@@ -107,14 +108,26 @@ struct QuickOpenDocumentPanel: View {
         .background(colors.windowBackground.swiftUIColor)
         .disabled(operation != nil && operation != .load)
         .interactiveDismissDisabled(!thought.isEmpty || (operation != nil && operation != .load))
-        .alert("Discard this addition?", isPresented: $discard) {
-            Button("Keep Writing", role: .cancel) { composing = true }
-            Button("Discard", role: .destructive) {
+        .presentationPreventsAppTermination(thought.isEmpty ? nil : true)
+        .onDisappear { store.hasQuickOpenAddition = false }
+        .onChange(of: store.quickOpenQuitRequest) {
+            // An append already in progress owns the text until it succeeds or fails.
+            if !thought.isEmpty, operation != .append, pendingExit == nil { pendingExit = .quit }
+        }
+        .alert("Discard this addition?", isPresented: Binding(get: { pendingExit != nil }, set: { if !$0 { pendingExit = nil } }), presenting: pendingExit) { exit in
+            Button("Keep Writing", role: .cancel) { if step == .compose { composing = true } }
+            Button(exit == .quit ? "Discard & Quit" : "Discard", role: .destructive) {
                 thought = ""
-                message = nil
-                step = .inspect
+                store.hasQuickOpenAddition = false
+                if exit == .quit {
+                    store.quitAfterQuickOpen = true
+                    dismiss()
+                } else {
+                    message = nil
+                    step = .inspect
+                }
             }
-        } message: { Text("The text you wrote here will be lost. The note stays unchanged.") }
+        } message: { _ in Text("The text you wrote here will be lost. The note stays unchanged.") }
         .task(id: operation) { if let operation { await run(operation) } }
     }
 
@@ -179,7 +192,10 @@ struct QuickOpenDocumentPanel: View {
         VStack(alignment: .leading, spacing: 10) {
             if step == .compose {
                 Text("What would you like to add?").font(.headline)
-                TextEditor(text: $thought).font(.body).focused($composing)
+                TextEditor(text: Binding(get: { thought }, set: {
+                    thought = $0
+                    store.hasQuickOpenAddition = !$0.isEmpty
+                })).font(.body).focused($composing)
                     .accessibilityLabel("Text to add").scrollContentBackground(.hidden)
                     .padding(8).background(colors.listBackground.swiftUIColor, in: RoundedRectangle(cornerRadius: 9))
                     .task {
@@ -245,7 +261,7 @@ struct QuickOpenDocumentPanel: View {
         case .inspect: back()
         case .compose:
             if thought.isEmpty { message = nil; step = .inspect }
-            else { discard = true }
+            else { pendingExit = .back }
         case .confirm: step = .compose
         case .link: message = nil; step = .inspect
         }
