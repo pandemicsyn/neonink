@@ -47,7 +47,11 @@ struct AskExcerpt: Identifiable, Equatable, Sendable {
     static func terms(_ query: String) -> [String] {
         let ignored: Set<String> = ["what", "which", "where", "when", "why", "who", "how", "can", "could", "would", "should", "have", "has", "did", "does", "do", "the", "was", "were", "and", "are", "is", "for", "this", "that", "our", "with", "about", "from", "you", "we", "my", "in", "of", "to", "it", "on", "a", "i"]
         var seen = Set<String>()
-        return query.lowercased().split { !$0.isLetter && !$0.isNumber }
+        // “What’s” should not turn into a prefix search for every word starting with S.
+        let words = query.lowercased()
+            .replacing(/\b\p{L}+n['’]t\b/, with: " ")
+            .replacing(/([\p{L}\p{N}])['’](?:s|d|ll|m|re|ve)\b/) { String($0.1) }
+        return words.split { !$0.isLetter && !$0.isNumber }
             .map(String.init).filter { !ignored.contains($0) && seen.insert($0).inserted }
             .prefix(6).map { $0 }
     }

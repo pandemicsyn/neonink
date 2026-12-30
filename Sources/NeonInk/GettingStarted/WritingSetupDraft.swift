@@ -57,8 +57,7 @@ struct WritingSetupDraft {
     }
 
     func tools(_ kind: SuggestionServiceKind) -> [String] {
-        guard case .ready(let models) = accounts[kind] else { return [] }
-        return WritingChoice.options(kind).filter(models.contains)
+        accounts[kind]?.tools(kind) ?? []
     }
 
     func available(_ choice: WritingChoice) -> Bool {

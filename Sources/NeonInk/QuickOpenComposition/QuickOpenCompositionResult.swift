@@ -84,10 +84,7 @@ struct QuickOpenCompositionResult: View {
 
     /// A finished result can still be rescued locally after a failed edit.
     /// Feedback is tied to the specific shared thread the reader reviewed.
-    private var requiresSource: Bool {
-        if case .feedback = material.input { return true }
-        return destination != .clipboard && destination != .privateDraft
-    }
+    private var requiresSource: Bool { material.input.requiresSource(for: destination) }
 
     /// Back to Result recreates this view. Keep the reason for a blocked edit visible.
     private var warning: String? {
@@ -152,7 +149,9 @@ struct QuickOpenCompositionResult: View {
                         .foregroundStyle(.secondary).id(target.id)
                         Text("What you’ll add").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                     }
-                    if showSource {
+                    if markdown.isEmpty {
+                        Text("This note has only properties. Choose a new note, an unsaved note or the clipboard to keep them.")
+                    } else if showSource {
                         Text(verbatim: target?.addition(markdown) ?? markdown)
                             .font(.system(.body, design: .monospaced))
                     } else if case .feedback(let input) = material.input, command?.format == .original {
@@ -224,7 +223,7 @@ struct QuickOpenCompositionResult: View {
     @ViewBuilder private var secondaryActions: some View {
         if destination == .undecided { destinationPicker.labelsHidden() }
         if saving { ProgressView().controlSize(.small) }
-        if stale {
+        if stale, requiresSource {
             Button(refreshTitle, action: refresh).keyboardShortcut("r")
         } else if destination == .chosen, destinationChanged || error != nil || !outputs.contains(.chosen) {
             Button("Check Again") { destinationCheck += 1 }.keyboardShortcut("r")
@@ -364,10 +363,13 @@ struct QuickOpenCompositionResult: View {
         } catch {
             let changed = (error as? CommandDestination.Failure) == .changed
             // Keep a finished answer when only the note it's going to changed.
-            destinationChanged = changed && sourceChecked && destination == .chosen
-            stale = changed && !destinationChanged
+            if changed && sourceChecked && destination == .chosen {
+                destinationChanged = true
+            } else if changed && requiresSource {
+                stale = true
+            }
             if destination == .newNote { creation = nil }
-            self.error = changed ? nil : error.localizedDescription
+            self.error = changed && (requiresSource || destination == .chosen) ? nil : error.localizedDescription
         }
     }
 }

@@ -372,6 +372,30 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertNil(service().kind)
     }
 
+    func testConfirmingTheSameAccountResumesAutocompleteAfterSignIn() async throws {
+        actor Account: SuggestionProvider {
+            var signedIn = false
+            func signIn() { signedIn = true }
+            func reply(to _: SuggestionRequest, allowed _: @escaping @MainActor () -> Bool) async throws -> String {
+                guard signedIn else { throw SuggestionError.unverifiedClaudePlan }
+                return "<fill> stop here</fill>"
+            }
+        }
+        let provider = Account()
+        let service = SuggestionService(stateURL: folder.appendingPathComponent("state.json"), keys: keys, external: [.claude: provider],
+                                        registeredRoot: { [weak self] _ in self?.root }, liveRoot: { [weak self] _ in self?.root },
+                                        client: OpenRouterClient { [router] in await router.send($0) })
+        let choice = WritingChoice(kind: .claude)
+        try service.configureAutocomplete(choice, libraries: [library])
+        _ = await service.suggest(request, for: library)
+        XCTAssertEqual(service.problem, .unverifiedClaudePlan)
+        await provider.signIn()
+        try service.configureAutocomplete(choice, libraries: [library])
+        XCTAssertNil(service.problem)
+        let answer = await service.suggest(request, for: library)
+        XCTAssertNotNil(answer)
+    }
+
     func testProblemsPauseRequestsUntilSettingsChange() async throws {
         let expected: [(Int, String, SuggestionError)] = [
             (401, "{}", .key), (402, "{}", .credits), (429, "{}", .busy), (503, "{}", .unavailable), (400, "{}", .model),

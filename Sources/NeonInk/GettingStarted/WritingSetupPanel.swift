@@ -17,7 +17,6 @@ struct WritingSetupPanel: View {
 
     @State private var initialized = false
     @State private var keyRevision: UUID?
-    @State private var loginFailure: String?
     @State private var showingHelp = false
     @State private var showingModels = false
     @State private var query = ""
@@ -57,9 +56,9 @@ struct WritingSetupPanel: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(feature.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            Label(feature.isVoice ? "In any open note, across all libraries" : "Your library · \(library.displayName)",
+            Label(feature.isVoice ? "In your own libraries" : "Your library · \(library.displayName)",
                   systemImage: feature.isVoice ? "doc" : "folder")
-                .foregroundStyle(.secondary).lineLimit(2).help(feature.isVoice ? "All libraries" : library.displayName)
+                .foregroundStyle(.secondary).lineLimit(2).help(feature.isVoice ? "Your own libraries" : library.displayName)
             if let choice {
                 field("Service") {
                     Picker("Service", selection: Binding(get: { choice.kind }, set: select)) {
@@ -132,7 +131,6 @@ struct WritingSetupPanel: View {
 
     private func select(_ kind: SuggestionServiceKind) {
         guard choice?.kind != kind else { return }
-        loginFailure = nil
         choice = WritingChoice(kind: kind, tool: draft.tools(kind).first)
         if kind != .openRouter && draft.tools(kind).isEmpty { choice?.tool = nil }
     }
@@ -159,50 +157,11 @@ struct WritingSetupPanel: View {
 
     @ViewBuilder private func account(_ kind: SuggestionServiceKind) -> some View {
         let status = draft.accounts[kind] ?? .checking
-        switch status {
-        case .ready:
-            let tools = draft.tools(kind)
-            if tools.isEmpty {
-                Text("We couldn’t find a supported model. Check again or choose another service.")
-            } else {
-                field("Model") {
-                    Picker("Model", selection: Binding(get: {
-                        tools.first { $0 == choice?.tool }
-                    }, set: { choice?.tool = $0 })) {
-                        Text("Choose a model…").tag(String?.none)
-                        ForEach(tools, id: \.self) { tool in
-                            Text(WritingChoice(kind: kind, tool: tool).name).tag(Optional(tool))
-                        }
-                    }.labelsHidden()
-                }
-            }
-        case .unsupported:
-            Text("You’re signed in, but Codex didn’t list any supported models. Try updating Codex, then check again.")
-        case .checking:
-            Text("Checking sign-in…").foregroundStyle(.secondary)
-        case .missing:
-            Text("Install \(kind.title) on this Mac or choose another service.")
-            Button("Install \(kind.title)…") { WritingAccountSetup.install(kind) }
-        case .otherAccount, .signedOut:
-            let account = kind == .codex ? "ChatGPT" : "Claude"
-            Text(status == .otherAccount
-                ? "\(kind.title) is using another account or billing method. Switch to your \(account) account in Terminal."
-                : "Sign in with your \(account) account in Terminal, then return here.")
-            Text("This changes the account \(kind.title) uses elsewhere on this Mac too.").foregroundStyle(.secondary)
-            Button(status == .otherAccount ? "Switch account…" : "Sign in to \(kind.title)…") {
-                loginFailure = nil
-                WritingAccountSetup.signIn(kind) { message in
-                    guard choice?.kind == kind else { return }
-                    loginFailure = message
-                    AccessibilityNotification.Announcement(message).post()
-                }
-            }
-            if let loginFailure { Text(loginFailure).foregroundStyle(.orange).textSelection(.enabled) }
-        case .unknown:
-            Text("We couldn’t check whether you’re signed in to \(kind.title).")
-        }
-        if status != .checking && draft.tools(kind).isEmpty {
-            Button("Check again", action: retry).buttonStyle(.link)
+        let models = status.tools(kind)
+        if models.isEmpty {
+            WritingAccountHelp(kind: kind, status: status, retry: retry).id(kind)
+        } else {
+            field("Model") { WritingModelPicker(kind: kind, models: models, choice: $choice) }
         }
     }
 

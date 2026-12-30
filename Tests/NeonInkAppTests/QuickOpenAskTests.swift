@@ -5,7 +5,7 @@ import NeonInkKit
 import NeonInkLinks
 import XCTest
 
-final class QuickOpenAskTests: XCTestCase {
+final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
     private let library = UUID()
 
     private func read(_ text: String, path: String = "A.md", revision: String = "r1",
@@ -62,6 +62,40 @@ final class QuickOpenAskTests: XCTestCase {
         XCTAssertEqual(excerpt.passage.snippetSegments().first(where: \.isHighlighted)?.text, "Frame")
         XCTAssertNil(AskExcerpt(id: id, libraryName: "Trips", read: read("unrelated"), terms: terms, allowFallback: false))
         XCTAssertNil(AskExcerpt(id: id, libraryName: "Trips", read: read("  "), terms: terms, allowFallback: true))
+    }
+
+    @MainActor
+    func testStaleSearchHitNeverSubstitutesAnUnrelatedOpeningPassage() async throws {
+        let space = try makeEditorScratchWorkspace(prefix: "Ask", libraryName: "Trips", bindRoot: true)
+        let library = space.library
+        let opening = "A different note now occupies this path."
+        try writeUTF8(opening, to: "Plans.md", in: space.libraryURL)
+        try writeUTF8("Meet at noon.", to: "Ferry.md", in: space.libraryURL)
+        try writeUTF8("Ferry tickets for two.", to: "Tickets.md", in: space.libraryURL)
+        let store = try makeStore(appSupportDir: space.stateURL.deletingLastPathComponent(), libraries: [library]).store
+        defer { store.shutdownMonitoring() }
+        try await scan(store, library)
+        try store.suggestionService.configureUtility(WritingChoice(kind: .codex), libraries: [library.id])
+        let index = try await store.searchCoordinator.openIndex().index
+        // Model the interval between another app saving a file and the next index update.
+        for (path, revision) in [("Plans.md", "old"), ("Ferry.md", sha256("Meet at noon.")), ("Tickets.md", "old")] {
+            try await index.upsert(SearchRecord(libraryID: library.id, relativePath: path, revision: revision, title: path,
+                                                headings: [], body: "Ferry", outboundLinks: []))
+        }
+        let session = AskSession(store: store, question: "Which ferry?")
+        session.refresh()
+        try await waitFor { !session.busy }
+        XCTAssertEqual(Set(session.excerpts.map(\.id.relativePath)), ["Ferry.md", "Tickets.md"])
+        XCTAssertFalse(try XCTUnwrap(session.submission).sources.contains { $0.text == opening })
+    }
+
+    func testQuestionContractionsDoNotSelectUnrelatedPassages() {
+        XCTAssertEqual(AskExcerpt.terms("What’s the plan for Friday's meeting?"), ["plan", "friday", "meeting"])
+        XCTAssertEqual(AskExcerpt.terms("Which S train?"), ["s", "train"])
+        XCTAssertEqual(AskExcerpt.terms("Which 'S' train?"), ["s", "train"])
+        XCTAssertEqual(AskExcerpt.terms("Why don't we take the ferry?"), ["take", "ferry"])
+        XCTAssertEqual(AskExcerpt.terms("Why won’t it start?"), ["start"])
+        XCTAssertEqual(AskExcerpt.terms("Didn't Don book?"), ["don", "book"])
     }
 
     func testWordStartsAndMostDistinctTermsWin() throws {

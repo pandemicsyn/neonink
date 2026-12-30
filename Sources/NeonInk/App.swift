@@ -363,7 +363,7 @@ struct NeonInkApp: App {
             return !coordinator.openMainWindow()
         }
         delegate.onShouldTerminate = {
-            if store.isQuickOpenPresented, store.hasQuickOpenTranscript {
+            if store.needsQuickOpenQuitConfirmation {
                 NSApp.activate(ignoringOtherApps: true)
                 store.quickOpenQuitRequest &+= 1
                 return .terminateCancel
@@ -443,7 +443,7 @@ struct NeonInkCommands: Commands {
     var body: some Commands {
         // A normal Quit dismisses a sheet before the app delegate can ask
         // about its contents. Route this one directly to the draft owner.
-        if store.isQuickOpenPresented && store.hasQuickOpenTranscript {
+        if store.needsQuickOpenQuitConfirmation {
             CommandGroup(replacing: .appTermination) {
                 Button("Quit Neon Ink") { store.quickOpenQuitRequest &+= 1 }
                     .keyboardShortcut("q")
@@ -467,14 +467,14 @@ struct NeonInkCommands: Commands {
         CommandGroup(replacing: .help) {
             Button("Getting Started…") {
                 openMainReaderWindow()
-                store.showsGettingStarted = true
+                store.presentWorkspaceSheet(\.showsGettingStarted)
             }
-            .disabled(store.welcomeFlow.setupLibraryID != nil || store.isQuickOpenPresented || store.showsSampleQuestion)
+            .disabled(!store.canPresentWorkspaceSheet)
             Button("What’s New") {
                 openMainReaderWindow()
                 store.openWhatsNew()
             }
-            .disabled(store.welcomeFlow.setupLibraryID != nil)
+            .disabled(!store.canUseWorkspaceCommands)
         }
 
         CommandGroup(after: .appSettings) {
@@ -486,7 +486,7 @@ struct NeonInkCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Group {
                 Button("New Note") { openMainReaderWindow(); store.beginCreation(.note) }
-                    .keyboardShortcut("n")
+                    .keyboardShortcut(store.isQuickOpenPresented ? nil : KeyboardShortcut("n"))
                 Button("Collect…") { openMainReaderWindow(); store.presentCollect() }
                     .keyboardShortcut("l", modifiers: [.command, .option])
                     .disabled(!store.canCollect)
@@ -494,7 +494,7 @@ struct NeonInkCommands: Commands {
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(!store.canBeginCreation)
             }
-            .disabled(store.welcomeFlow.setupLibraryID != nil || store.collectDraft != nil || store.creation != nil || store.organizingItem)
+            .disabled(!store.canPresentWorkspaceSheet)
             Divider()
             Group {
                 Button("Open…") { coordinator.chooseMarkdown() }
@@ -503,16 +503,16 @@ struct NeonInkCommands: Commands {
                     openMainReaderWindow()
                     store.presentAddLibraryPanel()
                 }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .keyboardShortcut(store.isQuickOpenPresented ? nil : KeyboardShortcut("o", modifiers: [.command, .shift]))
 
                 Button("Open Obsidian Vault…") {
                     openMainReaderWindow()
-                    store.showsVaultImport = true
+                    store.presentWorkspaceSheet(\.showsVaultImport)
                 }
 
                 Button("Import from Bear…") {
                     openMainReaderWindow()
-                    store.showsBearImport = true
+                    store.presentWorkspaceSheet(\.showsBearImport)
                 }
 
                 Button("Open STL Model…") {
@@ -531,7 +531,7 @@ struct NeonInkCommands: Commands {
 
                 Button("Browse Tags…") {
                     openMainReaderWindow()
-                    store.showsTagBrowser = true
+                    store.presentWorkspaceSheet(\.showsTagBrowser)
                 }
 
                 Button("Search Text…") {
@@ -540,20 +540,22 @@ struct NeonInkCommands: Commands {
                     coordinator.requestedPaneFocus = .search
                     openMainReaderWindow()
                 }
-                .keyboardShortcut("f", modifiers: [.command, .option])
+                .keyboardShortcut(store.isQuickOpenPresented ? nil : KeyboardShortcut("f", modifiers: [.command, .option]))
 
                 Divider()
             }
-            .disabled(store.welcomeFlow.setupLibraryID != nil || store.collectDraft != nil)
-            Button("Refresh Libraries") {
-                store.refreshAllLibraries()
-            }
-            .keyboardShortcut("r", modifiers: .command)
+            .disabled(!store.canPresentWorkspaceSheet)
+            if store.canUseWorkspaceCommands {
+                Button("Refresh Libraries") {
+                    store.refreshAllLibraries()
+                }
+                .keyboardShortcut("r", modifiers: .command)
 
-            Button("Rebuild Search") {
-                store.rebuildSearchIndex()
+                Button("Rebuild Search") {
+                    store.rebuildSearchIndex()
+                }
+                .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
             }
-            .disabled(store.libraries.isEmpty || store.isRebuildingSearchIndex)
         }
 
         CommandGroup(replacing: .saveItem) {
@@ -566,7 +568,7 @@ struct NeonInkCommands: Commands {
                 else { store.sourceEditor.save() }
             }
             .keyboardShortcut("s", modifiers: .command)
-            .disabled(coordinator.files.key == nil && store.collectDraft != nil)
+            .disabled(coordinator.files.key == nil && (!store.canUseWorkspaceCommands || store.collectDraft != nil))
             .disabled(
                 coordinator.files.key.map { !$0.paneState.isStandardSaveEnabled } ??
                     store.noteDrafts.active.map { $0.saving } ??
@@ -575,23 +577,23 @@ struct NeonInkCommands: Commands {
         }
 
         CommandGroup(before: .undoRedo) {
-            if coordinator.files.key == nil, itemTarget != nil, store.ownsTrashUndo {
+            if store.canUseWorkspaceCommands, coordinator.files.key == nil, itemTarget != nil, store.ownsTrashUndo {
                 Button("Undo Move to Trash") { if store.ownsTrashUndo { store.undoTrash() } }
                     .keyboardShortcut("z")
             }
         }
 
         CommandGroup(after: .textEditing) {
-            if coordinator.files.key == nil, store.noteDrafts.active == nil {
+            if store.canUseWorkspaceCommands, coordinator.files.key == nil, store.noteDrafts.active == nil {
                 let voice = store.sourceEditor.dictation
-                DictationActions(voice: voice, writeFirst: store.suggestionService.voiceEnabled, shortcuts: true)
+                DictationActions(voice: voice, writeFirst: store.writeByVoiceFirst, shortcuts: true)
             }
             Divider()
             if let file = coordinator.files.key {
                 Button("Find in Document…") { file.find() }.keyboardShortcut("f")
                 Button("Find Next") { file.find(.nextMatch) }.keyboardShortcut("g")
                 Button("Find Previous") { file.find(.previousMatch) }.keyboardShortcut("g", modifiers: [.command, .shift])
-            } else if store.noteDrafts.active == nil {
+            } else if store.canUseWorkspaceCommands, store.noteDrafts.active == nil {
                 Button(store.findActionTitle + "…") {
                     openMainReaderWindow()
                     store.openFind()
@@ -614,7 +616,7 @@ struct NeonInkCommands: Commands {
         }
 
         CommandMenu("Library") {
-            if coordinator.files.key == nil && store.collectDraft == nil {
+            if store.canUseWorkspaceCommands, coordinator.files.key == nil, store.collectDraft == nil {
                 let favorite = favoriteTarget.map(store.isFavorite) ?? false
                 Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
                     if let id = favoriteTarget, id == store.activeFavoriteTarget { store.toggleFavorite(id) }
@@ -683,13 +685,13 @@ struct NeonInkCommands: Commands {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
             }
-            .disabled(store.welcomeFlow.setupLibraryID != nil)
+            .disabled(!store.canUseWorkspaceCommands)
 
             if let file = coordinator.files.key {
                 Button(file.session.isOpen ? "Return to Reader" : "Edit Markdown Source") {
                     Task { if file.session.isOpen { await file.read() } else { await file.edit() } }
                 }.keyboardShortcut("e", modifiers: [.command, .option])
-            } else if store.noteDrafts.active == nil {
+            } else if store.canUseWorkspaceCommands, store.noteDrafts.active == nil {
                 Button("Previous Change") { changes?.previous() }
                     .keyboardShortcut("[", modifiers: [.option, .command]).disabled(changes == nil)
                 Button("Next Change") { changes?.next() }
@@ -697,10 +699,10 @@ struct NeonInkCommands: Commands {
 
                 Button("Compare with Last Read Version") {
                     openMainReaderWindow()
-                    store.isDocumentChangesPresented = true
+                    store.presentWorkspaceSheet(\.isDocumentChangesPresented)
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
-                .disabled(store.collectDraft != nil || !store.canCompareCurrentDocumentChanges)
+                .disabled(!store.canPresentWorkspaceSheet || !store.canCompareCurrentDocumentChanges)
 
                 Divider()
 
@@ -766,11 +768,9 @@ struct NeonInkCommands: Commands {
                         : (!store.sourceEditor.canBeginEditing || store.loadedDocument?.format == .html)
                 )
 
-                if !store.isQuickOpenPresented {
-                    ResearchReturnCommand(submit: researchQueryFocused == true ? { store.submitResearch() } : nil, editing: store.sourceEditor.isEditing,
-                                          canReturn: store.sourceEditor.paneState?.canReturnToReader ?? true) {
-                        store.sourceEditor.returnToReader()
-                    }
+                ResearchReturnCommand(submit: researchQueryFocused == true ? { store.submitResearch() } : nil, editing: store.sourceEditor.isEditing,
+                                      canReturn: store.sourceEditor.paneState?.canReturnToReader ?? true) {
+                    store.sourceEditor.returnToReader()
                 }
 
                 if store.sourceEditor.isEditing {
@@ -793,24 +793,26 @@ struct NeonInkCommands: Commands {
         CommandGroup(after: .help) {
             Button("Keyboard Shortcuts") {
                 openMainReaderWindow()
-                store.showsKeyboardHelp = true
-            }.disabled(store.collectDraft != nil)
+                store.presentWorkspaceSheet(\.showsKeyboardHelp)
+            }.disabled(!store.canPresentWorkspaceSheet)
         }
 
         CommandGroup(after: .toolbar) {
-            let folds = FoldMenu(store: store, front: coordinator.files.key)
-            Button("Fold or Unfold Section") { folds.perform(.current) }
-                .keyboardShortcut("f", modifiers: [.command, .option, .control])
-                .disabled(!folds.current)
-            Button("Fold All") { folds.perform(.all) }.disabled(!folds.all)
-            Button("Unfold All") { folds.perform(.none) }.disabled(!folds.unfold)
+            if store.canUseWorkspaceCommands || coordinator.files.key != nil {
+                let folds = FoldMenu(store: store, front: coordinator.files.key)
+                Button("Fold or Unfold Section") { folds.perform(.current) }
+                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                    .disabled(!folds.current)
+                Button("Fold All") { folds.perform(.all) }.disabled(!folds.all)
+                Button("Unfold All") { folds.perform(.none) }.disabled(!folds.unfold)
+            }
             Divider()
             Button(store.isDistractionFree ? "Exit Focus" : "Enter Focus") {
                 openMainReaderWindow()
                 store.isDistractionFree.toggle()
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
-            .disabled(store.currentDocumentID == nil)
+            .disabled(!store.canUseWorkspaceCommands || store.currentDocumentID == nil)
         }
     }
 
@@ -1267,6 +1269,7 @@ struct MainContentView: View {
         }
         .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
             store.hasQuickOpenTranscript = false
+            store.hasQuickOpenAddition = false
             if store.quitAfterQuickOpen {
                 NSApp.terminate(nil)
                 // A cancelled quit can now present any deferred recovery notice.

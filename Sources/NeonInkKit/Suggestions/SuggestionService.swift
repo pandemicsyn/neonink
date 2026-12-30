@@ -216,6 +216,8 @@ public final class SuggestionService {
             $0.paused = false
             $0.libraries = grants
         }
+        // Signing in again can fix a paused service without changing any saved choices.
+        if problem != nil { restart() }
     }
 
     public func setVoiceEnabled(_ enabled: Bool) throws {
@@ -703,7 +705,9 @@ package extension SuggestionService {
             next.libraries[library.id] = root
         }
         if let voice {
-            guard voiceChoice == nil || voiceChoice == voice else { throw SetupError.sharedSettings }
+            // Keep an active choice even if its key is temporarily unavailable.
+            // A model someone turned off is just a remembered preference.
+            guard state.voiceEnabled != true || voiceChoice == nil || voiceChoice == voice else { throw SetupError.sharedSettings }
             next.voiceChoice = voice
             next.voiceEnabled = true
         }

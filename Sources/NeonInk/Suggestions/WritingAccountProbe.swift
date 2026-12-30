@@ -2,7 +2,7 @@ import Foundation
 import NeonInkKit
 
 enum WritingAccountStatus: Equatable, Sendable {
-    case checking, missing, signedOut, otherAccount, unsupported, unknown
+    case checking, missing, signedOut, otherAccount, unconfirmedPlan, unsupported, unknown
     case ready(models: [String])
 
     var title: String {
@@ -11,10 +11,16 @@ enum WritingAccountStatus: Equatable, Sendable {
         case .checking: "Checking…"
         case .missing: "Not found"
         case .otherAccount: "Switch account"
+        case .unconfirmedPlan: "Plan unconfirmed"
         case .signedOut: "Signed out"
         case .unknown: "Status unknown"
         case .unsupported: "Signed in, no supported models"
         }
+    }
+
+    func tools(_ kind: SuggestionServiceKind) -> [String] {
+        guard case .ready(let models) = self else { return [] }
+        return WritingChoice.options(kind).filter(models.contains)
     }
 }
 
@@ -75,18 +81,29 @@ enum WritingAccountProbe {
         }
         guard let provider = account.apiProvider else { return .unknown }
         guard provider == "firstParty", account.apiKeySource == nil || account.apiKeySource == "none" else { return .otherAccount }
-        guard let plan = account.subscriptionType, ["pro", "max", "team", "enterprise"].contains(plan.lowercased()) else { return .unknown }
+        guard let plan = account.subscriptionType, ["pro", "max", "team", "enterprise"].contains(plan.lowercased()) else { return .unconfirmedPlan }
         return .ready(models: WritingChoice.options(.claude))
     }
 
-    private struct Account: Decodable {
-        struct Details: Decodable { let type: String }
+    /// Compare the sign-in and workspace metadata Codex supplies in memory
+    /// only. Never log or persist these values.
+    struct CodexAccount: Decodable, Sendable, Equatable {
+        struct Details: Decodable, Sendable, Equatable {
+            let type: String
+            let email: String?
+            let planType: String?
+            let workspaceName: String?
+        }
+
         let account: Details?
+        let userID: String?
 
         // Only an explicit null means signed out. A missing field could be a protocol change.
-        enum CodingKeys: CodingKey { case account }
+        enum CodingKeys: String, CodingKey { case account, userID = "userId" }
         init(from decoder: Decoder) throws {
-            account = try decoder.container(keyedBy: CodingKeys.self).decode(Details?.self, forKey: .account)
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            account = try values.decode(Details?.self, forKey: .account)
+            userID = try values.decodeIfPresent(String.self, forKey: .userID)
         }
     }
 
@@ -100,12 +117,25 @@ enum WritingAccountProbe {
         let nextCursor: String?
     }
 
-    private static func codex(_ process: JSONLineProcess) async throws -> WritingAccountStatus {
+    /// A running app-server can keep reporting an old sign-in after the user
+    /// signs out in Terminal. A fresh process sees the current account.
+    static func currentCodexAccount(using tool: CommandLineTool) async throws -> CodexAccount {
+        try Task.checkCancellation()
+        let process = try tool.start(["app-server"])
+        defer { process.stop() }
+        return try await codexAccount(process)
+    }
+
+    private static func codexAccount(_ process: JSONLineProcess) async throws -> CodexAccount {
         struct Initialized: Decodable {}
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         let _: Initialized = try await call(process, 1, "initialize", ["clientInfo": ["name": "neon_ink", "title": "Neon Ink", "version": version]])
         try process.send(["method": "initialized"])
-        let result: Account = try await call(process, 2, "account/read", ["refreshToken": false])
+        return try await call(process, 2, "account/read", ["refreshToken": false])
+    }
+
+    private static func codex(_ process: JSONLineProcess) async throws -> WritingAccountStatus {
+        let result = try await codexAccount(process)
         guard let account = result.account else { return .signedOut }
         guard account.type == "chatgpt" else { return .otherAccount }
 
@@ -135,9 +165,10 @@ enum WritingAccountProbe {
         try process.send(["id": id, "method": method, "params": params])
         for await line in process.lines {
             try Task.checkCancellation()
-            let message = try JSONDecoder().decode(Message.self, from: line)
-            guard message.method == nil, message.id == id else { continue }
-            return try JSONDecoder().decode(Response<Value>.self, from: line).result
+            guard let message = try? JSONDecoder().decode(Message.self, from: line),
+                  message.method == nil, message.id == id else { continue }
+            guard let response = try? JSONDecoder().decode(Response<Value>.self, from: line) else { throw SuggestionError.unavailable }
+            return response.result
         }
         throw SuggestionError.unavailable
     }

@@ -207,7 +207,13 @@ struct QuickOpenSheet: View {
         .onChange(of: search.scope) { search.reconcile(list, reset: true); focus = .search }
     }
 
+    static func canMoveSelection(modifiers: EventModifiers, hasMarkedText: Bool) -> Bool {
+        !hasMarkedText && modifiers.isDisjoint(with: [.command, .shift, .option, .control])
+    }
+
     private func moveSelection(_ key: KeyPress) -> KeyPress.Result {
+        let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+        guard Self.canMoveSelection(modifiers: key.modifiers, hasMarkedText: editor?.hasMarkedText() == true) else { return .ignored }
         let live = list
         guard let next = search.move(by: key.key == .upArrow ? -1 : 1, in: live) else { return .ignored }
         if let command = live.sections.lazy.flatMap(\.commands).first(where: { $0.id == next }) {
@@ -228,7 +234,7 @@ struct QuickOpenSheet: View {
         } label: {
             Label(label, systemImage: search.scope.symbol(isCloud: store.latestSnapshotsByLibrary[library]?.isICloudDrive == true))
                 .lineLimit(1).truncationMode(.middle)
-        }.frame(maxWidth: 162).accessibilityLabel("Search in").accessibilityValue(label)
+        }.frame(maxWidth: 196).accessibilityLabel("Search in").accessibilityValue(label)
     }
 
     private func footer(_ results: QuickOpenList) -> some View {
@@ -292,6 +298,19 @@ struct QuickOpenSheet: View {
             .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
     }
 
+    /// Route advertised shortcuts through the same validation and dismissal as a click.
+    /// Only the search results own these keys. Child panels have their own shortcuts.
+    private func shortcut(for action: QuickOpenAction) -> KeyboardShortcut? {
+        switch action {
+        case .newNote: KeyboardShortcut("n")
+        case .chooseFolder: KeyboardShortcut("o", modifiers: [.command, .shift])
+        case .searchText(""): KeyboardShortcut("f", modifiers: [.command, .option])
+        case let .savedCommand(id):
+            store.savedCommands.commands.first { $0.id == id }?.shortcut.map { KeyboardShortcut($0.key, modifiers: $0.modifiers) }
+        default: nil
+        }
+    }
+
     private func commandRow(_ command: QuickOpenCommand) -> some View {
         let selected = search.selection == command.id
         return Button { perform(command.id) } label: {
@@ -309,7 +328,7 @@ struct QuickOpenSheet: View {
                 if selected { Image(systemName: "return").foregroundStyle(.secondary).accessibilityHidden(true) }
             }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
                 .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
-        }.buttonStyle(.plain).disabled(!command.available).accessibilityAddTraits(selected ? .isSelected : [])
+        }.keyboardShortcut(shortcut(for: command.id)).buttonStyle(.plain).disabled(!command.available).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func showActions(_ id: DocumentID) {

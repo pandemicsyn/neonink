@@ -32,8 +32,8 @@ final class WritingAccountTests: XCTestCase {
             (#"{"loggedIn":false,"authMethod":"none"}"#, 1, .signedOut),
             (#"{"loggedIn":true,"authMethod":"api_key"}"#, 0, .otherAccount),
             (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock","subscriptionType":"max"}"#, 0, .otherAccount),
-            (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":null}"#, 0, .unknown),
-            (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"new"}"#, 0, .unknown),
+            (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":null}"#, 0, .unconfirmedPlan),
+            (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"new"}"#, 0, .unconfirmedPlan),
             (#"{"loggedIn":true,"authMethod":"unknown","apiProvider":"firstParty","subscriptionType":"max"}"#, 0, .unknown),
             (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}"#, 0, .ready(models: WritingChoice.options(.claude))),
             (#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","apiKeySource":"api_key_helper"}"#, 0, .otherAccount),
@@ -59,6 +59,7 @@ final class WritingAccountTests: XCTestCase {
           printf '%s\\n' "$line" >> "$0.requests"
         }
         receive
+        echo 'Starting up'
         echo '{"method":"notice"}'
         echo '{"id":1,"result":{}}'
         receive
@@ -84,6 +85,18 @@ final class WritingAccountTests: XCTestCase {
         guard calls.count == 5 else { return }
         XCTAssertEqual(calls[2]["params"] as? [String: Bool], ["refreshToken": false])
         XCTAssertEqual((calls[4]["params"] as? [String: Any])?["cursor"] as? String, "more")
+    }
+
+    func testFreshCodexAccountOnlyChecksTheSignInAndDetectsADifferentUser() async throws {
+        let tool = try server(#"{"account":{"type":"chatgpt"},"userId":"first"}"#)
+        let first = try await WritingAccountProbe.currentCodexAccount(using: tool)
+        let other = try server(#"{"account":{"type":"chatgpt"},"userId":"second"}"#)
+        let second = try await WritingAccountProbe.currentCodexAccount(using: other)
+        XCTAssertNotEqual(first, second)
+        let log = try Data(contentsOf: folder.appendingPathComponent("fake.requests"))
+        let calls = try log.split(separator: 10).map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any]) }
+        let signIn = ["initialize", "initialized", "account/read"]
+        XCTAssertEqual(calls.compactMap { $0["method"] as? String }, signIn + signIn)
     }
 
     func testCodexNeedsChatGPTAndCompatibleModel() async throws {

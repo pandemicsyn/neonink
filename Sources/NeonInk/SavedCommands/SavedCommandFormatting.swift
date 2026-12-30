@@ -3,23 +3,28 @@ import MarkdownKit
 import NeonInkCore
 
 extension SavedCommand {
-    func localResult(_ text: String) -> String? {
+    func localResult(_ text: String, mergeContinuations: Bool = true) -> String? {
         switch format {
         case .original: return text
         case .quote:
-            return text.trimmingCharacters(in: .newlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            let body = input == .note ? MarkdownMetadata.body(from: text) : text
+            guard body.contains(where: { !$0.isWhitespace }) else { return "" }
+            return body.trimmingCharacters(in: .newlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
                 .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
         case .checklist:
             guard let items = input == .note ? Self.checklistSource(in: text) : text else { return nil }
-            return QuickOpenChecklist.standalone(QuickOpenChecklist.render(items)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let list = QuickOpenChecklist.render(items, mergeContinuations: input == .selection && mergeContinuations)
+            return QuickOpenChecklist.standalone(list).trimmingCharacters(in: .whitespacesAndNewlines)
         case .openTasks:
-            return Self.unfinishedTasks(in: input == .selection ? Self.selectedTaskSource(text) : text)
+            return Self.unfinishedTasks(in: input == .selection ? Self.selectedTaskSource(text) : text,
+                                        mergeContinuations: input != .selection || mergeContinuations)
         default: return nil
         }
     }
 
-    func decorated(_ result: String, sourceLink: String?, date: Date = .now) -> String {
-        guard !result.isEmpty else { return result }
+    func decorated(_ result: String, sourceLink: String?, date: Date = .now, appending: Bool = false) -> String {
+        let result = input == .note && appending ? MarkdownMetadata.body(from: result) : result
+        guard result.contains(where: { !$0.isWhitespace }) else { return "" }
         var extras: [String] = []
         if includeSource, let sourceLink { extras.append(sourceLink) }
         if includeDate { extras.append(date.formatted(.dateTime.year().month().day())) }
@@ -74,15 +79,16 @@ extension SavedCommand {
 
     /// Parser-confirmed items exclude fenced examples. Copy the task as a
     /// bullet so the only checkbox to complete stays in the original note.
-    /// Keep its wrapped lines and leave nested items to their own bullets.
-    private static func unfinishedTasks(in text: String) -> String? {
+    /// Only Markdown preserves the blank line before a new paragraph. In a
+    /// rendered selection the next line may be unrelated to the task.
+    private static func unfinishedTasks(in text: String, mergeContinuations: Bool) -> String? {
         guard let (document, lines) = parsed(text) else { return nil }
         var tasks: [String] = []
         func visit(_ node: MarkdownNode, quotes: Int) {
             if let item = node as? ListItemNode, let start = item.range?.lowerBound,
                let match = source(line: start.line, column: start.column, in: lines)?.firstMatch(of: /^(?:[-*+]|[0-9]{1,9}[.)])\s+\[ \]\s+(.+)/) {
                 var task = ["- " + match.1]
-                if let end = (item.children.first as? ParagraphNode)?.range?.upperBound.line, end > start.line {
+                if mergeContinuations, let end = (item.children.first as? ParagraphNode)?.range?.upperBound.line, end > start.line {
                     for line in lines[start.line..<min(end, lines.count)] {
                         let words = content(line, quotes: quotes)
                         if words.isEmpty { break }
@@ -95,6 +101,26 @@ extension SavedCommand {
         }
         visit(document, quotes: 0)
         return tasks.joined(separator: "\n")
+    }
+
+    private static func continuationLines(_ node: MarkdownNode) -> Range<Int>? {
+        guard let item = node as? ListItemNode, let range = (item.children.first as? ParagraphNode)?.range,
+              range.upperBound.line > range.lowerBound.line else { return nil }
+        return range.lowerBound.line..<range.upperBound.line
+    }
+
+    /// Parse an outdented copy, but render from the original selection so
+    /// replacement keeps its indentation and visible checkbox markers.
+    static func selectedContinuations(_ text: String) -> IndexSet {
+        guard case .parsed(let document, let diagnostics) = MarkdownParser(plugins: []).parseOutcome(selectedTaskSource(text)),
+              diagnostics.isEmpty else { return [] }
+        var result = IndexSet()
+        func visit(_ node: MarkdownNode) {
+            if let range = continuationLines(node) { result.insert(integersIn: range) }
+            for child in node.children { visit(child) }
+        }
+        visit(document)
+        return result
     }
 
     /// A whole note has structure that isn't an item. Leave out its
@@ -117,10 +143,7 @@ extension SavedCommand {
             }
             // A wrapped list item is one task. Keep ordinary prose line-based,
             // as it is when making a checklist from selected words.
-            if let item = node as? ListItemNode, let range = (item.children.first as? ParagraphNode)?.range,
-               range.upperBound.line > range.lowerBound.line {
-                continuations.insert(integersIn: range.lowerBound.line..<range.upperBound.line)
-            }
+            if let range = continuationLines(node) { continuations.insert(integersIn: range) }
             if let range = node.range, node is HeaderNode || node is ThematicBreakNode || node is CodeBlockNode {
                 let first = range.lowerBound.line - 1
                 var last = range.upperBound.line - 1

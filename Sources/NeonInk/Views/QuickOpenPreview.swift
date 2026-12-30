@@ -7,8 +7,16 @@ import SwiftUI
     private var previous: ResolvedThemeSnapshot?
     private var displayed: ResolvedThemeSnapshot?
 
+    /// Settings can update the type in an existing preview or take over
+    /// with a different theme. Only undo the preview we still own.
+    private func ownsPreview(in store: AppearanceStore) -> Bool {
+        guard var displayed, let active = store.livePreviewOverride else { return false }
+        displayed.typography = active.typography
+        return displayed == active
+    }
+
     func show(_ adjustment: QuickOpenAdjustment, in store: AppearanceStore) {
-        if displayed == nil { previous = store.livePreviewOverride }
+        if !ownsPreview(in: store) { previous = store.livePreviewOverride }
         var snapshot = store.activeThemeSnapshot
         switch adjustment {
         case let .size(size):
@@ -27,19 +35,24 @@ import SwiftUI
 
     func cancel(in store: AppearanceStore) {
         defer { previous = nil; displayed = nil }
-        guard let displayed, store.livePreviewOverride == displayed, previous != displayed else { return }
+        guard ownsPreview(in: store) else { return }
+        previous?.typography = store.currentTypography
+        guard previous != store.livePreviewOverride else { return }
         store.livePreviewOverride = previous
         store.reRenderPreservingAnchor()
     }
 
     func apply(_ adjustment: QuickOpenAdjustment, in store: AppearanceStore) {
-        guard let displayed, store.livePreviewOverride == displayed else { cancel(in: store); return }
+        guard displayed != nil else { return }
         switch adjustment {
         case let .theme(theme):
             store.selectTheme(id: theme.id, for: theme.appearance)
             cancel(in: store)
         case let .size(size):
-            store.livePreviewOverride = previous
+            if ownsPreview(in: store) {
+                previous?.typography = store.currentTypography
+                store.livePreviewOverride = previous
+            }
             if !store.updateTypography({ $0.fontSize = size }) { store.reRenderPreservingAnchor() }
             self.displayed = nil
             previous = nil

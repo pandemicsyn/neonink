@@ -41,7 +41,7 @@ struct NoteBuffer: Codable, Identifiable, Sendable {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { continue }
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { break }
-            let title = trimmed.replacingOccurrences(of: #"^(?:#{1,6}|[-+*>]|\d+[.)])(?:\s+|$)"#, with: "", options: .regularExpression)
+            let title = trimmed.replacingOccurrences(of: #"^(?:(?:#{1,6}|>)(?:\s+|$)|(?:[-+*]|\d+[.)])(?:\s+|$)(?:\[[ xX]\](?:\s+|$))?)"#, with: "", options: .regularExpression)
                 .components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters).union(.whitespaces))
                 .filter { !$0.isEmpty }.joined(separator: " ")
                 .trimmingCharacters(in: CharacterSet(charactersIn: ". "))

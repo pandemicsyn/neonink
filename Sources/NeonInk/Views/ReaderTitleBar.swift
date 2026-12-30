@@ -107,7 +107,7 @@ struct ReaderTitleBar: ToolbarContent {
                     .visibilityPriority(.high)
                     if capabilities.shouldDisplayEditorPane {
                         ToolbarItem(placement: .primaryAction) {
-                            DictationMenu(writeFirst: store.suggestionService.voiceEnabled, voice: store.sourceEditor.dictation)
+                            DictationMenu(writeFirst: store.writeByVoiceFirst, voice: store.sourceEditor.dictation)
                         }
                     }
                 }

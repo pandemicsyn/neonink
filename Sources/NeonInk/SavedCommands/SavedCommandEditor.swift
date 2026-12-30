@@ -3,6 +3,44 @@ import NeonInkCore
 import NeonInkRendering
 import SwiftUI
 
+/// Temporary choices stay in the editor. Only the active recipe is saved.
+struct SavedCommandOptionsMemory {
+    private var textOptions: SavedCommand?
+    private var feedbackFormat: SavedCommandFormat = .original
+    private var sourceLink = false
+    private var instructions: [SavedCommandFormat: String] = [:]
+
+    mutating func changeInput(_ input: SavedCommandInput, in draft: inout SavedCommand) {
+        guard input != draft.input else { return }
+        if draft.input == .feedback { feedbackFormat = draft.format }
+        if draft.input.producesText {
+            if draft.input != .dictation { sourceLink = draft.includeSource }
+            textOptions = draft
+        }
+        draft.input = input
+        if input.producesText {
+            let options = textOptions ?? SavedCommand()
+            draft.includeSource = input != .dictation && sourceLink
+            draft.includeDate = options.includeDate
+            draft.tag = options.tag
+            draft.destination = options.destination
+            changeFormat(options.format, in: &draft)
+        } else {
+            draft.includeSource = false
+            draft.includeDate = false
+            draft.tag = ""
+            draft.destination = .privateDraft
+            changeFormat(input == .reading ? .reading : feedbackFormat, in: &draft)
+        }
+    }
+
+    mutating func changeFormat(_ format: SavedCommandFormat, in draft: inout SavedCommand) {
+        instructions[draft.format] = draft.instructions
+        draft.format = format
+        draft.instructions = instructions[format] ?? (format == .rewrite ? format.prompt ?? "" : "")
+    }
+}
+
 struct SavedCommandEditor: View {
     let store: SavedCommandStore
     let app: AppStore
@@ -23,7 +61,7 @@ struct SavedCommandEditor: View {
     @State private var choosing = false
     @State private var showExtras = false
     @State private var markdown = false
-    @State private var instructionsByFormat: [SavedCommandFormat: String] = [:]
+    @State private var options = SavedCommandOptionsMemory()
     @FocusState private var nameFocused: Bool
 
     init(store: SavedCommandStore, app: AppStore, colors: ThemePaletteColors, initial: SavedCommand,
@@ -265,14 +303,14 @@ struct SavedCommandEditor: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding()
                 .background(palette.readerBackground.swiftUIColor, in: RoundedRectangle(cornerRadius: 10))
         } else if draft.input.producesText, !draft.format.requiresModel {
-            if let text = localPreviewInput, !text.isEmpty {
-                if text.utf8.count <= 64_000, let result = draft.localResult(text) {
-                    if result.isEmpty {
+            if let input = localPreviewInput, !input.text.isEmpty {
+                if input.text.utf8.count <= 64_000, let result = draft.localResult(input.text, mergeContinuations: input.mergeContinuations) {
+                    let source = draft.includeSource ? app.currentDocumentID : nil
+                    let link = source.flatMap { QuickOpenTextInput.sourceLink(for: $0, in: app) }
+                    let output = draft.decorated(result, sourceLink: link, appending: draft.destination == .current || chosenNote != nil)
+                    if output.isEmpty {
                         Text(draft.format == .openTasks ? "No open tasks in this text." : "There’s nothing to use in this text.")
                     } else {
-                        let source = draft.includeSource ? app.currentDocumentID : nil
-                        let link = source.flatMap { QuickOpenTextInput.sourceLink(for: $0, in: app) }
-                        let output = draft.decorated(result, sourceLink: link)
                         HStack {
                             Text("Preview").font(.headline)
                             Spacer()
@@ -296,31 +334,21 @@ struct SavedCommandEditor: View {
         }
     }
 
-    private var localPreviewInput: String? {
+    private var localPreviewInput: (text: String, mergeContinuations: Bool)? {
         if draft.input == .selection, draft.format == .checklist || draft.format == .openTasks {
-            // A selection can start mid-list. Use the same indentation as the run.
-            return try? QuickOpenTextInput.capture(.selection, in: app).checklistText
+            // Preview the same indentation and paragraph boundaries as the run.
+            guard let input = try? QuickOpenTextInput.capture(.selection, in: app) else { return nil }
+            return (input.checklistText, input.canReplaceSelection)
         }
-        return previewInput(draft.input)
+        return previewInput(draft.input).map { ($0, true) }
     }
 
     private func changeInput(_ input: SavedCommandInput) {
-        draft.input = input
-        if input == .dictation { draft.includeSource = false }
-        if !input.formats.contains(draft.format) { changeFormat(input == .reading ? .reading : .original) }
-        if !input.producesText {
-            draft.includeSource = false
-            draft.includeDate = false
-            draft.tag = ""
-            draft.destination = .privateDraft
-        }
+        options.changeInput(input, in: &draft)
     }
 
     private func changeFormat(_ format: SavedCommandFormat) {
-        instructionsByFormat[draft.format] = draft.instructions
-        draft.format = format
-        // Start a rewrite from words people can edit.
-        draft.instructions = instructionsByFormat[format] ?? (format == .rewrite ? format.prompt ?? "" : "")
+        options.changeFormat(format, in: &draft)
     }
 
     private func save(tryNow: Bool) {

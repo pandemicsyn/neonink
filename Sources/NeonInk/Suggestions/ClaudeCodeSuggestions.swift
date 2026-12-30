@@ -1,7 +1,7 @@
 import Foundation
 import NeonInkKit
 
-/// Asks the Claude Code someone already installed and signed in to. Neon Ink never sees the sign-in.
+/// Claude Code handles sign-in. Neon Ink checks the billing method before sharing text.
 /// Each process answers once, so notes never share a conversation. One waits ready while you type.
 actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
     private let model: String
@@ -17,6 +17,7 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvi
     private let timeout: Duration
     private let idleLimit: Duration
     private var ready: JSONLineProcess?
+    private var preparing: UUID?
     private var expiry: Task<Void, Never>?
 
     init(model: String = "haiku", tool: CommandLineTool = CommandLineTool(command: "claude", title: "Claude Code"),
@@ -27,8 +28,15 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvi
         self.idleLimit = idleLimit
     }
 
-    func prepare() {
-        if ready?.isRunning != true { ready = try? tool.start(arguments) }
+    func prepare() async {
+        if ready?.isRunning != true {
+            guard preparing == nil else { return }
+            let id = UUID()
+            preparing = id
+            defer { if preparing == id { preparing = nil } }
+            guard await (try? checkAccount(within: timeout)) != nil, preparing == id else { return }
+            ready = try? tool.start(arguments)
+        }
         expiry?.cancel()
         expiry = Task { [weak self, idleLimit] in
             do { try await Task.sleep(for: idleLimit) } catch { return }
@@ -36,10 +44,24 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvi
         }
     }
 
-    func stop() {
+    func stop() async {
+        preparing = nil
         expiry?.cancel()
         ready?.stop()
         ready = nil
+    }
+
+    /// A user may have changed accounts in Terminal since setup or while a helper was waiting.
+    private func checkAccount(within limit: Duration) async throws {
+        let status = await WritingAccountProbe.check(.claude, tool: tool, timeout: min(limit, .seconds(10)))
+        try Task.checkCancellation()
+        switch status {
+        case .ready: return
+        case .missing: throw SuggestionError.notInstalled("Claude Code")
+        case .signedOut: throw SuggestionError.signedOut("Claude Code")
+        case .unknown: throw SuggestionError.unavailable
+        default: throw SuggestionError.unverifiedClaudePlan
+        }
     }
 
     private struct Message: Decodable {
@@ -50,6 +72,14 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvi
     }
 
     func reply(to request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard await allowed() else { throw CancellationError() }
+        do { try await checkAccount(within: timeout) } catch {
+            if !(error is CancellationError) { await stop() }
+            throw error
+        }
+        guard await allowed() else { throw CancellationError() }
+        try Task.checkCancellation()
+        preparing = nil
         let process: JSONLineProcess
         if let ready, ready.isRunning { process = ready } else { process = try tool.start(arguments) }
         ready = nil
@@ -61,6 +91,8 @@ actor ClaudeCodeSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvi
     }
 
     func complete(_ prompt: String, system: String, within timeout: Duration, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard await allowed() else { throw CancellationError() }
+        try await checkAccount(within: timeout)
         guard await allowed() else { throw CancellationError() }
         try Task.checkCancellation()
         // Custom instructions can contain private vocabulary. Keep them out of process arguments.

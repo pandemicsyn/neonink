@@ -395,7 +395,7 @@ Dictation runs on your Mac and needs no AI provider. Neon Ink discards the audio
 
 Talk naturally to write or edit your note. Open **Settings → Writing** and choose **Set Up…** next to **Write by Voice**. Choose a [provider](#get-suggestions-while-you-write) and model, then choose **Enable Write by Voice**. You can leave Autocomplete off or use a different provider and model for it.
 
-While Write by Voice is on, it comes first in the microphone and Edit menus and uses your dictation shortcut. Press **⌃⇧E** to dictate locally. Turning Write by Voice off restores your shortcut to local dictation.
+While Write by Voice is on, it comes first in the microphone and Edit menus and uses your dictation shortcut. Press **⌃⇧E** to dictate locally. In the built-in Field Notes sample, your usual shortcut always runs **Dictate on This Mac**. Turning Write by Voice off restores local dictation across your libraries.
 
 When you finish a voice edit, Neon Ink sends the transcript, full note, selection and starting cursor position to your chosen service. Audio stays on your Mac. Ordinary dictation still works locally.
 
@@ -406,7 +406,7 @@ To set a writing style, choose **Edit…** next to **Write by Voice** and expand
 3. Press the same shortcut again or click **Apply**. If you use **Hold shortcut to talk**, release the keys. To cancel before sending, press **Escape** while recording.
 4. Neon Ink applies the changes and saves automatically. Press **⌘Z** once to undo the whole voice edit.
 
-If you type or the saved note changes while the service is working, Neon Ink keeps your changes and sets the response aside. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. Voice editing is unavailable for excluded notes and standalone files.
+If you type or the saved note changes while the service is working, Neon Ink keeps your changes and sets the response aside. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. For excluded notes, standalone files and the built-in Field Notes sample, use **Dictate on This Mac** instead.
 
 ### Get suggestions while you write
 
@@ -416,12 +416,14 @@ Open **Settings → Writing** and choose **Set Up…** next to **Autocomplete**.
 
 1. Choose a provider and model. Availability depends on your account.
    - **OpenRouter** uses your own API key and charges your OpenRouter account. Pick from the text models in its catalog. Models that always think before answering can be too slow to help. **Speed** prefers providers that start answering soonest and can cost more. **Balanced** also weighs price and reliability, or follows the default order in your OpenRouter account if you set one.
-   - **Claude Code** uses the copy on this Mac and the account you’re signed in with. Choose Haiku, Sonnet or Opus. Suggestions count toward your plan’s limits.
-   - **Codex** uses the copy on this Mac and the ChatGPT account you’re signed in with. Choose GPT-6 Luna, Sol or Astra. Suggestions count toward your plan’s limits.
+   - **Claude Code** uses your Claude plan. Choose Haiku, Sonnet or Opus.
+   - **Codex** uses your ChatGPT plan. Choose a model available to your account.
 2. To check your choice before saving, choose **Test**. This sends a sample sentence and can use credits.
 3. Available libraries start checked. Uncheck any you want to leave out, then choose **Enable Autocomplete**. To change your choices or include libraries you add later, choose **Edit…**. Turning Autocomplete off keeps your choices.
 
-When you pause, Neon Ink sends up to 1,000 characters before the insertion point and up to 500 after it. That can include text from nearby paragraphs. It sends nothing from [excluded notes](#libraries-and-discovery) or standalone files. With OpenRouter, Neon Ink asks for companies that don’t store the text. Your key stays in Keychain. Neon Ink never reads your Claude or Codex sign-in, and it turns off their tools, connected servers and saved conversations for suggestions.
+If you need to sign in to Claude Code or Codex, follow the steps in Terminal, then return to **Writing**. Choose **Check again** if your models haven’t appeared. Switching accounts also changes the account that tool uses elsewhere on your Mac. Your plan’s limits apply.
+
+When you pause, Neon Ink sends up to 1,000 characters before the insertion point and up to 500 after it. That can include text from nearby paragraphs. It sends nothing from [excluded notes](#libraries-and-discovery) or standalone files. With OpenRouter, Neon Ink asks for companies that don’t store the text. Your key stays in Keychain. Neon Ink checks your sign-in status with Claude Code or Codex before sending text. The service handles your sign-in. Neon Ink turns off tools, connected servers and saved conversations for suggestions.
 
 If suggestions stop, open **Settings → Writing** to see why.
 

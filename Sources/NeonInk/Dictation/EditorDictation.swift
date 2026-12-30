@@ -19,7 +19,10 @@ final class EditorDictation {
 
     func commandTitle(write: Bool) -> String { write ? editTitle : title }
 
-    func commandEnabled(write: Bool) -> Bool { active ? editing == write : available }
+    func commandEnabled(write: Bool) -> Bool {
+        if active { return editing == write }
+        return available && (!write || editor?.store?.readingSample == false)
+    }
 
     func performCommand(write: Bool) {
         guard commandEnabled(write: write) else { return }
@@ -286,7 +289,7 @@ final class EditorDictation {
         self.preview = preview
         view.dictationPreview = preview
         let event = NSApp.currentEvent
-        let key = recordingKey(event, write: writer != nil, writeFirst: store.suggestionService.voiceEnabled)
+        let key = recordingKey(event, write: writer != nil, writeFirst: store.writeByVoiceFirst)
         let heldKey = hold ? key : nil
         installMonitor(in: view, window: window, key: key, heldKey: heldKey)
         phase = .preparing

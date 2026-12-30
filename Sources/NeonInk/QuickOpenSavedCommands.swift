@@ -20,15 +20,29 @@ extension SavedCommandShortcut {
 }
 
 @MainActor extension AppStore {
+    var canUseWorkspaceCommands: Bool {
+        !isQuickOpenPresented && welcomeFlow.setupLibraryID == nil
+    }
+
+    var canOpenSavedCommands: Bool {
+        canPresentWorkspaceSheet && welcomeFlow.tour == nil
+    }
+
     /// SwiftUI can queue one sheet behind another. Don't let a shortcut run
     /// later, when that sheet closes. Views with their own sheets are covered
     /// by the window check when the action fires.
-    var canOpenSavedCommands: Bool {
-        !showsGettingStarted && !showsSampleQuestion && welcomeFlow.tour == nil && welcomeFlow.setupLibraryID == nil &&
-            !isQuickOpenPresented && creation == nil && !organizingItem && collectDraft == nil && choosingLibraryFor == nil && newNotePermit == nil &&
+    var canPresentWorkspaceSheet: Bool {
+        canUseWorkspaceCommands && !showsGettingStarted && !showsSampleQuestion &&
+            creation == nil && !organizingItem && collectDraft == nil && choosingLibraryFor == nil && newNotePermit == nil &&
             !showsVaultImport && !showsBearImport && !showsKeyboardHelp && !showsTagBrowser && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
-            sharingEditorLibrary == nil && noteDrafts.launchNotice == nil
+            sharingEditorLibrary == nil && noteDrafts.launchNotice == nil && documentReview.comparison == nil &&
+            libraryPendingRemoval == nil && renamingLibrary == nil
+    }
+
+    func presentWorkspaceSheet(_ flag: ReferenceWritableKeyPath<AppStore, Bool>) {
+        guard canPresentWorkspaceSheet, itemReaderWindow?.attachedSheet == nil else { return }
+        self[keyPath: flag] = true
     }
 
     func manageSavedCommands() {
@@ -125,7 +139,7 @@ struct SavedCommandsMenu: View {
                             guard !QuickOpenSheet.repeatingKey else { return }
                             if !store.runSavedCommand(command.id, shortcut: shortcut, event: NSApp.currentEvent) { NSSound.beep() }
                         }
-                        .keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
+                        .keyboardShortcut(store.isQuickOpenPresented ? nil : KeyboardShortcut(shortcut.key, modifiers: shortcut.modifiers))
                     }
                 }
             }

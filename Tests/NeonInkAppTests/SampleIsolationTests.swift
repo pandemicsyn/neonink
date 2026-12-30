@@ -26,6 +26,27 @@ final class SampleIsolationTests: XCTestCase {
         return (AppStore(persistence: persistence, autoLaunchRestore: false, currentAppVersion: nil), home, sample)
     }
 
+    func testSampleCannotStartVoiceEditingAndSearchUsesAPersonalScope() throws {
+        let (store, home, sample) = try workspace()
+        defer { store.shutdownMonitoring() }
+        try store.suggestionService.configureVoice(WritingChoice(kind: .codex), instructions: "")
+        let example = DocumentID(libraryID: sample.id, relativePath: "Trips/Plan.md")
+        store.currentDocumentID = example
+        XCTAssertFalse(store.writeByVoiceFirst)
+        let voice = store.sourceEditor.dictation
+        XCTAssertEqual(voice.commandShortcut(write: false, writeFirst: store.writeByVoiceFirst), voice.shortcut)
+        XCTAssertNil(store.voiceWriter(for: example))
+        XCTAssertTrue(store.statusBanner?.message.contains("Field Notes") == true)
+        store.currentDocumentID = DocumentID(libraryID: home.id, relativePath: example.relativePath)
+        XCTAssertTrue(store.writeByVoiceFirst)
+        XCTAssertNotNil(store.voiceWriter(for: DocumentID(libraryID: home.id, relativePath: example.relativePath)))
+        store.selectedSidebar = .library(home.id)
+        XCTAssertEqual(store.launchScope, .library(home.id))
+        store.selectedSidebar = .folder(libraryID: sample.id, relativePath: "Trips")
+        store.selectSearch()
+        XCTAssertEqual(store.searchScope, .allLibraries)
+    }
+
     func testCollectUsesOnlyEligiblePersonalDestinations() throws {
         let (store, home, sample) = try workspace()
         defer { store.shutdownMonitoring() }

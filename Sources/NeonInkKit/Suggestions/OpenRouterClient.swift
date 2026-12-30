@@ -1,7 +1,7 @@
 import Foundation
 
 public enum SuggestionError: LocalizedError, Equatable {
-    case key, keychain, credits, busy, model, privacy, notAllowed, noAnswer, unavailable, storage, notChatGPT, folder
+    case key, keychain, credits, busy, model, privacy, notAllowed, noAnswer, unavailable, storage, notChatGPT, chatGPTAccountChanged, unverifiedClaudePlan, folder
     case notInstalled(String), signedOut(String), usageLimit(String), outdated(String)
 
     public var errorDescription: String? {
@@ -21,6 +21,8 @@ public enum SuggestionError: LocalizedError, Equatable {
         case .folder: "Neon Ink can’t reach this library’s folder. Reconnect it, then try again."
         case .outdated(let name): "\(name) can’t use the model Neon Ink asks for. Update \(name), then try again."
         case .notChatGPT: "Codex isn’t signed in with ChatGPT. Sign in with ChatGPT from Terminal, then try again."
+        case .chatGPTAccountChanged: "Your ChatGPT account changed. Try again to use the new account."
+        case .unverifiedClaudePlan: "We couldn’t confirm your Claude plan. Check your account in Settings → Writing or choose another service."
         case .signedOut(let name): "\(name) isn’t signed in. Sign in from Terminal, then try again."
         }
     }
@@ -28,6 +30,7 @@ public enum SuggestionError: LocalizedError, Equatable {
     /// Problems only the reader can fix wait longer before another request.
     var pause: Duration {
         switch self {
+        case .chatGPTAccountChanged: .zero
         case .busy, .unavailable: .seconds(30)
         default: .seconds(300)
         }

@@ -75,7 +75,8 @@ struct LibraryItemActions: View {
 
     /// A menu assembled before navigation may still receive its key equivalent.
     private var available: Bool {
-        !requiresFocus || (store.focusedLibraryItem == target && !(store.itemReaderWindow?.firstResponder is NSText))
+        store.canUseWorkspaceCommands &&
+            (!requiresFocus || (store.focusedLibraryItem == target && !(store.itemReaderWindow?.firstResponder is NSText)))
     }
 
     var body: some View {
@@ -238,7 +239,7 @@ struct ItemReaderWindow: NSViewRepresentable {
                 }
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
                       window.attachedSheet == nil, !(window.firstResponder is NSText),
-                      let store = self.store, let target = store.focusedLibraryItem,
+                      let store = self.store, store.canUseWorkspaceCommands, let target = store.focusedLibraryItem,
                       !store.organizingItem, store.creation == nil,
                       event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command else { return event }
                 switch event.charactersIgnoringModifiers {
@@ -401,6 +402,7 @@ extension AppStore {
     }
 
     private func activateItemReader(command: ItemCommand, itemName: String) -> NSWindow? {
+        guard canUseWorkspaceCommands else { return nil }
         guard let window = itemReaderWindow, window.isVisible || window.isMiniaturized else {
             showItemError(
                 ItemWarning(message: "Open the library window and try again."),
@@ -1047,6 +1049,15 @@ extension AppStore {
         let prefix = id.uuidString + "::"
         for path in plan.paths where expandedFolderIDs.remove(prefix + path) != nil {
             if let new = mapping[path] { expandedFolderIDs.insert(prefix + new) }
+        }
+        if plan.action == .move, let note = welcomeFlow.tour?.origin.entry?.documentID,
+           note.libraryID == id, let path = mapping[note.relativePath] {
+            let renamed = [note: DocumentID(libraryID: id, relativePath: path)]
+            history.remap(renamed)
+            welcomeFlow.tour?.origin.entry?.remap(renamed)
+        }
+        if plan.action != .copy, case .folder(id, let path) = welcomeFlow.tour?.origin.sidebar, plan.paths.contains(path) {
+            welcomeFlow.tour?.origin.sidebar = mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id)
         }
         if case .folder(id, let path) = selectedSidebar, plan.paths.contains(path) {
             reconcileSidebar(mapping[path].map { .folder(libraryID: id, relativePath: $0) } ?? .library(id))
