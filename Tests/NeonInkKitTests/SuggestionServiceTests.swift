@@ -193,6 +193,41 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertTrue(restored.voiceEnabled)
     }
 
+    func testInstructionOverridesPersistIndependentlyOfStyleAndAccess() throws {
+        let initial = service()
+        try initial.setVoiceInstructions("Keep headings.")
+        var instructions = service().writingInstructions
+        XCTAssertEqual(instructions, WritingInstructions())
+        instructions.general = "Prefer the project index."
+        instructions.ask = "Cite the title."
+        instructions.voice = "Make a checklist."
+        try initial.saveInstructions(instructions)
+        let restored = service()
+        XCTAssertEqual(restored.writingInstructions, instructions)
+        XCTAssertFalse(restored.voiceEnabled)
+        XCTAssertFalse(restored.voiceUsesTools)
+        XCTAssertEqual(restored.voiceInstructions, "Keep headings.")
+        XCTAssertEqual(instructions.chatPrompt, "Prefer the project index.\n\nCite the title.")
+        let single = instructions.voicePrompt(style: restored.voiceInstructions, tools: false)
+        XCTAssertTrue(single.hasPrefix("Make a checklist."))
+        XCTAssertTrue(single.contains("Keep headings."))
+        XCTAssertTrue(single.contains("Return ONLY JSON"))
+        XCTAssertFalse(single.contains("Prefer the project index."))
+        let agent = instructions.voicePrompt(style: restored.voiceInstructions, tools: true)
+        XCTAssertTrue(agent.hasPrefix("Prefer the project index.\n\nMake a checklist."))
+        XCTAssertTrue(agent.contains("completedElsewhere"))
+        XCTAssertFalse(agent.contains("Cite the title."))
+        instructions.ask = WritingInstructions.askDefault
+        try restored.saveInstructions(instructions)
+        XCTAssertEqual(service().writingInstructions, instructions)
+        for invalid in ["   ", "bad\0text", String(repeating: "🌙", count: 3001)] {
+            var draft = instructions
+            draft.voice = invalid
+            XCTAssertThrowsError(try restored.saveInstructions(draft))
+            XCTAssertEqual(service().writingInstructions, instructions)
+        }
+    }
+
     func testVoiceAgentNeedsSeparateOptIn() async throws {
         let initial = try await ready()
         XCTAssertFalse(initial.voiceUsesTools)

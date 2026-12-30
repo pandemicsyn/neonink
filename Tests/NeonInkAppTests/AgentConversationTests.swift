@@ -8,7 +8,7 @@ import XCTest
 final class AgentConversationTests: XCTestCase {
     private let document = DocumentID(libraryID: UUID(), relativePath: "Iceland/Print list.md")
 
-    private func connection(_ kind: SuggestionServiceKind, voice: Bool, script: String) throws -> (AgentConnection, URL) {
+    private func connection(_ kind: SuggestionServiceKind, voice: Bool, instructions: WritingInstructions = WritingInstructions(), script: String) throws -> (AgentConnection, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
@@ -17,12 +17,15 @@ final class AgentConversationTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         let tool = CommandLineTool(command: file.lastPathComponent, title: "Synthetic", directories: [folder])
         let agent = try AgentConnection(choice: WritingChoice(kind: kind), port: 7854, document: voice ? document : nil,
-                                        tool: tool, resolveHelper: { _ in folder.appendingPathComponent("helper") })
+                                        tool: tool, instructions: instructions, resolveHelper: { _ in folder.appendingPathComponent("helper") })
         return (agent, folder)
     }
 
     func testCodexUsesOneThreadForTwoTurnsAndSeparatesInstructions() async throws {
-        let (agent, folder) = try connection(.codex, voice: false, script: #"""
+        var instructions = WritingInstructions()
+        instructions.general = "Shared guidance"
+        instructions.ask = "Ask guidance"
+        let (agent, folder) = try connection(.codex, voice: false, instructions: instructions, script: #"""
         while IFS= read -r line; do
           printf '%s\n' "$line" >> "$LOG/log"
           id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -47,6 +50,12 @@ final class AgentConversationTests: XCTestCase {
         let lines = try String(contentsOf: folder.appendingPathComponent("log"), encoding: .utf8).split(separator: "\n")
         XCTAssertEqual(lines.filter { $0.contains("mcp_servers.neonink_mac") }.count, 1)
         XCTAssertEqual(lines.filter { $0.contains("additionalContext") }.count, 2)
+        for line in lines where line.contains("additionalContext") {
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            let params = try XCTUnwrap(object["params"] as? [String: Any])
+            let context = try XCTUnwrap(params["additionalContext"] as? [String: [String: String]])
+            XCTAssertEqual(context, AgentInstructions.context(instructions.chatPrompt))
+        }
         XCTAssertTrue(lines.contains { $0.contains("experimentalApi") })
         XCTAssertFalse(lines.contains { $0.contains("baseInstructions") || $0.contains("read-only") })
     }
@@ -71,12 +80,16 @@ final class AgentConversationTests: XCTestCase {
         """#)
         agent.approve = { _, _ in XCTFail("Voice must not ask questions"); return true }
         let edit = try VoiceEdit(note: "Print: ", selection: NSRange(location: 7, length: 0), transcript: "Add the chosen frame")
-        let system = VoiceEdit.system(instructions: "Synthetic vocabulary", tools: true)
+        var instructions = WritingInstructions()
+        instructions.general = "Shared voice guidance"
+        instructions.voice += "\nUse short headings."
+        let system = instructions.voicePrompt(style: "Synthetic vocabulary", tools: true)
         let reply = try await agent.edit(edit.prompt, system: system) { true }
         XCTAssertEqual(try edit.replacement(for: reply).text, "Frame 17")
         func log(_ name: String) throws -> String { try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8) }
         XCTAssertTrue(try log("response").contains("deny"))
         XCTAssertTrue(try log("request").contains("Print list.md"))
+        XCTAssertEqual(try log("system"), system)
         XCTAssertTrue(try log("system").contains("Never ask questions"))
         XCTAssertTrue(try log("system").contains("Synthetic vocabulary"))
         XCTAssertFalse(try log("arguments").contains("Synthetic vocabulary"))

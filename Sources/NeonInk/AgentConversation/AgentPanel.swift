@@ -184,7 +184,7 @@ final class AgentConversation {
     }
 
     func send(_ question: String, choice: WritingChoice, store: AppStore, scope: AgentScope) {
-        send(question, connect: { try AgentConnection(choice: choice, port: scope.port) }) { agent in
+        send(question, connect: { try AgentConnection(choice: choice, port: scope.port, instructions: store.suggestionService.writingInstructions) }) { agent in
             let input = try AgentInstructions.input(question, document: scope.context(store))
             return try await store.usage.measure(.utility, provider: choice.kind == .codex ? "Codex" : "Claude Code") {
                 try await agent.turn(input) { scope == AgentScope(store) && store.isQuickOpenPresented }

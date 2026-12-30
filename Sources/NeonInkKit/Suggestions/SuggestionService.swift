@@ -77,6 +77,9 @@ public final class SuggestionService {
         var rejectedKey: Bool?
         var model: SuggestionModel?
         var routing: String?
+        var generalBehavior: String?
+        var askBehavior: String?
+        var voiceBehavior: String?
         var voiceUsesTools: Bool?
         var voiceInstructions: String?
         var utility: UtilitySettings?
@@ -100,6 +103,9 @@ public final class SuggestionService {
             paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
             libraries = try values.decode([UUID: LibraryRootIdentity].self, forKey: .libraries)
             utility = try? values.decode(UtilitySettings.self, forKey: .utility)
+            generalBehavior = try values.decodeIfPresent(String.self, forKey: .generalBehavior)
+            askBehavior = try values.decodeIfPresent(String.self, forKey: .askBehavior)
+            voiceBehavior = try values.decodeIfPresent(String.self, forKey: .voiceBehavior)
             voiceUsesTools = try values.decodeIfPresent(Bool.self, forKey: .voiceUsesTools)
             voiceInstructions = try values.decodeIfPresent(String.self, forKey: .voiceInstructions)
             voiceEnabled = try values.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
@@ -231,6 +237,23 @@ public final class SuggestionService {
         try update { $0.voiceChoice = existing; $0.voiceEnabled = enabled }
     }
 
+    package var writingInstructions: WritingInstructions {
+        var result = WritingInstructions()
+        if let general = state.generalBehavior { result.general = general }
+        if let ask = state.askBehavior { result.ask = ask }
+        if let voice = state.voiceBehavior { result.voice = voice }
+        return result
+    }
+
+    package func saveInstructions(_ value: WritingInstructions) throws {
+        guard value.valid else { throw SuggestionError.storage }
+        try update {
+            $0.generalBehavior = value.general == WritingInstructions.generalDefault ? nil : value.general
+            $0.askBehavior = value.ask == WritingInstructions.askDefault ? nil : value.ask
+            $0.voiceBehavior = value.voice == WritingInstructions.voiceDefault ? nil : value.voice
+        }
+    }
+
     public var voiceInstructions: String { state.voiceInstructions ?? VoiceEdit.defaultInstructions }
 
     public func setVoiceInstructions(_ value: String) throws {
@@ -286,6 +309,9 @@ public final class SuggestionService {
         let changedUtility = !(next.utility?.hasSameAccess(as: state.utility) ?? (state.utility == nil))
         var writing = next
         writing.utility = state.utility
+        // Existing chats keep their prompt. Only a voice prompt change can invalidate a voice request.
+        writing.askBehavior = state.askBehavior
+        if !voiceUsesTools { writing.generalBehavior = state.generalBehavior }
         let changedWriting = writing != state
         state = next
         if changedUtility { invalidateUtility() }
@@ -471,7 +497,7 @@ public final class SuggestionService {
     private func requestVoiceEdit(_ edit: VoiceEdit, agent: (any VoiceEditProvider)?, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard allowed(), let choice = voiceChoice else { throw CancellationError() }
         guard voiceUsesTools == (agent != nil) else { throw SuggestionError.unavailable }
-        let system = VoiceEdit.system(instructions: voiceInstructions, tools: voiceUsesTools)
+        let system = writingInstructions.voicePrompt(style: voiceInstructions, tools: voiceUsesTools)
         let reply: String
         switch choice.kind {
         case .openRouter:
