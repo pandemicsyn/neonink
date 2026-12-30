@@ -6,9 +6,9 @@
 
 ### A little help choosing a model
 
-After you open your first folder, [writing setup](install.md#choose-your-models) explains what each tool does. Choose **Set up…** to see a suggestion. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
+After you open your first folder, [writing setup](install.md#choose-your-models) explains what each tool does. Choose **Set up…** beside a tool. If you’re signed in or have added an OpenRouter key, you may see a suggested model. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
 
-Keep the suggestion or pick a different model for each tool. Only the tools you choose turn on when you save. You can also skip setup and come back to **Settings → Writing** anytime.
+You can pick a different model for each tool or skip setup. Only the tools you choose turn on when you save. Already using Neon Ink? Change your models anytime in **Settings → Writing**.
 
 ### Explore at your own pace
 
