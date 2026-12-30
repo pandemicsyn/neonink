@@ -5,26 +5,32 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.17</title>
-      <pubDate>Wed, 30 Dec 2026 17:34:15 GMT</pubDate>
+      <title>Neon Ink 1.0.0-beta.18</title>
+      <pubDate>Wed, 30 Dec 2026 19:29:28 GMT</pubDate>
       <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
 
-### Look for the drop in your menu bar
+### A little help choosing a model
 
-When you [turn on the agent server](https://neonink.app/mcp/#set-up-access), the Neon Ink drop now takes the place of the radio icon. Click it to open your **Inbox** or pause agent access, even with the reader window closed.
+After you open your first folder, [writing setup](https://neonink.app/install/#choose-your-models) explains what each tool does. Choose **Set up…** beside a tool. If you’re signed in or have added an OpenRouter key, you may see a suggested model. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
 
-The drop dims when access is paused. A dot means an update is ready. If you see an exclamation mark, click the drop to see what needs attention.
+You can pick a different model for each tool or skip setup. Only the tools you choose turn on when you save. Already using Neon Ink? Change your models anytime in **Settings → Writing**.
 
-[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.17</description>
-      <sparkle:version>1100.0.17</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.17</sparkle:shortVersionString>
+### Explore at your own pace
+
+The welcome music fades as you move into writing setup. You can pause the northern lights on either screen.
+
+Add [Field Notes](https://neonink.app/install/#try-quick-open-with-field-notes) alongside your own library during setup or later from **Help → Getting Started…**. The guided tour is gone. Open a sample note and press **⌘K** to try Quick Open for yourself.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.18</description>
+      <sparkle:version>1100.0.18</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.18</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.17/NeonInk-1.0.0-beta.17-arm64.dmg" type="application/octet-stream" length="50341496" sparkle:edSignature="wqQpN9zFMGif4a+PMoy25PC5Jk0e6IPcSNRVe4xIqw25OH+ul5RPx2uKPINjk8krx5xS7LOwcOYDNwrWkKTZCw=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.18/NeonInk-1.0.0-beta.18-arm64.dmg" type="application/octet-stream" length="50127403" sparkle:edSignature="WVcJY3o1RiY+x0Y9LkKSC6P9nm/X8eZ4112Y1o4OPoUrXiMMiIExPJe6ulsYr5zHjObk0FSxT+BNIX1EIfh6Aw=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: pEd067yk/gruQFlngmM9RdarXm3vmTwFxkT8HLsthFWfFkhIhQ7wFO2teNrR6sw0TqDxxPJsQhlLxNz7Xb6sAw==
-length: 2135
+edSignature: YetDI0YcNfaiyqraznvc8s57lgCGEos2LS/ADOTHuzwZHxvt2Nwn0wHRxbrdGFnfnEEN1+TIvjMGShjubCB2AA==
+length: 2725
 -->
