@@ -75,6 +75,7 @@ Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent ro
 | Start a private note on the selection | ⌥⌘N |
 | Submit the current note or comment | ⇧⌘Return |
 | Compare changes since last read, when available | ⇧⌘D |
+| Fold or unfold a section in Read or Live | ⌥⌘K |
 | Enter or exit Focus | ⇧⌘F |
 
 Editable Markdown normally opens in **Live**. The document mode menu in the toolbar shows the current mode. Press **⌥⌘U** to switch between Live and Source, or **⌘Return** to return to the saved document. On a task line in Live, press **⌥⌘Return** or use the **Toggle Task** accessibility action. Undo with **⌘Z**.

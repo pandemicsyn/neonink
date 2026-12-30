@@ -801,7 +801,7 @@ struct NeonInkCommands: Commands {
             if store.canUseWorkspaceCommands || coordinator.files.key != nil {
                 let folds = FoldMenu(store: store, front: coordinator.files.key)
                 Button("Fold or Unfold Section") { folds.perform(.current) }
-                    .keyboardShortcut("f", modifiers: [.command, .option, .control])
+                    .keyboardShortcut("k", modifiers: [.command, .option])
                     .disabled(!folds.current)
                 Button("Fold All") { folds.perform(.all) }.disabled(!folds.all)
                 Button("Unfold All") { folds.perform(.none) }.disabled(!folds.unfold)
@@ -1261,7 +1261,7 @@ struct MainContentView: View {
             }
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
-            KeyboardHelp()
+            KeyboardHelp(store: store)
         }
         .sheet(isPresented: $store.showsTagBrowser) {
             TagBrowser(store: store)

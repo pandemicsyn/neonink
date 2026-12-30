@@ -390,8 +390,8 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
         let voice = EditorDictation()
         XCTAssertEqual(voice.commandShortcut(write: false, writeFirst: false), voice.shortcut)
         XCTAssertEqual(voice.commandShortcut(write: true, writeFirst: true), voice.shortcut)
-        XCTAssertEqual(voice.commandShortcut(write: false, writeFirst: true), "e")
-        XCTAssertEqual(voice.commandShortcut(write: true, writeFirst: false), "e")
+        XCTAssertEqual(voice.commandShortcut(write: false, writeFirst: true), .e)
+        XCTAssertEqual(voice.commandShortcut(write: true, writeFirst: false), .e)
         XCTAssertEqual(voice.commandTitle(write: true), "Write by Voice…")
         XCTAssertEqual(voice.commandTitle(write: false), "Dictate on This Mac")
     }
@@ -403,14 +403,49 @@ final class DictationTests: XCTestCase, AppStoreFactoryTestSupport, BoolWaitUnti
                                            isARepeat: false, keyCode: 2))
         }
         let voice = EditorDictation()
-        let primary = try event([.control, .shift], voice.shortcut.uppercased())
+        let primary = try event([.control, .shift], voice.shortcut.rawValue.uppercased())
         let local = try event([.control, .shift], "E")
         XCTAssertEqual(voice.recordingKey(primary, write: true, writeFirst: true), primary.keyCode)
         XCTAssertEqual(voice.recordingKey(local, write: false, writeFirst: true), local.keyCode)
         XCTAssertNil(voice.recordingKey(primary, write: false, writeFirst: true))
-        XCTAssertTrue(try EditorDictation.matches(event([.control, .shift], "D"), shortcut: "d"))
-        XCTAssertFalse(try EditorDictation.matches(event([.control, .shift, .option], "D"), shortcut: "d"))
-        XCTAssertFalse(try EditorDictation.matches(event([], "\r"), shortcut: "d"))
+        XCTAssertTrue(try VoiceShortcut.d.matches(event([.control, .shift], "D")))
+        XCTAssertFalse(try VoiceShortcut.d.matches(event([.control, .shift, .option], "D")))
+        XCTAssertFalse(try VoiceShortcut.d.matches(event([], "\r")))
+    }
+
+    func testVoiceMenuAndLabelsUseTheSameKeysAndReserveE() {
+        XCTAssertEqual(VoiceShortcut.primary(nil), .d)
+        XCTAssertEqual(VoiceShortcut.primary("e"), .d)
+        XCTAssertEqual(VoiceShortcut.primary("invalid"), .d)
+        XCTAssertEqual(VoiceShortcut.choices.map(\.label), ["⌃⇧D", "⌃⇧M", "⌃⇧V"])
+        for key in VoiceShortcut.allCases {
+            XCTAssertEqual(key.binding.key, KeyEquivalent(Character(key.rawValue)))
+            XCTAssertEqual(key.binding.modifiers, [.control, .shift])
+            if key != .e { XCTAssertEqual(VoiceShortcut.primary(key.rawValue), key) }
+        }
+    }
+
+    func testHoldEndsOnceOnFirstReleaseAndToggleAllowsLaterTyping() throws {
+        func event(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags, code: UInt16 = 2) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: 0, context: nil, characters: "d", charactersIgnoringModifiers: "d",
+                                           isARepeat: type == .keyDown, keyCode: code))
+        }
+        for remaining in [NSEvent.ModifierFlags.shift, .control] {
+            var press = VoiceShortcutPress(key: 2, hold: true)
+            XCTAssertEqual(try press.handle(event(.flagsChanged, [.control, .shift, .capsLock], code: 57)), .pass)
+            XCTAssertEqual(try press.handle(event(.keyUp, [.control, .shift], code: 14)), .pass)
+            XCTAssertEqual(try press.handle(event(.flagsChanged, remaining, code: 56)), .finishAndPass)
+            XCTAssertEqual(try press.handle(event(.keyDown, [])), .consume)
+            XCTAssertEqual(try press.handle(event(.keyUp, [])), .pass)
+        }
+        var held = VoiceShortcutPress(key: 2, hold: true)
+        XCTAssertEqual(try held.handle(event(.keyUp, [.control, .shift])), .finishAndConsume)
+        XCTAssertEqual(try held.handle(event(.flagsChanged, [])), .pass)
+        var toggle = VoiceShortcutPress(key: 2, hold: false)
+        XCTAssertEqual(try toggle.handle(event(.flagsChanged, [])), .pass)
+        XCTAssertEqual(try toggle.handle(event(.keyUp, [])), .pass)
+        XCTAssertEqual(try toggle.handle(event(.keyDown, [])), .pass)
     }
 
     func testInterruptedDownloadCleanupKeepsLiveAndUnrelatedFolders() throws {

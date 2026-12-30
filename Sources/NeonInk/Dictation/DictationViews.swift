@@ -15,7 +15,7 @@ struct DictationActions: View {
             .disabled(!voice.commandEnabled(write: write))
         if shortcuts {
             let key = voice.commandShortcut(write: write, writeFirst: writeFirst)
-            button.keyboardShortcut(KeyEquivalent(key.first ?? "d"), modifiers: [.control, .shift])
+            button.keyboardShortcut(key.binding)
         } else {
             button
         }
@@ -34,7 +34,7 @@ struct DictationMenu: View {
         } label: {
             Label(writeFirst ? "Write by Voice" : "Dictation", systemImage: voice.active ? "mic.fill" : "mic")
         }
-        .help("\(writeFirst ? "Write by Voice" : "Dictation") (⌃⇧\(voice.shortcut.uppercased()))")
+        .help("\(writeFirst ? "Write by Voice" : "Dictation") (\(voice.shortcut.label))")
         .popover(isPresented: $voice.settings) {
             DictationSettings(writeFirst: writeFirst, voice: voice, models: voice.models).disabled(voice.active)
         }
@@ -51,9 +51,9 @@ struct DictationSettings: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Dictation").font(.headline)
             Picker(writeFirst ? "Write by Voice shortcut" : "Shortcut", selection: $voice.shortcut) {
-                ForEach(["d", "m", "v"], id: \.self) { key in Text("⌃⇧" + key.uppercased()).tag(key) }
+                ForEach(VoiceShortcut.choices, id: \.self) { key in Text(key.label).tag(key) }
             }
-            if writeFirst { Text("Press ⌃⇧E for local dictation.").foregroundStyle(.secondary) }
+            if writeFirst { Text("Press \(VoiceShortcut.e.label) for local dictation.").foregroundStyle(.secondary) }
             Toggle("Hold shortcut to talk", isOn: $voice.hold)
             Text(voice.hold ? "Release to finish. Escape cancels." : "Press again to finish. Escape cancels.")
                 .font(.caption).foregroundStyle(.secondary)
