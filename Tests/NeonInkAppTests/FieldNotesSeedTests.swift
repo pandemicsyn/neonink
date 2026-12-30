@@ -72,7 +72,7 @@ final class FieldNotesSeedTests: XCTestCase {
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: root.path), [])
     }
 
-    func testRejectsRedirectedTourPathsWithoutModifyingTheirTargets() throws {
+    func testRejectsRedirectedSamplePathsWithoutModifyingTheirTargets() throws {
         let state = try workspace()
         let root = try FieldNotesSeed.prepare(stateURL: state, excluding: [])
         let note = root.appendingPathComponent("Iceland/Aurora.md")

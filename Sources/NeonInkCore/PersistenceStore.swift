@@ -27,7 +27,7 @@ public struct AppStateSnapshot: Codable, Equatable, Sendable {
     package var currentMarkdownMode: String?
     public var pinnedInspector: String?
     public var appearance: AppearancePreferences
-    /// Absent in states saved before the welcome tour was introduced.
+    /// Absent in states saved before the welcome screen was introduced.
     public var welcomeCompleted: Bool?
     /// A fresh sample after a restore lives beside the original. Keep its ID even when hidden.
     package var sampleCopy: UUID?

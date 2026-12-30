@@ -22,13 +22,13 @@ import XCTest
     func testWorkspaceSheetsAndQuickOpenCannotQueueEachOther() {
         let sheets: [ReferenceWritableKeyPath<AppStore, Bool>] = [
             \.showsTagBrowser, \.showsKeyboardHelp, \.showsVaultImport, \.showsBearImport,
-            \.showsGettingStarted, \.isDocumentChangesPresented, \.showsSampleQuestion
+            \.showsGettingStarted, \.isDocumentChangesPresented
         ]
         for flag in sheets {
             store[keyPath: flag] = true
             store.quickOpen()
             XCTAssertFalse(store.isQuickOpenPresented)
-            XCTAssertFalse(store.canOpenSavedCommands)
+            XCTAssertFalse(store.canPresentWorkspaceSheet)
             if flag != \.isDocumentChangesPresented {
                 store.presentWorkspaceSheet(\.isDocumentChangesPresented)
                 XCTAssertFalse(store.isDocumentChangesPresented)
@@ -57,10 +57,10 @@ import XCTest
         )
         store.presentWorkspaceSheet(\.isDocumentChangesPresented)
         XCTAssertTrue(store.isDocumentChangesPresented)
-        XCTAssertFalse(store.canOpenSavedCommands)
+        XCTAssertFalse(store.canPresentWorkspaceSheet)
         store.currentDocumentComparison = nil
         XCTAssertFalse(store.isDocumentChangesPresented)
-        XCTAssertTrue(store.canOpenSavedCommands)
+        XCTAssertTrue(store.canPresentWorkspaceSheet)
         store.quickOpen()
         XCTAssertTrue(store.isQuickOpenPresented)
     }

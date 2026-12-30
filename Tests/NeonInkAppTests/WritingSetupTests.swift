@@ -123,35 +123,129 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertEqual(announcement, draft.accountSummary)
     }
 
-    func testSuggestionsNeverOptInOrOverwriteChoices() {
+    func testSuggestsLunaThenSonnetThenOpenRouterOnlyWhenReady() async throws {
+        let service = service()
+        try await service.replaceKey(with: "example")
         var draft = WritingSetupDraft()
-        XCTAssertTrue(draft.includeTour)
-        XCTAssertTrue(draft.choices.isEmpty)
-        draft.accounts[.codex] = .ready(models: ["unsupported", "gpt-6-sol"])
-        let sol = WritingChoice(kind: .codex, tool: "gpt-6-sol")
-        XCTAssertNil(draft.suggestion(for: .utility, savedKey: false))
-        draft.accounts[.claude] = .checking
-        XCTAssertNil(draft.suggestion(for: .utility, savedKey: false))
-        draft.accounts[.claude] = .signedOut
-        XCTAssertEqual(draft.suggestion(for: .utility, savedKey: false), sol)
+        draft.accounts[.claude] = .ready(models: ["haiku", "sonnet", "opus"])
+        XCTAssertNil(draft.suggestedService(in: service))
+        draft.accounts[.codex] = .ready(models: ["gpt-6-sol", "gpt-6-luna"])
+        XCTAssertEqual(draft.suggestedService(in: service), .codex)
+        XCTAssertEqual(draft.modelChoice(for: .codex, selected: nil).tool, "gpt-6-luna")
+        XCTAssertEqual(draft.modelChoice(for: .claude, selected: nil).tool, "sonnet")
+
+        draft.accounts[.codex] = .ready(models: ["gpt-6-sol"])
+        XCTAssertNil(draft.modelChoice(for: .codex, selected: nil).tool)
+        XCTAssertEqual(draft.suggestedService(in: service), .claude)
         draft.accounts[.claude] = .ready(models: ["haiku"])
-        XCTAssertNil(draft.suggestion(for: .utility, savedKey: false))
+        XCTAssertNil(draft.modelChoice(for: .claude, selected: nil).tool)
+        XCTAssertEqual(draft.suggestedService(in: service), .openRouter)
+        try await service.replaceKey(with: nil)
+        XCTAssertNil(draft.suggestedService(in: service))
+        XCTAssertTrue(draft.choices.isEmpty)
+        XCTAssertEqual(draft.action, "Open without models")
+    }
+
+    func testOpenRouterUsesOnlyDeepSeekFlashLatestAndRespectsManualSelections() async throws {
+        let service = service()
+        var draft = WritingSetupDraft()
+        draft.accounts = [.codex: .missing, .claude: .signedOut]
+        let other = try await router(service)
+        let model = try XCTUnwrap(other.model)
+        let latest = SuggestionModel(id: "~deepseek/deepseek-flash-latest", name: "DeepSeek: DeepSeek Flash Latest",
+                                     reasoning: .off, promptPrice: 0.00000015, completionPrice: 0.0000006)
+        let v4 = SuggestionModel(id: "~deepseek/deepseek-v4-flash-latest", name: "DeepSeek: DeepSeek V4 Flash Latest",
+                                 reasoning: .off, promptPrice: nil, completionPrice: nil)
+        XCTAssertEqual(latest.setupName, "DeepSeek Flash Latest")
+        XCTAssertEqual(model.setupName, model.name)
+        XCTAssertNil(draft.suggestedService(in: service))
+        XCTAssertNil(draft.modelChoice(for: .openRouter, selected: nil).model)
+        XCTAssertNil(draft.modelChoice(for: .openRouter, selected: nil, catalog: [model, v4]).model)
+        XCTAssertEqual(draft.modelChoice(for: .openRouter, selected: nil, catalog: [v4, model, latest]).model, latest)
+        XCTAssertEqual(draft.modelChoice(for: .openRouter, selected: other, catalog: [latest, model]), other)
+        XCTAssertNil(draft.modelChoice(for: .openRouter, selected: other, catalog: [latest]).model)
+
+        draft.stage(other, for: .utility, key: "example", keyRevision: service.keyRevision)
+        XCTAssertEqual(draft.suggestedService(in: service), .openRouter)
+        XCTAssertEqual(draft.choices[.utility], other)
+        try await service.replaceKey(with: "changed")
+        XCTAssertNil(draft.suggestedService(in: service))
+    }
+
+    func testSuggestionsNeverOptInOrOverwriteChoices() {
+        let service = service()
+        var draft = WritingSetupDraft()
+        XCTAssertFalse(draft.includeSample)
+        XCTAssertTrue(draft.choices.isEmpty)
+        draft.accounts = [.codex: .ready(models: WritingChoice.options(.codex)), .claude: .ready(models: ["sonnet"])]
+        let sol = WritingChoice(kind: .codex, tool: "gpt-6-sol")
         draft.stage(sol, for: .utility)
-        XCTAssertEqual(draft.suggestion(for: .voice, savedKey: false), sol)
+        XCTAssertEqual(draft.modelChoice(for: .codex, selected: draft.choices[.utility]), sol)
+        XCTAssertEqual(draft.modelChoice(for: .codex, selected: draft.choices[.voice]), codex)
+        var cleared = sol
+        cleared.tool = nil
+        XCTAssertNil(draft.modelChoice(for: .codex, selected: cleared).tool)
         XCTAssertNil(draft.choices[.voice])
         draft.accounts[.codex] = .checking
-        XCTAssertNil(draft.suggestion(for: .voice, savedKey: false))
-        XCTAssertEqual(draft.suggestion(for: .utility, savedKey: false), sol)
+        XCTAssertNil(draft.suggestedService(in: service))
+        XCTAssertEqual(draft.modelChoice(for: .codex, selected: draft.choices[.utility]), sol)
         draft.accounts[.codex] = .unsupported
         XCTAssertTrue(draft.summary.contains("Claude"))
+        XCTAssertEqual(draft.suggestedService(in: service), .claude)
         draft.accounts[.claude] = .signedOut
         XCTAssertTrue(draft.summary.contains("updating Codex"))
         draft.accounts[.codex] = .unknown
         XCTAssertEqual(draft.choices[.utility], sol)
         XCTAssertFalse(draft.available(sol))
         draft.stage(nil, for: .utility)
-        draft.includeTour = false
         XCTAssertEqual(draft.action, "Open without models")
+    }
+
+    func testServiceActionsMatchAccountAndModelAvailability() {
+        for kind in [SuggestionServiceKind.codex, .claude] {
+            let available = WritingSetupService.account(.ready(models: WritingChoice.options(kind)), for: kind)
+            XCTAssertEqual(available.detail, "Signed in")
+            XCTAssertEqual(available.action.rawValue, "Choose model…")
+            for status in [WritingAccountStatus.checking, .signedOut, .unknown, .missing, .unsupported, .ready(models: [])] {
+                XCTAssertEqual(WritingSetupService.account(status, for: kind).action, .setUp)
+            }
+        }
+        XCTAssertEqual(WritingSetupService.openRouter(hasKey: false, rejected: false, enteredKey: "").action, .addKey)
+        XCTAssertEqual(WritingSetupService.openRouter(hasKey: false, rejected: false, enteredKey: "example").action, .choose)
+        XCTAssertEqual(WritingSetupService.openRouter(hasKey: true, rejected: false, enteredKey: "").action, .choose)
+        let rejected = WritingSetupService.openRouter(hasKey: true, rejected: true, enteredKey: "")
+        XCTAssertEqual(rejected.detail, "Key rejected")
+        XCTAssertEqual(rejected.action, .setUp)
+    }
+
+    func testTwoSignInsStillRequireChoosingAndSavingEachTool() async throws {
+        let service = service()
+        let personal = library
+        var draft = WritingSetupDraft()
+        draft.accounts = [.codex: .ready(models: WritingChoice.options(.codex)), .claude: .ready(models: WritingChoice.options(.claude))]
+        XCTAssertTrue(draft.summary.contains("default model"))
+        XCTAssertTrue(draft.summary.contains("Codex and Claude Code"))
+        XCTAssertEqual(draft.suggestedService(in: service), .codex)
+        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertFalse(draft.includeSample)
+        draft.includeSample = true
+        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertTrue(draft.choices.isEmpty)
+
+        service.alternateTools["sonnet"] = SetupProvider()
+        let selected = WritingChoice(kind: .claude, tool: "sonnet")
+        draft.stage(selected, for: .utility)
+        XCTAssertEqual(draft.action, "Save and open library")
+        XCTAssertNil(service.utilityChoice)
+        XCTAssertEqual(draft.suggestedService(in: service), .codex)
+        XCTAssertNil(draft.choices[.voice])
+        try await draft.save(to: service, library: personal)
+        let saved = self.service()
+        saved.alternateTools["sonnet"] = SetupProvider()
+        XCTAssertEqual(saved.utilityChoice, selected)
+        XCTAssertTrue(saved.allowsUtility(in: personal.id))
+        XCTAssertNil(saved.autocomplete)
+        XCTAssertFalse(saved.voiceEnabled)
     }
 
     func testSaveOnlyGrantsChosenLibraryAndPreservesExistingTools() async throws {

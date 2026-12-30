@@ -1171,11 +1171,6 @@ struct MainContentView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let tour = store.welcomeFlow.tour {
-                FieldNotesGuide(store: store, tour: tour)
-            }
-        }
         .modifier(FieldNotesRecovery(store: store))
         .modifier(LibraryPrompts(store: store))
         .modifier(FolderParentPicker(store: store))
@@ -1252,12 +1247,6 @@ struct MainContentView: View {
         .sheet(isPresented: $store.showsGettingStarted) {
             GettingStartedView(store: store) { presentSettings(tab: .suggestions) }
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
-        }
-        .sheet(isPresented: $store.showsSampleQuestion) {
-            if let tour = store.welcomeFlow.tour {
-                SampleQuestionView(store: store, tour: tour)
-                    .preferredColorScheme(store.preferredSwiftUIColorScheme)
-            }
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp()

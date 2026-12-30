@@ -17,7 +17,7 @@ enum FieldNotesSeed {
 
     enum Failure: Error { case overlap }
 
-    static func prepare(stateURL: URL, excluding libraries: [LibraryRecord], allowCreate: Bool = true) throws -> URL {
+    static func prepare(stateURL: URL, excluding libraries: [LibraryRecord]) throws -> URL {
         let root = root(for: stateURL)
         let container = root.deletingLastPathComponent()
         guard stateURL.isFileURL, !stateURL.path.utf8.contains(0), !stateURL.pathComponents.contains(".."),
@@ -34,7 +34,7 @@ enum FieldNotesSeed {
             try validate(existing)
             return root
         }
-        guard errno == ENOENT, allowCreate else { throw CocoaError(.fileReadNoPermission) }
+        guard errno == ENOENT else { throw CocoaError(.fileReadNoPermission) }
 
         // Publish the complete library and its ownership marker together, without replacing a concurrent copy.
         let stage = ".field-notes-" + UUID().uuidString
@@ -151,7 +151,7 @@ enum FieldNotesSeed {
 
     private static func validate(_ container: Int32) throws {
         let expected = try identity(container)
-        // A missing note is an edit. A redirected tour path must never lead into a personal library.
+        // A missing note is an edit. A redirected sample path must never lead into a personal library.
         for path in ["Iceland"] + files {
             let item = openat(container, "Field Notes/" + path, O_EVTONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
             if item >= 0 {

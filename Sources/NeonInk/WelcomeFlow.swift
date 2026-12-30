@@ -10,7 +10,6 @@ final class WelcomeFlow {
     // Only the initial, interactive choice offers model setup. A relaunch, a
     // file from Finder or a later library addition goes straight to the reader.
     var setupLibraryID: UUID?
-    var tour: FieldNotesTour?
     var isPreparingSample = false
     var sampleCopy: UUID?
     var sampleRecovery: URL?

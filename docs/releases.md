@@ -36,7 +36,7 @@ In **Settings → Writing**, set up **Questions and rewrites** and choose which 
 
 After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes.
 
-Already using Neon Ink? Open **Help → Getting Started…** to try the [Field Notes tour](install.md#try-quick-open-with-field-notes). The sample sits alongside your libraries and includes an offline answer. Finish or skip the tour to return to your note.
+Beta 16 added the [Field Notes sample library](install.md#try-quick-open-with-field-notes) alongside your own notes. Its optional tour included a prepared answer you could read offline.
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.16
 
