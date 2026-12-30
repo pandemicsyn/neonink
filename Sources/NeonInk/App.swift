@@ -846,6 +846,7 @@ struct NeonInkCommands: Commands {
 
     @MainActor
     static func performAnnotateSelectionInReviewCommand(on store: AppStore) {
+        if store.showsAskInspector { store.askSession?.hide() }
         store.isDistractionFree = false
         store.showOutline = true
         store.selectedInspectorTab = .review

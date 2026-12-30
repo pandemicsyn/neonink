@@ -361,6 +361,16 @@ struct ReaderContainerView: View {
                         .frame(width: inspectorWidth)
                 }
             }
+            .disabled(askCoversReader)
+            .accessibilityHidden(askCoversReader)
+            // A single mounted composer preserves the draft, focus and recording
+            // when the reader crosses the split-view threshold.
+            .overlay(alignment: .trailing) {
+                if let session = store.askSession, showsAsk {
+                    conversation(session)
+                        .frame(width: askCoversReader ? nil : min(400, readerContainerWidth - 400))
+                }
+            }
             if let session = store.askSession, session.surface == .note, store.passageResearch == nil {
                 Divider()
                 HStack {
@@ -377,15 +387,10 @@ struct ReaderContainerView: View {
             ReaderHandoffStage(handoff: store.readerHandoff, isPagePending: isReaderPending)
                 .accessibilityHidden(true)
         }
-        .disabled(store.researchCoversReader || askCoversReader)
-        .accessibilityHidden(store.researchCoversReader || askCoversReader)
-        // A single mounted composer preserves the draft, focus and recording
-        // when the reader crosses the split-view threshold.
-        .overlay(alignment: .trailing) {
-            if let session = store.askSession, showsAsk {
-                conversation(session)
-                    .frame(width: askCoversReader ? nil : min(400, readerContainerWidth - 400))
-            } else if let research = store.passageResearch, store.researchCoversReader {
+        .disabled(store.researchCoversReader)
+        .accessibilityHidden(store.researchCoversReader)
+        .overlay {
+            if let research = store.passageResearch, store.researchCoversReader {
                 ResearchInspector(store: store, research: research)
                     .id(ObjectIdentifier(research))
             }

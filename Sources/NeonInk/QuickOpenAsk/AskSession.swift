@@ -69,7 +69,7 @@ final class AskSession {
     }
 
     @discardableResult func expireIfIdle(at date: Date) -> Bool {
-        guard date.timeIntervalSince(lastInteraction) >= 1800, store.askSession === self else { return false }
+        guard !busy, date.timeIntervalSince(lastInteraction) >= 1800, store.askSession === self else { return false }
         store.endAsk()
         return true
     }
@@ -162,7 +162,7 @@ final class AskSession {
     }
 
     var question: String { didSet { touch() } }
-    var keywords = "" { didSet { if keywords != oldValue { reuseSources = false } } }
+    var keywords = "" { didSet { if keywords != oldValue { touch(); reuseSources = false } } }
     var currentOnly = false { didSet { if currentOnly != oldValue { reuseSources = false } } }
     var includePrevious = false
     var excluded = Set<DocumentID>()
@@ -261,6 +261,7 @@ final class AskSession {
     }
 
     func refresh() {
+        touch()
         cancel()
         notice = nil
         includePrevious = false
@@ -283,7 +284,7 @@ final class AskSession {
         }
         activity = .searching
         task = Task { [store] in
-            defer { if generation == run { activity = nil } }
+            defer { if generation == run { activity = nil; touch() } }
             var candidates: [DocumentID] = []
             var indexedRevisions: [DocumentID: String] = [:]
             if let current, configuration.libraryIDs.contains(current.libraryID) { candidates.append(current) }
@@ -344,11 +345,12 @@ final class AskSession {
 
     func send() {
         guard !busy, answer == nil, let submission, let configuration else { return }
+        touch()
         cancel()
         let run = generation
         let valid: @MainActor () -> Bool = { [weak self] in
             guard let self, generation == run, self.configuration == configuration, store.utilityConfiguration == configuration,
-                  self.submission == submission else { return false }
+                  AskSubmission(question: question, sources: selected, previous: previous, includePrevious: includePrevious) == submission else { return false }
             // The utility callback runs synchronously after service setup. Reopen the bounded
             // files here too, since filesystem notifications can lag behind an external save.
             return submission.sources.allSatisfy { self.current($0) }
@@ -356,7 +358,7 @@ final class AskSession {
         activity = .asking(usageNotice: configuration.usageNotice)
         notice = nil
         task = Task { [store] in
-            defer { if generation == run { activity = nil } }
+            defer { if generation == run { activity = nil; touch() } }
             do {
                 guard generation == run else { return }
                 guard valid() else { notice = Self.stale; return }

@@ -49,8 +49,16 @@ struct AskExcerpt: Identifiable, Equatable, Sendable {
     func renderedRange(in rendered: NSString) -> NSRange? {
         let raw = text as NSString
         let line = raw.lineRange(for: NSRange(location: highlight.location, length: highlight.length))
-        let phrase = raw.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = raw.substring(with: line)
+        var phrase = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacing(/^(?:>\s*)+/, with: "")
+            .replacing(/^(?:[-+*]|[0-9]+[.)])\s+(?:\[[ xX]\]\s+)?/, with: "")
             .replacing(/^#{1,6}\s+/, with: "")
+        // Tables render as cells. Use only the cell containing the hit.
+        if content.contains("|"), let hit = Range(NSRange(location: highlight.location - line.location, length: highlight.length), in: content),
+           let cell = content.split(separator: "|").first(where: { $0.startIndex <= hit.lowerBound && hit.upperBound <= $0.endIndex }) {
+            phrase = cell.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !phrase.isEmpty else { return nil }
         let inline = try? AttributedString(markdown: phrase, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         let plain = inline.map { String($0.characters) } ?? phrase

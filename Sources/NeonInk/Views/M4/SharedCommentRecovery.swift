@@ -8,7 +8,7 @@ struct SharedCommentRecovery: View {
         let library: LibraryRecord
 
         @MainActor init?(store: AppStore) {
-            guard store.showOutline, !store.isDistractionFree, store.selectedInspectorTab == .review,
+            guard !store.showsAskInspector, store.showOutline, !store.isDistractionFree, store.selectedInspectorTab == .review,
                   !store.isLoadingDocument, let loaded = store.loadedDocument,
                   loaded.id == store.currentDocumentID, loaded.contentRevision == store.currentDocumentRevision,
                   let context = store.documentReview.state.document,

@@ -98,6 +98,11 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertEqual(excerpt.renderedRange(in: rendered as NSString), (rendered as NSString).range(of: line))
         XCTAssertNil(excerpt.renderedRange(in: (rendered + line) as NSString))
         XCTAssertNil(excerpt.renderedRange(in: "Other frame."))
+        for prefix in ["- ", "- [ ] ", "* ", "> ", "1. ", "| Time | "] {
+            let value = try XCTUnwrap(AskExcerpt(id: excerpt.id, libraryName: "Iceland", read: read(prefix + line),
+                                                 terms: ["frame"], allowFallback: false))
+            XCTAssertEqual(value.renderedRange(in: rendered as NSString), (rendered as NSString).range(of: line))
+        }
     }
 
     func testQuestionContractionsDoNotSelectUnrelatedPassages() {
@@ -290,9 +295,16 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         await store.loadTask?.value
         XCTAssertEqual(store.currentDocumentID, plan.id)
         XCTAssertTrue(store.showsAskInspector)
+        XCTAssertNil(session.origin)
+        store.selectInspector(.review)
+        XCTAssertFalse(store.showsAskInspector)
+        store.beginAsk("")
+        session.open(plan)
+        await store.loadTask?.value
+        XCTAssertEqual(session.origin?.documentID, plan.id)
         session.open(log)
         await store.loadTask?.value
-        XCTAssertNil(session.origin)
+        XCTAssertEqual(session.origin?.documentID, plan.id)
         NeonInkCommands.performToggleInspectorCommand(on: store)
         XCTAssertEqual(session.surface, .hidden)
         XCTAssertEqual(store.pinnedInspector, .outline)
@@ -315,16 +327,28 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         await store.loadTask?.value
         XCTAssertEqual(session.submission?.context, answer.text)
         XCTAssertTrue(session.busy)
+        XCTAssertFalse(session.expireIfIdle(at: session.lastInteraction.addingTimeInterval(1801)))
         session.hide()
         XCTAssertNil(session.origin)
         provider.finish()
         await Task.yield()
         XCTAssertNil(session.answer)
         XCTAssertFalse(provider.prompts.joined().contains("secret-426"))
-        XCTAssertTrue(provider.prompts[1].contains(answer.text))
+        XCTAssertTrue(try XCTUnwrap(provider.prompts.last).contains(answer.text))
         XCTAssertEqual(session.history.count, 1)
         store.beginAsk("")
         XCTAssertEqual(session.question, "Why not frame 29?")
+        session.currentOnly = true
+        session.refresh()
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.selected.map(\.id), [plan.id])
+        session.send()
+        try await waitFor { provider.prompts.count == 3 }
+        store.openDocument(log.id)
+        await store.loadTask?.value
+        provider.finish("Still frame 17 [1]")
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.answer?.text, "Still frame 17 [1]")
         try writeUTF8("Different content", to: "Log.md", in: space.libraryURL)
         session.open(try XCTUnwrap(answer.sources.first { $0.id.relativePath == "Log.md" }))
         XCTAssertNotNil(session.notice)
@@ -334,7 +358,7 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertTrue(session.history.isEmpty)
         XCTAssertNil(session.previous)
         XCTAssertNil(session.submission)
-        XCTAssertEqual(provider.prompts.count, 2)
+        XCTAssertEqual(provider.prompts.count, 3)
     }
 }
 
@@ -354,8 +378,8 @@ private final class AskFixture: SuggestionProvider, UtilityProvider {
         return await withCheckedContinuation { continuation = $0 }
     }
 
-    func finish() {
-        continuation?.resume(returning: "Too late")
+    func finish(_ reply: String = "Too late") {
+        continuation?.resume(returning: reply)
         continuation = nil
     }
 }

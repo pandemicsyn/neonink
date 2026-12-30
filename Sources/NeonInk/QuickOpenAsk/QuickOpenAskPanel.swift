@@ -31,7 +31,7 @@ struct QuickOpenAskPanel: View {
             HStack(spacing: 12) {
                 Button(inspector ? "Show Note" : "Back", systemImage: inspector ? "sidebar.right" : "chevron.left", action: goBack)
                     .labelStyle(.iconOnly).buttonStyle(.plain).help(inspector ? "Hide Ask (Esc)" : "Back (Esc)")
-                    .keyboardShortcut(inspector || recording ? nil : .cancelAction)
+                    .keyboardShortcut(recording || (inspector && !session.busy) ? nil : .cancelAction)
                 Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()

@@ -382,8 +382,8 @@ public final class AppStore {
         }
     }
 
-    func selectInspector(_ tab: ReaderInspectorTab, pin: Bool = false) {
-        if pin { askSession?.hide() }
+    func selectInspector(_ tab: ReaderInspectorTab, pin: Bool = false, restoring: Bool = false) {
+        if !restoring, showsAskInspector { askSession?.hide() }
         closeResearch(restore: false)
         isDistractionFree = false
         selectedInspectorTab = tab
@@ -2946,9 +2946,9 @@ public final class AppStore {
         }
         dismissedChangeRevision = nil
         if keepMiddlePane, middlePane == .reviewInbox, userInitiated, reviewInboxEntries.contains(where: { $0.documentID == docID }) {
-            selectInspector(.review)
+            selectInspector(.review, restoring: true)
         } else if isSwitchingDocument, !isDistractionFree, let pinnedInspector {
-            selectInspector(pinnedInspector)
+            selectInspector(pinnedInspector, restoring: true)
         }
         restoreInspector(navigationDestination?.inspector)
         currentDocumentRevision = nil
