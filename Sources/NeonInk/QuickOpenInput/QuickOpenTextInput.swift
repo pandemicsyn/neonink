@@ -83,7 +83,9 @@ struct QuickOpenTextInput {
                 if line.location < selected.location, text.contains(where: \.isNewline) {
                     let prefix = storage.mutableString.substring(with: NSRange(location: line.location, length: selected.location - line.location))
                     let indent = prefix.prefix { $0 == " " || $0 == "\t" }
-                    if !indent.isEmpty { checklist = String(indent) + text }
+                    // Spaces after a list marker are separators, not indentation.
+                    let body = indent.endIndex == prefix.endIndex ? text[...] : text.drop { $0 == " " || $0 == "\t" }
+                    checklist = String(indent) + body
                 }
                 range = selected
             } else {

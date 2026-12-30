@@ -158,7 +158,7 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         let workspace = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Notes")
-        let sublist = "    - Lens\n        - Cap\n    - Camera"
+        let sublist = "    - Lens\n        - Cap\n    - Camera\n  - Bag\n    - Strap\n  - Map"
         let source = "Before **snow 🌨️** after\n\n- Trip\n" + sublist
         _ = try writeUTF8(source, to: "Sky.md", in: root)
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
@@ -188,16 +188,18 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         view.setSelectedRange((source as NSString).range(of: sublist))
         let nested = try QuickOpenTextInput.capture(.selection, in: store)
         let checklist = QuickOpenChecklist.render(nested.checklistText)
-        XCTAssertEqual(checklist, "    - [ ] Lens\n        - [ ] Cap\n    - [ ] Camera")
-        XCTAssertEqual(QuickOpenChecklist.standalone(checklist), "- [ ] Lens\n    - [ ] Cap\n- [ ] Camera")
+        XCTAssertEqual(checklist, "    - [ ] Lens\n        - [ ] Cap\n    - [ ] Camera\n  - [ ] Bag\n    - [ ] Strap\n  - [ ] Map")
+        let expected = "- [ ] Lens\n    - [ ] Cap\n- [ ] Camera\n- [ ] Bag\n  - [ ] Strap\n- [ ] Map"
+        XCTAssertEqual(QuickOpenChecklist.standalone(checklist), expected)
         XCTAssertEqual(QuickOpenChecklist.standalone("\t- [x] Cap\n- [ ] Camera"), "- [x] Cap\n- [ ] Camera")
-        for start in ["Lens", "  - Lens"] {
+        for start in ["Lens", "  - Lens", " Lens", " Bag"] {
             let offset = (source as NSString).range(of: start).location
             let partial = NSRange(location: offset, length: source.utf16.count - offset)
             view.setSelectedRange(partial)
             let input = try QuickOpenTextInput.capture(.selection, in: store)
             XCTAssertEqual(input.text, (source as NSString).substring(with: partial))
-            XCTAssertEqual(QuickOpenChecklist.standalone(QuickOpenChecklist.render(input.checklistText)), "- [ ] Lens\n    - [ ] Cap\n- [ ] Camera")
+            let tasks = QuickOpenChecklist.standalone(QuickOpenChecklist.render(input.checklistText))
+            XCTAssertEqual(tasks, start == " Bag" ? "- [ ] Bag\n  - [ ] Strap\n- [ ] Map" : expected)
         }
         view.setSelectedRange(range)
         let selection = try QuickOpenTextInput.capture(.selection, in: store)
