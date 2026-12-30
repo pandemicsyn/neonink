@@ -166,28 +166,35 @@ enum AgentServicePresentation {
         return isRunning ? .running : .inactive
     }
 
-    static func menuBarSymbolName(
-        enabled: Bool,
-        isRunning: Bool,
-        isPaused: Bool,
-        isBusy: Bool,
-        errorMessage: String?
-    ) -> String {
-        switch statusTone(
-            enabled: enabled,
-            isRunning: isRunning,
-            isPaused: isPaused,
-            isBusy: isBusy,
-            errorMessage: errorMessage
-        ) {
-        case .error:
-            return "exclamationmark.triangle"
-        case .paused:
-            return "pause.circle"
-        case .running:
-            return "dot.radiowaves.left.and.right"
-        case .busy, .inactive:
-            return "ellipsis.circle"
+    struct MenuBar {
+        let icon: AgentMenuBarIcon
+        let accessibilityTitle: String
+
+        init(status: StatusTone, update: AvailableUpdateReminder?) {
+            var title = "Neon Ink Agents"
+            switch status {
+            case .running:
+                icon = update == nil ? .drop : .update
+            case .paused:
+                icon = .dimmed
+                title += ", Paused"
+            case .error:
+                icon = .warning
+                title += ", Server error"
+            case .busy:
+                icon = .drop
+                title += ", Updating server"
+            case .inactive:
+                icon = .dimmed
+                title += ", Stopped"
+            }
+
+            // A server warning takes priority on the icon. The update action stays in the menu.
+            if let update {
+                let version = update.displayVersionLabel
+                title += version.isEmpty ? ", Update available" : ", Update available (\(version))"
+            }
+            accessibilityTitle = title
         }
     }
 

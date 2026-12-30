@@ -8,7 +8,9 @@ If you’re new to Neon Ink, [try a review with the Field Notes sample library](
 
 Open **Settings → Agents**. Under **Apps**, choose **Set Up…** beside your app. Turn on the server if prompted. You can start with nothing shared, then [choose a library](#choose-what-to-share) when you’re ready.
 
-Keep Neon Ink running while your agent works. Every connection uses the same server on this Mac, including the [command line](#use-the-command-line). You can close the reader window and leave Neon Ink in the menu bar.
+Keep Neon Ink running while your agent works. Every connection uses the same server on this Mac, including the [command line](#use-the-command-line). You can close the reader window and click the Neon Ink drop in the menu bar to reopen your **Inbox** or pause access.
+
+The drop dims when access is paused. A dot means an update is available. If you see an exclamation mark, click the drop to see what needs attention.
 
 > If your version shows **Connect an agent app** instead of **Apps**, follow the setup steps in that panel. Versions with **Recently Changed** in the sidebar send every agent edit to **Inbox** automatically.
 
