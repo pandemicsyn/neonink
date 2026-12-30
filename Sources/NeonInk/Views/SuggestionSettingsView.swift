@@ -60,7 +60,7 @@ struct SuggestionSettingsView: View {
                     symbol("mic", .mint)
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Dictation").font(.headline).accessibilityAddTraits(.isHeader)
-                        Text("\(speech.models.provider.rawValue) · \(speech.commandShortcut(write: false, writeFirst: service.voiceEnabled).label)").writingDetail()
+                        Text("\(speech.models.provider.rawValue) · \((service.voiceEnabled ? VoiceShortcut.local : speech.shortcut).label)").writingDetail()
                         Text("Insert what you say. Dictation runs on this Mac and needs no AI service.").writingDetail()
                     }
                     Spacer()
@@ -329,7 +329,7 @@ private struct WritingSetup: View {
                 TextEditor(text: $prompt).frame(height: 84).padding(6).accessibilityLabel("Editing instructions")
                 Button("Restore Default") { prompt = VoiceEdit.defaultInstructions }
             }
-            Text("Write by Voice becomes the default for \(store.sourceEditor.dictation.shortcut.label). Press \(VoiceShortcut.e.label) for local dictation.").fixedSize(horizontal: false, vertical: true)
+            Text("Write by Voice becomes the default for \(store.sourceEditor.dictation.shortcut.label). Press \(VoiceShortcut.local.label) for local dictation.").fixedSize(horizontal: false, vertical: true)
             Text("When you finish recording, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(choice.recipient). Audio stays on your Mac. Undo changes with ⌘Z.").foregroundStyle(.secondary).writingNotice()
         } else {
             if utility {

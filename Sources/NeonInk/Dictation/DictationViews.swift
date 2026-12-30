@@ -13,8 +13,7 @@ struct DictationActions: View {
     @ViewBuilder private func action(write: Bool) -> some View {
         let button = Button(voice.commandTitle(write: write)) { voice.performCommand(write: write) }
             .disabled(!voice.commandEnabled(write: write))
-        if shortcuts {
-            let key = voice.commandShortcut(write: write, writeFirst: writeFirst)
+        if shortcuts, let key = voice.commandShortcut(write: write, writeFirst: writeFirst) {
             button.keyboardShortcut(key.binding)
         } else {
             button
@@ -53,7 +52,7 @@ struct DictationSettings: View {
             Picker(writeFirst ? "Write by Voice shortcut" : "Shortcut", selection: $voice.shortcut) {
                 ForEach(VoiceShortcut.choices, id: \.self) { key in Text(key.label).tag(key) }
             }
-            if writeFirst { Text("Press \(VoiceShortcut.e.label) for local dictation.").foregroundStyle(.secondary) }
+            if writeFirst { Text("Press \(VoiceShortcut.local.label) for local dictation.").foregroundStyle(.secondary) }
             Toggle("Hold shortcut to talk", isOn: $voice.hold)
             Text(voice.hold ? "Release to finish. Escape cancels." : "Press again to finish. Escape cancels.")
                 .font(.caption).foregroundStyle(.secondary)

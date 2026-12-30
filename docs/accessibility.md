@@ -64,8 +64,8 @@ Use **Undo Move to Trash** on the receipt, or press **⌘Z** while its parent ro
 | Find text in the current document | ⌘F |
 | Go to the next or previous match | ⌘G or ⇧⌘G |
 | Switch between Live and Source or toggle source view in Read | ⌥⌘U |
-| Start or finish [dictation](features.md#dictate-in-a-note) in Live or Source | ⌃⇧D by default, ⌃⇧E while Write by Voice is on |
-| Start or apply [Write by Voice](features.md#write-by-voice) after enabling it in Settings → Writing | Your dictation shortcut (⌃⇧D by default) |
+| Start or finish [dictation](features.md#dictate-in-a-note) in Live or Source | ⇧⌘M by default, ⇧⌘V while Write by Voice is on |
+| Start or apply [Write by Voice](features.md#write-by-voice) after enabling it in Settings → Writing | Your dictation shortcut (⇧⌘M by default) |
 | Cancel either recording before inserting or sending text | Escape |
 | Edit Markdown or return to the reader | ⌥⌘E |
 | Show or hide the inspector | ⌥⌘O |

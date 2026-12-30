@@ -306,7 +306,7 @@ struct KeyboardHelp: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     section("Voice in Live and Source", writeFirst
-                        ? [("Write by Voice", voice.shortcut.label), ("Dictate on This Mac", VoiceShortcut.e.label)]
+                        ? [("Write by Voice", voice.shortcut.label), ("Dictate on This Mac", VoiceShortcut.local.label)]
                         : [("Dictate on This Mac", voice.shortcut.label)])
                     if !writeFirst {
                         Text(store.readingSample ? "Field Notes uses local dictation." : "Turn on Write by Voice in Settings → Writing to use your dictation shortcut for voice edits.")

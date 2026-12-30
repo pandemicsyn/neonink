@@ -381,11 +381,11 @@ Neon Ink opens editable Markdown in **Live** by default. Inbox reviews, links to
 
 Open a Markdown note in a library and switch to **Live** or **Source**. Place the cursor where you want to write, or select the words you want to replace.
 
-1. Press **⌃⇧D** (**⌃⇧E** if Write by Voice is on) or choose **Dictate on This Mac** from the microphone menu or **Edit**. Allow microphone access the first time.
+1. Press **⇧⌘M** (**⇧⌘V** if Write by Voice is on) or choose **Dictate on This Mac** from the microphone menu or **Edit**. Allow microphone access the first time.
 2. Wait for the microphone and timer, then speak. The colored words are a preview. Press **Escape** in the editor to cancel. Leaving the editor for another window, a new note or another app also cancels recording.
 3. Press the shortcut again or click **Insert**. The text goes where you started. **⌘Z** undoes the whole dictation.
 
-Open the microphone menu and choose **Dictation Settings** to choose **⌃⇧D**, **⌃⇧M** or **⌃⇧V**, or turn on **Hold shortcut to talk** for both voice commands. With that option on, release any key in the shortcut to finish recording. The microphone stays on for up to 0.6 seconds after release to catch the end of your last word. Escape cancels immediately.
+Open the microphone menu and choose **Dictation Settings** to choose **⇧⌘M**, **⌃⇧D**, **⌃⇧M** or **⌃⇧V**. You can also turn on **Hold shortcut to talk** for both voice commands. With that option on, release any key in the shortcut to finish recording. The microphone stays on for up to 0.6 seconds after release to catch the end of your last word. Escape cancels immediately.
 
 **Apple Speech** uses your Mac’s language and may need to download language files. For English, you can also download **Parakeet Unified English** (about 610 MB) in Dictation Settings. Removing Parakeet switches back to Apple Speech.
 
@@ -395,14 +395,14 @@ Dictation runs on your Mac and needs no AI provider. Neon Ink discards the audio
 
 Talk naturally to write or edit your note. Open **Settings → Writing** and choose **Set Up…** next to **Write by Voice**. Choose a [provider](#get-suggestions-while-you-write) and model, then choose **Enable Write by Voice**. You can leave Autocomplete off or use a different provider and model for it.
 
-While Write by Voice is on, it comes first in the microphone and Edit menus and uses your dictation shortcut. Press **⌃⇧E** to dictate locally. In the built-in Field Notes sample, your usual shortcut always runs **Dictate on This Mac**. Turning Write by Voice off restores local dictation across your libraries.
+While Write by Voice is on, it comes first in the microphone and Edit menus and uses your dictation shortcut. Press **⇧⌘V** to dictate locally. In the built-in Field Notes sample, your usual shortcut always runs **Dictate on This Mac**. Turning Write by Voice off restores local dictation across your libraries.
 
 When you finish a voice edit, Neon Ink sends the transcript, full note, selection and starting cursor position to your chosen service. Audio stays on your Mac. Ordinary dictation still works locally.
 
 To set a writing style, choose **Edit…** next to **Write by Voice** and expand **Editing instructions**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Changes**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. To reset the prompt, choose **Restore Default** and save.
 
 1. In **Live** or **Source**, place the cursor near the passage you mean or select some text.
-2. Press your dictation shortcut (**⌃⇧D** by default) or choose **Write by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
+2. Press your dictation shortcut (**⇧⌘M** by default) or choose **Write by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
 3. Press the same shortcut again or click **Apply**. If you use **Hold shortcut to talk**, release the keys. To cancel before sending, press **Escape** while recording.
 4. Neon Ink applies the changes and saves automatically. Press **⌘Z** once to undo the whole voice edit.
 
