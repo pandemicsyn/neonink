@@ -38,7 +38,7 @@ After you pick your first library, you can set up any of these tools or skip the
 - **Autocomplete** sends nearby text from this library when you pause while typing.
 - **Write by Voice** works in your own libraries. The Field Notes sample stays private. When you finish speaking, it sends the transcript, full note, selection, cursor position and instructions. Regular dictation works on this Mac without a model.
 
-**Signed in** means a service is available. Click **Set up…** beside a tool. If you see a list of services, click the one you want, even if it already says **Signed in**. Pick a default for that tool and click **Use model**.
+**Signed in** means a service is available. Click **Set up…** beside a tool. If you see a suggested model, you can keep it or change the service and model. If you see a list of services, choose one to see its models. Click **Use model** to pick a default for just that tool.
 
 Save your choices to turn on the tools you picked, or skip this step and set them up later in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
 
