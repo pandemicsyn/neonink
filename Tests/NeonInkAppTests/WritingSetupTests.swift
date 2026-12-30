@@ -153,6 +153,23 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertEqual(draft.action, "Open without models")
     }
 
+    func testServiceActionsMatchAccountAndModelAvailability() {
+        for kind in [SuggestionServiceKind.codex, .claude] {
+            let available = WritingSetupService.account(.ready(models: WritingChoice.options(kind)), for: kind)
+            XCTAssertEqual(available.detail, "Signed in")
+            XCTAssertEqual(available.action.rawValue, "Choose model…")
+            for status in [WritingAccountStatus.checking, .signedOut, .unknown, .missing, .unsupported, .ready(models: [])] {
+                XCTAssertEqual(WritingSetupService.account(status, for: kind).action, .setUp)
+            }
+        }
+        XCTAssertEqual(WritingSetupService.openRouter(hasKey: false, rejected: false, enteredKey: "").action, .addKey)
+        XCTAssertEqual(WritingSetupService.openRouter(hasKey: false, rejected: false, enteredKey: "example").action, .choose)
+        XCTAssertEqual(WritingSetupService.openRouter(hasKey: true, rejected: false, enteredKey: "").action, .choose)
+        let rejected = WritingSetupService.openRouter(hasKey: true, rejected: true, enteredKey: "")
+        XCTAssertEqual(rejected.detail, "Key rejected")
+        XCTAssertEqual(rejected.action, .setUp)
+    }
+
     func testTwoSignInsStillRequireChoosingAndSavingEachTool() async throws {
         let service = service()
         let personal = library

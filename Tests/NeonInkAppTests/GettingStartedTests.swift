@@ -164,6 +164,7 @@ final class GettingStartedTests: XCTestCase {
         store.addFieldNotes()
         await store.welcomeFlow.preparation?.value
         let next = try XCTUnwrap(store.sampleLibrary)
+        XCTAssertEqual(store.statusBanner?.message, "Field Notes is in your sidebar.")
         XCTAssertNotEqual(first.id, next.id)
         XCTAssertEqual(first.rootPath, next.rootPath)
         XCTAssertEqual(try String(contentsOf: draft, encoding: .utf8), "My edits")

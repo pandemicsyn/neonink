@@ -2,6 +2,29 @@ import Foundation
 import NeonInkCore
 import NeonInkKit
 
+struct WritingSetupService {
+    enum Action: String {
+        case choose = "Choose model…"
+        case addKey = "Add key…"
+        case setUp = "Set up…"
+    }
+
+    let detail: String
+    let action: Action
+
+    static func account(_ status: WritingAccountStatus, for kind: SuggestionServiceKind) -> Self {
+        Self(detail: status.title, action: status.tools(kind).isEmpty ? .setUp : .choose)
+    }
+
+    @MainActor static func openRouter(hasKey: Bool, rejected: Bool, enteredKey: String) -> Self {
+        if rejected { return Self(detail: "Key rejected", action: .setUp) }
+        if hasKey { return Self(detail: "Key saved", action: .choose) }
+        let key = enteredKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return Self(detail: "API key required", action: .addKey) }
+        return Self(detail: "Key entered", action: SuggestionService.isValid(key) ? .choose : .addKey)
+    }
+}
+
 struct WritingSetupDraft {
     var includeSample = false
     private(set) var choices: [WritingFeature: WritingChoice] = [:]

@@ -38,17 +38,19 @@ After you pick your first library, you can set up any of these tools or skip the
 - **Autocomplete** sends nearby text from this library when you pause while typing.
 - **Write by Voice** works in your own libraries. The Field Notes sample stays private. When you finish speaking, it sends the transcript, full note, selection, cursor position and instructions. Regular dictation works on this Mac without a model.
 
-**Signed in** means a service is available. Click **Set up…** beside a tool. If you see a list of services, click **Choose model…** next to the one you want. Pick a default for that tool and click **Use model**.
+**Signed in** means a service is available. Click **Set up…** beside a tool. If you see a list of services, click the one you want, even if it already says **Signed in**. Pick a default for that tool and click **Use model**.
 
-Choose **Save and open library** to turn on the tools you picked, or **Open without models** to set them up later. You can change your choices in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
+Save your choices to turn on the tools you picked, or skip this step and set them up later in **Settings → Writing**. [Agent access](mcp.md#set-up-access) stays off.
 
 ### Try Quick Open with Field Notes
 
-Check **Add Field Notes to the sidebar** during setup, or choose **Help → Getting Started… → Add Field Notes** later. The sample appears alongside your own library, which stays selected.
+To explore a sample library alongside your own notes, check the **Field Notes** box during setup or add it later from **Help → Getting Started…**. To open just your library, make sure the box is unchecked.
+
+In betas 16 and 17, the box starts checked and adding Field Notes starts a short tour. Choose **Skip tour** to go straight to your notes.
 
 Select **Field Notes** in the sidebar, press **⌘K**, type `Shoot-Plan` and press Return to open the photographer’s plan. You can explore and edit the sample without setting up a model. Ask My Notes only searches your own libraries with your permission.
 
-To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Your saved edits stay on this Mac. Hiding the sample clears its local history, unsaved changes and comments. You can add it again from **Help → Getting Started…**.
+To put the sample away, open its sidebar menu and choose **Hide Field Notes…**. Hiding the sample clears its local history, unsaved changes and comments. Adding it again from **Help → Getting Started…** reopens the same files, including your saved edits. Notes you deleted stay deleted.
 
 If Neon Ink can’t reopen the sample, choose **Make a Fresh Copy** to start over. The original folder and your edits stay in place.
 

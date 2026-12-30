@@ -131,16 +131,121 @@ final class FieldNotesLibraryTests: XCTestCase {
         XCTAssertNil(draft.buffer.location)
     }
 
-    func testRemovingHomeDuringPreparationCannotRegisterTheSample() async throws {
-        let (store, _, b) = try await workspace()
+    func testReorderingLibrariesDuringPreparationKeepsTheSampleRequest() async throws {
+        let (store, a, b) = try await workspace()
         defer { store.shutdownMonitoring() }
         store.addFieldNotes()
+        store.moveLibrary(id: b.libraryID, offset: -1)
+        await store.welcomeFlow.preparation?.value
+        let sample = try XCTUnwrap(store.sampleLibrary)
+        XCTAssertEqual(store.libraries.map(\.id), [b.libraryID, a.libraryID, sample.id])
+        XCTAssertEqual(store.currentDocumentID, b)
+        XCTAssertEqual(store.statusBanner?.message, "Field Notes is in your sidebar.")
+    }
+
+    func testAddingSampleDoesNotCoverAnExistingWarning() async throws {
+        let (store, _, _) = try await workspace()
+        defer { store.shutdownMonitoring() }
+        store.showBanner("Check your folder.", kind: .warning)
+        let warning = try XCTUnwrap(store.statusBanner)
+        _ = try await addSample(store)
+        XCTAssertEqual(store.statusBanner, warning)
+    }
+
+    func testRemovingAllPersonalLibrariesDuringPreparationCannotRegisterTheSample() async throws {
+        let (store, a, b) = try await workspace()
+        defer { store.shutdownMonitoring() }
+        store.addFieldNotes()
+        store.removeLibrary(id: a.libraryID)
         store.removeLibrary(id: b.libraryID)
         await store.welcomeFlow.preparation?.value
         await store.flushPendingLibraryRemovalCleanup()
-        XCTAssertNil(store.sampleLibrary)
-        XCTAssertFalse(store.backHistory.contains { $0.documentID.libraryID == b.libraryID })
-        XCTAssertNil(store.library(for: b.libraryID))
+        XCTAssertTrue(store.libraries.isEmpty)
+        XCTAssertTrue(store.backHistory.isEmpty)
+    }
+
+    func testBackFromFirstSampleVisitReturnsToPersonalNoteWithoutKeepingSampleInHistory() async throws {
+        let (store, a, b) = try await workspace()
+        defer { store.shutdownMonitoring() }
+        let sample = try await addSample(store)
+        store.selectSidebar(.library(sample.id))
+        XCTAssertNil(store.currentDocumentID)
+        let plan = DocumentID(libraryID: sample.id, relativePath: "Iceland/Shoot-Plan.md")
+        store.openQuickOpenResult(plan)
+        try await waitFor { store.loadedDocument?.id == plan }
+        store.goBack()
+        try await waitFor { store.loadedDocument?.id == b }
+        XCTAssertEqual(store.selectedSidebar, .library(b.libraryID))
+        XCTAssertEqual(store.backHistory.map(\.documentID), [a])
+        XCTAssertFalse(store.canGoForward)
+    }
+
+    func testSwitchingBackBeforeOpeningASampleNoteAvoidsADuplicateHistoryStop() async throws {
+        let (store, a, b) = try await workspace()
+        defer { store.shutdownMonitoring() }
+        let sample = try await addSample(store)
+        store.selectSidebar(.library(sample.id))
+        store.selectSidebar(.library(b.libraryID))
+        try await waitFor { store.loadedDocument?.id == b }
+        XCTAssertEqual(store.backHistory.map(\.documentID), [a])
+    }
+
+    func testRapidBackAcrossTheSampleOnlyKeepsPersonalNotesInForwardHistory() async throws {
+        let (store, a, b) = try await workspace()
+        defer { store.shutdownMonitoring() }
+        let sample = try await addSample(store)
+        store.selectSidebar(.library(sample.id))
+        let plan = DocumentID(libraryID: sample.id, relativePath: "Iceland/Shoot-Plan.md")
+        store.openQuickOpenResult(plan)
+        try await waitFor { store.loadedDocument?.id == plan }
+        store.goBack()
+        store.goBack()
+        try await waitFor { store.loadedDocument?.id == a }
+        XCTAssertTrue(store.backHistory.isEmpty)
+        XCTAssertEqual(store.forwardHistory.map(\.documentID), [b])
+        store.goForward()
+        try await waitFor { store.loadedDocument?.id == b }
+        XCTAssertFalse(store.canGoForward)
+    }
+
+    func testLeavingTheSampleForAnEmptyLibraryClearsSampleHistory() async throws {
+        let (store, a, b) = try await workspace()
+        defer { store.shutdownMonitoring() }
+        let sample = try await addSample(store)
+        store.selectSidebar(.library(sample.id))
+        for name in ["Aurora", "Shoot-Plan"] {
+            let id = DocumentID(libraryID: sample.id, relativePath: "Iceland/\(name).md")
+            store.openQuickOpenResult(id)
+            try await waitFor { store.loadedDocument?.id == id }
+        }
+        XCTAssertEqual(store.backHistory.last?.documentID.libraryID, sample.id)
+        let empty = store.persistence.fileURL.deletingLastPathComponent().appending(path: "Empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+        let library = try XCTUnwrap(store.addChosenLibrary(url: empty))
+        store.selectSidebar(.library(sample.id))
+        store.selectSidebar(.library(library.id))
+        XCTAssertNil(store.currentDocumentID)
+        XCTAssertEqual(store.backHistory.map(\.documentID), [a, b])
+        store.goBack()
+        try await waitFor { store.loadedDocument?.id == b }
+    }
+
+    func testRelaunchKeepsTheSampleNoteTheUserOpened() async throws {
+        let (store, _, _) = try await workspace()
+        let sample = try await addSample(store)
+        store.selectSidebar(.library(sample.id))
+        let plan = DocumentID(libraryID: sample.id, relativePath: "Iceland/Shoot-Plan.md")
+        store.openQuickOpenResult(plan)
+        try await waitFor { store.loadedDocument?.id == plan }
+        store.saveImmediately()
+        store.shutdownMonitoring()
+        let restored = AppStore(persistence: store.persistence, autoLaunchRestore: true, currentAppVersion: nil)
+        defer { restored.shutdownMonitoring() }
+        try await waitFor { restored.loadedDocument?.id == plan }
+        XCTAssertEqual(restored.selectedSidebar, .library(sample.id))
+        XCTAssertEqual(restored.currentDocumentID, plan)
+        XCTAssertNil(restored.welcomeFlow.setupLibraryID)
+        XCTAssertFalse(restored.isQuickOpenPresented)
     }
 
     func testUnavailableWorkspaceExplainsWhyFolderWasNotCreated() throws {

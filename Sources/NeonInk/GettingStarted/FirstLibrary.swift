@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import NeonInkCore
 
@@ -73,8 +74,9 @@ extension AppStore {
             let prepared = await Task.detached(priority: .userInitiated) {
                 try FieldNotesSeed.prepare(stateURL: state, excluding: personal)
             }.result
-            guard let self, !Task.isCancelled, sampleLibrary == nil,
-                  personalLibraries.map(\.id) == personal.map(\.id) else { return }
+            // The user can rearrange their libraries while the copy is prepared.
+            // addLibrary checks the folder against the current roots before registering it.
+            guard let self, !Task.isCancelled, sampleLibrary == nil, !personalLibraries.isEmpty else { return }
             if case .failure(FieldNotesSeed.Failure.overlap) = prepared {
                 showBanner("Field Notes needs a separate folder outside your library. Your notes are unchanged.", kind: .warning)
                 return
@@ -97,6 +99,9 @@ extension AppStore {
                 welcomeFlow.sampleCopy = previousCopy
                 return
             }
+            let message = "Field Notes is in your sidebar."
+            if statusBanner?.kind != .warning, statusBanner?.action == nil { showBanner(message) }
+            AccessibilityNotification.Announcement(message).post()
         }
     }
 }

@@ -2642,6 +2642,11 @@ public final class AppStore {
                 openDocument(lastDoc, recordHistory: true, userInitiated: false)
             }
         } else if currentDocumentID?.libraryID != id {
+            // The first visit to Field Notes has no last note. Keep Back useful
+            // when someone steps away from their own note to explore the sample.
+            if library.isSample, let currentDocumentID {
+                history.record(navigationEntry(currentDocumentID))
+            }
             clearActiveDocument()
         }
     }
@@ -2891,6 +2896,9 @@ public final class AppStore {
             } else if recordHistory {
                 history.record(navigationEntry(old))
             }
+        } else if currentDocumentID == nil, recordHistory {
+            // Returning directly from an empty reader shouldn't add a duplicate stop.
+            history.discardReturn(to: docID)
         }
         // Search passages, links to a specific heading and Inbox reviews target
         // the full reader. Launch may supply a saved mode. Ordinary opens start in Live.

@@ -63,7 +63,7 @@ struct WritingSetupPanel: View {
                 field("Service") {
                     Picker("Service", selection: Binding(get: { choice.kind }, set: select)) {
                         ForEach(kinds, id: \.self) { kind in
-                            Text("\(kind.title) · \(status(kind))").tag(kind)
+                            Text("\(kind.title) · \(option(kind).detail)").tag(kind)
                         }
                     }.labelsHidden()
                 }
@@ -114,18 +114,16 @@ struct WritingSetupPanel: View {
     }
 
     private func serviceRow(_ kind: SuggestionServiceKind) -> some View {
-        let ready = kind == .openRouter ? savedKey || (!service.keyRejected && validKey) : !draft.tools(kind).isEmpty
-        let needsKey = kind == .openRouter && !service.hasKey && !service.keyRejected && key.isEmpty
-        let detail = needsKey ? "API key required" : status(kind)
-        let action = ready ? "Choose model…" : needsKey ? "Add key…" : "Set up…"
+        let service = option(kind)
+        let ready = service.action == .choose
         return Button { select(kind) } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(kind.title).fontWeight(.medium)
-                    Text(detail).font(.callout).foregroundStyle(.secondary)
+                    Text(service.detail).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(action).fontWeight(.medium).fixedSize()
+                Text(service.action.rawValue).fontWeight(.medium).fixedSize()
                     .foregroundStyle(ready ? WritingSetupStyle.mint : .white)
                     .padding(.horizontal, 11).padding(.vertical, 7)
                     .background(ready ? WritingSetupStyle.mint.opacity(0.11) : .white.opacity(0.075),
@@ -134,7 +132,7 @@ struct WritingSetupPanel: View {
             .padding(.vertical, 10).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(kind.title), \(detail), \(action)")
+        .accessibilityLabel("\(kind.title), \(service.detail), \(service.action.rawValue)")
     }
 
     private func field(_ title: String, @ViewBuilder control: () -> some View) -> some View {
@@ -161,13 +159,11 @@ struct WritingSetupPanel: View {
         SuggestionService.isValid(key.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func status(_ kind: SuggestionServiceKind) -> String {
+    private func option(_ kind: SuggestionServiceKind) -> WritingSetupService {
         if kind == .openRouter {
-            if service.keyRejected { return "Key rejected" }
-            if savedKey { return "Key saved" }
-            return key.isEmpty ? "Add key" : "Key entered"
+            return .openRouter(hasKey: service.hasKey, rejected: service.keyRejected, enteredKey: key)
         }
-        return (draft.accounts[kind] ?? .checking).title
+        return .account(draft.accounts[kind] ?? .checking, for: kind)
     }
 
     @ViewBuilder private func account(_ kind: SuggestionServiceKind) -> some View {
