@@ -14,7 +14,9 @@ final class UtilitySettingsTests: XCTestCase, AppStoreFactoryTestSupport {
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path, rootIdentity: LibraryRootIdentity.capture(at: root))
         let store = try makeStore(appSupportDir: workspace, libraries: [library]).store
         let id = DocumentID(libraryID: library.id, relativePath: "Sky.md")
-        XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches("utility model") }, [.suggestions])
+        for query in ["utility model", "questions and rewrites", "writing service"] {
+            XCTAssertEqual(NeonInkSettingsTab.allCases.filter { $0.matches(query) }, [.suggestions], query)
+        }
         XCTAssertFalse(WritingFeature.utility.enabled(in: store))
         XCTAssertFalse(store.allowsUtility(for: id))
         try store.suggestionService.configureUtility(WritingChoice(kind: .codex, tool: "gpt-6-sol"), libraries: [library.id])

@@ -38,6 +38,14 @@ Each feature owns its mutable state and the work that can change it. The Mac app
 
 Give new stores the values or callbacks they need. Keep the workspace reference out of the store so its transitions can be tested in isolation. Read mutable inputs at the point of use when work can be delayed. For example, Changes reads the latest catalog after a burst of changes settles.
 
+### First run and Field Notes
+
+Only the first interactive library choice opens writing setup. The app saves the personal folder before it checks for Codex and Claude Code. The checks request account information and available models without opening a conversation. A choice stays in memory until the user saves. Questions and rewrites and Autocomplete have separate library grants. Write by Voice works across libraries when invoked. These choices grant no MCP access.
+
+The tour opens a separate, editable copy of the bundled `demo/Field Notes` files beside the workspace state. `LibraryRecord.sampleVersion` identifies the copy, even if another folder has the same name. Explicit sample navigation uses the real scanner, reader and Quick Open matcher. A prepared answer and links to two sample files keep the question offline. The sample stays out of personal search, default note destinations and per-library grants.
+
+Hiding the sample removes the registration and its local history. The files and ownership marker stay on disk. Replay validates the marker before reopening the same copy. If a restore changed its identity, an explicit fresh copy gets a new identifier in the workspace. The old folder stays untouched. When the bundled files change, update the allowlists in `FieldNotesSeed` and `script/release_macos.py` and run the seed and packaging tests.
+
 ## Library scans and backlinks
 
 `LibraryChangeMonitor` watches the library root as well as its contents. Moving the folder or a parent retires the old watcher. The monitor verifies the registered directory identity before scanning and again when it attaches a watcher. If a drive disappears or a scan encounters an unreadable subtree, the monitor retains the last complete inventory. It retries with a delay that grows to 30 seconds. An inaccessible file can be checked on its own before repeating discovery. Once access returns, the scanner verifies the library with fresh hashes. A different directory at the old path goes through the app’s replacement checks.

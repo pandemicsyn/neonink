@@ -47,6 +47,7 @@ struct SavedCommandsView: View {
                     Text(error).multilineTextAlignment(.center)
                     HStack {
                         Button("Close", action: cancel).keyboardShortcut(.cancelAction)
+                        Button("Show in Finder", action: store.showInFinder)
                         Button("Try Again") {
                             guard !QuickOpenSheet.repeatingKey else { return }
                             store.reload()
@@ -134,6 +135,7 @@ struct SavedCommandsView: View {
                 Divider()
                 HStack(alignment: .firstTextBaseline) {
                     Text(failure).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    if store.loadError != nil { Button("Show in Finder", action: store.showInFinder) }
                     if needsReload || store.loadError != nil {
                         Button("Reload") {
                             store.reload()

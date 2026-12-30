@@ -131,6 +131,9 @@ public struct LibraryRecord: Codable, Identifiable, Equatable, Hashable, Sendabl
     /// prior index across launches until this particular replacement commits.
     package var pendingCollectionIndex: UUID?
     public var rootIdentity: LibraryRootIdentity?
+    /// An app-managed example. A personal folder with the same name stays personal.
+    package var sampleVersion: Int?
+    package var isSample: Bool { sampleVersion != nil }
     public var exclusions: [String]
     public var lastDocumentPath: String?
     // Optional for workspaces saved before folding.

@@ -21,6 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ICONS_DIR = Path("Sources/NeonInk/AppIcons")
 AGENT_ICONS = ("claude-color.png", "claudecode-color.png", "codex-color.png", "cursor.png", "grokbot.png", "mcp.png", "LobeHub-LICENSE")
 WELCOME_ASSETS = ("aurora.png", "ridge.png", "Night-Desk.mp3")
+FIELD_NOTES = (
+    "Exposure.html", "Night-Watch.html", "Iceland/Aurora.md", "Iceland/Lagoon.md",
+    "Iceland/Lagoon.stl", "Iceland/Reykjavik.md", "Iceland/Shoot-Plan.md",
+    "Iceland/Waterfalls.md", "Iceland/sky.png",
+)
 APP_ICONS = (
     "Paper.icns", "Parchment.icns", "SeaGlass.icns", "Daybreak.icns", "Porcelain.icns",
     "Midnight.icns", "Ember.icns", "DeepWater.icns", "Neon.icns", "Aurora.icns", "Silver.icns",
@@ -208,6 +213,18 @@ def build_app(stage, version, commit, identity):
         return build, write_dsym(stage.parent, binary_dir)
 
 
+def validate_field_notes(folder, *, packaged=False):
+    for directory in (folder, folder / "Iceland"):
+        if directory.is_symlink() or not directory.is_dir():
+            raise SystemExit(f"Missing or unsafe Field Notes folder: {directory}")
+    for name in FIELD_NOTES:
+        asset = folder / name
+        if asset.is_symlink() or not asset.is_file() or not asset.stat().st_size:
+            raise SystemExit(f"Missing, empty or unsafe Field Notes resource: {name}")
+    if packaged and {str(path.relative_to(folder)) for path in folder.rglob("*")} != {*FIELD_NOTES, "Iceland"}:
+        raise SystemExit("Unexpected packaged Field Notes resource")
+
+
 def stage_app(stage, version, commit, identity, binary_dir):
     app = stage / "Neon Ink.app"
     contents = app / "Contents"
@@ -223,6 +240,11 @@ def stage_app(stage, version, commit, identity, binary_dir):
     (resources / "AgentIcons").mkdir()
     for name in AGENT_ICONS:
         shutil.copy2(ROOT / "Sources/NeonInk/AgentIcons" / name, resources / "AgentIcons" / name)
+    seed = ROOT / "demo/Field Notes"
+    validate_field_notes(seed)
+    (resources / "Field Notes/Iceland").mkdir(parents=True)
+    for name in FIELD_NOTES:
+        shutil.copyfile(seed / name, resources / "Field Notes" / name)
     (resources / "Welcome").mkdir()
     for name in WELCOME_ASSETS:
         shutil.copy2(ROOT / "Sources/NeonInk/Welcome" / name, resources / "Welcome" / name)
@@ -370,6 +392,7 @@ def verify_installer(dmg, dsym, version, build, commit, identity="-"):
                 bundle_dir = resources / bundle
                 if not bundle_dir.is_dir() or not any(bundle_dir.iterdir()):
                     raise SystemExit(f"Missing or empty resource bundle: {bundle}")
+            validate_field_notes(resources / "Field Notes", packaged=True)
             licenses = resources / "Licenses"
             third_party_dir = licenses / "ThirdParty/Licenses"
             if not third_party_dir.is_dir() or not any(third_party_dir.iterdir()):

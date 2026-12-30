@@ -147,7 +147,7 @@ struct UsageSettingsView: View {
             LabeledContent("Recordings", value: "\(total(.recordings)) · \(duration(.seconds))")
             LabeledContent("Words transcribed", value: total(.spokenWords).formatted())
             LabeledContent("Voice edits applied", value: "\(total(.edits)) of \(total(.voice)) requests")
-            LabeledContent("Questions and rewrites", value: total(.utility).formatted())
+            LabeledContent("Question and rewrite requests", value: total(.utility).formatted())
             Divider()
             LabeledContent("Research searches", value: total(.searches).formatted())
             LabeledContent("Articles saved", value: total(.articles).formatted())

@@ -1,19 +1,34 @@
+import Foundation
 import Observation
 
 @MainActor
 @Observable
 final class WelcomeFlow {
     enum Step {
-        case welcome, appearance, folder
+        case welcome, appearance
     }
 
-    private(set) var step: Step
+    private(set) var step: Step = .welcome
     private(set) var isComplete: Bool
     @ObservationIgnored var onComplete: (() -> Void)?
+    // Only the initial, interactive choice offers model setup. A relaunch, a
+    // file from Finder or a later library addition goes straight to the reader.
+    var setupLibraryID: UUID?
+    var tour: FieldNotesTour?
+    var isPreparingSample = false
+    var sampleCopy: UUID?
+    var sampleRecovery: URL?
+    @ObservationIgnored var preparation: Task<Void, Never>?
 
-    init(isComplete: Bool) {
+    func chooseAgain() {
+        setupLibraryID = nil
+        isComplete = false
+        step = .welcome
+    }
+
+    init(isComplete: Bool, sampleCopy: UUID? = nil) {
+        self.sampleCopy = sampleCopy
         self.isComplete = isComplete
-        step = isComplete ? .folder : .welcome
     }
 
     private var didOfferMusic = false
@@ -26,22 +41,18 @@ final class WelcomeFlow {
 
     var canGoBack: Bool { !isComplete && step != .welcome }
 
-    func advance() {
-        switch step {
-        case .welcome: step = .appearance
-        case .appearance: step = .folder
-        case .folder: break
-        }
+    func previewThemes() {
+        guard !isComplete else { return }
+        step = .appearance
     }
 
     func back() {
         guard canGoBack else { return }
-        step = step == .folder ? .appearance : .welcome
+        step = .welcome
     }
 
     func complete(persistImmediately: Bool = true) {
         guard !isComplete else { return }
-        step = .folder
         isComplete = true
         if persistImmediately { onComplete?() }
     }

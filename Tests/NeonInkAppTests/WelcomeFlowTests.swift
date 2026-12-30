@@ -21,18 +21,15 @@ final class WelcomeFlowTests: XCTestCase {
         let flow = store.welcomeFlow
         XCTAssertEqual(flow.step, .welcome)
         XCTAssertFalse(flow.canGoBack)
-        flow.advance()
+        flow.previewThemes()
         XCTAssertEqual(flow.step, .appearance)
-        flow.advance()
-        XCTAssertEqual(flow.step, .folder)
+        XCTAssertTrue(flow.canGoBack)
         XCTAssertNil(store.addLibrary(url: persistence.fileURL))
-        XCTAssertEqual(flow.step, .folder)
-        flow.back()
         XCTAssertEqual(flow.step, .appearance)
         flow.back()
         XCTAssertEqual(flow.step, .welcome)
         // Quit partway through, so neither a missing file nor a restored step can pass.
-        flow.advance()
+        flow.previewThemes()
         XCTAssertEqual(flow.step, .appearance)
         store.saveImmediately()
         guard case .loaded(let saved) = persistence.loadResult() else { return XCTFail("The workspace wasn’t saved") }
@@ -48,7 +45,7 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertTrue(restored.libraries.isEmpty)
         XCTAssertNil(restored.currentDocumentID)
         restored.welcomeFlow.back()
-        XCTAssertEqual(restored.welcomeFlow.step, .folder)
+        XCTAssertTrue(restored.welcomeFlow.isComplete)
         XCTAssertFalse(restored.welcomeFlow.canGoBack)
         XCTAssertEqual(launch(try makePersistence()).welcomeFlow.step, .welcome)
     }
@@ -177,7 +174,7 @@ final class WelcomeFlowTests: XCTestCase {
     func testPreTourEmptyWorkspaceBypassesSetup() throws {
         let persistence = try makePersistence()
         try persistence.save(AppStateSnapshot())
-        XCTAssertEqual(launch(persistence).welcomeFlow.step, .folder)
+        XCTAssertTrue(launch(persistence).welcomeFlow.isComplete)
     }
 
     func testRemovingLastFolderDoesNotReplayTour() async throws {
@@ -191,10 +188,10 @@ final class WelcomeFlowTests: XCTestCase {
         store.removeLibrary(id: library.id)
         await store.flushPendingLibraryRemovalCleanup()
         XCTAssertTrue(store.libraries.isEmpty)
-        XCTAssertEqual(store.welcomeFlow.step, .folder)
+        XCTAssertTrue(store.welcomeFlow.isComplete)
         let restored = launch(persistence)
         XCTAssertTrue(restored.libraries.isEmpty)
-        XCTAssertEqual(restored.welcomeFlow.step, .folder)
+        XCTAssertTrue(restored.welcomeFlow.isComplete)
     }
 
     func testOverlapAndUnavailableFolderMessages() async throws {

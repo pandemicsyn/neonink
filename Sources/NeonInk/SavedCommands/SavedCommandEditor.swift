@@ -79,6 +79,7 @@ struct SavedCommandEditor: View {
                         Text(message).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         if needsReload {
+                            if store.loadError != nil { Button("Show in Finder", action: store.showInFinder) }
                             Button("Reload", action: reload).help("Check the saved commands again and keep your edits")
                         }
                     }.padding([.horizontal, .top])

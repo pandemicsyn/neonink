@@ -128,8 +128,12 @@ final class SavedCommandStore {
         catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
+    func showInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+    }
+
     func reload() {
-        let unreadable = "We couldn’t read your saved commands. Check saved-commands.json or restore it from a backup, then choose Try Again."
+        let unreadable = "We couldn’t read your saved commands. Check saved-commands.json or restore it from a backup."
         do {
             let data = try read()
             var loaded: [SavedCommand] = []

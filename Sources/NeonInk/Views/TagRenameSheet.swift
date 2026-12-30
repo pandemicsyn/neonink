@@ -38,12 +38,12 @@ extension AppStore {
         if case .activeUnsavedEdits(let note) = libraryRemovalBlocker(for: library.id) {
             skipped.insert(note.relativePath)
         }
-        guard self.library(for: library.id)?.rootIdentity == library.rootIdentity, !offlineLibraryIDs.contains(library.id) else {
+        guard let live = self.library(for: library.id), !live.isSample, live.rootIdentity == library.rootIdentity, !offlineLibraryIDs.contains(library.id) else {
             throw ItemOperationError.changed
         }
         let blocked = skipped
         let searches = savedSearches
-        let onlyLibrary = libraries.count == 1 && offlineLibraryIDs.isEmpty
+        let onlyLibrary = personalLibraries.count == 1
         let task = Task.detached(priority: .userInitiated) {
             try TagRenamePreview(library: library, rename: rename, stateURL: state, blocked: blocked, retry: retry, searches: searches, onlyLibrary: onlyLibrary)
         }
@@ -57,7 +57,7 @@ extension AppStore {
         beforeWrite: @escaping @Sendable (String) throws -> Void = { _ in },
         beforeCollectionValidation: @escaping @Sendable () -> Void = {}
     ) async throws -> TagRenameResult {
-        guard !organizingItem, creation == nil, pendingMove == nil else { throw ItemOperationError.changed }
+        guard library(for: preview.library.id)?.isSample == false, !organizingItem, creation == nil, pendingMove == nil else { throw ItemOperationError.changed }
         organizingItem = true
         defer { organizingItem = false }
         let state = persistence.fileURL
@@ -109,7 +109,7 @@ extension AppStore {
         guard !changes.isEmpty else { return .none }
         guard notes.remaining.isEmpty, preview.unfinished.isEmpty else { return .pendingNotes }
         let current = Dictionary(uniqueKeysWithValues: savedSearches.map { ($0.id, $0) })
-        guard let liveLibrary = library(for: preview.library.id), liveLibrary.rootIdentity == preview.library.rootIdentity,
+        guard let liveLibrary = library(for: preview.library.id), !liveLibrary.isSample, liveLibrary.rootIdentity == preview.library.rootIdentity,
               liveLibrary.rootPath == preview.library.rootPath, liveLibrary.exclusions == preview.library.exclusions,
               !offlineLibraryIDs.contains(preview.library.id) else { return .conflict }
         // An All Libraries change needs every note checked. An edit since the
@@ -123,7 +123,7 @@ extension AppStore {
         for row in preview.collections where row.change != nil {
             guard let live = current[row.id], live.scope == row.search.scope,
                   live.query.utf8.elementsEqual(row.search.query.utf8),
-                  live.scope != .allLibraries || (libraries.count == 1 && offlineLibraryIDs.isEmpty && !editing) else { return .conflict }
+                  live.scope != .allLibraries || (personalLibraries.count == 1 && !editing) else { return .conflict }
         }
         do {
             try updateSavedSearchQueries(changes, replacing: preview.rewritten(notes))
@@ -207,7 +207,7 @@ struct TagRenameSheet: View {
     private var rename: TagRename? { TagRename(from: tag, to: name) }
     private var library: LibraryRecord? {
         guard let scope, !store.offlineLibraryIDs.contains(scope) else { return nil }
-        return store.library(for: scope)
+        return store.personalLibraries.first { $0.id == scope }
     }
 
     var body: some View {
@@ -288,11 +288,11 @@ struct TagRenameSheet: View {
     @ViewBuilder private var form: some View {
         Picker("Library", selection: $scope) {
             Text("Choose a Library").tag(UUID?.none)
-            ForEach(store.libraries) { item in
+            ForEach(store.personalLibraries) { item in
                 Text(store.libraryLabel(for: item.id)).tag(Optional(item.id))
                     .disabled(store.offlineLibraryIDs.contains(item.id))
             }
-            if let scope, store.library(for: scope) == nil {
+            if let scope, store.library(for: scope)?.isSample != false {
                 Text("Unavailable Library").tag(Optional(scope))
             }
         }.disabled(task != nil)

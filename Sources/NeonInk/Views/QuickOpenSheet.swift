@@ -20,6 +20,7 @@ struct QuickOpenSheet: View {
     private var colors: ThemePaletteColors { store.activeColors }
     private var library: UUID? { store.quickOpenCatalog.libraryID }
     private var list: QuickOpenList { search.list(in: store) }
+    private var findingSample: Bool { store.welcomeFlow.tour?.step == .find }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -60,6 +61,9 @@ struct QuickOpenSheet: View {
         .background(colors.windowBackground.swiftUIColor)
         .onAppear {
             origin = CommandSelection(store)
+            if findingSample {
+                search.query = "Shoot-Plan"
+            }
             openRequest()
         }
         .onDisappear { preview.cancel(in: store.themes) }
@@ -125,21 +129,22 @@ struct QuickOpenSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Quick Open", text: $search.query, prompt: Text("Find a note, action or setting"))
+                TextField("Quick Open", text: $search.query, prompt: Text(findingSample ? "Find a note in Field Notes" : "Find a note, action or setting"))
                     .textFieldStyle(.plain).font(.title3)
                     .focused($focus, equals: .search)
                     .onSubmit { submit() }
                     .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat], action: moveSelection)
                     .onKeyPress(keys: [.rightArrow]) { key in
-                        guard key.modifiers.intersection([.command, .shift, .option, .control]).isEmpty,
+                        guard !findingSample, key.modifiers.intersection([.command, .shift, .option, .control]).isEmpty,
                               let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.hasMarkedText(),
                               Self.canShowActions(query: search.query, text: editor.string, selection: editor.selectedRange()),
                               case let .open(id) = search.selection else { return .ignored }
                         showActions(id)
                         return .handled
                     }
-                    .accessibilityHint("Type > for actions, # for headings or ? for a question. Press Right Arrow at the end of your search to preview a file.")
-                if QuickOpenQuery(search.query).mode == .files, let library { scopeMenu(library) }
+                    .accessibilityHint(findingSample ? "Press Return to open Shoot-Plan in Field Notes." :
+                        "Type > for actions, # for headings or ? for a question. Press Right Arrow at the end of your search to preview a file.")
+                if !findingSample, QuickOpenQuery(search.query).mode == .files, let library { scopeMenu(library) }
                 Button("Close", systemImage: "xmark.circle.fill", action: back)
                     .keyboardShortcut(.cancelAction).labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                     .accessibilityLabel("Close Quick Open")
@@ -173,9 +178,21 @@ struct QuickOpenSheet: View {
                 }
             }
             Divider()
-            footer(results)
+            if findingSample {
+                HStack {
+                    Text("Press Return to open the selected note.")
+                        .font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                    Spacer()
+                    Button("Skip tour") {
+                        dismiss()
+                        store.finishFieldNotesTour()
+                    }
+                }.padding(14)
+            } else {
+                footer(results)
+            }
         }
-        .frame(height: store.libraries.isEmpty ? 310 : 454)
+        .frame(height: findingSample ? 250 : store.libraries.isEmpty ? 310 : 454)
         .onChange(of: results.first, initial: true) { search.reconcile(results) }
         .onChange(of: search.selection.map(results.contains)) { _, present in
             if present == false { search.reconcile(results) }
@@ -266,9 +283,11 @@ struct QuickOpenSheet: View {
                 .accessibilityHint(row.item.isCloudOnly ? "Download and open" : "Open document in the reader")
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(row.id.relativePath + (row.item.isCloudOnly ? " · Download from iCloud to open" : ""))
-            Button { showActions(row.id) } label: {
-                Image(systemName: "chevron.right").frame(width: 28, height: 28).contentShape(Rectangle())
-            }.accessibilityLabel("Preview \(row.id.fileName) and see actions").help("Preview and actions (→)")
+            if !findingSample {
+                Button { showActions(row.id) } label: {
+                    Image(systemName: "chevron.right").frame(width: 28, height: 28).contentShape(Rectangle())
+                }.accessibilityLabel("Preview \(row.id.fileName) and see actions").help("Preview and actions (→)")
+            }
         }.buttonStyle(.plain).padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 8)
             .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
     }

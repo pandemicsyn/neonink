@@ -33,7 +33,7 @@ enum WritingFeature: String, Identifiable {
         switch self {
         case .voice: return service.voiceEnabled
         case .utility: return service.utilityConfiguration != nil
-        case .autocomplete: return store.libraries.contains { service.isEnabled(for: $0.id) }
+        case .autocomplete: return store.personalLibraries.contains { service.isEnabled(for: $0.id) }
         }
     }
 }
@@ -81,7 +81,7 @@ struct SuggestionSettingsView: View {
         let voice = feature.isVoice
         let utility = feature == .utility
         let choice = utility ? service.utilityChoice : voice ? service.voiceChoice : service.autocomplete
-        let count = utility ? service.utilityLibraries.count : store.libraries.filter { service.isOn(for: $0.id) }.count
+        let count = utility ? service.utilityLibraries.count : store.personalLibraries.filter { service.isOn(for: $0.id) }.count
         let enabled = feature.enabled(in: store)
         let expanded = editing == feature
         let accent = utility ? Color.orange : voice ? Color.purple : .cyan
@@ -181,7 +181,7 @@ private struct WritingSetup: View {
     private var service: SuggestionService { store.suggestionService }
     private var voice: Bool { feature.isVoice }
     private var utility: Bool { feature == .utility }
-    private var ids: [UUID] { store.libraries.map(\.id) }
+    private var ids: [UUID] { store.personalLibraries.map(\.id) }
 
     init(store: AppStore, feature: WritingFeature, choice: WritingChoice?, close: @escaping () -> Void) {
         self.store = store
@@ -189,7 +189,7 @@ private struct WritingSetup: View {
         self.close = close
         _draft = State(initialValue: choice)
         _prompt = State(initialValue: feature.isVoice ? store.suggestionService.voiceInstructions : "")
-        _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.libraries.map(\.id).filter {
+        _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.personalLibraries.map(\.id).filter {
             store.suggestionService.preselectLibraries ? !store.offlineLibraryIDs.contains($0) : store.suggestionService.isOn(for: $0)
         }))
     }
@@ -241,7 +241,7 @@ private struct WritingSetup: View {
         .onChange(of: service.models) { _, models in
             if let id = draft?.model?.id, let updated = models.first(where: { $0.id == id }) { draft?.model = updated }
         }
-        .onChange(of: Dictionary(uniqueKeysWithValues: store.libraries.map { ($0.id, $0.rootIdentity) })) { old, new in
+        .onChange(of: Dictionary(uniqueKeysWithValues: store.personalLibraries.map { ($0.id, $0.rootIdentity) })) { old, new in
             if utility { selected = selected.filter { old[$0] == new[$0] } }
         }
         .onChange(of: ids) { old, new in
@@ -316,11 +316,11 @@ private struct WritingSetup: View {
             } else {
                 Text(choice.kind.disclosure + " Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
             }
-            if store.libraries.isEmpty {
+            if store.personalLibraries.isEmpty {
                 Button("Add Library…") { store.presentAddLibraryPanel() }
             } else {
                 Text("Enable in these libraries").fontWeight(.medium)
-                ForEach(store.libraries) { library in
+                ForEach(store.personalLibraries) { library in
                     let id = library.id
                     Toggle(store.libraryLabel(for: id), isOn: Binding(get: { selected.contains(id) }, set: { on in
                         if on { selected.insert(id) } else { selected.remove(id) }

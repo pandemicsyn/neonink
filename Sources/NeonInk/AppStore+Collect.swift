@@ -5,7 +5,7 @@ import NeonInkKit
 
 extension AppStore {
     var canCollect: Bool {
-        collectDraft == nil && creation == nil && !organizingItem && !creationLibraries.isEmpty &&
+        welcomeFlow.setupLibraryID == nil && collectDraft == nil && creation == nil && !organizingItem && !creationLibraries.isEmpty &&
             choosingLibraryFor == nil && newNotePermit == nil && !showsVaultImport && !showsBearImport && !showsKeyboardHelp &&
             !showsTagBrowser && !isQuickOpenPresented && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
@@ -14,14 +14,12 @@ extension AppStore {
 
     func presentCollect(url: URL? = nil) {
         guard canCollect else { return }
-        let scope = documentScope
+        let choices = creationLibraries
         let location: NoteLocation?
-        if let id = scope.libraryID, let library = creationLibraries.first(where: { $0.id == id }) {
-            location = NoteLocation(library, scope.folderPath ?? "")
-        } else if let id = currentDocumentID, let library = creationLibraries.first(where: { $0.id == id.libraryID }) {
-            location = NoteLocation(library, id.directoryPath)
+        if let destination = noteDestination(for: nil), choices.contains(where: destination.matches) {
+            location = destination
         } else {
-            location = creationLibraries.count == 1 ? creationLibraries.first.map { NoteLocation($0) } : nil
+            location = choices.count == 1 ? choices.first.map { NoteLocation($0) } : nil
         }
         collectDraft = CollectDraft(dependencies: collectDependencies, location: location, url: url)
     }

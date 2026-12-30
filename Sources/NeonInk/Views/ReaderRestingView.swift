@@ -43,10 +43,11 @@ extension AppStore {
     }
 
     var restingReader: ReaderRestingState? {
+        let candidates = middlePane == .documents ? selectedFolderLibraries : personalLibraries
         guard currentDocumentID == nil, loadedDocument == nil, !isPresentingWhatsNew,
               !isLoadingDocument, !isRenderingDocument, !hasPendingReaderOpen,
               !sourceEditor.isEditing,
-              !libraries.isEmpty else { return nil }
+              !candidates.isEmpty else { return nil }
 
         if sourceEditor.hasUnpersistedBuffer, let id = sourceEditor.unpersistedBufferDocumentID {
             return .unsaved(id)
@@ -56,7 +57,6 @@ extension AppStore {
         case .documents:
             if (selectedSidebar == .favorites || activeCollection != nil) && visibleDocuments.isEmpty { return .listGuidance(.clearing) }
             let selected = selectedSidebar.libraryID
-            let candidates = libraries.filter { selected == nil || $0.id == selected }
             if let id = selected, offlineLibraryIDs.contains(id) { return .reconnect(id) }
             if !visibleDocuments.isEmpty { return .quickOpen }
             let scanning = candidates.contains { scanningLibraryIDs.contains($0.id) }
@@ -79,7 +79,7 @@ extension AppStore {
                 if offlineSearchLibraries != nil { return .listGuidance(.search) }
                 if TagInput(searchQuery)?.isHash == false { return .listGuidance(.search) }
                 let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
-                if indexingProgress(for: scope.libraryID) != nil { return .listGuidance(.search) }
+                if let progress = indexingProgress(for: scope.libraryID), library(for: progress.libraryID)?.isSample == false { return .listGuidance(.search) }
                 return .noText(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), canBroaden: broaden)
             }
             switch state {
@@ -91,8 +91,9 @@ extension AppStore {
             guard reviewStoreErrorMessage == nil else { return nil }
             let scope = FullTextSearchPresentation.resolvedScope(reviewInboxScope, availableLibraries: searchLibraryOptions)
             // Partial results must never imply that offline libraries are clear.
-            guard scope.libraryID.map({ !offlineLibraryIDs.contains($0) }) ?? offlineLibraryIDs.isEmpty else { return nil }
-            let scanning = scope.libraryID.map(scanningLibraryIDs.contains) ?? !scanningLibraryIDs.isEmpty
+            let scoped = candidates.filter { scope.libraryID == nil || $0.id == scope.libraryID }
+            guard !scoped.contains(where: { offlineLibraryIDs.contains($0.id) }) else { return nil }
+            let scanning = scoped.contains { scanningLibraryIDs.contains($0.id) }
             if isRefreshingReviewInbox || scanning { return .listGuidance(.lake) }
             let state = ReviewInboxPresentation.emptyState(
                 hasConnectedLibraries: true, baselineEstablished: reviewBaselineEstablished,

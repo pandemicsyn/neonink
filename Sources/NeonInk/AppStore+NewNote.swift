@@ -104,13 +104,14 @@ extension AppStore {
             let directory = currentDocumentID.flatMap { $0.libraryID == libraryID ? $0.directoryPath : nil }
             return NoteLocation(library, directory ?? "")
         }
-        if let id = scope.libraryID {
-            return library(for: id).map { NoteLocation($0, scope.folderPath ?? "") }
+        if let id = scope.libraryID, let library = library(for: id) {
+            guard !library.isSample || destination != nil else { return nil }
+            return NoteLocation(library, scope.folderPath ?? "")
         }
-        if let id = currentDocumentID {
-            return library(for: id.libraryID).map { NoteLocation($0, id.directoryPath) }
+        if let id = currentDocumentID, let library = library(for: id.libraryID), !library.isSample {
+            return NoteLocation(library, id.directoryPath)
         }
-        guard libraries.count == 1, let library = libraries.first else { return nil }
+        guard personalLibraries.count == 1, let library = personalLibraries.first else { return nil }
         return NoteLocation(library)
     }
 

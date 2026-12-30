@@ -8,9 +8,9 @@ extension AppStore {
         let service = SuggestionService(
             stateURL: file, keys: APIKeychain(service: "com.neonink.suggestions.openrouter", label: "Neon Ink OpenRouter API key", file: file),
             external: [.claude: ClaudeCodeSuggestions(), .codex: CodexSuggestions()],
-            registeredRoot: { [weak self] in self?.library(for: $0)?.rootIdentity },
+            registeredRoot: { [weak self] id in self?.personalLibraries.first { $0.id == id }?.rootIdentity },
             liveRoot: { [weak self] id in
-                guard let self, let library = library(for: id), !offlineLibraryIDs.contains(id),
+                guard let self, let library = library(for: id), !library.isSample, !offlineLibraryIDs.contains(id),
                       let live = LibraryRootIdentity.capture(at: library.rootURL),
                       library.rootIdentity?.matches(live) != false else { return nil }
                 return live
@@ -25,7 +25,7 @@ extension AppStore {
 
     /// Excluded notes never leave the Mac, even in a library with suggestions turned on.
     private func allowsSuggestions(for id: DocumentID) -> Bool {
-        guard let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID) else { return false }
+        guard let library = library(for: id.libraryID), !library.isSample, !offlineLibraryIDs.contains(id.libraryID) else { return false }
         return !SearchExclusions.isExcluded(relativePath: id.relativePath, in: library) && suggestionService.isEnabled(for: id.libraryID)
     }
 

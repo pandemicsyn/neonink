@@ -120,14 +120,14 @@ extension AppStore {
 
     /// Offline libraries that `scope` would otherwise include.
     func offlineLibraries(in scope: UUID? = nil) -> OfflineLibraries? {
-        OfflineLibraries(libraries.compactMap { scope == nil || scope == $0.id ? offlineLibrary($0.id) : nil })
+        OfflineLibraries(libraries.compactMap { scope == $0.id || (scope == nil && !$0.isSample) ? offlineLibrary($0.id) : nil })
     }
 
     /// An empty result cannot establish that nothing matched if no folder was searchable.
     var offlineSearchLibraries: OfflineLibraries? {
         guard case .results(let rows) = searchState, rows.isEmpty, !offlineLibraryIDs.isEmpty else { return nil }
         let scope = FullTextSearchPresentation.resolvedScope(searchScope, availableLibraries: searchLibraryOptions)
-        if scope == .allLibraries, libraries.contains(where: { !offlineLibraryIDs.contains($0.id) }) { return nil }
+        if scope == .allLibraries, personalLibraries.contains(where: { !offlineLibraryIDs.contains($0.id) }) { return nil }
         return offlineLibraries(in: scope.libraryID)
     }
 
@@ -150,12 +150,12 @@ extension AppStore {
 
     var connectedDocumentCount: Int {
         let documents = connectedDocuments
-        return libraries.reduce(0) { $0 + (documents[$1.id]?.count ?? 0) }
+        return personalLibraries.reduce(0) { $0 + (documents[$1.id]?.count ?? 0) }
     }
 
     /// All Libraries has nothing left to list. With no note open, the reader explains this instead.
     var allLibrariesOffline: OfflineLibraries? {
-        guard documentScope == .allLibraries, libraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }), restingReader == nil else { return nil }
+        guard documentScope == .allLibraries, personalLibraries.allSatisfy({ offlineLibraryIDs.contains($0.id) }), restingReader == nil else { return nil }
         return offlineLibraries()
     }
 

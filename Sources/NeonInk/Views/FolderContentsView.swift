@@ -157,11 +157,16 @@ struct UnlistedFolderNotice: View {
 }
 
 extension AppStore {
+    var selectedFolderLibraries: [LibraryRecord] {
+        guard let id = selectedSidebar.libraryID else { return personalLibraries }
+        return libraries.filter { $0.id == id }
+    }
+
     var unlistedFolderContexts: [WikiLibrary] {
         guard listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         let path = selectedSidebar.folderPath ?? ""
         var result: [WikiLibrary] = []
-        for library in libraries where selectedSidebar.libraryID == nil || library.id == selectedSidebar.libraryID {
+        for library in selectedFolderLibraries {
             guard !offlineLibraryIDs.contains(library.id), let snapshot = latestSnapshotsByLibrary[library.id] else { continue }
             for folder in snapshot.unlistedFolders.sorted() where path.isEmpty || folder == path ||
                 LibraryFileSystem.pathSuffix(folder, afterFolderPrefix: path + "/") != nil {
@@ -172,9 +177,9 @@ extension AppStore {
     }
 
     var folderContext: WikiLibrary? {
+        let candidates = selectedFolderLibraries
         guard listFilterQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let id = selectedSidebar.libraryID ?? (libraries.count == 1 ? libraries.first?.id : nil),
-              !offlineLibraryIDs.contains(id), let library = library(for: id) else { return nil }
-        return WikiLibrary(library: library, source: DocumentID(libraryID: id, relativePath: selectedSidebar.folderPath ?? ""))
+              candidates.count == 1, let library = candidates.first, !offlineLibraryIDs.contains(library.id) else { return nil }
+        return WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: selectedSidebar.folderPath ?? ""))
     }
 }

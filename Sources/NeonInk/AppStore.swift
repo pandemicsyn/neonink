@@ -134,6 +134,9 @@ public final class AppStore {
     public var selectedSidebar: SidebarSelection = .allLibraries {
         didSet {
             if selectedSidebar != oldValue {
+                if let tour = welcomeFlow.tour, selectedSidebar.libraryID != tour.sampleID {
+                    leaveFieldNotesTour()
+                }
                 leaveItemContext()
                 refreshCollection(reset: true)
             }
@@ -143,6 +146,7 @@ public final class AppStore {
     public var middlePane: WorkspaceMiddlePane = .documents {
         didSet {
             guard middlePane != oldValue else { return }
+            if middlePane != .documents { leaveFieldNotesTour() }
             refreshCollection()
             leaveItemContext()
             if middlePane != .documents { noteDrafts.park() }
@@ -279,7 +283,7 @@ public final class AppStore {
     }
 
     public var searchLibraryOptions: [SearchLibraryOption] {
-        libraries.map { SearchLibraryOption(id: $0.id, displayName: libraryLabel(for: $0.id), isOffline: offlineLibraryIDs.contains($0.id)) }
+        personalLibraries.map { SearchLibraryOption(id: $0.id, displayName: libraryLabel(for: $0.id), isOffline: offlineLibraryIDs.contains($0.id)) }
     }
 
     // MARK: - Reader & Changes Comparison State
@@ -287,6 +291,13 @@ public final class AppStore {
     public var currentDocumentID: DocumentID? {
         didSet {
             if currentDocumentID != oldValue {
+                if let currentDocumentID, let tour = welcomeFlow.tour {
+                    if currentDocumentID.libraryID != tour.sampleID {
+                        leaveFieldNotesTour()
+                    } else if currentDocumentID == tour.plan, tour.step == .find {
+                        welcomeFlow.tour?.step = .ask
+                    }
+                }
                 retainCollectionRow(currentDocumentID)
                 if newNoteTitle?.id != currentDocumentID { newNoteTitle = nil }
                 wikiTask?.cancel()
@@ -439,6 +450,8 @@ public final class AppStore {
     var chooseFolderAfterQuickOpen = false
     @ObservationIgnored var savedCommandRequest: SavedCommandRequest?
     @ObservationIgnored var readingAfterQuickOpen: SavedCommand?
+    var showsGettingStarted = false
+    var showsSampleQuestion = false
     var showsKeyboardHelp = false
     var showsVaultImport = false
     var showsBearImport = false
@@ -446,7 +459,7 @@ public final class AppStore {
     var requestsPrivacySettings = false
 
     var quickOpenCatalog: QuickOpenCatalog {
-        QuickOpenCatalog(libraries: libraries, offlineLibraryIDs: offlineLibraryIDs, libraryID: documentScope.libraryID,
+        QuickOpenCatalog(libraries: browsingLibraries, offlineLibraryIDs: offlineLibraryIDs, libraryID: documentScope.libraryID,
                          inventoryRevision: documentInventoryRevision, documentsByLibrary: documentsByLibrary,
                          documentLocations: documentLocations)
     }
@@ -454,11 +467,15 @@ public final class AppStore {
     func openQuickOpenResult(_ id: DocumentID) {
         isQuickOpenPresented = false
         if researchCoversReader { closeResearch(restore: false) }
-        openDocument(id)
+        if welcomeFlow.tour?.step == .find { openTourNote(id) } else { openDocument(id) }
     }
 
     func quickOpen() {
-        guard collectDraft == nil else { return }
+        guard collectDraft == nil, !showsGettingStarted, welcomeFlow.setupLibraryID == nil else { return }
+        if welcomeFlow.tour?.step == .ask {
+            showsSampleQuestion = true
+            return
+        }
         if !isQuickOpenPresented { savedCommandRequest = nil }
         isQuickOpenPresented = true
     }
@@ -694,7 +711,8 @@ public final class AppStore {
         }
         // A pre-tour snapshot belongs to a returning user, even with no folders left.
         self.welcomeFlow = WelcomeFlow(
-            isComplete: !snapshot.libraries.isEmpty || (snapshot.welcomeCompleted ?? (loadResult != .missing))
+            isComplete: !snapshot.libraries.isEmpty || (snapshot.welcomeCompleted ?? (loadResult != .missing)),
+            sampleCopy: snapshot.sampleCopy
         )
         self.libraries = snapshot.libraries
         self.selectedSidebar = snapshot.selectedSidebar
@@ -751,7 +769,7 @@ public final class AppStore {
         recentChanges.libraryOptions = { [weak self] in self?.searchLibraryOptions ?? [] }
         recentChanges.currentCatalog = { [weak self] in
             guard let self else { return .init() }
-            return .init(snapshots: self.latestSnapshotsByLibrary, libraries: self.libraries, documentsByLibrary: self.documentsByLibrary, offlineLibraryIDs: self.offlineLibraryIDs)
+            return .init(snapshots: self.latestSnapshotsByLibrary, libraries: self.personalLibraries, documentsByLibrary: self.documentsByLibrary, offlineLibraryIDs: self.offlineLibraryIDs)
         }
         find.searchableText = { [weak self] in self?.searchableReaderText() }
         find.willNavigate = { [weak self] in self?.sourceEditor.cancelReaderJump() }
@@ -905,6 +923,7 @@ public final class AppStore {
     }
 
     public func shutdownMonitoring() {
+        welcomeFlow.preparation?.cancel()
         flushReadingPositions()
         readingPositions.finishWriting()
         noteDrafts.flush()
@@ -1523,22 +1542,25 @@ public final class AppStore {
     ) throws {
         if collections == nil { persistTask?.cancel() }
         if let workspaceError { throw workspaceError }
+        // Quitting during a lesson should resume the person's own library.
+        let home = welcomeFlow.tour.flatMap { tour in libraries.first { $0.id == tour.homeID } }
         var snapshot = AppStateSnapshot(
             libraries: libraries,
-            selectedSidebar: selectedSidebar,
-            currentDocument: currentDocument,
+            selectedSidebar: home.map { .library($0.id) } ?? selectedSidebar,
+            currentDocument: home == nil ? currentDocument : home?.lastDocumentID,
             pinnedInspector: pinnedInspector?.rawValue,
             appearance: appearance,
             welcomeCompleted: welcomeFlow.isComplete,
             lastSeenAppVersion: whatsNewUpgradeState.lastSeenAppVersion,
             pendingWhatsNewVersion: whatsNewUpgradeState.pendingWhatsNewVersion
         )
+        snapshot.sampleCopy = welcomeFlow.sampleCopy
         snapshot.savedSearches = collections ?? savedSearches
         snapshot.pendingLibraryRemovals = pendingLibraryRemovals
         snapshot.workspaceMoves = workspaceMoves.filter { id, receipt in
             libraries.contains { $0.id == id && receipt.belongs(to: $0) }
         }
-        if currentDocument == currentDocumentID {
+        if snapshot.currentDocument == currentDocumentID {
             snapshot.currentMarkdownMode = currentMarkdownMode?.rawValue
         }
         for (id, favorite) in favorites where libraries.first(where: { $0.id == id.libraryID })?.rootIdentity?.matches(favorite.root) == true {
@@ -1642,7 +1664,7 @@ public final class AppStore {
         searchSession.executeSearch(
             query: searchQuery,
             scope: searchScope,
-            libraries: libraries,
+            libraries: personalLibraries,
             offlineLibraryIDs: offlineLibraryIDs,
             modifiedDatesByDocumentID: [:],
             modifiedAt: { [weak self] id in
@@ -1699,7 +1721,7 @@ public final class AppStore {
     public func refreshBacklinksForCurrentDocument() {
         searchSession.refreshBacklinks(
             for: currentDocumentID,
-            libraries: libraries,
+            libraries: browsingLibraries,
             offlineLibraryIDs: offlineLibraryIDs,
             currentDocumentProvider: { [weak self] in self?.currentDocumentID }
         )
@@ -1955,15 +1977,21 @@ public final class AppStore {
     }
 
     public func presentAddLibraryPanel() {
+        guard welcomeFlow.setupLibraryID == nil else { return }
         let panel = NSOpenPanel()
         panel.title = "Add Library Folder"
         panel.prompt = "Add Library"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = true
+        let first = !welcomeFlow.isComplete && libraries.isEmpty
+        panel.allowsMultipleSelection = !first
         panel.canCreateDirectories = false
         if panel.runModal() == .OK {
-            addLibraries(urls: panel.urls)
+            if first, let url = panel.url {
+                addChosenLibrary(url: url)
+            } else {
+                addLibraries(urls: panel.urls)
+            }
         }
     }
 
@@ -1978,7 +2006,11 @@ public final class AppStore {
     func openStandaloneSTL(url: URL) { activeSTLPreview = .standalone(url: url) }
 
     public func presentReconnectPanel(for libraryID: UUID) {
-        guard library(for: libraryID) != nil else { return }
+        guard let library = library(for: libraryID) else { return }
+        if library.isSample {
+            welcomeFlow.sampleRecovery = library.rootURL.deletingLastPathComponent()
+            return
+        }
         let panel = NSOpenPanel()
         panel.title = "Reconnect “\(libraryLabel(for: libraryID))”"
         panel.message = reconnectPanelMessage(for: libraryID)
@@ -2005,10 +2037,14 @@ public final class AppStore {
 
     @discardableResult
     public func addLibrary(url: URL, customName: String? = nil) -> LibraryRecord? {
-        addLibrary(url: url, customName: customName, captureIdentity: LibraryRootIdentity.capture(at:))
+        // Only the interactive import sheets join the welcome flow. A completed
+        // import must always be able to register its published folder.
+        addLibrary(url: url, customName: customName, offerSetup: showsBearImport || showsVaultImport,
+                   captureIdentity: LibraryRootIdentity.capture(at:))
     }
 
-    func addLibrary(url: URL, customName: String?, captureIdentity: (URL) -> LibraryRootIdentity?) -> LibraryRecord? {
+    func addLibrary(url: URL, customName: String?, sample: Bool = false, offerSetup: Bool = false,
+                    captureIdentity: (URL) -> LibraryRootIdentity?) -> LibraryRecord? {
         if let workspaceError {
             showBanner(workspaceError.localizedDescription, kind: .warning)
             return nil
@@ -2027,6 +2063,10 @@ public final class AppStore {
             return nil
         case .overlap(let overlap):
             let existing = overlap.existingLibrary
+            if existing.isSample {
+                showBanner("This folder overlaps with Field Notes. Hide the sample in the sidebar first.", kind: .warning)
+                return nil
+            }
             if case .insideExisting(_, let subpath) = overlap,
                canShowFolderInSidebar(subpath, in: existing) {
                 listFilterQuery = ""
@@ -2048,15 +2088,19 @@ public final class AppStore {
         )
         let displayName = (customName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? canonical.lastPathComponent
-        let record = LibraryRecord(
+        var record = LibraryRecord(
             displayName: displayName,
             rootPath: canonical.path,
             bookmarkData: bookmark,
             rootIdentity: identity
         )
         noteDrafts.park()
-        if libraries.isEmpty { focusFirstResultIn = record.id }
-        libraries.append(record)
+        if sample { record.sampleVersion = 1 }
+        if libraries.isEmpty {
+            if offerSetup, !welcomeFlow.isComplete { welcomeFlow.setupLibraryID = record.id }
+            else { focusFirstResultIn = record.id }
+        }
+        libraries.insert(record, at: libraries.firstIndex(where: \.isSample) ?? libraries.endIndex)
         welcomeFlow.complete(persistImmediately: false)
         middlePane = .documents
         selectedSidebar = .library(record.id)
@@ -2088,7 +2132,7 @@ public final class AppStore {
     }
 
     public func reconnectLibrary(id: UUID, to newURL: URL) {
-        guard let index = libraries.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = libraries.firstIndex(where: { $0.id == id && !$0.isSample }) else { return }
         let canonical: URL
         switch WorkspaceLibraries.validate(newURL, among: libraries, reconnecting: id) {
         case .available(let root):
@@ -2294,7 +2338,7 @@ public final class AppStore {
     public func moveLibrary(id: UUID, offset: Int) {
         guard let currentIndex = libraries.firstIndex(where: { $0.id == id }) else { return }
         let targetIndex = currentIndex + offset
-        guard libraries.indices.contains(targetIndex) else { return }
+        guard libraries.indices.contains(targetIndex), !libraries[currentIndex].isSample, !libraries[targetIndex].isSample else { return }
         let item = libraries.remove(at: currentIndex)
         libraries.insert(item, at: targetIndex)
         saveImmediately()
@@ -2385,6 +2429,10 @@ public final class AppStore {
         try? researchService.revokeFolderGrant(for: id)
         suggestionService.revoke(for: id)
         libraries = candidateLibraries
+        if welcomeFlow.setupLibraryID == id { welcomeFlow.setupLibraryID = nil }
+        if welcomeFlow.tour?.sampleID == id || welcomeFlow.tour?.homeID == id {
+            leaveFieldNotesTour()
+        }
         documentsByLibrary[id] = nil
         folderTreesByLibrary[id] = nil
         latestSnapshotsByLibrary[id] = nil
@@ -2549,7 +2597,7 @@ public final class AppStore {
 
     public var visibleDocuments: [DocumentItem] {
         WorkspaceDocumentList.documents(
-            in: documentScope, filter: listFilterQuery, libraries: libraries, documentsByLibrary: connectedDocuments,
+            in: documentScope, filter: listFilterQuery, libraries: browsingLibraries, documentsByLibrary: connectedDocuments,
             favorites: documentScope == .favorites ? Set(favorites.keys.filter(isFavorite)) : [],
             collection: collectionIDs,
             libraryLabels: (documentScope == .favorites || activeCollection != nil) && !listFilterQuery.isEmpty
@@ -2751,6 +2799,11 @@ public final class AppStore {
             return
         }
         guard let target = library(for: docID.libraryID) else { return }
+        // An explicit open from Finder or a note link takes priority over setup.
+        if request.userInitiated {
+            welcomeFlow.setupLibraryID = nil
+            if let tour = welcomeFlow.tour, tour.sampleID != docID.libraryID { leaveFieldNotesTour() }
+        }
         cancelPendingOpen()
         pendingOpen = request
         let token = activeLoadToken
@@ -2831,7 +2884,7 @@ public final class AppStore {
         if isSwitchingDocument, loadedDocument != nil, !presentationMode.isIsolatedHTML, isReaderSettled {
             readerHandoff.begin { [weak self] in self?.isReaderSettled ?? true }
         }
-        if recordHistory, let old = currentDocumentID, old != docID {
+        if recordHistory, let old = currentDocumentID, old != docID, library(for: old.libraryID)?.isSample != true {
             history.record(navigationEntry(old))
         }
         // Search passages, links to a specific heading and Inbox reviews target

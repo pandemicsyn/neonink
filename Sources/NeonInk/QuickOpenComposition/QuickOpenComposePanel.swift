@@ -163,10 +163,12 @@ struct QuickOpenComposePanel: View {
             }
             Button(exit == .quit ? "Discard & Quit" : "Discard", role: .destructive) { finish(exit) }
         } message: { _ in
-            if output != nil {
-                Text("Keeping the transcript saves only your dictated words in an unsaved note on this Mac. You’ll lose the result unless you choose Keep Working.")
+            if let transcript, let output,
+               !(material?.markdown(output, format: format, command: reviewedCommand, to: choices.destination, date: outputDate) ?? output)
+                   .utf8.elementsEqual(transcript.utf8) {
+                Text("Keep Transcript saves only your dictated words in an unsaved note on this Mac. Choose Keep Working to keep the formatted result.")
             } else {
-                Text("Keep your words in an unsaved note on this Mac, or discard them. You can’t undo this if you discard them.")
+                Text("Keep your words in an unsaved note on this Mac, or discard them. Discarding can’t be undone.")
             }
         }
         .alert("Couldn’t keep the transcript", isPresented: Binding(get: { draftError != nil }, set: { if !$0 { draftError = nil } })) {

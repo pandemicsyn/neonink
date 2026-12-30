@@ -2,14 +2,17 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore: &content-only
-      - '*.md'
-      - 'docs/**'
-      - 'demo/**'
-      - '.agents/skills/**'
+    paths: &ci-paths
+      - '**'
+      - '!*.md'
+      - '!docs/**'
+      - '!demo/**'
+      - 'demo/FieldNotesResources.swift'
+      - 'demo/Field Notes/**'
+      - '!.agents/skills/**'
   push:
     branches: [main]
-    paths-ignore: *content-only
+    paths: *ci-paths
   workflow_dispatch:
 
 permissions:

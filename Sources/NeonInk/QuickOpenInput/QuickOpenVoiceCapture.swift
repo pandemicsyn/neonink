@@ -153,8 +153,11 @@ final class QuickOpenRecording {
     }
 
     private func interrupt() {
+        let started = phase == .listening || phase == .finishing
         cancel()
-        failure = "Recording stopped and wasn’t kept. Leave this window in front and start again."
+        failure = started
+            ? "Recording stopped and wasn’t kept. Leave this window in front and start again."
+            : "Recording didn’t start. Keep this window in front and try again."
     }
 
     func cancel() {

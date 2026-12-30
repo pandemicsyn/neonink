@@ -4,7 +4,7 @@ import NeonInkKit
 
 extension AppStore {
     private func favoriteIdentity(_ id: DocumentID, among eligible: Set<DocumentID>? = nil) -> DocumentFavorite? {
-        guard let library = library(for: id.libraryID), !offlineLibraryIDs.contains(id.libraryID),
+        guard let library = library(for: id.libraryID), !library.isSample, !offlineLibraryIDs.contains(id.libraryID),
               blockedMismatchedRootByLibrary[id.libraryID] == nil,
               eligible?.contains(id) ?? !LibraryFileSystem.isPathExcluded(relativePath: id.relativePath, exclusions: library.exclusions),
               let snapshot = latestSnapshotsByLibrary[id.libraryID] else { return nil }

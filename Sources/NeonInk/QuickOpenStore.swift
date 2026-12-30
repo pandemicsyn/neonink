@@ -239,6 +239,16 @@ struct QuickOpenList {
 
     func list(in store: AppStore) -> QuickOpenList {
         guard route == .search else { return QuickOpenList() }
+        if let tour = store.welcomeFlow.tour, tour.step == .find {
+            // Use the normal matching engine, but never route a lesson query to
+            // saved commands, settings, or a real writing service.
+            let rows = matches(in: store.quickOpenCatalog).rows.filter { $0.id.libraryID == tour.sampleID }
+            if rows.isEmpty {
+                let scanning = store.scanningLibraryIDs.contains(tour.sampleID)
+                return QuickOpenList(message: scanning ? "Opening Field Notes…" : "No matching notes. Try Shoot-Plan.")
+            }
+            return QuickOpenList(sections: [.init(title: "Field Notes", files: rows[...])])
+        }
         let input = QuickOpenQuery(query)
         if input.mode == .ask {
             return QuickOpenList(sections: [.init(title: "Questions", commands: [input.question])])

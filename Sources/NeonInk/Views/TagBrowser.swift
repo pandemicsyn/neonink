@@ -65,11 +65,14 @@ struct TagTree: Sendable {
 
     var matches: [DocumentID] { selected.flatMap { tree.documents[$0] } ?? [] }
 
-    func indexingProgress(in store: AppStore) -> SearchIndexProgress? { store.indexingProgress(for: scope) }
+    func indexingProgress(in store: AppStore) -> SearchIndexProgress? {
+        guard let progress = store.indexingProgress(for: scope), store.library(for: progress.libraryID)?.isSample == false else { return nil }
+        return progress
+    }
 
     func key(_ store: AppStore) -> TagInventoryKey? {
         guard !store.isRebuildingSearchIndex else { return nil }
-        return TagInventoryKey(libraries: store.libraries.filter {
+        return TagInventoryKey(libraries: store.personalLibraries.filter {
             !store.offlineLibraryIDs.contains($0.id) && (scope == nil || scope == $0.id)
         }, revision: store.tagRevision(in: scope))
     }
@@ -193,11 +196,11 @@ struct TagBrowser: View {
                 Spacer()
                 Picker("Library", selection: $model.scope) {
                     Text("All Libraries").tag(UUID?.none)
-                    ForEach(store.libraries) { library in
+                    ForEach(store.personalLibraries) { library in
                         Text(store.libraryLabel(for: library.id)).tag(Optional(library.id))
                             .disabled(store.offlineLibraryIDs.contains(library.id))
                     }
-                    if let scope = model.scope, store.library(for: scope) == nil {
+                    if let scope = model.scope, store.library(for: scope)?.isSample != false {
                         Text("Unavailable Library").tag(Optional(scope))
                     }
                 }.labelsHidden().frame(width: 220)

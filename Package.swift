@@ -70,9 +70,16 @@ let package = Package(
             name: "NeonInkKitTests",
             dependencies: ["NeonInkKit", "NeonInkCore", .product(name: "Markdown", package: "swift-markdown")]
         ),
+        .target(
+            name: "FieldNotesResources",
+            path: "demo",
+            exclude: ["Journal", "Studio", "README.md", "launch", "media", "prepare-review"],
+            resources: [.copy("Field Notes")]
+        ),
         .executableTarget(
             name: "NeonInk",
             dependencies: [
+                "FieldNotesResources",
                 "NeonInkDesktop",
                 "NeonInkLinks",
                 "NeonInkCore",

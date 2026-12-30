@@ -271,7 +271,7 @@ extension AppStore {
     /// The rows to draw. A finished note keeps its place without counting as a match.
     var collectionRows: [DocumentItem] {
         guard let finished = finishedCollectionNote else { return visibleDocuments }
-        return WorkspaceDocumentList.documents(in: documentScope, filter: "", libraries: libraries,
+        return WorkspaceDocumentList.documents(in: documentScope, filter: "", libraries: browsingLibraries,
                                                documentsByLibrary: documentsByLibrary, collection: collectionIDs.union([finished]))
     }
 

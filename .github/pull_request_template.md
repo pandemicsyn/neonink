@@ -11,7 +11,8 @@ using synthetic content from the pr-assets branch. Otherwise mark this section N
 
 ## Testing
 
-<!-- For docs, demo or skill-only changes, list targeted checks here. Skip Swift.
+<!-- For docs, non-bundled demo or skill-only changes, list targeted checks here. Skip Swift.
+Changes to demo/FieldNotesResources.swift or demo/Field Notes/ are app changes.
 For app changes, report script/verify and any library safety checks. -->
 
 <!-- List exact commands run, test results, and any manual checks still needed. -->

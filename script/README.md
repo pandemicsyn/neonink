@@ -50,7 +50,7 @@ The build and test helpers omit the per-command `CODEX_TOOL_CALL_ID` from SwiftP
 
 Fast incremental checks with `-warnings-as-errors` during active work.
 
-- `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs `script/check smoke`. For edits limited to root Markdown, `docs/`, `demo/` or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
+- `script/check` inspects uncommitted changes (modified, staged and untracked) and runs matching Swift suites, Python script tests for `script/` edits, or `script/test` when shared Swift code, test helpers or package manifests change. On a clean tree it runs `script/check smoke`. Changes to `demo/FieldNotesResources.swift` or anything in `demo/Field Notes/` run `script/test` because the app bundles Field Notes. For edits limited to root Markdown, `docs/`, other `demo/` files or `.agents/skills/`, it runs `git diff --check HEAD` without starting Swift. Stage new files to include them in that whitespace check. Verify changed links, samples and helpers separately.
 - `script/check smoke` builds the app test product and checks reader freshness, save reconciliation, and Markdown and HTML review journeys. Each suite must pass at least one case. Use `script/check reader` for the broader rendering, theme and HTML checks. Keep `script/verify` for full PR verification.
 - `script/check <area>` targets one area. Choose `reader`, `editor`, `review`, `inbox`, `mcp`, `stl`, `mermaid`, `search`, `library`, `research`, `imports`, `links`, `notes` or `updates`. Run `script/check --help` for descriptions.
 - `script/check kit` builds and runs only the Kit test product and its dependencies. For one suite, use `script/check --test-product NeonInkKitTests --filter NativeArticleTests`. When all Swift edits are recognizable test suites in the same product, automatic checks infer this scope. SwiftPM still resolves the package dependencies in a fresh checkout.
@@ -95,10 +95,10 @@ For the final commit before a PR, stage the complete change and run `NEONINK_VER
 
 On commit, `.githooks/pre-commit` invokes `script/pre-commit` to inspect staged changes and run only the checks that apply:
 
-- **Staged Swift files** (outside `.build/`, `site/`, `docs/`, `demo/` and `.agents/skills/`): lints the exact staged contents in one SwiftFormat invocation for ordinary paths, falling back to stdin for commas or line breaks (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
-- **`Sources/`, `Tests/`, `Package.swift`, `Package.resolved` or root `*.swift`**: runs `script/test` (`swift build --build-tests -Xswiftc -warnings-as-errors` plus sharded tests), and `script/test_portability.py` when `NeonInkDocuments`, `NeonInkCore` or `NeonInkKit` changes.
+- **Staged Swift files** (including `demo/FieldNotesResources.swift`, excluding other `demo/` files, `.build/`, `site/`, `docs/` and `.agents/skills/`): lints the exact staged contents in one SwiftFormat invocation for ordinary paths, falling back to stdin for commas or line breaks (or the whole repo when `.swiftformat` or `script/format.sh` changes), failing fast before running tests.
+- **`Sources/`, `Tests/`, `demo/FieldNotesResources.swift`, `demo/Field Notes/`, `Package.swift`, `Package.resolved` or root `*.swift`**: runs `script/test` (`swift build --build-tests -Xswiftc -warnings-as-errors` plus sharded tests), and `script/test_portability.py` when `NeonInkDocuments`, `NeonInkCore` or `NeonInkKit` changes.
 - **`script/` (excluding `.md`), `.githooks/`, `installer/` or manifests**: runs `python3 -B -m unittest discover -s script`.
-- **Docs, `site/`, `.github/`, `demo/` and `.agents/skills/` only**: skips format and tests immediately.
+- **Docs, `site/`, `.github/`, other `demo/` files and `.agents/skills/` only**: skips format and tests immediately.
 
 Run `script/pre-commit --dry-run` to inspect what would run for currently staged files. Bypass once with `git commit --no-verify` or `NEONINK_SKIP_PRE_COMMIT=1`, or disable with `git config --unset core.hooksPath`.
 

@@ -64,6 +64,21 @@ class PreCommitPlanTests(unittest.TestCase):
             plan = pre_commit.plan_for_entries([entry(p) for p in paths])
             self.assertTrue(plan.is_empty, f"expected empty plan for {paths}, got {plan}")
 
+    def test_bundled_demo_changes_run_app_checks(self) -> None:
+        source = "demo/FieldNotesResources.swift"
+        for change, lint in (
+            (entry(source), (source,)),
+            (entry(source, status="D"), ()),
+            (entry("demo/Field Notes/Iceland/Note.md"), ()),
+            (entry("demo/Field Notes/Exposure.html", status="D"), ()),
+        ):
+            with self.subTest(change=change):
+                plan = pre_commit.plan_for_entries([change])
+                self.assertEqual(plan.format_files, lint)
+                self.assertTrue(plan.run_swift_test)
+                self.assertFalse(plan.run_portability_test)
+                self.assertFalse(plan.run_script_tests)
+
     def test_swift_and_resource_routing(self) -> None:
         # App Swift source -> format staged file + swift test (not portability)
         p1 = pre_commit.plan_for_entries([entry("Sources/NeonInk/AppStore.swift")])

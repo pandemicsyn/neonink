@@ -65,10 +65,11 @@ struct QuickOpenFeedbackChooser: View {
                 Button("Cancel", action: cancel)
                 if issue != nil {
                     Button("Try Again") {
+                        guard !QuickOpenSheet.repeatingKey else { return }
                         inputs = []
                         issue = nil
                         attempt += 1
-                    }
+                    }.keyboardShortcut(.defaultAction)
                 } else if !inputs.isEmpty {
                     Button("Use This Comment") {
                         guard !QuickOpenSheet.repeatingKey else { return }

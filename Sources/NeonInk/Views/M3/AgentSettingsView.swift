@@ -60,7 +60,7 @@ struct AgentSettingsView: View {
             }
         }
         .onAppear { store.refreshMCPAccessState() }
-        .onChange(of: store.libraries.map(\.id)) { _, ids in
+        .onChange(of: store.personalLibraries.map(\.id)) { _, ids in
             if let id = editingSharingLibrary?.id, !ids.contains(id) { editingSharingLibrary = nil }
         }
         .alert("Reset sharing settings?", isPresented: $confirmResetSharing) {
@@ -172,6 +172,7 @@ struct AgentSettingsView: View {
                     .accessibilityFocused($libraryAccessFocused)
                 Spacer()
                 Button("Add Library…", systemImage: "folder.badge.plus") { store.presentAddLibraryPanel() }
+                    .disabled(store.welcomeFlow.setupLibraryID != nil)
             }
             if let error = store.mcpAccessStoreErrorMessage {
                 HStack {
@@ -182,12 +183,12 @@ struct AgentSettingsView: View {
                     }
                 }
             }
-            if store.libraries.isEmpty {
+            if store.personalLibraries.isEmpty {
                 Text("Add a library to choose what to share.").foregroundStyle(.secondary)
             } else {
                 group {
-                    ForEach(store.libraries) { library in
-                        if library.id != store.libraries.first?.id { Divider() }
+                    ForEach(store.personalLibraries) { library in
+                        if library.id != store.personalLibraries.first?.id { Divider() }
                         libraryPermissionRow(library)
                     }
                 }
@@ -215,7 +216,7 @@ struct AgentSettingsView: View {
                 Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 26).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(library.displayName).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
-                    if store.libraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
+                    if store.personalLibraries.contains(where: { $0.id != library.id && $0.displayName == library.displayName }) {
                         Text(library.rootPath).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
                 }.help(library.rootPath)

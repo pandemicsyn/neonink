@@ -65,7 +65,7 @@ package extension SavedSearch {
     var needsIndex: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func connected(_ libraries: [LibraryRecord], offline: Set<UUID>) -> [LibraryRecord] {
-        libraries.filter { !offline.contains($0.id) && (scope.libraryID == nil || scope.libraryID == $0.id) }
+        libraries.filter { !$0.isSample && !offline.contains($0.id) && (scope.libraryID == nil || scope.libraryID == $0.id) }
     }
 
     func members(eligible: Set<DocumentID>, matches: Set<DocumentID>, read: Set<DocumentID>, changed: Set<DocumentID>,

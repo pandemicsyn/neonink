@@ -38,7 +38,7 @@ struct ResearchSettingsView: View {
                                     }
                                 }
                             } message: {
-                                Text("This removes the Exa key, turns off research for all libraries, and clears the spending estimate. The monthly limit will be zero. If library settings can’t be recovered, saving a new key turns on Exa for all libraries. Charges from Exa still apply.")
+                                Text("This removes the Exa key, turns off research for all libraries, and clears the spending estimate. The monthly limit will be zero. If library settings can’t be recovered, saving a new key turns on Exa for all your libraries. Charges from Exa still apply.")
                             }
                     } else if service.hasKey {
                         HStack {
@@ -81,10 +81,10 @@ struct ResearchSettingsView: View {
                     detail("This Mac shares one limit across libraries. We count at least $0.007 per search and $0.001 per preview, even if the request fails. Estimates reset on the first of each month (UTC). Exa’s bill may differ.")
                 }.disabled(service.storageFailed)
                 card("Libraries") {
-                    detail("With a saved key, Exa is on for all current and future libraries unless you turn it off here.")
-                    ForEach(store.libraries) { library in
+                    detail("With a saved key, Exa is on for your current and future libraries unless you turn it off here.")
+                    ForEach(store.personalLibraries) { library in
                         libraryRow(library)
-                        if library.id != store.libraries.last?.id { Divider() }
+                        if library.id != store.personalLibraries.last?.id { Divider() }
                     }
                 }.disabled(!service.hasKey || service.removalFailed || service.changingKey || service.storageFailed)
             }.padding(24)

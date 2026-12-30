@@ -75,33 +75,33 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 
 Press `⌘K` to pick up a recent note or type part of a filename or folder. Press Return to open the selected file, or `⌘Return` to show it in Finder. If you want to find a phrase inside your notes, choose **Search text** below the matches.
 
-- **Take a look first.** Choose **Actions** beside the selected note, or press → at the end of your search. Check the preview, copy a link or add a thought. Review the addition before appending it. Press `⌘Z` in the editor to undo it.
+- **Take a look first.** Choose **Preview** beside the selected note, or press → at the end of your search. Check the preview, copy a link or add a thought. Check the words before adding them. Press `⌘Z` in the editor to undo it.
 - **Link two notes.** In Live or Source, select a few words in a paragraph or place the cursor where the link should go. Press `⌘K`, find the other note and open its actions. Choose **Insert Link…** to preview the change. Links within a library use the file’s relative path. Links between libraries open in Neon Ink.
-- **Catch up.** When an earlier version is available, **Compare with Last Read** shows what changed. You decide whether to approve a change or resolve a comment.
+- **Catch up.** When an earlier version is available, **Compare with Last Read Version** shows what changed. You decide whether to approve a change or resolve a comment.
 - **Jump to a section.** Type `#` followed by part of a heading in the open note. Select the section and press Return.
 - **Find a setting.** Try `>writing` or `>settings`. The `>` shows just the actions, even if you have a note called Settings. Choose a result to open that part of Settings.
-- **Try a different look.** Type `set text to 20 pt` or `>theme`. Use ← and → to preview changes. Choose **Apply** to keep the new look or press Escape to bring the previous one back.
+- **Try a different look.** Type `set text to 20 pt` or `>theme`. Use ← and → to preview changes. Choose **Use Theme** or **Use Text Size** to keep the new look, or press Escape to bring the previous one back.
 
 ### Ask my notes
 
 Press `⌘K` and type `?` followed by a question, such as `? Which ferry did we choose?`. Press Return to look for passages in your saved notes. This search happens on your Mac.
 
-1. Choose **Utility model** in **Settings → Writing**. Pick the service and model you want to use for questions and writing commands, then choose the libraries it can use. You can leave it off and still search, make a checklist or dictate a note.
+1. In **Settings → Writing**, open **Questions and rewrites**. Choose a service, a model and the libraries it can use. You can leave it off and still search, make a checklist or dictate a note.
 2. Choose **Full Passage** to see the exact wording. Uncheck anything you want to leave out. Check the service, model and usage details, then choose **Ask** or press `⌘Return`.
 3. Follow a source link to check the answer. You can copy the answer or preview adding it to the note you’re editing. For a follow-up, find new passages or choose **Use the same passages**. Include the previous answer only if you need it.
 
-Questions use the words you choose to send. If the answer has no sources, try a more specific question. Opening a note or typing in Quick Open never sends your search to the utility model.
+Questions use the words you choose to send. If the answer has no sources, try a more specific question. Your search stays on this Mac until you choose **Ask**.
 
-### Work with selected text or a voice memo
+### Work with selected text or dictation
 
-Select a few lines, press `⌘K` and type `>checklist`. Check the preview, then choose where the result goes. You can replace complete lines in Live or Source, add to the note, create a note, keep a private draft or copy the Markdown. Press `⌘Z` in the editor to undo a replacement or addition.
+Select a few lines, press `⌘K` and type `>checklist`. Check the preview, then choose where the result goes. You can replace complete lines in Live or Source, add to the note, create a note, keep an unsaved note on this Mac or copy the Markdown. Press `⌘Z` in the editor to undo a replacement or addition.
 
-- **Rewrite selection** lets you describe the change. Only the selected words and your request go to the utility model when you choose **Send for Preview**.
-- **Dictate a note** starts with a fresh recording. Use the transcript as it is, make a checklist on your Mac or ask the utility model to pull out decisions and action items. If you send it for formatting, the model gets the transcript and instructions. The open note stays out of that request.
+- **Rewrite selection** lets you describe the change. Choose **Send for Preview** to send only your selected words and request to the service you chose.
+- **Dictate a note** starts with a fresh recording. Use the transcript as it is, make a checklist on your Mac or ask your chosen service to pull out decisions and action items. If you send it for formatting, the model gets the transcript and instructions. The open note stays out of that request.
 
-If you need to leave before you finish a voice memo, choose **Keep Draft** to keep the transcript on your Mac. Look for it at the top of the note list.
+If you need to leave, choose **Keep Transcript**. Your dictated words appear in an unsaved note at the top of the note list. To keep a formatted result, choose **Keep Working** and save or copy the result first.
 
-Choosing a utility model leaves your Autocomplete and Write by Voice choices alone. To change access later, return to **Settings → Writing**.
+You can set up **Questions and rewrites**, **Autocomplete** and **Write by Voice** separately. To change access later, return to **Settings → Writing**.
 
 ### Save a command for next time
 
@@ -115,14 +115,14 @@ If you often copy quotes into the same research note, set it up once.
 You can also start with **New Command** or choose **Save as Command…** from a checklist, rewrite or dictation preview. Neon Ink saves the steps on this Mac. The command doesn’t keep a copy of your selection, recording, transcript or answer.
 
 - **Pick up tomorrow** gathers unfinished tasks from the open note. Like clipping a quote, it works on your Mac with all writing services off.
-- **Wrap up a meeting** starts with a new voice memo. After the meeting, dictate your own recap. Check the transcript and decide whether to send it to the utility model for formatting.
-- **Check my feedback** pairs an open shared comment with the earlier and current passages. Choose **Only the changes** to compare them on your Mac. If you ask the utility model for a second opinion, you can keep its answer in a private draft. Private annotations stay out. You decide when to reply, resolve or approve.
-- **Challenge this plan** asks questions about a selection. **Draft Friday’s update** turns selected notes into a progress report. With **Draft a bug report**, you can describe a problem out loud. Each shows what will go to the utility model before you send it.
+- **Wrap up a meeting** starts a new recording. Dictate a recap after the meeting. Check the transcript and decide whether to send it for formatting.
+- **Check my feedback** pairs an open shared comment with the earlier and current passages. Choose **Only the changes** to compare them on your Mac. If you ask for a second opinion, you can keep the answer in an unsaved note. Private annotations stay out. You decide when to reply, resolve or approve.
+- **Challenge this plan** asks questions about a selection. **Draft Friday’s update** turns selected notes into a progress report. With **Draft a bug report**, you can describe a problem out loud. Each shows what will go to your chosen service before you send it.
 - **Settle in to read** lets you pick a font, text size, theme and sidebar layout for a reading session. End the session to bring back your usual view.
 
 After a model replies, go back to check what you sent. Choose **Back to Result** to see the same answer or **Send Again** to ask for a fresh one. Sending again counts as another request.
 
-If someone edits the destination while you’re looking at a preview, check it again before adding anything. Refreshing the destination for a voice memo keeps the formatted recap. If Neon Ink can’t tell whether a moved or replaced file is still the one you chose, edit the command and choose the note again.
+If someone edits the destination while you’re looking at a preview, check it again before adding anything. Refreshing the destination after dictation keeps the formatted recap. If Neon Ink can’t tell whether a moved or replaced file is still the one you chose, edit the command and choose the note again.
 
 Open **File → Saved Commands → Manage Saved Commands…** to edit, duplicate or delete a command. Deleting a command removes its shortcut and leaves your notes alone.
 
