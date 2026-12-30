@@ -22,7 +22,6 @@ extension AppSceneCoordinator {
             NSApp?.activate()
             store.showsTagBrowser = false
             store.showsGettingStarted = false
-            store.showsSampleQuestion = false
             if url.isFileURL {
                 do { try await openMarkdownFile(url) }
                 catch { NSAlert(error: error).runModal() }

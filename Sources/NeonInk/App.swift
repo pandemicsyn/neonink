@@ -1032,14 +1032,13 @@ struct MainContentView: View {
     @ViewBuilder private var workspace: some View {
         let colors = store.activeColors
 
+        let setupLibrary = store.welcomeFlow.setupLibraryID.flatMap { store.library(for: $0) }
+        let showWelcome = !store.welcomeFlow.isComplete && store.libraries.isEmpty && store.noteDrafts.items.isEmpty &&
+            !store.isSearchSelected && store.currentDocumentID == nil
+
         Group {
-            if let id = store.welcomeFlow.setupLibraryID, let library = store.library(for: id) {
-                WritingSetupView(store: store, library: library, changeFolder: {
-                    store.changeFirstLibrary(id)
-                }, finish: { store.finishWritingSetup(includeSample: $0) }).id(id)
-            } else if !store.welcomeFlow.isComplete && store.libraries.isEmpty && store.noteDrafts.items.isEmpty &&
-                !store.isSearchSelected && store.currentDocumentID == nil {
-                WelcomeView(store: store)
+            if setupLibrary != nil || showWelcome {
+                WelcomeView(store: store, library: setupLibrary)
             } else if store.isDistractionFree {
                 ReaderContainerView(store: store, reviewDraftSession: reviewDraftSession)
             } else {
@@ -1172,11 +1171,6 @@ struct MainContentView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let tour = store.welcomeFlow.tour {
-                FieldNotesGuide(store: store, tour: tour)
-            }
-        }
         .modifier(FieldNotesRecovery(store: store))
         .modifier(LibraryPrompts(store: store))
         .modifier(FolderParentPicker(store: store))
@@ -1253,12 +1247,6 @@ struct MainContentView: View {
         .sheet(isPresented: $store.showsGettingStarted) {
             GettingStartedView(store: store) { presentSettings(tab: .suggestions) }
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
-        }
-        .sheet(isPresented: $store.showsSampleQuestion) {
-            if let tour = store.welcomeFlow.tour {
-                SampleQuestionView(store: store, tour: tour)
-                    .preferredColorScheme(store.preferredSwiftUIColorScheme)
-            }
         }
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp(store: store)

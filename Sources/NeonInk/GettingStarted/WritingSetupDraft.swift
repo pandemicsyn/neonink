@@ -2,8 +2,51 @@ import Foundation
 import NeonInkCore
 import NeonInkKit
 
+extension SuggestionModel {
+    /// Some catalog entries repeat the company name, as in “DeepSeek: DeepSeek Flash Latest”.
+    var setupName: String {
+        guard let separator = name.range(of: ": ") else { return name }
+        let company = name[..<separator.lowerBound]
+        let title = name[separator.upperBound...]
+        return title.hasPrefix(company + " ") ? String(title) : name
+    }
+}
+
+struct WritingSetupService {
+    static let order: [SuggestionServiceKind] = [.codex, .claude, .openRouter]
+
+    static func suggestedModel(_ kind: SuggestionServiceKind) -> String {
+        switch kind {
+        case .codex: "gpt-6-luna"
+        case .claude: "sonnet"
+        case .openRouter: "~deepseek/deepseek-flash-latest"
+        }
+    }
+
+    enum Action: String {
+        case choose = "Choose model…"
+        case addKey = "Add key…"
+        case setUp = "Set up…"
+    }
+
+    let detail: String
+    let action: Action
+
+    static func account(_ status: WritingAccountStatus, for kind: SuggestionServiceKind) -> Self {
+        Self(detail: status.title, action: status.tools(kind).isEmpty ? .setUp : .choose)
+    }
+
+    @MainActor static func openRouter(hasKey: Bool, rejected: Bool, enteredKey: String) -> Self {
+        if rejected { return Self(detail: "Key rejected", action: .setUp) }
+        if hasKey { return Self(detail: "Key saved", action: .choose) }
+        let key = enteredKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return Self(detail: "API key required", action: .addKey) }
+        return Self(detail: "Key entered", action: SuggestionService.isValid(key) ? .choose : .addKey)
+    }
+}
+
 struct WritingSetupDraft {
-    var includeTour = true
+    var includeSample = false
     private(set) var choices: [WritingFeature: WritingChoice] = [:]
     private(set) var key = ""
     private(set) var keyRevision: UUID?
@@ -12,7 +55,6 @@ struct WritingSetupDraft {
         [SuggestionServiceKind.codex, .claude].allSatisfy { (accounts[$0] ?? .checking) != .checking }
     }
 
-    private var lastChoice: WritingChoice?
     var accounts: [SuggestionServiceKind: WritingAccountStatus] = [:]
     private(set) var checkID = UUID()
     private var lastAnnouncement: String?
@@ -40,20 +82,16 @@ struct WritingSetupDraft {
 
     var summary: String {
         guard settled else { return "Checking sign-in… You can skip this step anytime." }
-        let ready = [SuggestionServiceKind.codex, .claude].filter {
-            if case .ready = accounts[$0] { return true }
-            return false
-        }
+        let ready = [SuggestionServiceKind.codex, .claude].filter { !tools($0).isEmpty }
         if !ready.isEmpty {
-            return "You’re signed in to " + ready.map(\.title).joined(separator: " and ") + ". Choose a tool or skip for now."
+            return "You’re signed in to " + ready.map(\.title).joined(separator: " and ") + ". Choose a default model for each tool you’d like to use."
         }
         if accounts[.codex] == .unsupported { return "You’re signed in to Codex, but no supported models are available. Try updating Codex." }
-        return "Choose a tool to get started, or skip for now."
+        return "Choose a default model for each tool you’d like to use. You can also set this up later in Settings → Writing."
     }
 
     var action: String {
-        if choices.isEmpty { return includeTour ? "Skip models and start tour" : "Open without models" }
-        return includeTour ? "Save and start tour" : "Save and open library"
+        choices.isEmpty ? "Open without models" : "Save and open library"
     }
 
     func tools(_ kind: SuggestionServiceKind) -> [String] {
@@ -65,26 +103,39 @@ struct WritingSetupDraft {
         return choice.tool.map(tools(choice.kind).contains) ?? false
     }
 
-    func suggestion(for feature: WritingFeature, savedKey: Bool) -> WritingChoice? {
-        if let selected = choices[feature] { return selected }
+    /// Wait for both checks so the faster account doesn't win. A suggestion
+    /// belongs to the open sheet and never opts this or another tool in.
+    @MainActor
+    func suggestedService(in service: SuggestionService) -> SuggestionServiceKind? {
         guard settled else { return nil }
-        if let lastChoice, available(lastChoice) { return lastChoice }
-        let ready = [SuggestionServiceKind.codex, .claude].filter { !tools($0).isEmpty }
-        guard ready.count + (savedKey ? 1 : 0) == 1 else { return nil }
-        guard let kind = ready.first else { return WritingChoice(kind: .openRouter) }
-        return WritingChoice(kind: kind, tool: tools(kind).first)
+        return WritingSetupService.order.first { kind in
+            if kind == .openRouter {
+                guard !service.changingKey, keyRevision == nil || keyRevision == service.keyRevision else { return false }
+                return WritingSetupService.openRouter(hasKey: service.hasKey, rejected: service.keyRejected, enteredKey: key).action == .choose
+            }
+            return tools(kind).contains(WritingSetupService.suggestedModel(kind))
+        }
+    }
+
+    /// A missing selection can be suggested. A missing *model* in an explicit
+    /// selection must be replaced by the person who chose it.
+    func modelChoice(for kind: SuggestionServiceKind, selected: WritingChoice?, catalog: [SuggestionModel] = []) -> WritingChoice {
+        let suggested = WritingSetupService.suggestedModel(kind)
+        var choice = selected ?? WritingChoice(kind: kind)
+        if kind == .openRouter {
+            let id = selected == nil ? suggested : selected?.model?.id
+            choice.model = catalog.first { $0.id == id }
+        } else if selected == nil {
+            choice.tool = tools(kind).first { $0 == suggested }
+        }
+        return choice
     }
 
     mutating func stage(_ choice: WritingChoice?, for feature: WritingFeature, key: String = "", keyRevision: UUID? = nil) {
         choices[feature] = choice
-        if let choice {
-            lastChoice = choice
-            if choice.kind == .openRouter {
-                self.key = key
-                if self.keyRevision == nil { self.keyRevision = keyRevision }
-            }
-        } else if let lastChoice, !choices.values.contains(lastChoice) {
-            self.lastChoice = choices[.utility] ?? choices[.autocomplete] ?? choices[.voice]
+        if choice?.kind == .openRouter {
+            self.key = key
+            if self.keyRevision == nil { self.keyRevision = keyRevision }
         }
         if !hasRouter {
             self.key = ""

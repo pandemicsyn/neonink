@@ -2,6 +2,12 @@ import NeonInkCore
 import NeonInkKit
 import SwiftUI
 
+extension WritingFeature {
+    var setupPurpose: String {
+        self == .utility ? "Ask about your notes or rewrite a passage with ⌘K." : description
+    }
+}
+
 @MainActor
 enum WritingSetupStyle {
     static let navy = Color(red: 0.067, green: 0.071, blue: 0.106)
@@ -18,21 +24,21 @@ enum WritingSetupStyle {
 struct WritingSetupView: View {
     let store: AppStore
     let library: LibraryRecord
+    let motionAvailable: Bool
     let changeFolder: () -> Void
     let finish: (Bool) -> Void
     let probe: @Sendable (SuggestionServiceKind) async -> WritingAccountStatus
 
-    init(store: AppStore, library: LibraryRecord, changeFolder: @escaping () -> Void, finish: @escaping (Bool) -> Void,
+    init(store: AppStore, library: LibraryRecord, motionAvailable: Bool, changeFolder: @escaping () -> Void, finish: @escaping (Bool) -> Void,
          probe: @escaping @Sendable (SuggestionServiceKind) async -> WritingAccountStatus = WritingAccountProbe.check) {
         self.store = store
         self.library = library
+        self.motionAvailable = motionAvailable
         self.changeFolder = changeFolder
         self.finish = finish
         self.probe = probe
     }
 
-    @AppStorage("NeonInk.welcomeMuted") private var muted = false
-    @State private var music = WelcomeMusic()
     @State private var draft = WritingSetupDraft()
     @State private var editing: WritingFeature?
     @State private var saving = false
@@ -53,9 +59,9 @@ struct WritingSetupView: View {
                         .padding(.vertical, 18)
                         .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
+                .background(WritingSetupStyle.navy)
             }
         }
-        .background(WritingSetupStyle.navy)
         .foregroundStyle(.white)
         .tint(accent)
         .disabled(saving)
@@ -66,8 +72,6 @@ struct WritingSetupView: View {
         .environment(\.colorScheme, .dark)
         .task(id: draft.checkID) { await check(.codex) }
         .task(id: draft.checkID) { await check(.claude) }
-        .onDisappear { music.stop(fade: true) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in music.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in draft.recheck() }
     }
 
@@ -80,10 +84,7 @@ struct WritingSetupView: View {
 
     private func hero(_ size: CGSize) -> some View {
         ZStack {
-            AuroraLandscape(paused: true)
-                .frame(width: size.height * 1.35, height: size.height)
-                .overlay(LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .center, endPoint: .bottom))
-                .frame(width: size.width / 3).clipped()
+            LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .center, endPoint: .bottom)
             VStack(spacing: 9) {
                 Image(systemName: "folder").font(.system(size: 34, weight: .light))
                     .foregroundStyle(accent).accessibilityHidden(true)
@@ -97,19 +98,9 @@ struct WritingSetupView: View {
             .offset(y: -size.height * 0.09)
         }
         .overlay(alignment: .bottomLeading) {
-            if let url = WelcomeResources.soundtrack {
-                HStack {
-                    if music.failed {
-                        Text("Music unavailable")
-                    } else if !muted && !music.isPlaying {
-                        Button("Replay", systemImage: "play") { music.toggle(url) }
-                    }
-                    Button(muted ? "Unmute music" : "Mute music", systemImage: muted ? "speaker.slash" : "speaker.wave.2") {
-                        muted.toggle()
-                        if muted { music.stop() } else { music.toggle(url) }
-                    }
-                }
-                .buttonStyle(.plain).font(.callout).padding(18)
+            if motionAvailable {
+                WelcomeMotionButton(flow: store.welcomeFlow)
+                    .buttonStyle(.plain).font(.callout).padding(18)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -138,15 +129,15 @@ struct WritingSetupView: View {
             Text(configured ? "Skipping keeps your current settings. You can change them in Settings → Writing." : draft.summary).font(.system(size: 13.5)).foregroundStyle(detail).padding(.top, 5)
                 .padding(.bottom, compact ? 14 : 20)
             Divider()
-            row(.utility, "text.bubble", accent, "Ask about your notes or rework a passage in ⌘K.", compact)
-            row(.autocomplete, "text.append", Color(red: 0.59, green: 0.75, blue: 1), "Suggest the next few words as you type.", compact)
-            row(.voice, "waveform", Color(red: 0.84, green: 0.67, blue: 1), "Edit an open note by speaking.", compact)
+            row(.utility, "text.bubble", accent, compact)
+            row(.autocomplete, "text.append", Color(red: 0.59, green: 0.75, blue: 1), compact)
+            row(.voice, "waveform", Color(red: 0.84, green: 0.67, blue: 1), compact)
             Label("Dictation works on this Mac without a service.", systemImage: "mic")
                 .foregroundStyle(detail).padding(.top, 11)
-            Toggle(isOn: $draft.includeTour) {
+            Toggle(isOn: $draft.includeSample) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Add Field Notes for a two-step tour").fontWeight(.semibold)
-                    Text("A separate sample library. Hide it anytime.").foregroundStyle(detail)
+                    Text("Add Field Notes to the sidebar").fontWeight(.semibold)
+                    Text("A sample library to explore alongside your notes.").foregroundStyle(detail)
                 }
                 .padding(.leading, 5)
             }
@@ -165,11 +156,10 @@ struct WritingSetupView: View {
                 Spacer(minLength: 0)
                 if saving { ProgressView().controlSize(.small) }
                 if !draft.choices.isEmpty {
-                    Button(configured ? "Skip changes" : "Skip models") { finish(draft.includeTour) }.buttonStyle(.plain).foregroundStyle(detail)
+                    Button(configured ? "Skip changes" : "Skip models") { finish(draft.includeSample) }.buttonStyle(.plain).foregroundStyle(detail)
                 }
                 Button(action: save) {
-                    WritingSetupStyle.action(configured && draft.choices.isEmpty
-                        ? (draft.includeTour ? "Start tour" : "Open library") : draft.action)
+                    WritingSetupStyle.action(configured && draft.choices.isEmpty ? "Open library" : draft.action)
                 }
                 .buttonStyle(.plain).keyboardShortcut(.defaultAction)
                 .disabled(!draft.choices.values.allSatisfy(draft.available))
@@ -178,7 +168,7 @@ struct WritingSetupView: View {
         }
     }
 
-    private func row(_ feature: WritingFeature, _ icon: String, _ color: Color, _ subtitle: String, _ compact: Bool) -> some View {
+    private func row(_ feature: WritingFeature, _ icon: String, _ color: Color, _ compact: Bool) -> some View {
         let choice = draft.choices[feature]
         let current = draft.configured(feature, in: store.suggestionService, library: library)
         return VStack(spacing: 0) {
@@ -192,7 +182,7 @@ struct WritingSetupView: View {
                         Text(feature.title).font(.system(size: 14, weight: .semibold))
                         if let choice {
                             if draft.available(choice) {
-                                Text("\(choice.kind.title) · \(choice.name)").foregroundStyle(accent).lineLimit(2)
+                                Text("\(choice.kind.title) · \(choice.model?.setupName ?? choice.name)").foregroundStyle(accent).lineLimit(2)
                             } else if (draft.accounts[choice.kind] ?? .checking) == .checking {
                                 Text("Checking \(choice.kind.title)…").foregroundStyle(detail)
                             } else {
@@ -200,9 +190,9 @@ struct WritingSetupView: View {
                             }
                         }
                         if let current {
-                            Text("\(choice == nil ? "" : "Current · ")\(current.kind.title) · \(current.name)").foregroundStyle(detail).lineLimit(2)
+                            Text("\(choice == nil ? "" : "Current · ")\(current.kind.title) · \(current.model?.setupName ?? current.name)").foregroundStyle(detail).lineLimit(2)
                         } else if choice == nil {
-                            Text(subtitle).foregroundStyle(detail)
+                            Text(feature.setupPurpose).foregroundStyle(detail)
                         }
                     }
                     Spacer(minLength: 0)
@@ -221,14 +211,14 @@ struct WritingSetupView: View {
 
     private func save() {
         guard !saving, draft.choices.values.allSatisfy(draft.available) else { return }
-        guard !draft.choices.isEmpty else { return finish(draft.includeTour) }
+        guard !draft.choices.isEmpty else { return finish(draft.includeSample) }
         saving = true
         failure = nil
         Task {
             defer { saving = false }
             do {
                 try await draft.save(to: store.suggestionService, library: library)
-                finish(draft.includeTour)
+                finish(draft.includeSample)
             } catch {
                 failure = error.localizedDescription
                 AccessibilityNotification.Announcement(error.localizedDescription).post()

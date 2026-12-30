@@ -2,9 +2,11 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 17](docs/releases.md#10-beta-17)** brings the Neon Ink drop to your menu bar when the [agent server](docs/mcp.md#set-up-access) is on. Click it to open your **Inbox** or pause agent access.
+**[1.0 beta 18](docs/releases.md#10-beta-18)** can suggest a model for each writing tool during [setup](docs/install.md#choose-your-models). Choose the tools you want or go straight to your notes. You can explore the Field Notes sample library at your own pace.
 
-[1.0 beta 16](docs/releases.md#10-beta-16) expanded [Quick Open](#13-quick-open-and-saved-commands). Press ⌘K to preview a note, change a setting, ask about a passage or run a command you’ve saved. The optional [Field Notes tour](docs/install.md#try-quick-open-with-field-notes) shows you how to find a note and follow a sample answer back to its source.
+[1.0 beta 17](docs/releases.md#10-beta-17) added the Neon Ink drop to your menu bar when the [agent server](docs/mcp.md#set-up-access) is on. Click it to open your **Inbox** or pause agent access.
+
+[1.0 beta 16](docs/releases.md#10-beta-16) expanded [Quick Open](#13-quick-open-and-saved-commands). Press ⌘K to preview a note, change a setting, ask about a passage or run a command you’ve saved.
 
 [1.0 beta 15](docs/releases.md#10-beta-15) added dictation, voice edits, writing suggestions and usage history. Agents can move and rename Markdown notes in shared writable libraries after a preview.
 
@@ -282,7 +284,7 @@ Start after more hands-on testing of dictation and voice editing.
 
 ## 13. Quick Open and saved commands
 
-Press **⌘K** to find a note, act on a passage or change how you read. Once you’ve done something worth repeating, give it a name. Try the [two interactive studies](docs/design/command-palette/README.md) or follow the [milestone on GitHub](https://github.com/pandemicsyn/neonink/milestone/1).
+Press **⌘K** to find a note, act on a passage or change how you read. Once you’ve done something worth repeating, give it a name. Try the [interactive studies](docs/design/command-palette/README.md) or follow the [milestone on GitHub](https://github.com/pandemicsyn/neonink/milestone/1).
 
 ### Find notes, actions and settings
 
@@ -293,7 +295,7 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 ### Get started with your own library
 
 - [x] Pick a personal folder first. Offer optional writing tools, check Claude Code and Codex sign-in without sending notes and keep each choice independent.
-- [x] Offer [Field Notes](docs/install.md#try-quick-open-with-field-notes) as a separate sample. Use ⌘K to find a note and follow a source in a prepared answer. Let people skip, hide the sample without deleting edits and replay from Help.
+- [x] Offer [Field Notes](docs/install.md#try-quick-open-with-field-notes) as an optional sample library alongside personal notes. Let people add it during setup or from Help and hide it without deleting saved edits.
 
 ### Ask about notes and work with selected words
 

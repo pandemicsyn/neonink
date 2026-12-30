@@ -15,26 +15,15 @@ final class WelcomeFlowTests: XCTestCase {
         AppStore(persistence: persistence, autoLaunchRestore: false, currentAppVersion: nil)
     }
 
-    func testNavigationAndInterruptedSetup() throws {
+    func testInvalidFolderLeavesWelcomeOpenOnRelaunch() throws {
         let persistence = try makePersistence()
         let store = launch(persistence)
-        let flow = store.welcomeFlow
-        XCTAssertEqual(flow.step, .welcome)
-        XCTAssertFalse(flow.canGoBack)
-        flow.previewThemes()
-        XCTAssertEqual(flow.step, .appearance)
-        XCTAssertTrue(flow.canGoBack)
         XCTAssertNil(store.addLibrary(url: persistence.fileURL))
-        XCTAssertEqual(flow.step, .appearance)
-        flow.back()
-        XCTAssertEqual(flow.step, .welcome)
-        // Quit partway through, so neither a missing file nor a restored step can pass.
-        flow.previewThemes()
-        XCTAssertEqual(flow.step, .appearance)
+        XCTAssertFalse(store.welcomeFlow.isComplete)
         store.saveImmediately()
         guard case .loaded(let saved) = persistence.loadResult() else { return XCTFail("The workspace wasn’t saved") }
         XCTAssertEqual(saved.welcomeCompleted, false)
-        XCTAssertEqual(launch(persistence).welcomeFlow.step, .welcome)
+        XCTAssertFalse(launch(persistence).welcomeFlow.isComplete)
     }
 
     func testCompletionSurvivesRelaunchWithoutAddingLibraries() throws {
@@ -44,10 +33,19 @@ final class WelcomeFlowTests: XCTestCase {
         let restored = launch(persistence)
         XCTAssertTrue(restored.libraries.isEmpty)
         XCTAssertNil(restored.currentDocumentID)
-        restored.welcomeFlow.back()
         XCTAssertTrue(restored.welcomeFlow.isComplete)
-        XCTAssertFalse(restored.welcomeFlow.canGoBack)
-        XCTAssertEqual(launch(try makePersistence()).welcomeFlow.step, .welcome)
+        XCTAssertFalse(launch(try makePersistence()).welcomeFlow.isComplete)
+    }
+
+    func testMotionPauseSurvivesModelSetupAndChangingFolders() {
+        let flow = WelcomeFlow(isComplete: false)
+        XCTAssertFalse(flow.motionPaused)
+        flow.motionPaused = true
+        flow.setupLibraryID = UUID()
+        flow.complete()
+        XCTAssertTrue(flow.motionPaused)
+        flow.chooseAgain()
+        XCTAssertTrue(flow.motionPaused)
     }
 
     func testNewWorkspaceStartsWithNoGrantsAndLeavesOlderDraftsAndNotesAlone() async throws {
@@ -84,7 +82,7 @@ final class WelcomeFlowTests: XCTestCase {
         let store = launch(persistence)
         defer { store.shutdownMonitoring() }
         XCTAssertNil(store.workspaceError)
-        XCTAssertEqual(store.welcomeFlow.step, .welcome)
+        XCTAssertFalse(store.welcomeFlow.isComplete)
         XCTAssertTrue(store.libraries.isEmpty)
         XCTAssertTrue(store.noteDrafts.items.isEmpty)
         XCTAssertNil(store.noteDrafts.launchNotice)
@@ -171,13 +169,13 @@ final class WelcomeFlowTests: XCTestCase {
         """#.utf8)
     }
 
-    func testPreTourEmptyWorkspaceBypassesSetup() throws {
+    func testLegacyEmptyWorkspaceBypassesSetup() throws {
         let persistence = try makePersistence()
         try persistence.save(AppStateSnapshot())
         XCTAssertTrue(launch(persistence).welcomeFlow.isComplete)
     }
 
-    func testRemovingLastFolderDoesNotReplayTour() async throws {
+    func testRemovingLastFolderDoesNotReplayWelcome() async throws {
         let persistence = try makePersistence()
         let root = try makePersistence().fileURL.deletingLastPathComponent()
         let store = launch(persistence)

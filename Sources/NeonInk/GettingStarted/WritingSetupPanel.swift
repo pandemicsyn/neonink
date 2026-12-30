@@ -9,7 +9,8 @@ struct WritingSetupPanel: View {
     @Binding var draft: WritingSetupDraft
     let retry: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var choice: WritingChoice?
+    @State private var selectedService: SuggestionServiceKind?
+    @State private var selections: [SuggestionServiceKind: WritingChoice] = [:]
     @State private var key = ""
     @State private var catalog: [SuggestionModel] = []
     @State private var failed = false
@@ -22,22 +23,36 @@ struct WritingSetupPanel: View {
     @State private var query = ""
 
     private var savedKey: Bool { service.hasKey && !service.keyRejected }
-    private var kinds: [SuggestionServiceKind] { [.codex, .claude, .openRouter] }
+    private var suggestedService: SuggestionServiceKind? { draft.suggestedService(in: service) }
+
+    private var choice: WritingChoice? {
+        guard let kind = selectedService else { return nil }
+        return draft.modelChoice(for: kind, selected: selections[kind], catalog: catalog)
+    }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            content.fixedSize(horizontal: false, vertical: true)
-            ScrollView { content }
+        VStack(spacing: 16) {
+            ViewThatFits(in: .vertical) {
+                content.fixedSize(horizontal: false, vertical: true)
+                ScrollView { content }
+            }
+            actions
         }
+        .padding(24)
         .frame(width: 460)
-        .frame(maxHeight: 430)
+        .frame(maxHeight: 520)
         .background(WritingSetupStyle.navy)
         .tint(WritingSetupStyle.mint)
         .onAppear {
             guard !initialized else { return }
             initialized = true
             keyRevision = draft.keyRevision ?? service.keyRevision
-            choice = draft.suggestion(for: feature, savedKey: savedKey)
+            if let staged = draft.choices[feature] {
+                selections[staged.kind] = staged
+                selectedService = staged.kind
+            } else {
+                selectedService = suggestedService
+            }
             key = draft.key
         }
         .onChange(of: service.keyRevision) { _, revision in
@@ -47,23 +62,26 @@ struct WritingSetupPanel: View {
             keyRevision = revision
             key = ""
         }
-        .onChange(of: draft.settled) { _, settled in
-            if settled, choice == nil { choice = draft.suggestion(for: feature, savedKey: savedKey) }
+        .onChange(of: suggestedService) { _, suggestion in
+            if selectedService == nil { selectedService = suggestion }
         }
         .environment(\.colorScheme, .dark)
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(feature.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(feature.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(feature.setupPurpose).foregroundStyle(.secondary)
+            }
             Label(feature.isVoice ? "In your own libraries" : "Your library · \(library.displayName)",
                   systemImage: feature.isVoice ? "doc" : "folder")
                 .foregroundStyle(.secondary).lineLimit(2).help(feature.isVoice ? "Your own libraries" : library.displayName)
             if let choice {
                 field("Service") {
-                    Picker("Service", selection: Binding(get: { choice.kind }, set: select)) {
-                        ForEach(kinds, id: \.self) { kind in
-                            Text("\(kind.title) · \(status(kind))").tag(kind)
+                    Picker("Service", selection: Binding(get: { choice.kind }, set: { selectedService = $0 })) {
+                        ForEach(WritingSetupService.order, id: \.self) { kind in
+                            Text("\(kind.title) · \(option(kind).detail)").tag(kind)
                         }
                     }.labelsHidden()
                 }
@@ -76,50 +94,67 @@ struct WritingSetupPanel: View {
             } else {
                 Text("Choose a service").font(.headline)
                 VStack(spacing: 0) {
-                    ForEach(kinds, id: \.self) { kind in
+                    ForEach(WritingSetupService.order, id: \.self) { kind in
                         Divider()
-                        Button {
-                            select(kind)
-                        } label: {
-                            HStack {
-                                Text(kind.title).fontWeight(.medium)
-                                Spacer()
-                                Text(status(kind)).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                            }
-                            .padding(.vertical, 12).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        serviceRow(kind)
                     }
                 }
             }
             DisclosureGroup("Help me choose", isExpanded: $showingHelp) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Autocomplete works best with a fast model that can keep up as you type.")
-                    Text("A smaller model can answer a short question or rewrite a sentence.")
-                    Text("For Write by Voice, choose a model that can work with the whole note.")
+                    switch feature {
+                    case .autocomplete: Text("Choose a fast model that can keep up as you type.")
+                    case .utility: Text("A smaller model can answer a short question or rewrite a sentence.")
+                    case .voice: Text("Choose a model that can work with your whole note.")
+                    }
                     Text("Change models anytime in Settings → Writing.")
                 }.foregroundStyle(.secondary).padding(.top, 6)
             }
-            HStack {
-                if draft.choices[feature] != nil {
-                    Button("Clear choice") {
-                        draft.stage(nil, for: feature)
-                        dismiss()
-                    }.buttonStyle(.link)
-                }
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if let choice, canUse(choice) {
-                    Button {
-                        draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision)
-                        dismiss()
-                    } label: { WritingSetupStyle.action("Use model") }
-                        .buttonStyle(.plain).keyboardShortcut(.defaultAction)
-                }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var actions: some View {
+        HStack {
+            if draft.choices[feature] != nil {
+                Button("Clear choice") {
+                    draft.stage(nil, for: feature)
+                    dismiss()
+                }.buttonStyle(.link)
+            }
+            Spacer()
+            Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            if let choice {
+                Button {
+                    draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision)
+                    dismiss()
+                } label: { WritingSetupStyle.action("Use model") }
+                    .buttonStyle(.plain).keyboardShortcut(.defaultAction)
+                    .disabled(!canUse(choice))
             }
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func serviceRow(_ kind: SuggestionServiceKind) -> some View {
+        let service = option(kind)
+        let ready = service.action == .choose
+        return Button { selectedService = kind } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(kind.title).fontWeight(.medium)
+                    Text(service.detail).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(service.action.rawValue).fontWeight(.medium).fixedSize()
+                    .foregroundStyle(ready ? WritingSetupStyle.mint : .white)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .background(ready ? WritingSetupStyle.mint.opacity(0.11) : .white.opacity(0.075),
+                                in: .rect(cornerRadius: 7))
+            }
+            .padding(.vertical, 10).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(kind.title), \(service.detail), \(service.action.rawValue)")
     }
 
     private func field(_ title: String, @ViewBuilder control: () -> some View) -> some View {
@@ -129,16 +164,21 @@ struct WritingSetupPanel: View {
         }
     }
 
-    private func select(_ kind: SuggestionServiceKind) {
-        guard choice?.kind != kind else { return }
-        choice = WritingChoice(kind: kind, tool: draft.tools(kind).first)
-        if kind != .openRouter && draft.tools(kind).isEmpty { choice?.tool = nil }
+    private func modelField(@ViewBuilder control: () -> some View) -> some View {
+        field("Model") {
+            HStack {
+                control()
+                if let choice, draft.available(choice), (choice.tool ?? choice.model?.id) == WritingSetupService.suggestedModel(choice.kind) {
+                    Text("Suggested").font(.callout).foregroundStyle(WritingSetupStyle.mint).fixedSize()
+                }
+            }
+        }
     }
 
     private func canUse(_ choice: WritingChoice) -> Bool {
         guard draft.available(choice) else { return false }
         if choice.kind != .openRouter { return true }
-        return service.keyRevision == keyRevision && (savedKey || (!service.hasKey && validKey))
+        return !service.changingKey && !service.keyRejected && service.keyRevision == keyRevision && (savedKey || (!service.hasKey && validKey))
             && catalog.contains { $0.id == choice.model?.id }
     }
 
@@ -146,13 +186,11 @@ struct WritingSetupPanel: View {
         SuggestionService.isValid(key.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    private func status(_ kind: SuggestionServiceKind) -> String {
+    private func option(_ kind: SuggestionServiceKind) -> WritingSetupService {
         if kind == .openRouter {
-            if service.keyRejected { return "Key rejected" }
-            if savedKey { return "Key saved" }
-            return key.isEmpty ? "Add key" : "Key entered"
+            return .openRouter(hasKey: service.hasKey, rejected: service.keyRejected, enteredKey: key)
         }
-        return (draft.accounts[kind] ?? .checking).title
+        return .account(draft.accounts[kind] ?? .checking, for: kind)
     }
 
     @ViewBuilder private func account(_ kind: SuggestionServiceKind) -> some View {
@@ -161,7 +199,9 @@ struct WritingSetupPanel: View {
         if models.isEmpty {
             WritingAccountHelp(kind: kind, status: status, retry: retry).id(kind)
         } else {
-            field("Model") { WritingModelPicker(kind: kind, models: models, choice: $choice) }
+            modelField {
+                WritingModelPicker(kind: kind, models: models, choice: Binding(get: { choice }, set: { selections[kind] = $0 }))
+            }
         }
     }
 
@@ -176,7 +216,7 @@ struct WritingSetupPanel: View {
                 if !key.isEmpty && !validKey {
                     Text("Check the key for spaces or missing characters.").foregroundStyle(.orange)
                 } else {
-                    Text("Saving stores this key in Keychain. Changing it here changes it for all your OpenRouter choices.").foregroundStyle(.secondary)
+                    Text("Saving adds this key to Keychain for all your OpenRouter tools.").foregroundStyle(.secondary)
                 }
             }
             VStack(alignment: .leading) {
@@ -185,18 +225,18 @@ struct WritingSetupPanel: View {
                 } else if catalog.isEmpty {
                     Text("Loading OpenRouter’s public model list…").foregroundStyle(.secondary)
                 } else {
-                    field("Model") {
+                    modelField {
                         Button {
                             query = ""
                             showingModels = true
                         } label: {
                             HStack {
-                                Text(choice?.model?.name ?? "Choose a model…").lineLimit(1)
+                                Text(choice?.model?.setupName ?? "Choose a model…").lineLimit(1).help(choice?.model?.name ?? "Choose a model")
                                 Spacer()
                                 Image(systemName: "chevron.up.chevron.down")
                             }
                         }
-                        .accessibilityLabel("Model, \(choice?.model?.name ?? "Choose a model")")
+                        .accessibilityLabel("Model, \(choice?.model?.setupName ?? "Choose a model")")
                         .popover(isPresented: $showingModels) { modelList }
                     }
                     if let model = choice?.model {
@@ -215,7 +255,6 @@ struct WritingSetupPanel: View {
                     AccessibilityNotification.Announcement("Couldn’t load OpenRouter models. Try again.").post()
                     return
                 }
-                if let id = choice?.model?.id { choice?.model = catalog.first { $0.id == id } }
             }
         }
     }
@@ -229,11 +268,11 @@ struct WritingSetupPanel: View {
             TextField("Search models", text: $query).textFieldStyle(.roundedBorder)
             List(matches) { model in
                 Button {
-                    choice?.model = model
+                    selections[.openRouter] = WritingChoice(kind: .openRouter, model: model)
                     showingModels = false
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.name)
+                        Text(model.setupName)
                         Text(model.setupPricing(autocomplete: feature == .autocomplete)).font(.callout).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -244,20 +283,18 @@ struct WritingSetupPanel: View {
     }
 
     private func disclosure(_ choice: WritingChoice) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            if draft.choices[feature] == nil && draft.choices.values.contains(choice) {
-                Text("You chose this model for another tool. You can change it here.").foregroundStyle(.secondary)
-            }
+        let recipient = choice.kind == .openRouter ? "OpenRouter and your model’s provider" : choice.recipient
+        return VStack(alignment: .leading, spacing: 9) {
             switch feature {
             case .utility:
-                Text("You’ll review your request and the text you choose before sending them to \(choice.recipient).")
+                Text("You’ll review your request and selected text before sending them to \(recipient).")
             case .autocomplete:
                 Text(choice.kind.disclosure)
             case .voice:
-                Text("When you finish speaking, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(choice.recipient). Audio stays on this Mac. Write by Voice becomes your default voice shortcut.")
+                Text("When you finish speaking, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(recipient). Audio stays on this Mac. Write by Voice becomes your default voice shortcut.")
             }
             switch choice.kind {
-            case .openRouter: Text("You may be charged for each request, even if you cancel. Faster providers can cost more.")
+            case .openRouter: Text("Prices can vary. You may still pay for requests you cancel.")
             case .codex: Text("ChatGPT plan limits apply.")
             case .claude: Text("Claude plan limits apply.")
             }
