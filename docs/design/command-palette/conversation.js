@@ -39,13 +39,15 @@ const shots = {
 const scenes = [
   ['ask', 'Ask', 'ask', 'Start with the answer', 'Open a source to check a detail. Try a follow-up, then use the microphone to turn the answer into an edit. This example starts with permission to search the Iceland library.', [['start', 'Start at ⌘K'], ['manual', 'Choose passages'], ['missing', 'No evidence']]],
   ['inspector', 'Inspector', 'pane', 'Keep your place', 'The question stays beside the exact passage you opened. Switch sources, then return to the journal. The smaller layout gives each side its own turn.', [['source:plan', 'Shoot plan'], ['source:log', 'Night watch'], ['backToAsk', 'Back to ⌘K']]],
-  ['voice', 'Voice', 'sound', 'Say what comes next', '“It” means the frame you just chose. Speak a follow-up or start in the editor. Only the transcript joins the conversation. Local dictation stays available in the same place.', [['mic', 'Follow-up'], ['standalone', 'From the editor'], ['local', 'Dictate locally']]],
+  ['voice', 'Voice', 'sound', 'Say what comes next', '“It” means the frame you just chose. Speak a follow-up or start in the editor. Only the transcript joins the conversation. Local dictation stays available in the same place.', [['scene:voice', 'Follow-up'], ['standalone', 'From the editor'], ['local', 'Dictate locally']]],
   ['photo', 'Photo', 'photo', 'Ask only when it matters', 'Two versions match. Pick the one you meant or continue without it. Both thumbnails stay on the Mac. Neon Ink can build the image link from your choice.', [['scene:photo', 'Two matches'], ['noPhoto', 'Skip the photo']]],
   ['review', 'Review', 'write', 'Read the change in place', 'Check the exact destination, image and link. Nothing changes until you apply. If the note has changed since the preview, compare again. One Undo takes back the insertion.', [['scene:review', 'Preview'], ['changed', 'A newer edit'], ['offline', 'Access paused']]],
   ['reuse', 'Reuse', 'save', 'Keep the steps', 'Name a command, then try it on a different frame. The new selection supplies the caption, photo and source. Each run asks for its own access and ends at a preview.', [['scene:reuse', 'Name the command'], ['replay', 'Try frame 29']]],
 ];
 
 let s;
+let book;
+let parked;
 let generation = 0;
 let command = '';
 const service = 'Codex · GPT-6 Luna';
@@ -55,11 +57,13 @@ function fresh() {
   return {
     view: 'ask', doc: 'journal', home: 'journal', dock: false, sources: ['plan', 'log'],
     thread: [pair()], text: '', access: 'library', frame: 17, crop: 'wide',
-    prints: [], updated: false, markup: false, input: request, origin: 'ask',
+    markup: false, input: request, origin: 'ask',
   };
 }
 
 function scene(name) {
+  book = { prints: [], updated: false, localText: '', offsets: {} };
+  parked = null;
   s = fresh();
   switch (name) {
     case 'start':
@@ -90,8 +94,8 @@ function scene(name) {
     case 'reuse':
       s.doc = 'list';
       s.view = name;
-      s.updated = name === 'changed';
-      if (name === 'reuse') s.prints.push({ number: 17, crop: 'wide' });
+      book.updated = name === 'changed';
+      if (name === 'reuse') book.prints.push({ number: 17, crop: 'wide' });
       if (name === 'offline') endAccess();
       break;
   }
@@ -148,8 +152,8 @@ function reader() {
     const adding = ['review', 'changed'].includes(s.view);
     return `<article class="page prints"><h2>Print list</h2>
       <p>Small prints for the winter show. Leave a white border on each.</p>
-      ${s.updated ? '<p class="retained">Mara added a second print for the lobby.</p>' : ''}
-      ${s.prints.map(({ number, crop }) => '<div class="inserted">' + entry(number, crop) + '</div>').join('')}
+      ${book.updated ? '<p class="retained">Mara added a second print for the lobby.</p>' : ''}
+      ${book.prints.map(({ number, crop }) => '<div class="inserted">' + entry(number, crop) + '</div>').join('')}
       ${adding ? `<div class="proposed"><div class="addition">${ic('add')} Proposed addition</div>
          ${entry(s.frame, s.crop, true)}</div>` : ''}
     </article>`;
@@ -161,20 +165,24 @@ function reader() {
     <h2>${title[s.doc]}</h2>
     ${journal ? `<p>The ice turned blue before the sky did. We walked down to the south shore, where the two peaks frame a low pass.</p>
       <h3>After midnight</h3><p>We switched off our headlamps. A ribbon of green light stretched over the ridge and folded back on itself.</p>
-      ${s.localText ? `<p class="dictated">${esc(s.localText)}</p>` : ''}` :
+      ${book.localText ? `<p class="dictated">${esc(book.localText)}</p>` : ''}` :
       `<p>${log ? 'A faint stripe of light appeared above the west peak. We started with the longer lens.' :
         'From the south shore the peaks line up. Set the tripod low enough to catch both ridges in the water.'}</p>
       <h3>${log ? 'The midnight exposure' : 'For the center print'}</h3>
       <p><mark>${excerpts[s.doc]}</mark></p>
-      <p>${log ? 'The five-second exposure picked up the last reflection below the east peak.' :
+      <p>${log ? 'Frame 29 · Still water. The last reflection under the east peak.' :
         'Leave a white border and check the crop against the smaller print.'}</p>
       ${imageForShot('wide', 17)}`}
   </article>`;
 }
 
+function canOpenQuick() {
+  return !s.peek && ['ask', 'read', 'saved', 'applied'].includes(s.view);
+}
+
 function chrome() {
   const active = s.view === 'ask' && s.dock;
-  const canMove = !s.peek && ['ask', 'read'].includes(s.view);
+  const canMove = canOpenQuick();
   return `<header class="toolbar">
     <div class="tools"><span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
       ${active && s.doc !== s.home ? icon('backToAsk', 'back', 'Return to ' + title[s.home]) : ''}</div>
@@ -241,12 +249,12 @@ function quick() {
     <div class="bar">${ic('find')}<input id="find" value="" aria-label="Quick Open" placeholder="Find a note or type ? to ask" autocomplete="off">
       ${icon('dismiss', 'close', 'Close Quick Open')}</div>
     <div class="list" id="matches">${matches('')}</div>
-    <div class="bottom">${ic('lock')} Search stays on this Mac.</div>
+    <div class="bottom" id="searchHint">${ic('lock')} Search stays on this Mac.</div>
   </section>`;
 }
 
 function matches(value) {
-  const ask = value.startsWith('?');
+  const ask = value.trimStart().startsWith('?');
   const items = [];
   if (!ask) {
     if (command && command.toLowerCase().includes(value.toLowerCase())) {
@@ -257,8 +265,15 @@ function matches(value) {
         items.push(btn('note:' + id, ic('paper') + name + flex + '<small>Iceland</small>', 'result'));
     }
   }
-  const q = value.replace(/^\?/, '').trim();
+  const q = value.trimStart().replace(/^\?/, '').trim();
   const label = q ? 'Ask “' + esc(q) + '”' : 'Ask my notes';
+  const hint = $('searchHint');
+  if (hint) {
+    hint.textContent = ask && s.access === 'library'
+      ? 'Review your question before sending it to the Iceland conversation.'
+      : items.length || ask ? 'Search stays on this Mac.' : 'Choose Ask to draft a question. Nothing has been sent.';
+  }
+  if (!ask && !items.length && value) items.push('<p class="empty-result">No matching notes</p>');
   items.push(btn('prepare', ic('ask') + `<span>${label}</span>` + flex + key('?'), 'result'));
   if (!value) items.push(btn('standalone', ic('mic') + 'Write by Voice' + flex, 'result'));
   return items.join('');
@@ -269,7 +284,7 @@ function sharing() {
   const prompt = s.text.trim();
   const askNow = Boolean(prompt);
   return `<section class="sheet">
-    ${panelHeader('Sharing with Codex', s.back || 'backToAsk')}
+    ${panelHeader('Sharing with Codex', s.back || 'returnThread')}
     <div class="inner">
       <h2>${existing ? 'Searching Iceland' : 'How would you like to search?'}</h2>
       ${!existing && s.text ? `<p class="quoted">${esc(s.text)}</p>` : ''}
@@ -278,7 +293,7 @@ function sharing() {
       ${existing ? '<p>Stop sharing to end this conversation. This won’t recall text you’ve already sent.</p>' : ''}
     </div>
     <div class="bottom actions">
-      ${existing ? btn('revoke', 'Stop sharing', 'secondary') + flex + btn('backToAsk', 'Done', 'primary') :
+      ${existing ? btn('revoke', 'Stop sharing', 'secondary') + flex + btn('returnThread', 'Done', 'primary') :
         btn('passages', 'Choose passages', 'secondary') + flex +
           btn('allow', askNow ? 'Search Iceland' : 'Use Iceland', 'primary')}
     </div>
@@ -290,13 +305,13 @@ function passages() {
     `<label class="passage"><input type="checkbox" value="${id}" ${s.sources.includes(id) ? 'checked' : ''}>
       <span><b>${title[id]}</b>${line}</span></label>`).join('');
   return `<section class="sheet">
-    ${panelHeader('Choose passages', s.thread.length ? 'backToAsk' : 'expand')}
+    ${panelHeader('Choose passages', s.thread.length ? 'returnThread' : 'expand')}
     <div class="inner">
       <h2>${esc(s.text.trim() || 'Which passages should I use?')}</h2>
       <p class="muted">${service}. Only your question and the checked passages go to OpenAI. ChatGPT plan limits apply.</p>
       ${data}
     </div>
-    <div class="bottom actions">${btn('backToAsk', 'Cancel', 'secondary') + flex +
+    <div class="bottom actions">${btn('returnThread', 'Cancel', 'secondary') + flex +
       btn('sendPassages', s.text.trim() ? 'Ask Codex' : 'Use passages', 'primary', s.sources.length ? '' : 'disabled')}</div>
   </section>`;
 }
@@ -330,7 +345,7 @@ function voice() {
       <textarea id="spoken" aria-label="Edit sample transcript" rows="${standalone ? 4 : 3}">${esc(s.input)}</textarea>
       <p class="muted">${local ? 'The words go straight into your note. Nothing is sent.' :
         standalone ? 'To find the photo, share this transcript and let Codex search Iceland. Audio stays on your Mac.' :
-        s.access === 'library' ? 'Only the transcript joins this conversation. Your audio stays on this Mac.' :
+        s.access === 'library' ? 'Codex receives the transcript and can look up matching titles and passages in Iceland. Audio stays on this Mac.' :
         'Review what to share with Codex next. Your audio stays on this Mac.'}</p>
     </div>
     <div class="bottom actions">${btn('cancelVoice', 'Cancel', 'secondary') + flex +
@@ -368,9 +383,9 @@ function applied() {
   const saved = s.view === 'saved';
   return `<section class="editbar">
     <div class="review-head">${ic('check')}<b>${saved ? 'Saved in Quick Open' :
-      s.localText && s.doc === 'journal' ? 'Text inserted' : 'Added to Print list'}</b>${flex}${icon('dismiss', 'close', 'Close confirmation')}</div>
+      book.localText && s.doc === 'journal' ? 'Text inserted' : 'Added to Print list'}</b>${flex}${icon('dismiss', 'close', 'Close confirmation')}</div>
     <div class="actions">${btn('undo', ic('undo') + 'Undo edit', 'secondary') + flex +
-      (s.localText && s.doc === 'journal' ? btn('dismiss', 'Done', 'primary') :
+      (book.localText && s.doc === 'journal' ? btn('dismiss', 'Done', 'primary') :
         command ? btn('replay', 'Try another frame', 'primary') : btn('reuse', 'Save as command', 'primary'))}</div>
   </section>`;
 }
@@ -448,15 +463,24 @@ function render(focus = '', status = '') {
   const history = document.querySelector('.history');
   if (history) history.scrollTop = history.scrollHeight;
   const doc = document.querySelector('.document');
-  if ((s.doc === 'list' && (s.prints.length > 0 || s.view === 'review') && !s.updated) ||
-      (s.doc === 'journal' && s.localText)) doc.scrollTop = doc.scrollHeight;
+  const note = s.doc;
+  const offsets = book.offsets;
+  const added = (note === 'list' && ['review', 'applied', 'saved'].includes(s.view) &&
+      (!book.updated || book.prints.length > 1)) ||
+    (note === 'journal' && s.view === 'applied' && book.localText);
+  doc.scrollTop = added ? doc.scrollHeight : offsets[note] || 0;
+  doc.addEventListener('scroll', () => {
+    if (doc.isConnected && doc.clientWidth && !doc.inert) offsets[note] = doc.scrollTop;
+  });
   const previous = old && (wasInside ? $('window') : document).querySelector(`[data-do="${old}"]`);
-  const fallback = wasInside ? document.querySelector('.sheet .bar b, .docked .bar b, .editbar b') ||
-    document.querySelector('.page h2') : null;
+  const fallback = Array.from(document.querySelectorAll('.bar b, .editbar b, .page h2'))
+    .find(el => el.offsetWidth && !el.closest('[inert]') && (el.closest('.bar, .editbar') || !document.querySelector('.editbar')));
   if (fallback) fallback.tabIndex = -1;
-  const target = $(focus) || (previous?.offsetWidth && previous) || fallback;
+  const requested = $(focus);
+  const target = requested?.offsetWidth ? requested :
+    previous?.offsetWidth ? previous : wasInside ? fallback : null;
   target?.focus({ preventScroll: true });
-  if (focus === 'name') target.select();
+  if (focus === 'name') requested?.select();
 }
 
 function change(view, focus, status) {
@@ -479,7 +503,7 @@ function ask(value) {
   if (!q) return;
   s.text = q;
   if (s.access === 'none') {
-    s.back = s.view === 'voice' ? 'voice' : 'backToAsk';
+    s.back = s.view === 'voice' ? 'voice' : 'returnThread';
     return change('sharing');
   }
   if (s.access === 'passages') return change('passages');
@@ -508,6 +532,7 @@ function start(q) {
     s.text = '';
     if (add && s.access === 'library') {
       s.frame = /29/.test(q) ? 29 : 17;
+      s.lastDoc = s.doc;
       s.doc = 'list';
       s.input = q;
       s.crop = 'wide';
@@ -521,14 +546,43 @@ function start(q) {
   }, 1400);
 }
 
+// The editor and a saved command get fresh access. The sample notebook survives both.
+function separateRun(origin) {
+  const leadsBack = s.view === 'quick' || ['saved', 'applied'].includes(s.view);
+  if (leadsBack && (s.thread.length || s.text)) {
+    parked = { ...s, view: s.view === 'quick' && s.beforeQuick === 'ask' ? 'ask' : 'read' };
+  }
+  s = { ...fresh(), origin, thread: [], access: 'none' };
+}
+
+function leaveRun(status, cancelled = false) {
+  if (['command', 'editor', 'local'].includes(s.origin)) endAccess();
+  if (parked) {
+    const destination = s.doc;
+    s = parked;
+    parked = null;
+    if (cancelled) return change(s.view, s.view === 'ask' ? 'message' : '', status);
+    s.doc = destination;
+  }
+  s.dock = false;
+  s.reading = false;
+  change('read', '', status);
+}
+
 function beginVoice(origin) {
-  s.origin = origin;
   if (origin === 'editor' || origin === 'local') {
-    s = { ...fresh(), origin, view: 'voice', thread: [], access: 'none', prints: s.prints };
+    separateRun(origin);
     s.input = origin === 'local' ? 'I want to come back when the lagoon freezes.' :
       'Find the shot we chose for the print. Add it to my print list with the photo and a link to the shoot plan.';
+  } else {
+    s.origin = origin;
   }
   change(origin === 'local' ? 'local' : 'voice');
+}
+
+function returnThread() {
+  s.reading = false;
+  change('ask', 'message');
 }
 
 function backToAsk() {
@@ -540,6 +594,7 @@ function backToAsk() {
 }
 
 function follow(id) {
+  book.offsets[id] = 0;
   s.doc = id;
   s.dock = true;
   s.reading = true;
@@ -547,6 +602,7 @@ function follow(id) {
 }
 
 function preview() {
+  s.priorCrop = '';
   s.doc = 'list';
   s.markup = false;
   change('review', '', 'Preview ready. No changes saved.');
@@ -578,26 +634,29 @@ function runAction(cmd) {
       s.peek = false;
       return change('read');
     case 'prepare': {
-      const query = $('find').value.replace(/^\?/, '').trim();
+      const query = $('find').value.trimStart().replace(/^\?/, '').trim();
       s.origin = 'typed';
       s.reading = false;
       s.dock = false;
       s.doc = s.home;
-      if (query) return ask(query);
+      if (query && s.access !== 'library') return ask(query);
+      if (query) s.text = query;
       return backToAsk();
     }
+    case 'returnThread': return returnThread();
     case 'resume': case 'backToAsk': return backToAsk();
     case 'expand':
       if (s.view === 'ask') s.text = s.pending;
-      s.back = 'backToAsk';
+      s.back = 'returnThread';
       return change('sharing');
     case 'scope':
-      s.back = 'backToAsk';
+      s.back = 'returnThread';
       return change(s.access === 'passages' ? 'passages' : 'sharing');
     case 'allow':
       s.access = 'library';
-      return s.text.trim() ? start(s.text) : backToAsk();
+      return s.text.trim() ? start(s.text) : returnThread();
     case 'revoke':
+      parked = null;
       endAccess();
       return change('offline');
     case 'passages': return change('passages');
@@ -605,7 +664,7 @@ function runAction(cmd) {
       s.sources = Array.from(document.querySelectorAll('.passage input:checked'), box => box.value);
       if (!s.sources.length) return;
       s.access = 'passages';
-      return s.text.trim() ? start(s.text) : backToAsk();
+      return s.text.trim() ? start(s.text) : returnThread();
     case 'sample': return ask(question);
     case 'why': return ask('Why not frame 29?');
     case 'againAsk':
@@ -620,39 +679,53 @@ function runAction(cmd) {
       s.reading = false;
       return change('ask', 'message');
     case 'stop':
+      if (s.origin === 'editor') return runAction('returnToRequest');
       s.reading = false;
       return change('ask', 'message', 'Stopped');
     case 'mic':
       s.input = s.text.trim() || (s.thread.length ? request : question);
       return beginVoice('ask');
-    case 'voice': return change('voice');
+    case 'voice':
+      s.text = '';
+      return change('voice');
     case 'local': case 'standalone': return beginVoice(action === 'local' ? 'local' : 'editor');
     case 'cancelVoice':
-      return s.origin === 'ask' ? backToAsk() : change('read');
+      return s.origin === 'ask' ? returnThread() : leaveRun('', true);
     case 'speak':
       if (!s.input.trim()) return;
       if (s.view === 'local') {
-        s.localText = s.input;
+        book.localText = s.input;
         return change('applied', '', 'Text inserted');
       }
       return ask(s.input);
     case 'returnToRequest':
+      if (s.priorCrop) {
+        s.crop = s.priorCrop;
+        s.priorCrop = '';
+        return change('review');
+      }
+      if (s.origin === 'editor') {
+        const transcript = s.input;
+        endAccess();
+        s.input = transcript;
+      }
       if (s.origin === 'command') {
         endAccess();
         s.doc = 'log';
         return change('again');
       }
+      s.doc = s.lastDoc || s.home;
       if (s.origin === 'typed') {
         s.text = s.input;
-        return backToAsk();
+        return returnThread();
       }
-      s.doc = s.home;
       return change('voice');
     case 'pick':
       s.crop = value;
       return render();
     case 'noPhoto': s.crop = 'none'; return preview();
     case 'photo':
+      s.priorCrop = s.crop;
       if (s.crop === 'none') s.crop = 'wide';
       return change('photo');
     case 'preview': return preview();
@@ -670,33 +743,36 @@ function runAction(cmd) {
       return render();
     case 'apply':
       if (s.view !== 'review' || s.access !== 'library') return;
-      s.prints.push({ number: s.frame, crop: s.crop });
+      book.prints.push({ number: s.frame, crop: s.crop });
       if (s.origin === 'command' || s.origin === 'editor') endAccess();
       s.markup = false;
       return change('applied', '', 'Added to Print list');
     case 'undo':
-      if (s.localText && s.doc === 'journal') s.localText = '';
-      else s.prints.pop();
-      return change('read', '', 'One edit undone');
+      if (book.localText && s.doc === 'journal') book.localText = '';
+      else book.prints.pop();
+      return leaveRun('One edit undone');
     case 'discard':
-      if (s.origin === 'command' || s.origin === 'editor') endAccess();
-      return change('read', '', 'Edit discarded');
+      return leaveRun('Edit discarded');
     case 'reuse': return change('reuse', 'name');
     case 'returnApplied': return change('applied');
     case 'replay':
       command ||= 'Prepare a print';
-      s = { ...fresh(), access: 'none', thread: [], frame: 29, doc: 'log', home: 'log', origin: 'command', prints: s.prints, updated: s.updated };
+      separateRun('command');
+      s.frame = 29;
+      s.doc = s.home = 'log';
       return change('again');
     case 'run':
       s.access = 'library';
       s.doc = 'list';
       return change('photo');
-    case 'dismiss':
-      if (s.view === 'again' || s.view === 'ask') endAccess();
-      if (s.view === 'quick' && s.beforeQuick === 'ask') return change('ask', 'message');
+    case 'hide':
       s.dock = false;
-      if (s.peek && s.view !== 'read') s.peek = false;
       return change('read');
+    case 'dismiss':
+      if (s.view === 'quick' && s.beforeQuick === 'ask') return returnThread();
+      if (s.view === 'quick' && ['saved', 'applied'].includes(s.beforeQuick)) return change(s.beforeQuick);
+      if (s.view === 'ask') endAccess();
+      return leaveRun('', s.view === 'again');
   }
 }
 
@@ -731,13 +807,14 @@ $('window').addEventListener('submit', (event) => {
 });
 
 const escapeActions = {
-  working: 'stop', sharing: 'backToAsk', passages: 'backToAsk', voice: 'cancelVoice',
+  working: 'stop', passages: 'returnThread', voice: 'cancelVoice', ask: 'hide',
   local: 'cancelVoice', photo: 'returnToRequest', review: 'discard', changed: 'discard', reuse: 'returnApplied',
 };
 document.addEventListener('keydown', (event) => {
-  if (event.isComposing || event.defaultPrevented) return;
-  const free = !s.peek && ['ask', 'read'].includes(s.view);
+  if (event.isComposing || event.defaultPrevented || event.target.closest('.notes')) return;
+  const free = canOpenQuick();
   if (event.key === 'Escape') {
+    if (s.view === 'read' && !s.peek) return;
     const action = s.view === 'sharing' ? s.back :
       s.view === 'read' && s.peek ? 'unpeek' :
       s.view === 'ask' && s.dock ? 'backToAsk' : escapeActions[s.view] || 'dismiss';
@@ -748,7 +825,8 @@ document.addEventListener('keydown', (event) => {
     runAction('quick');
   } else if (s.view === 'quick' && event.target.id === 'find' && event.key === 'Enter') {
     event.preventDefault();
-    document.querySelector('.result')?.click();
+    const first = document.querySelector('.result');
+    if (first?.dataset.do !== 'prepare' || event.target.value.trimStart().startsWith('?')) first?.click();
   } else if (s.view === 'quick' && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
     event.preventDefault();
     const rows = [$('find'), ...document.querySelectorAll('.result')];
@@ -779,7 +857,7 @@ function steps(active) {
     ['You', 'Choose the passages yourself or let this conversation search one eligible library.'],
     ['Neon Ink', 'Check the account, model and library before sending any text. Keep other connected tools off.'],
   ];
-  if (s.view === 'passages' || s.access === 'passages') return [
+  if (s.view === 'passages' || (s.access === 'passages' && s.view !== 'voice')) return [
     ['On this Mac', 'Find passages and show the exact text before each request.'],
     ['Assistant', 'Use only the question and checked passages. No library tools or previous conversation are attached.'],
     ['Neon Ink', 'Match returned citations to the passages you shared. Ask before switching to a library search.'],

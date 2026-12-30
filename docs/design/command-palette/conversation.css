@@ -480,3 +480,5 @@ html:not(.embedded) .study { padding: 26px clamp(12px, 3%, 42px) 42px; }
 @container study (max-width: 532px) {
   #trace li { grid-template-columns: 1fr; }
 }
+.empty-result { padding: 11px 13px; color: var(--second); }
+.list:not(:focus-within) .empty-result + .result { background: transparent; }
