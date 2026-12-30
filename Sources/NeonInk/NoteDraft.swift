@@ -238,7 +238,7 @@ final class NoteDrafts {
     private var changedFile = false
     private var protectedFile: Bool { unavailable || (changedFile && needsFlush) }
     private var recoveryRead: Task<Recovery, Never>?
-    private var cleanupWarningShown = false
+    private var cleanupWarningID: UUID?
 
     /// Remember the original identity even after splitting a conflict or removing
     /// a note. Do not retain discarded text or compare transient editor state.
@@ -528,7 +528,14 @@ final class NoteDrafts {
         guard token == generation else { return }
         let success = result == .saved
         dirty = !success
-        if success { changedFile = false }
+        if success {
+            changedFile = false
+            // A retry can finish before Quick Open gives the pending notice a chance to appear.
+            if let cleanupWarningID, launchNotice?.id == cleanupWarningID {
+                launchNotice = nil
+                self.cleanupWarningID = nil
+            }
+        }
         if result == .changed {
             if !needsFlush { dirty = false }
             changedFile = needsFlush
@@ -540,12 +547,12 @@ final class NoteDrafts {
                 detailPath: file.path
             )
         }
-        if result == .failed, !needsFlush, !protectedFile, !cleanupWarningShown, launchNotice == nil {
+        if result == .failed, !needsFlush, !protectedFile, cleanupWarningID == nil, launchNotice == nil {
             launchNotice = RecoveryNotice(
                 title: "Note cleanup",
                 message: "We couldn’t remove an old recovery copy. You might see it again the next time you open Neon Ink, even if you saved or discarded it."
             )
-            cleanupWarningShown = true
+            cleanupWarningID = launchNotice?.id
         }
         if protectedFile {
             recoveryError = Self.copyUnavailable

@@ -444,7 +444,12 @@ enum PinnedDocumentWriteTransaction {
         }
         committed = true
         if let replacedIdentity {
-            DocumentReplacement(libraryID: library.id, previous: replacedIdentity, current: tempToCommit.identity).record()
+            let registered = commitAuthorizedLibrary.rootIdentity
+            DocumentReplacement(
+                libraryID: library.id, root: registered?.filesystemIdentity == commitRoot.identity ? registered : nil,
+                pathDigest: DocumentRevisionHasher.sha256Hex(data: Data(resultPath.utf8)),
+                previous: replacedIdentity, current: tempToCommit.identity
+            ).record()
         }
 
         var result = DocumentWriteResult(
@@ -460,6 +465,7 @@ enum PinnedDocumentWriteTransaction {
             diff: prepared.diff,
             filesystemIdentity: tempToCommit.identity
         )
+        result.replacedIdentity = replacedIdentity
         result.fileVersion = tempToCommit.version
         hooks.afterCommit?(result)
         return result

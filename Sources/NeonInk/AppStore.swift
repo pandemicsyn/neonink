@@ -262,6 +262,7 @@ public final class AppStore {
 
     @ObservationIgnored lazy var researchService = makeResearchService()
     @ObservationIgnored lazy var usage = UsageHistory(stateURL: persistence.fileURL)
+    @ObservationIgnored lazy var savedCommands = SavedCommandStore(stateURL: persistence.fileURL)
     @ObservationIgnored lazy var suggestionService = makeSuggestionService()
     @ObservationIgnored lazy var agentServer = AgentServerModel(store: self)
     @ObservationIgnored var lastSharedCatalog: [MCPSharedLibrarySummary] = []
@@ -294,6 +295,7 @@ public final class AppStore {
                 backlinkNavigation.reset()
                 pendingLinkChoice = nil
                 dismissedChangeRevision = nil
+                readingDocumentDidChange()
             }
         }
     }
@@ -423,11 +425,20 @@ public final class AppStore {
 
     var showsTagBrowser = false
     public var isQuickOpenPresented: Bool = false
+    /// A failed save can raise a recovery notice while Quick Open is still
+    /// holding a transcript. A competing sheet can discard that work or
+    /// cancel the pending quit between dismissing Quick Open and termination.
+    var visibleDraftNotice: NoteDrafts.RecoveryNotice? {
+        isQuickOpenPresented || quitAfterQuickOpen ? nil : noteDrafts.launchNotice
+    }
+
     var hasQuickOpenTranscript = false
     var quitAfterQuickOpen = false
     var quickOpenQuitRequest = 0
     @ObservationIgnored weak var editorAfterQuickOpen: NSTextView?
     var chooseFolderAfterQuickOpen = false
+    @ObservationIgnored var savedCommandRequest: SavedCommandRequest?
+    @ObservationIgnored var readingAfterQuickOpen: SavedCommand?
     var showsKeyboardHelp = false
     var showsVaultImport = false
     var showsBearImport = false
@@ -448,6 +459,7 @@ public final class AppStore {
 
     func quickOpen() {
         guard collectDraft == nil else { return }
+        if !isQuickOpenPresented { savedCommandRequest = nil }
         isQuickOpenPresented = true
     }
 
@@ -1283,6 +1295,9 @@ public final class AppStore {
         if offlineLibraryIDs.remove(libraryID) != nil {
             pendingFullSearchResyncLibraryIDs.insert(libraryID)
         }
+        if !publication.cleanReplacement {
+            followSavedDestinations(in: snapshot, library: publication.library)
+        }
         let favoritesChanged = reconcileFavorites(snapshot, library: publication.library,
                                                   renamed: moves,
                                                   replacementIDs: projection.replacementIDs)
@@ -1438,6 +1453,7 @@ public final class AppStore {
         let finished = collectionResults.finished == move.source
         // The old text view stays interactive until the replacement load arrives.
         if displayedReadingDocument == move.source { renamedReadingDocument = move.target }
+        themes.readingSession?.documentID = move.target
         currentDocumentID = move.target
         if retained { collectionResults.moveRetainedRow(from: move.source, to: move.target) }
         if finished { collectionResults.finished = move.target }
@@ -1467,6 +1483,8 @@ public final class AppStore {
         if !sourceEditor.isEditing, pendingLivePreviewID == id {
             return navigationDestination?.mode ?? .live
         }
+        // A temporary reading setup must not become the note's saved mode.
+        if !sourceEditor.isEditing, let session = themes.readingSession { return session.usualMode }
         return sourceEditor.resumeMode
     }
 

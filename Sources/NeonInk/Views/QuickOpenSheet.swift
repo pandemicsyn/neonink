@@ -13,6 +13,8 @@ struct QuickOpenSheet: View {
     @State private var preview = QuickOpenPreview()
     @FocusState private var focus: Focus?
     @State private var origin: CommandSelection?
+    @State private var commandDraft: SavedCommand?
+    @State private var notice: String?
     private enum Focus { case search, preview }
 
     private var colors: ThemePaletteColors { store.activeColors }
@@ -26,8 +28,13 @@ struct QuickOpenSheet: View {
                 QuickOpenAskPanel(store: store, initialQuestion: question, back: back,
                                   dismiss: dismiss, openWritingSettings: writingSettings)
             case let .compose(action):
-                QuickOpenComposePanel(store: store, action: action, back: back,
-                                      dismiss: dismiss, openWritingSettings: writingSettings)
+                composer(action)
+            case .savedCommands:
+                SavedCommandsView(store: store.savedCommands, app: store, colors: colors,
+                                  previewInput: store.savedCommandPreview, cancel: back, run: { start($0) })
+                    .frame(height: 510)
+            case let .savedCommand(command):
+                composer(command.composition, command: command)
             case let .preview(adjustment):
                 QuickOpenPreviewPane(store: store.themes, adjustment: adjustment, change: change, cancel: back) {
                     preview.apply(adjustment, in: store.themes)
@@ -41,13 +48,77 @@ struct QuickOpenSheet: View {
             case .search:
                 browser(list)
             }
+            if let notice {
+                Text(notice).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 10)
+            }
         }
         .frame(width: width > 0 ? min(640, max(360, width - 40)) : 600)
         .foregroundStyle(colors.text.swiftUIColor)
         .tint(colors.accent.swiftUIColor)
         .background(colors.windowBackground.swiftUIColor)
-        .onAppear { origin = CommandSelection(store) }
+        .onAppear {
+            origin = CommandSelection(store)
+            openRequest()
+        }
         .onDisappear { preview.cancel(in: store.themes) }
+    }
+
+    /// Keep the result mounted while its command is being named. It owns the
+    /// transcript, edits and quit protection. Disabling it also gives Escape
+    /// and Return to the editor.
+    private func composer(_ action: QuickOpenComposition, command: SavedCommand? = nil) -> some View {
+        ZStack(alignment: .top) {
+            if let commandDraft {
+                // Give the editor first claim on Return and Escape. Saving a
+                // recipe must never start another run or apply this result.
+                SavedCommandEditor(store: store.savedCommands, app: store, colors: colors, initial: commandDraft,
+                                   previewInput: store.savedCommandPreview, close: { self.commandDraft = nil }, run: nil)
+                    .frame(height: 510)
+                    .background(colors.windowBackground.swiftUIColor)
+                    .zIndex(1)
+            }
+            QuickOpenComposePanel(store: store, action: action, back: back, dismiss: dismiss, openWritingSettings: writingSettings,
+                                  command: command, saveAs: { notice = nil; commandDraft = $0 }, editingCommand: commandDraft != nil)
+                .opacity(commandDraft == nil ? 1 : 0)
+                .accessibilityHidden(commandDraft != nil)
+                .allowsHitTesting(commandDraft == nil)
+        }
+    }
+
+    private func openRequest() {
+        guard let request = store.takeSavedCommandRequest() else { return }
+        focus = nil
+        switch request {
+        case .manage: search.show(.savedCommands, returning: false)
+        case let .run(id):
+            if let command = store.savedCommands.commands.first(where: { $0.id == id }) {
+                start(command, returning: false)
+            } else {
+                search.show(.savedCommands, returning: false)
+                announce("This command is no longer available.")
+            }
+        }
+    }
+
+    private func start(_ command: SavedCommand, returning: Bool = true) {
+        notice = nil
+        focus = nil
+        if let hint = store.savedCommandHint(for: command, hasSelection: QuickOpenStore.hasSelection(in: store)) {
+            if !returning { search.show(.savedCommands, returning: false) }
+            announce(hint)
+        } else if command.input == .reading {
+            store.readingAfterQuickOpen = command
+            dismiss()
+        } else {
+            search.show(.savedCommand(command), returning: returning)
+        }
+    }
+
+    private func announce(_ message: String) {
+        notice = message
+        AccessibilityNotification.Announcement(message).post()
     }
 
     private func browser(_ results: QuickOpenList) -> some View {
@@ -123,7 +194,7 @@ struct QuickOpenSheet: View {
         let live = list
         guard let next = search.move(by: key.key == .upArrow ? -1 : 1, in: live) else { return .ignored }
         if let command = live.sections.lazy.flatMap(\.commands).first(where: { $0.id == next }) {
-            AccessibilityNotification.Announcement(command.title + " " + command.detail).post()
+            AccessibilityNotification.Announcement([command.title, command.detail, command.spokenShortcut].filter { !$0.isEmpty }.joined(separator: ", ")).post()
         } else if case let .open(id) = next {
             let cloud = search.matches(in: store.quickOpenCatalog).rows.first { $0.id == id }?.item.isCloudOnly == true
             AccessibilityNotification.Announcement("\(id.fileName), \(store.displayLocation(id))" + (cloud ? ", in iCloud" : "")).post()
@@ -212,7 +283,10 @@ struct QuickOpenSheet: View {
                     if !command.detail.isEmpty { Text(command.detail).font(.callout).foregroundStyle(colors.mutedText.swiftUIColor).lineLimit(2) }
                 }
                 Spacer()
-                if !command.shortcut.isEmpty { Text(command.shortcut).foregroundStyle(.secondary).lineLimit(1) }
+                if !command.shortcut.isEmpty {
+                    Text(command.shortcut).foregroundStyle(.secondary).lineLimit(1)
+                        .accessibilityLabel(command.spokenShortcut.isEmpty ? command.shortcut : command.spokenShortcut)
+                }
                 if selected { Image(systemName: "return").foregroundStyle(.secondary).accessibilityHidden(true) }
             }.padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
                 .background(selected ? colors.selection.swiftUIColor : .clear, in: .rect(cornerRadius: 8))
@@ -226,7 +300,13 @@ struct QuickOpenSheet: View {
     }
 
     private func back() {
+        guard !Self.repeatingKey, commandDraft == nil else { return }
+        notice = nil
         switch search.route {
+        case .savedCommands, .savedCommand:
+            focus = nil
+            if !search.goBack() { dismiss() }
+            return
         case .search: dismiss(); return
         case let .actions(id): search.select(.open(id))
         case .preview: preview.cancel(in: store.themes)
@@ -264,7 +344,8 @@ struct QuickOpenSheet: View {
     }
 
     private func run(_ action: QuickOpenAction) {
-        guard store.isQuickOpenPresented else { return }
+        guard store.isQuickOpenPresented, search.route == .search, !Self.repeatingKey else { return }
+        notice = nil
         switch action {
         case let .ask(question): search.route = .ask(question)
         case let .compose(action):
@@ -273,6 +354,17 @@ struct QuickOpenSheet: View {
                 return
             }
             search.route = .compose(action)
+        case .savedCommands:
+            focus = nil
+            search.show(.savedCommands)
+        case let .savedCommand(id):
+            guard let row = list.sections.lazy.flatMap(\.commands).first(where: { $0.id == .savedCommand(id) }),
+                  let command = store.savedCommands.commands.first(where: { $0.id == id }) else { return }
+            guard row.available else {
+                AccessibilityNotification.Announcement(row.detail).post()
+                return
+            }
+            start(command)
         case let .open(id): store.openQuickOpenResult(id)
         case let .heading(_, heading): dismiss(); store.jumpToHeading(heading)
         case .headings: search.query = "#"; focus = .search

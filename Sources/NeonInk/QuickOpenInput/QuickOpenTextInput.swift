@@ -42,6 +42,10 @@ struct QuickOpenTextInput {
 
     var canReplaceSelection: Bool { range != nil && mode != .read }
 
+    static func sourceLink(for id: DocumentID, in store: AppStore) -> String? {
+        store.noteLink(for: id).map { "[Source](<\($0.absoluteString)>)" }
+    }
+
     static func capture(_ kind: Kind, in store: AppStore) throws -> Self {
         let editor = store.sourceEditor
         guard let id = store.currentDocumentID, let document = store.loadedDocument,
@@ -119,7 +123,7 @@ struct QuickOpenTextInput {
             }
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw kind == .note ? Failure.empty : Failure.selection }
-        let link = store.noteLink(for: id).map { "[Source](<\($0.absoluteString)>)" }
+        let link = sourceLink(for: id, in: store)
         return Self(documentID: id, text: text, checklistText: checklist ?? text, sourceLink: link, revision: revision, root: library.rootPath, rootIdentity: library.rootIdentity,
                     editorSelection: CommandSelection(store), load: store.activeLoadToken, mode: editor.mode, generation: editor.isEditing ? session.sessionGeneration : passage.documentGeneration,
                     edit: editor.isEditing ? session.localEditSequence : nil, reset: editor.isEditing ? session.undoResetRevision : nil, range: range)

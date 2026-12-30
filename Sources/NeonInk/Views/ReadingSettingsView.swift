@@ -4,8 +4,8 @@ import SwiftUI
 
 extension AppearanceStore {
     var appliedThemeDescription: String {
-        let name = activeThemeSnapshot.theme.name
-        if livePreviewOverride != nil { return "Previewing \(name)" }
+        if let livePreviewOverride { return "Previewing \(livePreviewOverride.theme.name)" }
+        let name = usualThemeSnapshot.theme.name
         return appearance.mode == .system ? "Using \(name) · follows system" : "Using \(name)"
     }
 }
@@ -83,7 +83,7 @@ struct ReadingSettingsView: View {
     }
 
     private var sample: some View {
-        let colors = store.activeColors
+        let colors = store.usualThemeSnapshot.colors
         let size = typography.fontSize
         return VStack(alignment: .leading, spacing: 6) {
             Text("Blue hour")

@@ -113,6 +113,16 @@ public final class AppEditorController {
         returnToReader(sourceUTF16Offset: readingPosition.offsetIfCaretIsOffscreen())
     }
 
+    /// Finishes when Read is up. Returns false if the editor had to stay open to protect its text.
+    /// Finish naming a new note first. This starts at once so the caller can wait for the result.
+    func openReader() async -> Bool {
+        guard isEditing else { return true }
+        guard paneState?.canReturnToReader != false else { return false }
+        startReturnToReader(sourceUTF16Offset: readingPosition.offsetIfCaretIsOffscreen(), savedChange: nil)
+        await awaitSettled(.returnToReader)
+        return !isEditing
+    }
+
     public struct FindRequest: Equatable {
         let id = UUID()
         let action: NSFindPanelAction
@@ -905,6 +915,7 @@ public final class AppEditorController {
 
     private func handleSaveCompleted(_ completion: MarkdownEditorSaveCompletion) {
         store?.passageResearch?.didSave(completion)
+        store?.followSavedDestinations(completion)
         if let title = store?.newNoteTitle, title.id == completion.documentID,
            title.revision == completion.writeResult.previousRevision, let identity = completion.writeResult.filesystemIdentity {
             title.identity = identity

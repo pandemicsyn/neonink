@@ -82,13 +82,18 @@ extension AppStore {
     func navigationEntry(_ id: DocumentID) -> NavigationEntry {
         passageSelection.flushReadingPosition()
         sourceEditor.readingPosition.flush()
-        let mode = sourceEditor.mode
+        let reading = themes.readingSession.map(\.usualMode).flatMap { $0 == .read || sourceEditor.isEditing ? nil : $0 }
+        let mode = reading ?? sourceEditor.mode
         let inspector = NavigationEntry.Inspector(tab: selectedInspectorTab, visible: showOutline,
                                                   filter: backlinkNavigation.filter, mentionID: backlinkNavigation.selectedID)
         // Let Back retry the lookup. A fallback viewport or selection would
         // override the anchor even if the next read succeeds.
         if readingPositionUnresolved {
             return NavigationEntry(documentID: id, anchor: nil, mode: mode, inspector: inspector)
+        }
+        // Rendered offsets don't belong in the editor this entry returns to.
+        if reading != nil {
+            return NavigationEntry(documentID: id, anchor: currentLiveAnchor, mode: mode, inspector: inspector)
         }
         let view: NSTextView? = mode == .read ? passageSelection.linkView : sourceEditor.readingPosition.view
         let selection: NSRange?

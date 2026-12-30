@@ -103,6 +103,29 @@ If you need to leave before you finish a voice memo, choose **Keep Draft** to ke
 
 Choosing a utility model leaves your Autocomplete and Write by Voice choices alone. To change access later, return to **Settings → Writing**.
 
+### Save a command for next time
+
+If you often copy quotes into the same research note, set it up once.
+
+1. Select a passage, press `⌘K` and type `>saved`. Open **Saved commands** and choose **Clip to research**.
+2. Give it a name. Open **Destination → Choose Note…** and pick your research note. If you work on several projects, leave **Ask each time** on instead.
+3. Expand **Include** to keep a link to the original, add today’s date or add a tag. Choose **Save & Try** to check the quote before adding it.
+4. Next time, select a different passage and type the command’s name in Quick Open. Check the result in **Note** or **Markdown**. Press `⌘Z` in the editor to undo an addition.
+
+You can also start with **New Command** or choose **Save as Command…** from a checklist, rewrite or dictation preview. Neon Ink saves the steps on this Mac. The command doesn’t keep a copy of your selection, recording, transcript or answer.
+
+- **Pick up tomorrow** gathers unfinished tasks from the open note. Like clipping a quote, it works on your Mac with all writing services off.
+- **Wrap up a meeting** starts with a new voice memo. After the meeting, dictate your own recap. Check the transcript and decide whether to send it to the utility model for formatting.
+- **Check my feedback** pairs an open shared comment with the earlier and current passages. Choose **Only the changes** to compare them on your Mac. If you ask the utility model for a second opinion, you can keep its answer in a private draft. Private annotations stay out. You decide when to reply, resolve or approve.
+- **Challenge this plan** asks questions about a selection. **Draft Friday’s update** turns selected notes into a progress report. With **Draft a bug report**, you can describe a problem out loud. Each shows what will go to the utility model before you send it.
+- **Settle in to read** lets you pick a font, text size, theme and sidebar layout for a reading session. End the session to bring back your usual view.
+
+After a model replies, go back to check what you sent. Choose **Back to Result** to see the same answer or **Send Again** to ask for a fresh one. Sending again counts as another request.
+
+If someone edits the destination while you’re looking at a preview, check it again before adding anything. Refreshing the destination for a voice memo keeps the formatted recap. If Neon Ink can’t tell whether a moved or replaced file is still the one you chose, edit the command and choose the note again.
+
+Open **File → Saved Commands → Manage Saved Commands…** to edit, duplicate or delete a command. Deleting a command removes its shortcut and leaves your notes alone.
+
 ### iCloud Drive
 
 Add an ordinary folder in iCloud Drive or [open an Obsidian vault](#import-obsidian-vaults) in place. macOS handles syncing.

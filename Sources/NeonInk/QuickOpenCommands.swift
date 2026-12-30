@@ -7,6 +7,8 @@ enum QuickOpenRoute: Equatable {
     case preview(QuickOpenAdjustment)
     case ask(String)
     case compose(QuickOpenComposition)
+    case savedCommands
+    case savedCommand(SavedCommand)
 }
 
 enum QuickOpenAdjustment: Hashable {
@@ -25,6 +27,8 @@ enum QuickOpenAction: Hashable {
     case preview(QuickOpenAdjustment)
     case ask(String)
     case compose(QuickOpenComposition)
+    case savedCommands
+    case savedCommand(UUID)
 }
 
 struct QuickOpenCommand: Identifiable {
@@ -35,6 +39,7 @@ struct QuickOpenCommand: Identifiable {
     var shortcut = ""
     var aliases = ""
     var available = true
+    var spokenShortcut = ""
 
     func matches(_ terms: String) -> Bool {
         let text = title + " " + aliases
@@ -89,6 +94,41 @@ struct QuickOpenQuery: Equatable {
         return matches
     }
 
+    /// Commands people named themselves. A short list keeps files in view.
+    /// Typing `>` shows every match.
+    func savedCommands(_ commands: [SavedCommand], hint: (SavedCommand) -> String?) -> [QuickOpenCommand] {
+        guard mode == .commands || (mode == .files && !text.isEmpty) else { return [] }
+        // A name can itself start with “Open” or end in “theme”. Prefer
+        // literal matches before interpreting those words as instructions.
+        let words = text.split(whereSeparator: \.isWhitespace)
+        let fallback = terms.split(whereSeparator: \.isWhitespace)
+        var exact: [SavedCommand] = [], literal: [SavedCommand] = [], other: [SavedCommand] = []
+        for command in commands {
+            if command.name.localizedCaseInsensitiveCompare(text) == .orderedSame {
+                exact.append(command)
+            } else if words.allSatisfy({ command.name.localizedStandardContains(String($0)) }) {
+                literal.append(command)
+            } else if !fallback.isEmpty, fallback.allSatisfy({ command.name.localizedStandardContains(String($0)) }) {
+                other.append(command)
+            }
+        }
+        let matches = exact + literal + other
+        return matches.prefix(mode == .files ? 3 : matches.count).map { command in
+            let hint = hint(command)
+            return QuickOpenCommand(id: .savedCommand(command.id), title: command.name, symbol: command.symbol,
+                                    detail: hint ?? command.input.label + " · " + (command.format.requiresModel ? "Utility model" : "On this Mac"),
+                                    shortcut: command.shortcut?.label ?? "", available: hint == nil,
+                                    spokenShortcut: command.shortcut?.spokenLabel ?? "")
+        }
+    }
+
+    func manageSavedCommands(isEmpty: Bool, failed: Bool) -> QuickOpenCommand? {
+        let command = QuickOpenCommand(id: .savedCommands, title: "Saved Commands…", symbol: "command",
+                                       detail: failed ? "Neon Ink couldn’t load your commands. Open to see why." : isEmpty ? "Name something you do often and run it again." : "",
+                                       aliases: "my manage new create edit delete shortcut repeat")
+        return command.matches(terms) ? command : nil
+    }
+
     func headings(in id: DocumentID, outline: [OutlineHeading]) -> [QuickOpenCommand] {
         outline.filter { text.isEmpty || $0.title.localizedStandardContains(text) }.map {
             QuickOpenCommand(id: .heading(id, $0), title: $0.title, symbol: "number",
@@ -96,19 +136,19 @@ struct QuickOpenQuery: Equatable {
         }
     }
 
-    func commands(appearance: AppearancePreferences, current: ThemeDefinition, canCreate: Bool,
+    func commands(appearance: AppearancePreferences, current: ResolvedThemeSnapshot, canCreate: Bool,
                   canSearch: Bool, hasDocument: Bool, writingDetail: () -> String) -> [QuickOpenCommand] {
         let words = terms
         let themes = ThemeCatalog.builtInThemes + appearance.customThemes
         let theme = themes.first { $0.name.lowercased() == words }
         let requested = words.wholeMatch(of: /(?:(?:text|font|type)(?: size)? (?:to )?)?([0-9]{2})(?: ?pt| points?)?/)
             .flatMap { Double($0.1) }.flatMap { ReadingTypographySettings.fontSizeRange.contains($0) ? $0 : nil }
-        let size = requested ?? appearance.typography.fontSize
+        let size = requested ?? current.typography.fontSize
         let sizeCommand = QuickOpenCommand(id: .preview(.size(size)), title: requested == nil ? "Text Size" : "Preview Text at \(Int(size)) pt",
-                                           symbol: "textformat.size", shortcut: "\(Int(appearance.typography.fontSize)) pt",
+                                           symbol: "textformat.size", shortcut: "\(Int(current.typography.fontSize)) pt",
                                            aliases: "font size type larger smaller bigger")
-        let themeCommand = QuickOpenCommand(id: .preview(.theme(theme ?? current)), title: theme.map { "Try \($0.name)" } ?? "Change Theme",
-                                            symbol: "paintpalette", shortcut: current.name, aliases: "colors colours dark light mode themes")
+        let themeCommand = QuickOpenCommand(id: .preview(.theme(theme ?? current.theme)), title: theme.map { "Try \($0.name)" } ?? "Change Theme",
+                                            symbol: "paintpalette", shortcut: current.theme.name, aliases: "colors colours dark light mode themes")
         if requested != nil { return [sizeCommand] }
         if theme != nil { return [themeCommand] }
 

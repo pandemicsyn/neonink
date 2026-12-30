@@ -108,6 +108,32 @@ final class QuickOpenCreationTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
     }
 
+    func testDraftFailureDoesNotReplaceQuickOpenWithARecoveryNotice() throws {
+        let (store, _) = try fixture()
+        store.isQuickOpenPresented = true
+        store.hasQuickOpenTranscript = true
+        try FileManager.default.createDirectory(at: state.appendingPathExtension("notes"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try QuickOpenCreation.keepDraft("Keep this transcript", in: store))
+        XCTAssertTrue(store.noteDrafts.items.isEmpty)
+        // The attempted save has rolled back. A failed cleanup can now post its own notice.
+        _ = store.noteDrafts.flush()
+        let notice = try XCTUnwrap(store.noteDrafts.launchNotice)
+        XCTAssertNil(store.visibleDraftNotice)
+        XCTAssertTrue(store.hasQuickOpenTranscript)
+        store.quitAfterQuickOpen = true
+        store.isQuickOpenPresented = false
+        XCTAssertNil(store.visibleDraftNotice)
+        store.quitAfterQuickOpen = false
+        XCTAssertEqual(store.visibleDraftNotice, notice)
+
+        store.isQuickOpenPresented = true
+        try FileManager.default.removeItem(at: state.appendingPathExtension("notes"))
+        try QuickOpenCreation.keepDraft("Keep this transcript", in: store)
+        store.isQuickOpenPresented = false
+        XCTAssertNil(store.visibleDraftNotice)
+        XCTAssertEqual(NoteDrafts(state: state).items.map(\.buffer.text), ["Keep this transcript"])
+    }
+
     func testPrivateDraftRecoveryAndPreservingOtherEdits() async throws {
         let (store, library) = try fixture()
         defer { store.shutdownMonitoring() }

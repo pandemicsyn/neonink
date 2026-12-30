@@ -8,6 +8,10 @@ Press **⌘K** for [Quick Open](features.md#quick-open). Type a name or path, pr
 
 At the end of your search, press → to preview the selected file and see its actions. Press Escape to go back one step. From the results, Escape closes Quick Open. Type `>` for commands or `#` for headings. In a theme or text size preview, press ← or → to try a change, Return to apply it or Escape to cancel.
 
+To run a [saved command](features.md#save-a-command-for-next-time), press **⌘K** and type its name. In **Saved commands**, use ↑ and ↓ to choose a command. Press Return to edit, ⌘Return to run or → at the end of the search field for more actions. Open an example with Return, then press ⌘Return to save and try it.
+
+For a command you use often, edit it and choose a shortcut from **⌃⌘1** through **⌃⌘9**. Press Control and Command with the number in the main Neon Ink window. You can check the result before changing a note. Press Escape to end a reading session.
+
 ## Find documents
 
 Type `?` and a question, then press Return to review possible sources. Use Tab and Space to choose the passages to include. Use **Full Passage** to read the complete text. Choose **Ask** or press `⌘Return` to send your question. With text selected in Live or Source, type `>checklist` in Quick Open for a local preview. Check the destination before pressing Return to apply it. Press `⌘Z` in the editor to undo a replacement or addition.

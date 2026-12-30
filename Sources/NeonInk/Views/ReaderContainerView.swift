@@ -344,6 +344,7 @@ struct ReaderContainerView: View {
                         .frame(width: inspectorWidth)
                 }
             }
+            QuickOpenReadingFooter(store: store)
         }
         .background(colors.readerBackground.swiftUIColor)
         .overlay {
