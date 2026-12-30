@@ -95,6 +95,16 @@ Press Escape to hide Ask and stop a pending request. Press `⌘K` and choose **R
 
 Questions use the words you choose to send. If the answer has no sources, try a more specific question. Your search stays on this Mac until you choose **Ask**.
 
+### Add an answer to another note
+
+Ask for a short entry in plain text, such as “Write a line for my print list about the frame we picked.” You can also open the microphone menu in the editor, choose **Ask My Notes by Voice…**, check the transcript and choose **Choose Passages**. This starts a fresh conversation. Use **Previous Draft** in Ask to return to an unfinished question.
+
+1. Choose passages from one personal library and send your question. Under the answer, choose **Add to Note…**. If you’re editing a note, choose **Choose Note and Photo…**.
+2. Check the destination in that library. Ask can suggest a note named in your question. Choose whether to include source links. If your sources link to local photos, pick one or choose **Continue Without Photo**. The photos stay on your Mac.
+3. Compare **Preview** and **Markdown**. Choose **Add to Note** to append the entry. Press `⌘Z` in the editor to undo it in one step. Cancel leaves the note and photos alone.
+
+Use **Save as Command…** before adding the entry to reuse the steps. Give the command a name, write instructions for future questions and decide whether to choose a photo each time. You can keep the destination or choose one each time. Each run starts with a new question and a fresh choice of passages. The command saves no transcript, answer or photo.
+
 ### Work with selected text or dictation
 
 Select a few lines, press `⌘K` and type `>checklist`. Check the preview, then choose where the result goes. You can replace complete lines in Live or Source, add to the note, create a note, keep an unsaved note on this Mac or copy the Markdown. Press `⌘Z` in the editor to undo a replacement or addition.

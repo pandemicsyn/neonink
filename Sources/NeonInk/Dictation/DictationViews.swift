@@ -25,10 +25,12 @@ struct DictationActions: View {
 struct DictationMenu: View {
     let writeFirst: Bool
     @Bindable var voice: EditorDictation
+    let ask: () -> Void
 
     var body: some View {
         Menu {
             DictationActions(voice: voice, writeFirst: writeFirst)
+            Button("Ask My Notes by Voice…", action: ask).disabled(voice.active)
             Button("Dictation Settings…") { voice.settings = true }
                 .disabled(voice.active)
         } label: {

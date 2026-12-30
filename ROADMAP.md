@@ -302,6 +302,7 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 - [x] Offer an optional model for **Questions and rewrites** in Writing settings. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
 - [x] Ask a question with `?` or **Ask my notes**. Find passages locally, let people inspect and exclude excerpts, and show a short answer with links back to the evidence. Support follow-ups, missing evidence and copying or inserting the answer. Recheck the sources and access before each request.
 - [x] Keep Ask in the reader window, open cited passages beside the conversation, return to the original note and resume a typed or dictated follow-up. Choose passages before each send.
+- [x] Preview an Ask answer with optional source links and an existing local photo, append it to a Markdown note in the same library and undo the addition. Save the steps for a fresh question.
 - [x] Turn selected words into a checklist locally or preview a rewrite using only those words and the request. Record new dictation on this Mac, keep its words or format just the transcript. Preview the destination and the change. Let people cancel, retry or undo without losing newer edits.
 
 ### Save a command for next time

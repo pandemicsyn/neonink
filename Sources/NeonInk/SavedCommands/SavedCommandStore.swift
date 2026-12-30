@@ -32,6 +32,20 @@ extension SavedCommand {
         var value = self
         // A fresh transcript has no source note to link back to.
         if input == .dictation { value.includeSource = false }
+        if input == .question {
+            guard instructions.utf8.count <= 3000 else {
+                throw SavedCommandError("Shorten the instructions to leave room for a new question.")
+            }
+            guard !includeDate, tag.isEmpty, !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SavedCommandError("Write instructions for a fresh question. Leave out the date and tag.")
+            }
+            switch destination {
+            case .chosen, .ask: break
+            default: throw SavedCommandError("Choose an existing note or ask each time.")
+            }
+        } else {
+            value.choosePhoto = nil
+        }
         value.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmed = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         // Save a rewrite word for word, including its line breaks.

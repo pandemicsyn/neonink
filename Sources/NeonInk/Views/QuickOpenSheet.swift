@@ -13,6 +13,7 @@ struct QuickOpenSheet: View {
     @State private var preview = QuickOpenPreview()
     @FocusState private var focus: Focus?
     @State private var origin: CommandSelection?
+    @State private var pendingRecipe: SavedCommand?
     @State private var commandDraft: SavedCommand?
     @State private var notice: String?
     private enum Focus { case search, preview }
@@ -24,6 +25,10 @@ struct QuickOpenSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             switch search.route {
+            case .askByVoice:
+                AskVoiceStart(store: store, back: back) { transcript in
+                    freshQuestion(transcript, command: nil)
+                }
             case .ask:
                 if let session = store.askSession {
                     QuickOpenAskPanel(session: session, inspector: false, back: back, dismiss: dismiss,
@@ -67,6 +72,11 @@ struct QuickOpenSheet: View {
             origin = CommandSelection(store)
             openRequest()
         }
+        .alert("Start a new question?", isPresented: Binding(get: { pendingRecipe != nil }, set: { if !$0 { pendingRecipe = nil } }),
+               presenting: pendingRecipe) { command in
+            Button("Cancel", role: .cancel) {}
+            Button("Start Question", role: .destructive) { freshQuestion("", command: command) }
+        } message: { _ in Text("Starting this command clears earlier answers. You can return to an unfinished question in Ask.") }
         .onDisappear { preview.cancel(in: store.themes) }
     }
 
@@ -96,6 +106,7 @@ struct QuickOpenSheet: View {
         guard let request = store.takeSavedCommandRequest() else { return }
         focus = nil
         switch request {
+        case .askByVoice: search.show(.askByVoice, returning: false)
         case .manage: search.show(.savedCommands, returning: false)
         case let .run(id):
             if let command = store.savedCommands.commands.first(where: { $0.id == id }) {
@@ -113,6 +124,9 @@ struct QuickOpenSheet: View {
         if let hint = store.savedCommandHint(for: command, hasSelection: QuickOpenStore.hasSelection(in: store)) {
             if !returning { search.show(.savedCommands, returning: false) }
             announce(hint)
+        } else if command.input == .question {
+            if store.askSession?.hasAnswers == true { pendingRecipe = command }
+            else { freshQuestion("", command: command) }
         } else if command.input == .reading {
             store.readingAfterQuickOpen = command
             dismiss()
@@ -323,6 +337,13 @@ struct QuickOpenSheet: View {
         focus = nil
     }
 
+    private func freshQuestion(_ text: String, command: SavedCommand?) {
+        let session = store.askSession ?? AskSession(store: store, question: "")
+        store.askSession = session
+        session.startSeparate(text, command: command)
+        search.route = .ask(text)
+    }
+
     private func ask(_ question: String) {
         store.beginAsk(question)
         search.route = .ask(question)
@@ -339,7 +360,7 @@ struct QuickOpenSheet: View {
         case .search: dismiss(); return
         case let .actions(id): search.select(.open(id))
         case .preview: preview.cancel(in: store.themes)
-        case .ask, .compose: break
+        case .ask, .askByVoice, .compose: break
         }
         focus = nil
         search.route = .search

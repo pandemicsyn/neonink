@@ -6,12 +6,25 @@ import SwiftUI
 /// Temporary choices stay in the editor. Only the active recipe is saved.
 struct SavedCommandOptionsMemory {
     private var textOptions: SavedCommand?
+    private var questionOptions: SavedCommand?
+    private var beforeQuestion: SavedCommand?
     private var feedbackFormat: SavedCommandFormat = .original
     private var sourceLink = false
     private var instructions: [SavedCommandFormat: String] = [:]
 
     mutating func changeInput(_ input: SavedCommandInput, in draft: inout SavedCommand) {
         guard input != draft.input else { return }
+        if input == .question {
+            beforeQuestion = draft
+            draft = (questionOptions ?? SavedCommand(input: .question, format: .rewrite,
+                                                     instructions: "Write a short addition based on the selected passages.", choosePhoto: false)).keepingIdentity(of: draft)
+            return
+        }
+        if draft.input == .question {
+            questionOptions = draft
+            draft = (beforeQuestion ?? SavedCommand()).keepingIdentity(of: draft)
+            if draft.input == input { return }
+        }
         if draft.input == .feedback { feedbackFormat = draft.format }
         if draft.input.producesText {
             if draft.input != .dictation { sourceLink = draft.includeSource }
@@ -38,6 +51,16 @@ struct SavedCommandOptionsMemory {
         instructions[draft.format] = draft.instructions
         draft.format = format
         draft.instructions = instructions[format] ?? (format == .rewrite ? format.prompt ?? "" : "")
+    }
+}
+
+private extension SavedCommand {
+    func keepingIdentity(of draft: SavedCommand) -> Self {
+        var result = self
+        result.id = draft.id
+        result.name = draft.name
+        result.shortcut = draft.shortcut
+        return result
     }
 }
 
@@ -164,6 +187,14 @@ struct SavedCommandEditor: View {
             Divider()
             if draft.input == .reading {
                 readingSettings
+            } else if draft.input == .question {
+                TextField("Reusable instructions", text: $draft.instructions, axis: .vertical)
+                    .lineLimit(2...5).textFieldStyle(.roundedBorder)
+                Toggle("Include source links", isOn: $draft.includeSource)
+                Toggle("Choose a linked photo", isOn: Binding(get: { draft.choosePhoto == true }, set: { draft.choosePhoto = $0 }))
+                destination
+                Text("Type or dictate a new question each time. Choose the passages and check the addition before saving.")
+                    .font(.callout).foregroundStyle(.secondary)
             } else {
                 row("Format") {
                     Picker("Format", selection: Binding(get: { draft.format }, set: changeFormat)) {
@@ -245,7 +276,7 @@ struct SavedCommandEditor: View {
                 Text("Destination")
                 Spacer()
                 Menu {
-                    ForEach([SavedCommandDestination.ask, .current, .newNote, .privateDraft, .clipboard], id: \.self) { rule in
+                    ForEach(draft.input == .question ? [SavedCommandDestination.ask] : [.ask, .current, .newNote, .privateDraft, .clipboard], id: \.self) { rule in
                         Button(rule.label) { draft.destination = rule }
                     }
                     Button(chosenNote == nil ? "Choose Note…" : "Change Note…") { choosing = true }
@@ -328,7 +359,7 @@ struct SavedCommandEditor: View {
                 case .dictation: Label("Dictate when you run the command.", systemImage: "mic")
                 case .selection: Text("Select text in a note before running this command.")
                 case .note: Text("Open a Markdown note before running this command.")
-                case .feedback, .reading: EmptyView()
+                case .feedback, .reading, .question: EmptyView()
                 }
             }
         }
