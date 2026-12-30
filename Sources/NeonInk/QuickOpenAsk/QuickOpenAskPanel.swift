@@ -5,7 +5,7 @@ import NeonInkRendering
 import SwiftUI
 
 /// The local search and the request have separate actions. Even a held
-/// Return key can only look for passages. Sending requires ⌘Return or Ask.
+/// Return key can only look for passages. Sending requires ⌘↩ or Ask.
 struct QuickOpenAskPanel: View {
     @State private var session: AskSession
     @State private var insertion: CommandDestination?
@@ -199,7 +199,7 @@ struct QuickOpenAskPanel: View {
                         .labelStyle(.iconOnly).help("Find passages again (⌘R)").buttonStyle(.plain).keyboardShortcut("r")
                     Button("Ask") { if !QuickOpenSheet.repeatingKey { session.send() } }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
-                        .help("Send question (⌘Return)").disabled(session.submission == nil)
+                        .help("Send question (⌘↩)").disabled(session.submission == nil)
                         .accessibilityHint(session.includePrevious
                             ? "Sends your question, the previous answer and \(pieces) to \(config.serviceName)."
                             : "Sends your question and \(pieces) to \(config.serviceName).")

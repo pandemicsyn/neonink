@@ -26,9 +26,9 @@ Click into a paragraph to see its Markdown while the rest of the page stays form
 
 ## Write by voice
 
-In a library note, press **⌃⇧D** to [dictate at the cursor](docs/features.md#dictate-in-a-note). Apple Speech and the optional Parakeet model transcribe on your Mac. Dictation needs no AI provider.
+In a library note, press **⇧⌘M** to [dictate at the cursor](docs/features.md#dictate-in-a-note). Apple Speech and the optional Parakeet model transcribe on your Mac. Dictation needs no AI provider.
 
-To ask for a change like “Turn the packing list into checkboxes,” enable [Write by Voice](docs/features.md#write-by-voice) in **Settings → Writing**. It takes over the dictation shortcut (**⌃⇧D** by default). Press it again to apply. Use **⌃⇧E** for local dictation. Your writing service receives the transcript, full note and cursor position. Audio stays on your Mac. One **⌘Z** undoes the edit.
+To ask for a change like “Turn the packing list into checkboxes,” enable [Write by Voice](docs/features.md#write-by-voice) in **Settings → Writing**. It takes over the dictation shortcut (**⇧⌘M** by default). Press it again to apply. Use **⇧⌘V** for local dictation. Your writing service receives the transcript, full note and cursor position. Audio stays on your Mac. One **⌘Z** undoes the edit.
 
 ## Review what your agents write
 
