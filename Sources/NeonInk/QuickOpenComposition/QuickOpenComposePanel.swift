@@ -16,6 +16,15 @@ struct QuickOpenReviewField: View {
     }
 }
 
+struct QuickOpenInstructions {
+    private var edits: [QuickOpenFormat: String] = [:]
+
+    subscript(format: QuickOpenFormat) -> String {
+        get { edits[format] ?? format.instruction }
+        set { edits[format] = newValue }
+    }
+}
+
 struct QuickOpenComposePanel: View {
     let store: AppStore
     let action: QuickOpenComposition
@@ -35,7 +44,8 @@ struct QuickOpenComposePanel: View {
     @State private var chosenThreadID: UUID?
     @State private var material: QuickOpenMaterial?
     @State private var format = QuickOpenFormat.original
-    @State private var instruction = ""
+    @State private var instructions = QuickOpenInstructions()
+    private var instruction: String { instructions[format] }
     @State private var grantID: UUID?
     @State private var output: String?
     @State private var outputDate = Date.now
@@ -230,7 +240,9 @@ struct QuickOpenComposePanel: View {
             let input = snapshot.input
             try Task.checkCancellation()
             if let command, !needsModel, output == nil {
-                let value = try await command.runLocally(text: input.text, checklistText: input.checklistText)
+                // Only editor selections retain Markdown paragraph boundaries. In Read
+                // mode each displayed line is already a separate block.
+                let value = try await command.runLocally(text: input.text, checklistText: input.checklistText, mergeContinuations: input.canReplace)
                 try Task.checkCancellation()
                 showResult(value, for: snapshot)
             }
@@ -241,7 +253,6 @@ struct QuickOpenComposePanel: View {
                 case .rewrite: format = .rewrite
                 case .memo: format = .original
                 }
-                instruction = format.instruction
             }
             reviewedCommand = command
             material = snapshot
@@ -294,7 +305,6 @@ struct QuickOpenComposePanel: View {
                         }
                         .onChange(of: format) {
                             output = nil
-                            instruction = format.instruction
                             error = nil
                         }
                     }
@@ -314,7 +324,7 @@ struct QuickOpenComposePanel: View {
                     } else if format.needsModel {
                         TextField("What should change?", text: Binding(get: { instruction }, set: { value in
                             if !instruction.utf8.elementsEqual(value.utf8) { output = nil }
-                            instruction = value
+                            instructions[format] = value
                         }), axis: .vertical)
                             .lineLimit(2...6).textFieldStyle(.roundedBorder)
                     } else {
@@ -390,6 +400,11 @@ struct QuickOpenComposePanel: View {
             .font(.callout).fixedSize(horizontal: false, vertical: true)
         } else if stale {
             Text("This text changed. Refresh it before you send again.")
+        } else if let id = material.input.id, store.library(for: id.libraryID)?.isSample == true {
+            Text(command == nil
+                ? "Field Notes is a sample library. Use your own notes for rewrites, or choose Keep as is or Checklist."
+                : "Field Notes is a sample library. Run this command on one of your own notes.")
+                .font(.callout).foregroundStyle(.secondary)
         } else if prompt.utf8.count > 4000 {
             Text("These instructions are too long to send. Shorten them first.")
         } else if material.input.text.utf8.count > UtilityRequest.transformTextLimit {
@@ -421,7 +436,9 @@ struct QuickOpenComposePanel: View {
 
     private func previewLocal(_ material: QuickOpenMaterial) {
         error = nil
-        let value = format == .checklist ? QuickOpenChecklist.render(material.input.checklistText) : material.input.text
+        let value = format == .checklist
+            ? QuickOpenChecklist.render(material.input.checklistText, mergeContinuations: material.input.canReplace)
+            : material.input.text
         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             error = "There’s no text to use. Try another passage."
             return

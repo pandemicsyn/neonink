@@ -241,6 +241,10 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         - Leave
 
         Unselected
+
+        - [ ] Book ferry
+
+        We leave on Friday.
         """
         _ = try writeUTF8(source, to: "Sky.md", in: root)
         let library = LibraryRecord(displayName: "Notes", rootPath: root.path)
@@ -285,5 +289,21 @@ final class QuickOpenInputTests: XCTestCase, AppStoreFactoryTestSupport, BoolWai
         XCTAssertFalse(list.stillCurrent(in: store))
         let branch = try select(from: "Lens", through: NSMaxRange(visible.range(of: "Camera")))
         XCTAssertEqual(branch.checklistText, "Lens\n  ☑ Cap\n• Camera")
+        let paragraph = try select(from: "Pack", through: NSMaxRange(visible.range(of: "Unselected")))
+        let command = SavedCommand(format: .checklist)
+        let tasks = try await command.runLocally(text: paragraph.text, checklistText: paragraph.checklistText,
+                                                 mergeContinuations: paragraph.canReplaceSelection)
+        XCTAssertTrue(tasks.hasSuffix("- [ ] Leave\n- [ ] Unselected"), tasks)
+        let heading = QuickOpenChecklist.render("1. Pack\n2. Leave\nThe ferry", mergeContinuations: paragraph.canReplaceSelection)
+        XCTAssertEqual(heading, "- [ ] Pack\n- [ ] Leave\n- [ ] The ferry")
+        let read = try select(from: "☐ Book", through: NSMaxRange(visible.range(of: "Friday.")))
+        let openTasks = SavedCommand(format: .openTasks)
+        let open = try await openTasks.runLocally(text: read.text, checklistText: read.checklistText, mergeContinuations: read.canReplaceSelection)
+        XCTAssertEqual(open, "- Book ferry")
+        XCTAssertEqual(openTasks.localResult(read.checklistText, mergeContinuations: read.canReplaceSelection), open)
+        XCTAssertEqual(command.localResult(read.checklistText, mergeContinuations: read.canReplaceSelection), "- [ ] Book ferry\n- [ ] We leave on Friday.")
+        let wrapped = "- [ ] Book ferry\n  before Friday"
+        XCTAssertEqual(openTasks.localResult(wrapped), "- Book ferry\n  before Friday")
+        XCTAssertEqual(SavedCommand(input: .note, format: .openTasks).localResult(wrapped, mergeContinuations: false), "- Book ferry\n  before Friday")
     }
 }

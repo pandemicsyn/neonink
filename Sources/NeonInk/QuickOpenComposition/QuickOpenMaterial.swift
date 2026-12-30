@@ -31,19 +31,34 @@ enum QuickOpenComposition: Hashable {
 }
 
 enum QuickOpenChecklist {
-    static func render(_ text: String) -> String {
-        let lines = text.split(whereSeparator: \.isNewline).compactMap { line -> String? in
-            let indent = line.prefix(while: \.isWhitespace)
-            let item = line.dropFirst(indent.count).trimmingCharacters(in: .whitespaces)
+    private static func separator(in text: String) -> String {
+        text.contains(Character("\r\n")) && !text.contains(Character("\n")) ? "\r\n" : "\n"
+    }
+
+    static func render(_ text: String, mergeContinuations: Bool = true) -> String {
+        let source = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        let continuations = mergeContinuations && source.count > 1 ? SavedCommand.selectedContinuations(source.joined(separator: "\n")) : []
+        var lines: [String] = []
+        for (index, line) in source.enumerated() {
+            let words = line.drop(while: \.isWhitespace)
+            // Even a marker that Markdown treats as lazy continuation
+            // (such as a list starting at 2) starts a separate task here.
+            if continuations.contains(index), !lines.isEmpty,
+               words.firstMatch(of: /^(?:[-*+•]|[0-9]{1,9}[.)]|\[[ xX]\]|☑|☐)(?:\s|$)/) == nil {
+                lines[lines.count - 1] += " " + words.trimmingCharacters(in: .whitespaces)
+                continue
+            }
+            let indent = line[..<words.startIndex]
+            let item = words.trimmingCharacters(in: .whitespaces)
                 .replacing(/^(?:[-*+•]|[0-9]{1,9}[.)])\s+/, with: "")
                 .replacing(/^☑\s*/, with: "[x] ")
                 .replacing(/^☐\s*/, with: "[ ] ")
-            guard !item.isEmpty else { return nil }
+            guard !item.isEmpty else { continue }
             let prefix = item.firstMatch(of: /^\[[ xX]\](?:\s|$)/) == nil ? "- [ ] " : "- "
-            return String(indent) + prefix + item
+            lines.append(String(indent) + prefix + item)
         }
         guard !lines.isEmpty else { return "" }
-        return preservingBreaks(of: text, around: lines.joined(separator: "\n"))
+        return preservingBreaks(of: text, around: lines.joined(separator: separator(in: text)))
     }
 
     /// A list copied out of its parent has no enclosing item. Its first
@@ -56,7 +71,7 @@ enum QuickOpenChecklist {
             let width = spaces.reduce(0) { $0 + ($1 == "\t" ? 4 - $0 % 4 : 1) }
             margin = min(margin, width)
             return String(repeating: " ", count: width - margin) + line[spaces.endIndex...]
-        }.joined(separator: "\n")
+        }.joined(separator: separator(in: checklist))
     }
 
     /// A selection made by triple-clicking often owns a paragraph separator.
@@ -163,6 +178,15 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
             return false
         }
 
+        func requiresSource(for destination: QuickOpenOutput) -> Bool {
+            switch self {
+            case .feedback: true
+            // For speech only the current note itself can go stale.
+            case .dictation: destination == .current
+            case .text: destination != .clipboard && destination != .privateDraft
+            }
+        }
+
         func matches(_ store: AppStore) -> Bool {
             switch self {
             case let .text(input): input.stillCurrent(in: store)
@@ -217,7 +241,7 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
                   to destination: QuickOpenOutput, date: Date = .now) -> String {
         let isChecklist = command.map { $0.format == .checklist } ?? (format == .checklist)
         var result = isChecklist && destination != .replace ? QuickOpenChecklist.standalone(output) : output
-        if let command { result = command.decorated(result, sourceLink: input.sourceLink, date: date) }
+        if let command { result = command.decorated(result, sourceLink: input.sourceLink, date: date, appending: destination == .current || destination == .chosen) }
         return destination == .replace ? QuickOpenChecklist.preservingBreaks(of: input.text, around: result, quote: command?.format == .quote) : result
     }
 

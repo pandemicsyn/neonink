@@ -120,25 +120,24 @@ final class AskSession {
     }
 
     static func candidates(index: SearchIndex, libraries: [LibraryRecord], terms: [String],
-                           authorized: () -> Bool) async throws -> [DocumentID] {
-        var scores: [DocumentID: (count: Int, rank: Int)] = [:]
+                           authorized: () -> Bool) async throws -> [SearchResult] {
+        var scores: [DocumentID: (hit: SearchResult, count: Int, rank: Int)] = [:]
         for term in terms {
             try Task.checkCancellation()
             guard authorized() else { throw CancellationError() }
             let hits = try await index.search(term, in: libraries, limit: 20)
             for (rank, hit) in hits.enumerated() where hit.documentID.format == .markdown {
-                scores[hit.documentID, default: (0, 0)].count += 1
-                scores[hit.documentID, default: (0, 0)].rank += rank
+                let previous = scores[hit.documentID]
+                scores[hit.documentID] = (hit, (previous?.count ?? 0) + 1, (previous?.rank ?? 0) + rank)
             }
         }
         guard authorized() else { throw CancellationError() }
-        return scores.keys.sorted {
-            let lhs = scores[$0, default: (0, 0)], rhs = scores[$1, default: (0, 0)]
+        return scores.values.sorted { lhs, rhs in
             if lhs.count != rhs.count { return lhs.count > rhs.count }
             if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
-            if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
-            return $0.libraryID.uuidString < $1.libraryID.uuidString
-        }
+            if lhs.hit.relativePath != rhs.hit.relativePath { return lhs.hit.relativePath < rhs.hit.relativePath }
+            return lhs.hit.libraryID.uuidString < rhs.hit.libraryID.uuidString
+        }.map(\.hit)
     }
 
     func refresh() {
@@ -166,7 +165,7 @@ final class AskSession {
         task = Task {
             defer { if generation == run { activity = nil } }
             var candidates: [DocumentID] = []
-            var indexed = Set<DocumentID>()
+            var indexedRevisions: [DocumentID: String] = [:]
             if let current, configuration.libraryIDs.contains(current.libraryID) { candidates.append(current) }
             if !only {
                 do {
@@ -175,8 +174,10 @@ final class AskSession {
                         generation == run && store.utilityConfiguration == configuration &&
                             libraries.allSatisfy { !store.offlineLibraryIDs.contains($0.id) && store.library(for: $0.id) == $0 }
                     }
-                    indexed = Set(matches)
-                    candidates += matches.filter { $0 != current }
+                    for match in matches {
+                        indexedRevisions[match.documentID] = match.revision
+                        if match.documentID != current { candidates.append(match.documentID) }
+                    }
                 } catch {
                     guard generation == run else { return }
                     notice = "Search couldn’t check all your notes. Try finding the passages again."
@@ -189,9 +190,12 @@ final class AskSession {
                       available(id) else { continue }
                 let label = store.libraryLabel(for: id.libraryID)
                 let state = store.persistence.fileURL
-                let fallback = indexed.contains(id) || (current == id && useCurrentFallback)
+                let indexedRevision = indexedRevisions[id]
                 let excerpt = await Task.detached(priority: .userInitiated) {
                     let read = try AskExcerpt.read(id, library: library, state: state)
+                    // A title-only hit can use the opening lines, but a stale hit
+                    // must never offer unrelated text from a replacement note.
+                    let fallback = indexedRevision == read.revision || (current == id && useCurrentFallback)
                     return AskExcerpt(id: id, libraryName: label, read: read, terms: terms, allowFallback: fallback)
                 }.result
                 guard generation == run else { return }

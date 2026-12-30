@@ -102,21 +102,19 @@ extension SavedCommand {
     }
 
     /// Parsing a long note must not hold up the window.
-    @concurrent func runLocally(text: String, checklistText: String) async throws -> String {
+    @concurrent func runLocally(text: String, checklistText: String, mergeContinuations: Bool = true) async throws -> String {
         // Keep indentation and paragraph boundaries until the user chooses
         // between an in-place edit and a standalone list.
         if format == .checklist, self.input == .selection {
-            let list = QuickOpenChecklist.render(checklistText)
+            let list = QuickOpenChecklist.render(checklistText, mergeContinuations: mergeContinuations)
             guard !list.isEmpty else { throw RunFailure.empty }
             return list
         }
         let input = switch format {
         case .checklist, .openTasks: checklistText
-        // Triple-clicking includes a line break. Don't quote it as an empty line.
-        case .quote: text.trimmingCharacters(in: .newlines)
         default: text
         }
-        guard let result = localResult(input) else { throw RunFailure.unreadable }
+        guard let result = localResult(input, mergeContinuations: mergeContinuations) else { throw RunFailure.unreadable }
         guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw format == .openTasks ? RunFailure.noTasks : RunFailure.empty
         }
