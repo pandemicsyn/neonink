@@ -105,6 +105,26 @@ struct QuickOpenMatches {
     var route = QuickOpenRoute.search
     var selection: QuickOpenAction?
     private var userSelected = false
+    @ObservationIgnored private var parents: [QuickOpenRoute] = []
+
+    /// A menu shortcut has nothing to go back to, so Back closes the sheet.
+    func show(_ next: QuickOpenRoute, returning: Bool = true) {
+        if returning { parents.append(route) } else { parents = [] }
+        route = next
+    }
+
+    func goBack() -> Bool {
+        guard let parent = parents.popLast() else { return false }
+        if parent == .search {
+            switch route {
+            case .savedCommands: select(.savedCommands)
+            case let .savedCommand(command): select(.savedCommand(command.id))
+            default: break
+            }
+        }
+        route = parent
+        return true
+    }
 
     func reconcile(_ results: QuickOpenList, reset: Bool = false) {
         if !reset, userSelected, let selection, results.contains(selection) { return }
@@ -211,6 +231,12 @@ struct QuickOpenList {
         return document.canRenderRichMarkdown && document.id == store.currentDocumentID && (!store.showSourceView || store.sourceEditor.isEditing)
     }
 
+    static func hasSelection(in store: AppStore) -> Bool {
+        canShowHeadings(in: store) && (store.sourceEditor.isEditing
+            ? store.sourceEditor.selection.nsRange.length > 0
+            : store.passageSelection.hasActionableSelection)
+    }
+
     func list(in store: AppStore) -> QuickOpenList {
         guard route == .search else { return QuickOpenList() }
         let input = QuickOpenQuery(query)
@@ -240,28 +266,35 @@ struct QuickOpenList {
 
         let catalog = store.quickOpenCatalog
         let online = catalog.libraries.contains { !catalog.offlineLibraryIDs.contains($0.id) }
-        var commands = input.commands(appearance: store.themes.appearance, current: store.activeThemeSnapshot.theme,
+        var commands = input.commands(appearance: store.themes.appearance, current: store.activeThemeSnapshot,
                                       canCreate: store.canBeginCreation && store.creation == nil && !store.organizingItem,
                                       canSearch: online, hasDocument: hasOutline, writingDetail: { store.quickOpenWritingDetail(for: input.text) })
         var list = QuickOpenList()
-        let selected = hasOutline && (store.sourceEditor.isEditing
-            ? store.sourceEditor.selection.nsRange.length > 0
-            : store.passageSelection.hasActionableSelection)
+        let selected = Self.hasSelection(in: store)
         let tools = input.writingActions(selection: selected)
         if input.mode == .files, input.text.isEmpty, selected {
             commands = tools + Array(commands.prefix(1))
         } else {
             for tool in tools where !commands.contains(where: { $0.id == tool.id }) { commands.append(tool) }
         }
+        let library = store.savedCommands
+        var saved = input.savedCommands(library.commands) { store.savedCommandHint(for: $0, hasSelection: selected) }
+        if let manage = input.manageSavedCommands(isEmpty: library.commands.isEmpty, failed: library.loadError != nil) {
+            if input.mode == .commands, !saved.isEmpty { saved.append(manage) } else { commands.append(manage) }
+        }
+        let savedSection = saved.isEmpty ? [] : [QuickOpenSection(title: "Saved Commands", commands: saved)]
         if input.mode == .commands {
-            if commands.isEmpty { list.message = "No matching actions" }
+            if commands.isEmpty, saved.isEmpty { list.message = "No matching actions" }
+            // A typed name is a better match than the words in a built-in action.
+            if !input.text.isEmpty { list.sections += savedSection }
             list.addActions(commands)
+            if input.text.isEmpty { list.sections += savedSection }
             return list
         }
         let results = matches(in: catalog)
         let rows = results.rows
         if catalog.libraries.isEmpty {
-            if !input.text.isEmpty { list.preferred = commands.first?.id }
+            if !input.text.isEmpty { list.preferred = saved.first?.id ?? commands.first?.id }
             list.sections.append(.init(title: "Libraries", commands: [.init(id: .chooseFolder, title: "Choose a Folder…", symbol: "folder.badge.plus")]))
         } else if rows.isEmpty {
             let offline = !online || (scope != .all && catalog.libraryID.map(catalog.offlineLibraryIDs.contains) == true)
@@ -294,8 +327,9 @@ struct QuickOpenList {
             list.preferred = results.selectedRow(preferred: nil).map { .open($0.id) }
         }
         let actions = catalog.libraries.isEmpty ? commands.filter { $0.id != .chooseFolder } : commands
-        if !actions.isEmpty {
+        if !actions.isEmpty || !saved.isEmpty {
             if online, !list.canExpand, !input.text.isEmpty { list.message = nil }
+            list.sections += savedSection
             list.addActions(actions)
         }
         if input.text.isEmpty {

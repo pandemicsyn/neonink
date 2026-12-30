@@ -369,6 +369,13 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(choices.name, "Monday")
     }
 
+    func testReplacingIndentedLinesWithAQuoteKeepsWhitespaceInsideTheQuote() throws {
+        let source = "\r\n    - Lens\n    - Camera  \r\n"
+        let result = try XCTUnwrap(SavedCommand(format: .quote).localResult(source))
+        XCTAssertEqual(QuickOpenChecklist.preservingBreaks(of: source, around: result, quote: true),
+                       "\r\n>     - Lens\n>     - Camera  \r\n")
+    }
+
     func testLocalChecklistPreservesCompletedItemsAndQuestionIsExplicit() async throws {
         let (store, _, _) = try fixture()
         defer { store.shutdownMonitoring() }

@@ -65,6 +65,8 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         let lib = library!
         let original = Data("draft".utf8)
         try writeBytes(original, to: "plan.md", in: libraryRoot)
+        let file = libraryRoot.appendingPathComponent("plan.md")
+        let before = try XCTUnwrap(LibraryFileSystem.fileIdentity(of: file))
         let result: DocumentWriteResult = try HumanMarkdownSaveService.save(
             library: lib,
             path: "plan.md",
@@ -75,7 +77,9 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
             reauthorize: { lib }
         )
 
-        XCTAssertNotNil(result.filesystemIdentity)
+        XCTAssertEqual(result.replacedIdentity, before)
+        XCTAssertEqual(result.filesystemIdentity, LibraryFileSystem.fileIdentity(of: file))
+        XCTAssertNotEqual(result.filesystemIdentity, before)
         let legacy: MCPWriteResult = result
         let bytes = try JSONEncoder().encode(legacy)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
@@ -86,6 +90,7 @@ final class HumanMarkdownSaveServiceTests: XCTestCase {
         XCTAssertEqual(json["operation"] as? String, "replace_document")
         let decoded = try JSONDecoder().decode(MCPWriteResult.self, from: bytes)
         XCTAssertNil(decoded.filesystemIdentity)
+        XCTAssertNil(decoded.replacedIdentity)
         XCTAssertEqual(decoded.revision, result.revision)
         XCTAssertEqual(decoded.diff, result.diff)
     }

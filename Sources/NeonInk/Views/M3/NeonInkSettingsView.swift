@@ -51,7 +51,7 @@ struct NeonInkSettingsView: View {
             detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(minWidth: 840, idealWidth: 936, minHeight: 560, idealHeight: 660)
-        .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        .preferredColorScheme(store.themes.usualColorScheme)
         .onAppear {
             coordinator.registerMainWindow { [openWindow] in
                 openWindow(id: NeonInkSceneID.mainWindow)

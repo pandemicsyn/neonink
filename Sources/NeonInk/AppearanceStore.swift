@@ -17,6 +17,8 @@ import SwiftUI
     var appearance: AppearancePreferences
     var systemColorScheme: ThemeAppearance = .light
     var livePreviewOverride: ResolvedThemeSnapshot?
+    /// Kept apart from `appearance`, so ending it reveals the usual view again.
+    var readingSession: QuickOpenReadingSession?
 
     // MARK: - Active Theme Resolution
 
@@ -24,6 +26,10 @@ import SwiftUI
         if let livePreviewOverride {
             return livePreviewOverride.theme.appearance
         }
+        return readingTheme?.appearance ?? usualAppearance
+    }
+
+    private var usualAppearance: ThemeAppearance {
         switch appearance.mode {
         case .system: return systemColorScheme
         case .light: return .light
@@ -35,7 +41,33 @@ import SwiftUI
         if let livePreviewOverride {
             return livePreviewOverride
         }
-        return appearance.snapshot(for: effectiveAppearance)
+        guard readingSession != nil else { return usualThemeSnapshot }
+        let theme = readingTheme ?? appearance.resolvedTheme(for: usualAppearance)
+        return ResolvedThemeSnapshot(
+            theme: theme,
+            colors: ThemeCatalog.resolveColors(for: theme),
+            useExtendedPalette: appearance.isExtendedPaletteEnabled(for: theme.appearance),
+            typography: currentTypography
+        )
+    }
+
+    /// Settings and separate Markdown windows keep the usual view during a reading session.
+    var usualThemeSnapshot: ResolvedThemeSnapshot {
+        if readingSession == nil, let livePreviewOverride { return livePreviewOverride }
+        return appearance.snapshot(for: usualAppearance)
+    }
+
+    var usualColorScheme: ColorScheme {
+        usualThemeSnapshot.theme.appearance == .dark ? .dark : .light
+    }
+
+    private var readingTheme: ThemeDefinition? {
+        readingSession?.theme(customThemes: appearance.customThemes)
+    }
+
+    /// The saved type settings with any temporary reading choices applied.
+    var currentTypography: ReadingTypographySettings {
+        readingSession?.typography(over: appearance.typography) ?? appearance.typography
     }
 
     var activeColors: ThemePaletteColors {
@@ -52,14 +84,15 @@ import SwiftUI
     func updateSystemColorScheme(_ scheme: ThemeAppearance) {
         guard systemColorScheme != scheme else { return }
         systemColorScheme = scheme
-        if appearance.mode == .system && livePreviewOverride == nil {
+        if appearance.mode == .system && livePreviewOverride == nil && readingTheme == nil {
             reRenderPreservingAnchor()
         }
     }
 
     func setAppearanceMode(_ mode: AppearanceMode) {
-        guard appearance.mode != mode || livePreviewOverride != nil else { return }
+        guard appearance.mode != mode || livePreviewOverride != nil || readingTheme != nil else { return }
         livePreviewOverride = nil
+        readingSession?.themeID = nil
         appearance.mode = mode
         saveImmediately()
         reRenderPreservingAnchor()
@@ -77,6 +110,7 @@ import SwiftUI
     /// opposite side of the pair. Keep the other side for the next mode change.
     private func activateTheme(_ theme: ThemeDefinition) {
         livePreviewOverride = nil
+        readingSession?.themeID = nil
         switch theme.appearance {
         case .light:
             appearance.selectedLightThemeID = theme.id
@@ -100,14 +134,24 @@ import SwiftUI
         }
     }
 
-    func updateTypography(_ update: (inout ReadingTypographySettings) -> Void) {
+    /// A direct choice also replaces that part of a temporary reading setup.
+    /// Returns false when nothing on screen or on disk needed to change.
+    @discardableResult
+    func updateTypography(_ update: (inout ReadingTypographySettings) -> Void) -> Bool {
         var next = appearance.typography
         update(&next)
-        guard next != appearance.typography else { return }
+        let shown = currentTypography
+        var requested = shown
+        update(&requested)
+        if requested.fontSize != shown.fontSize { readingSession?.fontSize = nil }
+        if requested.typeface != shown.typeface { readingSession?.typeface = nil }
+        let saves = next != appearance.typography
+        guard saves || shown != currentTypography else { return false }
         appearance.typography = next
-        livePreviewOverride?.typography = next
-        saveImmediately()
+        livePreviewOverride?.typography = currentTypography
+        if saves { saveImmediately() }
         reRenderPreservingAnchor()
+        return true
     }
 
     func saveCustomTheme(_ theme: ThemeDefinition, selectImmediately: Bool = true) {
@@ -148,6 +192,7 @@ import SwiftUI
 
     func deleteCustomTheme(id: String) {
         guard let target = appearance.customThemes.first(where: { $0.id == id }) else { return }
+        let shown = activeThemeSnapshot
         appearance.customThemes.removeAll { $0.id == id }
         if appearance.selectedLightThemeID == id {
             appearance.selectedLightThemeID = ThemeCatalog.defaultThemeID(for: .light)
@@ -156,7 +201,7 @@ import SwiftUI
             appearance.selectedDarkThemeID = ThemeCatalog.defaultThemeID(for: .dark)
         }
         saveImmediately()
-        if effectiveAppearance == target.appearance {
+        if effectiveAppearance == target.appearance || activeThemeSnapshot != shown {
             reRenderPreservingAnchor()
         }
     }
@@ -164,6 +209,7 @@ import SwiftUI
     func resetAppearanceToDefaultPair() {
         appearance.resetToDefaultPair()
         livePreviewOverride = nil
+        readingSession?.themeID = nil
         saveImmediately()
         reRenderPreservingAnchor()
         banners.showBanner("Restored default theme pair (Paper / Midnight, System).", kind: .info)
@@ -175,7 +221,7 @@ import SwiftUI
             theme: theme,
             colors: colors,
             useExtendedPalette: useExtendedPalette,
-            typography: appearance.typography
+            typography: currentTypography
         )
         reRenderPreservingAnchor()
     }

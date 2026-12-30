@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor final class QuickOpenCommandTests: XCTestCase {
     private func commands(_ text: String) -> [QuickOpenAction] {
-        QuickOpenQuery(text).commands(appearance: .default, current: AppearancePreferences.default.resolvedTheme(for: .light),
+        QuickOpenQuery(text).commands(appearance: .default, current: AppearancePreferences.default.snapshot(for: .light),
                                       canCreate: true, canSearch: true, hasDocument: true, writingDetail: { "Paused" }).map(\.id)
     }
 

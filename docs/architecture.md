@@ -169,6 +169,16 @@ The utility model starts off. Its service, model and library grants are independ
 
 `QuickOpenMaterial` captures one invocation. A rewrite sends the chosen words and instructions. A voice memo sends only its transcript and instructions. Neither path sends the destination note. A checklist needs no service. The user checks the result and destination before anything changes. Editor changes use the existing undo manager and autosave, and new notes use exclusive creation.
 
+### Saved commands
+
+`SavedCommandStore` keeps named commands in app support, outside the library folders. A command describes one input, a format, optional additions and a destination. Its instructions and optional shortcut belong to the definition. The current selection, transcript, answer and model credentials stay out of that file. A shortcut and a search result enter the same preview flow.
+
+Each run captures fresh input. Local formats avoid a service call. Model formats reuse the utility model’s recipient, library and revision checks. A feedback run uses an open shared comment and the matching passages from the review baseline and current note. It cannot post a reply, resolve a thread or approve a revision.
+
+A chosen destination records the library, its root identity, a relative path and a file identity. An atomic save can replace the underlying file. After an editor save, a verified write receipt lets Neon Ink update matching destinations. For agent edits, tag renames and link repairs, the next library scan must confirm a chain of replacements at the same path. A replacement from another app needs a fresh choice. Preview and apply still check for intervening changes.
+
+A reading session borrows the main window’s appearance and column layout. Settings and separate Markdown windows keep the usual preferences. Ending the session restores the prior view. Opening another note or closing the window also ends the session.
+
 ## Collect and web research
 
 NeonInkKit handles [native article extraction](native-collection.md) and Exa requests. **On My Mac** fetches a public page directly. An Exa preview stays in memory. To save article text or an excerpt, Collect fetches the original page on your Mac after you choose a native preview.

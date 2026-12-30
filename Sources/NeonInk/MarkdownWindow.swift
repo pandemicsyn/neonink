@@ -317,7 +317,7 @@ struct MarkdownFileView: View {
     var body: some View {
         let session = file.session
         let document = file.document
-        let theme = file.store.activeThemeSnapshot
+        let theme = file.store.themes.usualThemeSnapshot
         let key = RenderKey(theme: theme, revision: document.contentRevision, width: min(width, theme.typography.layoutWidth))
         VStack(spacing: 0) {
             if let notice = file.notice {
@@ -391,6 +391,6 @@ struct MarkdownFileView: View {
         .disabled(file.busy || file.owner?.quitting == true)
         .frame(minWidth: 540, minHeight: 360)
         .background(theme.colors.windowBackground.swiftUIColor)
-        .preferredColorScheme(file.store.preferredSwiftUIColorScheme)
+        .preferredColorScheme(file.store.themes.usualColorScheme)
     }
 }

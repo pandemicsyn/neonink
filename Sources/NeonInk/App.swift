@@ -515,10 +515,13 @@ struct NeonInkCommands: Commands {
                 }
 
                 Button("Quick Open…") {
+                    guard !QuickOpenSheet.repeatingKey else { return }
                     openMainReaderWindow()
                     store.quickOpen()
                 }
                 .keyboardShortcut("k", modifiers: .command)
+
+                SavedCommandsMenu(store: store, openReader: openMainReaderWindow)
 
                 Button("Browse Tags…") {
                     openMainReaderWindow()
@@ -945,6 +948,27 @@ struct WorkspaceColumns {
         }
     }
 
+    /// Brings back a sidebar someone hid, and leaves space reserved for Research alone.
+    mutating func showSidebar() {
+        guard visibility == .detailOnly || (visibility == .doubleColumn && prior == nil) else { return }
+        if beforeResearch != nil {
+            if beforeResearch == .detailOnly { beforeResearch = .all }
+        } else {
+            visibility = .all
+        }
+    }
+
+    /// Keep the note list hidden too while Research needs the extra space.
+    mutating func hideSidebar() {
+        prior = nil
+        if beforeResearch != nil {
+            beforeResearch = .doubleColumn
+            visibility = .detailOnly
+        } else {
+            visibility = .doubleColumn
+        }
+    }
+
     private var beforeCreation: NavigationSplitViewVisibility?
 
     mutating func reserveInspectorSpace(_ reserve: Bool, creating: Bool = false) {
@@ -987,7 +1011,7 @@ struct MainContentView: View {
     let reviewDraftSession: ReviewInspectorDraftSession
     let onEnsureDelegateConfigured: () -> Void
 
-    @State private var columns = WorkspaceColumns()
+    @State private var columns = ReadingColumns()
     @State private var isNarrow = false
     @State private var workspaceWidth: CGFloat = 0
     @State private var quickOpenSettings: NeonInkSettingsTab?
@@ -1117,13 +1141,18 @@ struct MainContentView: View {
                     isNarrow = width < 1_100
                 }
                 .onChange(of: store.passageResearch != nil && workspaceWidth < 1_320, initial: true) { _, reserve in
-                    columns.reserveResearchSpace(reserve)
+                    columns.update { $0.reserveResearchSpace(reserve) }
                 }
                 .onChange(of: isNarrow && store.showOutline && store.currentDocumentID != nil, initial: true) { _, reserve in
-                    columns.reserveInspectorSpace(reserve, creating: store.creation != nil)
+                    columns.update { $0.reserveInspectorSpace(reserve, creating: store.creation != nil) }
                 }
                 .onChange(of: store.creation?.id, initial: true) { _, id in
-                    columns.reserveInspectorSpace(isNarrow && store.showOutline && store.currentDocumentID != nil, creating: id != nil)
+                    columns.update { $0.reserveInspectorSpace(isNarrow && store.showOutline && store.currentDocumentID != nil, creating: id != nil) }
+                }
+                .onChange(of: store.themes.readingSession?.id, initial: true) {
+                    withAnimation { columns.read(sidebar: store.themes.readingSession?.sidebarVisible) }
+                    guard columns.reading != nil else { return }
+                    columns.update { $0.reserveInspectorSpace(isNarrow && store.showOutline && store.currentDocumentID != nil, creating: store.creation != nil) }
                 }
             }
         }
@@ -1142,8 +1171,8 @@ struct MainContentView: View {
             Text(verbatim: "This link points outside your libraries. Only this file will open.\n\n\(request.url.path)")
         }
         .sheet(item: Binding(
-            get: { store.noteDrafts.launchNotice },
-            set: { if $0 == nil { store.noteDrafts.launchNotice = nil } }
+            get: { store.visibleDraftNotice },
+            set: { if $0 == nil, store.visibleDraftNotice != nil { store.noteDrafts.launchNotice = nil } }
         )) { notice in
             DraftRecoveryNoticeSheet(notice: notice) {
                 store.noteDrafts.launchNotice = nil
@@ -1209,8 +1238,9 @@ struct MainContentView: View {
         .sheet(isPresented: $store.isQuickOpenPresented, onDismiss: {
             store.hasQuickOpenTranscript = false
             if store.quitAfterQuickOpen {
-                store.quitAfterQuickOpen = false
                 NSApp.terminate(nil)
+                // A cancelled quit can now present any deferred recovery notice.
+                store.quitAfterQuickOpen = false
                 return
             }
             if let editor = store.editorAfterQuickOpen {
@@ -1227,6 +1257,7 @@ struct MainContentView: View {
                 store.chooseFolderAfterQuickOpen = false
                 store.presentAddLibraryPanel()
             }
+            store.startReadingAfterQuickOpen()
         }) {
             QuickOpenSheet(store: store, width: workspaceWidth, settings: {
                 quickOpenSettings = $0 ?? coordinator.selectedSettingsTab

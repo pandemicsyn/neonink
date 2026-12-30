@@ -229,6 +229,13 @@ struct ItemReaderWindow: NSViewRepresentable {
                     return event
                 }
                 if let self, self.sendDeleteToText(event) { return nil }
+                // A newly assigned shortcut can be pressed before the menu has
+                // rebuilt. Some keyboard layouts also need Shift to type digits.
+                if let self, let window = self.window, event.window === window, let store = self.store,
+                   let command = store.savedCommands.command(for: event),
+                   store.runSavedCommand(command.id, shortcut: command.shortcut, event: event) {
+                    return nil
+                }
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
                       window.attachedSheet == nil, !(window.firstResponder is NSText),
                       let store = self.store, let target = store.focusedLibraryItem,

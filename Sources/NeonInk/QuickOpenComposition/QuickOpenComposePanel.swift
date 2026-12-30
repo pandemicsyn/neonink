@@ -2,29 +2,76 @@ import NeonInkCore
 import NeonInkKit
 import SwiftUI
 
+struct QuickOpenReviewField: View {
+    let title: LocalizedStringKey
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: text).textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 struct QuickOpenComposePanel: View {
     let store: AppStore
     let action: QuickOpenComposition
     let back: () -> Void
     let dismiss: () -> Void
     let openWritingSettings: () -> Void
+    /// Takes precedence over the action. Leave saving and shortcuts to the host.
+    var command: SavedCommand?
+    var saveAs: ((SavedCommand) -> Void)?
+    var editingCommand = false
 
+    @State private var reviewedCommand: SavedCommand?
+    @State private var preparingAgain = false
+    @State private var destinationChanged = false
     @State private var transcript: String?
+    @State private var feedback: QuickOpenFeedbackInput?
+    @State private var chosenThreadID: UUID?
     @State private var material: QuickOpenMaterial?
     @State private var format = QuickOpenFormat.original
     @State private var instruction = ""
     @State private var grantID: UUID?
     @State private var output: String?
+    @State private var outputDate = Date.now
     @State private var choices = QuickOpenReviewChoices()
     @State private var stale = false
     @State private var captured = false
     @State private var error: String?
+    @State private var draftError: String?
     @State private var send: Send?
     @State private var attempt = 0
     private enum Exit { case back, close, settings, quit }
     @State private var pendingExit: Exit?
 
+    private var dictates: Bool { command.map { $0.input == .dictation } ?? (action == .memo) }
+    private var needsModel: Bool { command?.format.requiresModel ?? format.needsModel }
+    private var prompt: String { command.map { $0.modelInstruction ?? "" } ?? instruction }
+
+    private var inputTitle: LocalizedStringKey {
+        if transcript != nil { return "Your transcript" }
+        return switch command?.input {
+        case .note: "Current note"
+        default: "Selected text"
+        }
+    }
+
+    private var refreshTitle: String {
+        if transcript != nil { return "Refresh Preview" }
+        return switch command?.input {
+        case .note: "Refresh Note"
+        case .feedback: "Check Feedback Again"
+        default: "Refresh Selection"
+        }
+    }
+
     private func leave(_ exit: Exit) {
+        guard !QuickOpenSheet.repeatingKey else { return }
         if transcript != nil {
             pendingExit = exit
         } else {
@@ -34,7 +81,8 @@ struct QuickOpenComposePanel: View {
 
     private func finish(_ exit: Exit) {
         switch exit {
-        case .back: back()
+        case .back:
+            if chosenThreadID != nil { recapture() } else { back() }
         case .close: dismiss()
         case .settings: openWritingSettings()
         case .quit:
@@ -54,16 +102,25 @@ struct QuickOpenComposePanel: View {
         // Keep one owner for the transcript across the recording, prepare
         // and preview views. Swapping any of them must not clear quit protection.
         VStack(spacing: 0) {
-            if action == .memo, transcript == nil {
+            if dictates, transcript == nil {
                 QuickOpenVoiceCapture(store: store, cancel: back) { words in
                     store.hasQuickOpenTranscript = true
                     transcript = words
                 }
+            } else if let command, command.input == .feedback, feedback == nil {
+                QuickOpenFeedbackChooser(store: store, title: command.name, previousChoice: chosenThreadID, back: back, cancel: dismiss) { input, showedChooser in
+                    chosenThreadID = showedChooser ? input.threadID : nil
+                    feedback = input
+                }
             } else if let material {
-                if let output {
+                if let output, !preparingAgain {
                     QuickOpenCompositionResult(store: store, material: material, format: format, output: output,
-                                               choices: $choices, refresh: recapture,
-                                               back: { self.output = nil }, cancel: { leave(.close) }, dismiss: dismiss)
+                                               command: reviewedCommand, date: outputDate, choices: $choices,
+                                               stale: $stale, destinationChanged: $destinationChanged,
+                                               refreshTitle: refreshTitle, refresh: recapture,
+                                               refreshDestination: refreshDestination, saveAs: saveRecipe,
+                                               back: backFromResult,
+                                               cancel: { leave(.close) }, dismiss: dismiss)
                 } else {
                     prepare(material)
                 }
@@ -73,7 +130,7 @@ struct QuickOpenComposePanel: View {
                         Text(error).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Button("Back") { leave(.back) }.keyboardShortcut(.cancelAction)
-                            Button("Try Again") { if !QuickOpenSheet.repeatingKey { attempt += 1 } }.keyboardShortcut(.defaultAction)
+                            Button("Try Again") { if !QuickOpenSheet.repeatingKey { recapture() } }.keyboardShortcut(.defaultAction)
                         }
                     } else {
                         ProgressView().controlSize(.small)
@@ -84,9 +141,11 @@ struct QuickOpenComposePanel: View {
                 .task(id: attempt) { await capture() }
             }
         }
+        // Disable hidden controls, leaving both transcript alerts interactive.
+        .disabled(editingCommand)
         .interactiveDismissDisabled(transcript != nil || send != nil)
         // AppKit otherwise dismisses this sheet before asking the delegate.
-        .presentationPreventsAppTermination(action == .memo ? true : nil)
+        .presentationPreventsAppTermination(dictates ? true : nil)
         .onDisappear { store.hasQuickOpenTranscript = false }
         .onChange(of: store.quickOpenQuitRequest) {
             if transcript != nil { pendingExit = .quit }
@@ -99,22 +158,53 @@ struct QuickOpenComposePanel: View {
                     try QuickOpenCreation.keepDraft(transcript, in: store)
                     if exit == .settings || exit == .quit { finish(exit) } else { dismiss() }
                 } catch {
-                    self.output = nil
-                    self.error = error.localizedDescription
+                    draftError = error.localizedDescription
                 }
             }
             Button(exit == .quit ? "Discard & Quit" : "Discard", role: .destructive) { finish(exit) }
         } message: { _ in
             Text("Keep your words in a private draft on this Mac, or discard them.")
         }
+        .alert("Couldn’t keep the transcript", isPresented: Binding(get: { draftError != nil }, set: { if !$0 { draftError = nil } })) {
+            Button("Keep Working", role: .cancel) {}
+        } message: { Text(draftError ?? "") }
         .task(id: send?.id) { if let send, let material { await submit(send, material: material) } }
     }
 
+    /// Hand over settings only. The host presents its editor over this preview.
+    private var saveRecipe: (() -> Void)? {
+        guard command == nil, let saveAs else { return nil }
+        return {
+            saveAs(.recipe(from: format, instruction: instruction, dictated: transcript != nil, destination: choices.destination))
+        }
+    }
+
+    private func backFromResult() {
+        if needsModel {
+            preparingAgain = true
+        } else if command != nil {
+            leave(.back)
+        } else {
+            output = nil
+        }
+    }
+
+    private func refreshDestination() async {
+        guard let command = command?.refreshingPin(in: store),
+              let chosen = try? await QuickOpenChosenNote.pin(command.destination, in: store),
+              !Task.isCancelled else { return }
+        reviewedCommand = command
+        material?.chosen = chosen
+    }
+
     private func recapture() {
-        // A changed selection needs a fresh review and explicit request.
-        // A fresh transcript is independent of the append destination.
+        // A note or selection may have changed. Dictation only refreshes its
+        // destination, so keep the result of the original transcript request.
         if transcript == nil { output = nil }
+        preparingAgain = false
+        destinationChanged = false
         stale = false
+        feedback = nil
         material = nil
         attempt += 1
     }
@@ -122,14 +212,22 @@ struct QuickOpenComposePanel: View {
     private func capture() async {
         error = nil
         do {
-            let input: QuickOpenMaterial.Input
-            if let transcript {
-                input = .dictation(transcript)
+            let command = self.command?.refreshingPin(in: store)
+            let snapshot: QuickOpenMaterial
+            if let command {
+                snapshot = try await QuickOpenMaterial.capture(for: command, transcript: transcript, feedback: feedback, in: store)
+            } else if let transcript {
+                snapshot = try await QuickOpenMaterial.capture(.dictation(transcript), in: store)
             } else {
-                input = .text(try QuickOpenTextInput.capture(.selection, in: store))
+                snapshot = try await QuickOpenMaterial.capture(.text(QuickOpenTextInput.capture(.selection, in: store)), in: store)
             }
-            let snapshot = try await QuickOpenMaterial.capture(input, in: store)
+            let input = snapshot.input
             try Task.checkCancellation()
+            if let command, !needsModel, output == nil {
+                let value = try await command.runLocally(text: input.text, checklistText: input.checklistText)
+                try Task.checkCancellation()
+                showResult(value, for: snapshot)
+            }
             if !captured {
                 captured = true
                 switch action {
@@ -139,12 +237,14 @@ struct QuickOpenComposePanel: View {
                 }
                 instruction = format.instruction
             }
+            reviewedCommand = command
+            material = snapshot
+            if let command, !command.format.requiresModel { return }
             let preferred = input.id?.libraryID ?? store.quickOpenCatalog.libraryID
             let allowed = eligibleLibraries
             grantID = input.id?.libraryID ?? preferred.flatMap { allowed.contains($0) ? $0 : nil } ??
                 (allowed.count == 1 ? allowed.first : nil)
-            material = snapshot
-            if action == .checklist, format == .checklist, output == nil { previewLocal(snapshot) }
+            if command == nil, action == .checklist, format == .checklist, output == nil { previewLocal(snapshot) }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
@@ -157,11 +257,11 @@ struct QuickOpenComposePanel: View {
     }
 
     private func request(for material: QuickOpenMaterial) -> Send? {
-        guard !stale, format.needsModel, let grantID, let config = store.utilityConfiguration, config.libraryIDs.contains(grantID),
+        guard !stale, needsModel, let grantID, let config = store.utilityConfiguration, config.libraryIDs.contains(grantID),
               material.input.id.map({ store.allowsUtility(for: $0) }) ?? store.suggestionService.allowsUtility(in: grantID),
-              instruction.utf8.count <= 4000, !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              prompt.utf8.count <= 4000, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               material.input.text.utf8.count <= UtilityRequest.transformTextLimit else { return nil }
-        return Send(instruction: instruction, config: config, library: grantID)
+        return Send(instruction: prompt, config: config, library: grantID)
     }
 
     private func prepare(_ material: QuickOpenMaterial) -> some View {
@@ -170,7 +270,7 @@ struct QuickOpenComposePanel: View {
             HStack(spacing: 10) {
                 Button("Back", systemImage: "chevron.left") { leave(.back) }
                     .labelStyle(.iconOnly).buttonStyle(.plain).disabled(send != nil).keyboardShortcut(.cancelAction)
-                Text(action.title).font(.headline)
+                Text(verbatim: command?.name ?? action.title).font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if send == nil {
                     Button("Close", systemImage: "xmark.circle.fill") { leave(.close) }
@@ -180,21 +280,36 @@ struct QuickOpenComposePanel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Picker("Format", selection: $format) {
-                        ForEach(QuickOpenFormat.allCases, id: \.self) { option in
-                            Text(option.title).tag(option)
+                    if command == nil {
+                        Picker("Format", selection: $format) {
+                            ForEach(QuickOpenFormat.allCases, id: \.self) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .onChange(of: format) {
+                            output = nil
+                            instruction = format.instruction
+                            error = nil
                         }
                     }
-                    .onChange(of: format) {
-                        instruction = format.instruction
-                        error = nil
+                    if case .feedback(let input) = material.input {
+                        QuickOpenFeedbackComparison(input: input)
+                    } else {
+                        // A long note can't be sent, so don't lay all of it out.
+                        let text = material.input.text
+                        QuickOpenReviewField(title: inputTitle, text: text.utf8.count > UtilityRequest.transformTextLimit && command != nil
+                            ? String(text.prefix(2000)) + "…" : text)
                     }
-                    Text(transcript == nil ? "Selected text" : "Your transcript").font(.subheadline.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: material.input.text)
-                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    if format.needsModel {
-                        TextField("What should change?", text: $instruction, axis: .vertical)
+                    if let command {
+                        QuickOpenReviewField(title: "Instructions", text: prompt)
+                        QuickOpenReviewField(title: "Destination", text: material.chosen.map { chosen in
+                            chosen.issue ?? "\(store.libraryLabel(for: chosen.id.libraryID)) / \(chosen.id.relativePath)"
+                        } ?? command.destination.label)
+                    } else if format.needsModel {
+                        TextField("What should change?", text: Binding(get: { instruction }, set: { value in
+                            if !instruction.utf8.elementsEqual(value.utf8) { output = nil }
+                            instruction = value
+                        }), axis: .vertical)
                             .lineLimit(2...6).textFieldStyle(.roundedBorder)
                     } else {
                         Label("Stays on this Mac", systemImage: "laptopcomputer").font(.callout).foregroundStyle(.secondary)
@@ -205,7 +320,7 @@ struct QuickOpenComposePanel: View {
                 .disabled(send != nil)
             }
             .frame(minHeight: 100, maxHeight: .infinity)
-            if format.needsModel {
+            if needsModel {
                 VStack(alignment: .leading, spacing: 5) { sharing(material, proposed: proposed) }
                     .font(.callout).disabled(send != nil).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -217,9 +332,16 @@ struct QuickOpenComposePanel: View {
                     Spacer()
                     Button("Stop") { send = nil }.keyboardShortcut(.cancelAction)
                 } else {
-                    if stale { Button("Refresh Selection", action: recapture).keyboardShortcut("r") }
+                    if stale { Button(refreshTitle, action: recapture).keyboardShortcut("r") }
                     Spacer()
-                    if format.needsModel {
+                    if output != nil {
+                        if needsModel {
+                            Button("Send Again") { if !QuickOpenSheet.repeatingKey, send == nil { send = proposed } }
+                                .disabled(proposed == nil)
+                        }
+                        Button("Back to Result") { preparingAgain = false }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    } else if needsModel {
                         Button("Send for Preview") { if !QuickOpenSheet.repeatingKey, send == nil { send = proposed } }
                             .buttonStyle(.borderedProminent).disabled(proposed == nil)
                             .keyboardShortcut(.return, modifiers: .command)
@@ -247,25 +369,35 @@ struct QuickOpenComposePanel: View {
             VStack(alignment: .leading, spacing: 5) {
                 Label("\(config.serviceName) · \(config.modelName)", systemImage: "paperplane")
                     .font(.callout.weight(.medium))
-                if material.input.id != nil {
-                    Text("Only these words from \(store.libraryLabel(for: proposal.library)) and your instructions will be sent.")
+                let library = store.libraryLabel(for: proposal.library)
+                if case .feedback = material.input {
+                    Text("Only the shared comment, both passages from \(library) and your instructions will be sent.")
+                } else if command?.input == .note {
+                    Text("The entire note from \(library), including unsaved edits, and your instructions will be sent.")
+                } else if material.input.id != nil {
+                    Text("Only the selected text from \(library) and your instructions will be sent.")
                 } else {
                     Text("Only this transcript and your instructions will be sent. The open note stays on your Mac.")
                 }
                 Text(config.usageNotice).foregroundStyle(.secondary)
             }
             .font(.callout).fixedSize(horizontal: false, vertical: true)
-        } else if instruction.utf8.count > 4000 || material.input.text.utf8.count > UtilityRequest.transformTextLimit {
-            Text("Try a shorter passage or instruction. You can also choose Keep the words to use it as is.")
-        } else if instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        } else if stale {
+            Text("Refresh the input before sending another request.")
+        } else if prompt.utf8.count > 4000 || material.input.text.utf8.count > UtilityRequest.transformTextLimit {
+            Text(command == nil ? "Try a shorter passage or instruction. You can also choose Keep the words to use it as is."
+                : "This is too long to send. Try a shorter passage, or shorten the command’s instructions.")
+        } else if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text("Tell the model what to do with these words.")
         } else if material.input.id == nil, !eligibleLibraries.isEmpty, proposed == nil {
             Text("Choose a library that allows this model. You’ll choose where to save the note after the preview.")
                 .foregroundStyle(.secondary)
         } else if material.input.id != nil || eligibleLibraries.isEmpty {
             let message = store.utilityConfiguration == nil
-                ? "Choose a utility model in Writing settings, or use a local format."
-                : "The utility model can’t use this library. Check access in Writing settings or use a local format."
+                ? (command == nil ? "Choose a utility model in Writing settings, or use a local format."
+                    : "Choose a utility model in Writing settings to run this command.")
+                : (command == nil ? "The utility model can’t use this library. Check access in Writing settings or use a local format."
+                    : "The utility model can’t use this library. Check access in Writing settings.")
             Text(message).font(.callout).foregroundStyle(.secondary)
             Button("Open Writing Settings") { leave(.settings) }
         }
@@ -283,10 +415,12 @@ struct QuickOpenComposePanel: View {
 
     private func showResult(_ value: String, for material: QuickOpenMaterial) {
         if choices.suggestion == nil {
-            choices.destination = material.defaultDestination(for: format, in: store)
+            choices.destination = material.defaultDestination(for: format, command: command, in: store)
             choices.location = store.noteDestination(for: nil)
         }
         choices.suggest(NoteBuffer.suggestion(value))
+        preparingAgain = false
+        outputDate = .now
         output = value
     }
 
@@ -302,6 +436,7 @@ struct QuickOpenComposePanel: View {
             showResult(answer, for: material)
         } catch is CancellationError {
             if !Task.isCancelled, send?.id == request.id {
+                stale = material.input.id != nil && (!material.input.matches(store) || material.source?.matchesDisk(in: store) == false)
                 error = "The note or your model access changed. Check both before trying again."
             }
         } catch {

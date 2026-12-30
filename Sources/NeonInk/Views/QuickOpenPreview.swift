@@ -16,7 +16,7 @@ import SwiftUI
         case let .theme(theme):
             snapshot = ResolvedThemeSnapshot(theme: theme, colors: ThemeCatalog.resolveColors(for: theme),
                                              useExtendedPalette: store.appearance.isExtendedPaletteEnabled(for: theme.appearance),
-                                             typography: store.appearance.typography)
+                                             typography: store.currentTypography)
         }
         displayed = snapshot
         if store.livePreviewOverride != snapshot {
@@ -40,8 +40,7 @@ import SwiftUI
             cancel(in: store)
         case let .size(size):
             store.livePreviewOverride = previous
-            if store.appearance.typography.fontSize != size { store.updateTypography { $0.fontSize = size } }
-            else { store.reRenderPreservingAnchor() }
+            if !store.updateTypography({ $0.fontSize = size }) { store.reRenderPreservingAnchor() }
             self.displayed = nil
             previous = nil
         }

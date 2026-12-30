@@ -61,7 +61,13 @@ enum QuickOpenChecklist {
 
     /// A selection made by triple-clicking often owns a paragraph separator.
     /// Retain both boundaries so an edit cannot merge the adjoining paragraphs.
-    static func preservingBreaks(of source: String, around result: String) -> String {
+    static func preservingBreaks(of source: String, around result: String, quote: Bool = false) -> String {
+        if quote {
+            // Each quote line already owns its indentation, after the marker.
+            let first = source.prefix(while: \.isNewline)
+            let last = source.reversed().prefix(while: \.isNewline).reversed()
+            return String(first) + result.trimmingCharacters(in: .newlines) + String(last)
+        }
         let first = source.prefix(while: \.isWhitespace)
         guard first.endIndex != source.endIndex else { return "" }
         let last = source.reversed().prefix(while: \.isWhitespace).reversed()
@@ -78,15 +84,19 @@ enum QuickOpenChecklist {
 }
 
 enum QuickOpenOutput: Hashable {
-    case replace, current, newNote, privateDraft, clipboard
+    case replace, current, chosen, newNote, privateDraft, clipboard
+    /// The command asks each time. Nothing can be written until someone chooses.
+    case undecided
 
     var label: String {
         switch self {
         case .replace: "Replace selection"
         case .current: "End of this note"
+        case .chosen: "End of the chosen note"
         case .newNote: "New note"
         case .privateDraft: "Private draft"
         case .clipboard: "Clipboard"
+        case .undecided: "Choose a destination…"
         }
     }
 }
@@ -120,11 +130,13 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
     @MainActor enum Input {
         case text(QuickOpenTextInput)
         case dictation(String)
+        case feedback(QuickOpenFeedbackInput)
 
         var text: String {
             switch self {
             case let .text(input): input.text
             case let .dictation(transcript): transcript
+            case let .feedback(input): input.text
             }
         }
 
@@ -132,7 +144,13 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
             switch self {
             case let .text(input): input.documentID
             case .dictation: nil
+            case let .feedback(input): input.documentID
             }
+        }
+
+        var sourceLink: String? {
+            if case let .text(input) = self { return input.sourceLink }
+            return nil
         }
 
         var checklistText: String {
@@ -149,6 +167,7 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
             switch self {
             case let .text(input): input.stillCurrent(in: store)
             case .dictation: true
+            case let .feedback(input): input.stillCurrent(in: store)
             }
         }
     }
@@ -157,28 +176,71 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
     let source: CommandDestination?
     let currentID: DocumentID?
     let current: CommandDestination?
+    var chosen: QuickOpenChosenNote?
 
     var outputs: [QuickOpenOutput] {
+        if case .feedback = input { return [.privateDraft] }
         var choices: [QuickOpenOutput] = []
         if input.canReplace, source?.selection != nil, source?.writable == true { choices.append(.replace) }
-        if current?.writable == true { choices.append(.current) }
+        if let chosen, chosen.writable { choices.append(.chosen) }
+        if current?.writable == true, chosen?.id != current?.id { choices.append(.current) }
         return choices + [.newNote, .privateDraft, .clipboard]
     }
 
-    func outputs(for format: QuickOpenFormat) -> [QuickOpenOutput] {
-        guard format == .checklist || format == .meeting, let selection = source?.selection,
+    func outputs(for format: QuickOpenFormat, command: SavedCommand? = nil) -> [QuickOpenOutput] {
+        guard command?.needsWholeLines ?? (format == .checklist || format == .meeting), let selection = source?.selection,
               !QuickOpenChecklist.coversWholeLines(selection) else { return outputs }
         return outputs.filter { $0 != .replace }
     }
 
-    func defaultDestination(for format: QuickOpenFormat, in store: AppStore) -> QuickOpenOutput {
+    func defaultDestination(for format: QuickOpenFormat, command: SavedCommand? = nil, in store: AppStore) -> QuickOpenOutput {
+        if case .feedback = input { return .privateDraft }
+        if let command {
+            return switch command.destination {
+            case .current: .current
+            case .chosen: .chosen
+            case .newNote: .newNote
+            case .privateDraft: .privateDraft
+            case .clipboard: .clipboard
+            case .ask: .undecided
+            }
+        }
         let options = outputs(for: format)
         if options.contains(.replace) { return .replace }
         if input.id == nil { return store.creationLibraries.isEmpty ? .privateDraft : .newNote }
         return .clipboard
     }
 
-    static func capture(_ input: Input, in store: AppStore) async throws -> Self {
+    /// The one place that adds a command's extras, so the preview and the
+    /// confirmed change always match.
+    func markdown(_ output: String, format: QuickOpenFormat, command: SavedCommand? = nil,
+                  to destination: QuickOpenOutput, date: Date = .now) -> String {
+        let isChecklist = command.map { $0.format == .checklist } ?? (format == .checklist)
+        var result = isChecklist && destination != .replace ? QuickOpenChecklist.standalone(output) : output
+        if let command { result = command.decorated(result, sourceLink: input.sourceLink, date: date) }
+        return destination == .replace ? QuickOpenChecklist.preservingBreaks(of: input.text, around: result, quote: command?.format == .quote) : result
+    }
+
+    /// Resolve a recipe against this invocation only. Never substitute the
+    /// open note for missing speech, feedback or a missing selection.
+    static func capture(for command: SavedCommand, transcript: String? = nil, feedback: QuickOpenFeedbackInput? = nil,
+                        in store: AppStore) async throws -> Self {
+        let input: Input
+        switch command.input {
+        case .selection: input = .text(try QuickOpenTextInput.capture(.selection, in: store))
+        case .note: input = .text(try QuickOpenTextInput.capture(.note, in: store))
+        case .feedback:
+            guard let feedback else { throw QuickOpenFeedbackInput.Unavailable.changed }
+            input = .feedback(feedback)
+        case .dictation:
+            guard let transcript, transcript.contains(where: { !$0.isWhitespace }) else { throw SavedCommand.RunFailure.empty }
+            input = .dictation(transcript)
+        case .reading: throw CommandDestination.Failure.unavailable
+        }
+        return try await capture(input, for: command, in: store)
+    }
+
+    static func capture(_ input: Input, for command: SavedCommand? = nil, in store: AppStore) async throws -> Self {
         let id = store.currentDocumentID
         let selection = CommandSelection(store)
         var source: CommandDestination?
@@ -186,6 +248,7 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
             let revision = selection?.revision ?? store.currentDocumentRevision
             let loaded = try await CommandDestination.preview(documentID, in: store, origin: selection)
             guard loaded.revision == revision, input.matches(store) else { throw CommandDestination.Failure.changed }
+            if case let .feedback(feedback) = input, loaded.revision != feedback.revision { throw CommandDestination.Failure.changed }
             source = loaded
         }
         // A voice memo still works with no open note or when the reader is
@@ -197,8 +260,30 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
             if let note = try? await CommandDestination.preview(id, in: store, origin: selection),
                note.revision == revision, id == store.currentDocumentID { current = note }
         }
+        var chosen: QuickOpenChosenNote?
+        if let command { chosen = try await QuickOpenChosenNote.pin(command.destination, in: store) }
         try Task.checkCancellation()
-        return Self(input: input, source: source, currentID: id, current: current)
+        guard input.matches(store) else { throw CommandDestination.Failure.changed }
+        return Self(input: input, source: source, currentID: id, current: current, chosen: chosen)
+    }
+
+    /// Nil when the words came from dictation or the destination is the source.
+    func sourcePin(leavingFor destination: DocumentID, in store: AppStore) async throws -> QuickOpenSourcePin? {
+        guard let source, source.id != destination else { return nil }
+        let saved = try await CommandDestination.preview(source.id, in: store, origin: source.selection)
+        guard source.selection != nil || (saved.identity == source.identity && saved.revision == source.revision) else {
+            throw CommandDestination.Failure.changed
+        }
+        return QuickOpenSourcePin(id: saved.id, library: saved.library, revision: saved.revision, identity: saved.identity)
+    }
+
+    func append(_ markdown: String, toChosen command: SavedCommand, in store: AppStore) async throws {
+        guard let chosen, let note = chosen.note, chosen.matches(command, in: store) else { throw CommandDestination.Failure.changed }
+        let origin = try await sourcePin(leavingFor: note.id, in: store)
+        guard input.matches(store) else { throw CommandDestination.Failure.changed }
+        try await note.append(markdown, in: store) {
+            chosen.matches(command, in: store) && origin?.matches(store) != false
+        }
     }
 
     func validateSource(in store: AppStore) async throws {
