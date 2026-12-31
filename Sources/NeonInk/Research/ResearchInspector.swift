@@ -74,7 +74,7 @@ struct ResearchInspector: View {
                     } else {
                         Button("Search with Exa", systemImage: "magnifyingglass", action: submit)
                             .buttonStyle(.borderedProminent)
-                            .help("Search with Exa (⌘Return in the search field)")
+                            .help("Search with Exa (⌘↩ in the search field)")
                             .disabled(research.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || research.pending != nil)
                     }
                 } else {

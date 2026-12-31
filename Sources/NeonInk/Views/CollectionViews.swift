@@ -142,7 +142,7 @@ struct CollectionRow: View {
             store.setCollectionFocus(search.id, active: false)
             if store.collectionRequest?.id == search.id { store.collectionRequest = nil }
         }
-        .help("\(search.name) · Edit Collection (⌘Return)")
+        .help("\(search.name) · Edit Collection (⌘↩)")
         .accessibilityLabel(Self.label(search.name))
         .accessibilityHint("Press Command Return to edit, Option Return to rename or Command Delete to remove.")
         .accessibilityActions { actions }

@@ -282,21 +282,53 @@ struct DocumentMenu: View {
 }
 
 struct KeyboardHelp: View {
+    let store: AppStore
     @Environment(\.dismiss) private var dismiss
+
+    private func section(_ title: String, _ rows: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            ForEach(rows, id: \.0) { row in
+                HStack {
+                    Text(row.0)
+                    Spacer()
+                    Text(row.1).monospaced().foregroundStyle(.secondary)
+                }.accessibilityElement(children: .combine)
+            }
+        }
+    }
+
     var body: some View {
+        let voice = store.sourceEditor.dictation
+        let writeFirst = store.writeByVoiceFirst
         VStack(alignment: .leading, spacing: 14) {
             Text("Keyboard Shortcuts").font(.title2.bold())
-            ForEach([
-                ("New Note", "⌘N"), ("New Folder", "⇧⌘N"), ("Collect", "⌥⌘L"),
-                ("Quick Open", "⌘K"), ("Search Text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
-                ("Run Saved Command", "⌃⌘1 to ⌃⌘9"),
-                ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"),
-                ("Toggle Task in Live", "⌥⌘↩"), ("Show or Hide Inspector", "⌥⌘O"),
-                ("Show Backlinks", "⌥⌘B"), ("Show Review", "⌥⌘R"), ("Enter or Exit Focus", "⇧⌘F")
-            ], id: \.0) { row in
-                HStack { Text(row.0); Spacer(); Text(row.1).monospaced() }
-            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    section("Voice in Live and Source", writeFirst
+                        ? [("Write by Voice", voice.shortcut.label), ("Dictate on This Mac", VoiceShortcut.local.label)]
+                        : [("Dictate on This Mac", voice.shortcut.label)])
+                    if !writeFirst {
+                        Text(store.readingSample ? "Field Notes uses local dictation." : "Turn on Write by Voice in Settings → Writing to use your dictation shortcut for voice edits.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    section("Library", [
+                        ("New Note", "⌘N"), ("New Folder", "⇧⌘N"), ("Collect", "⌥⌘L"),
+                        ("Quick Open", "⌘K"), ("Search Text", "⌥⌘F"), ("Inbox", "⇧⌘I"),
+                        ("Run Saved Command", "⌃⌘1 to ⌃⌘9")
+                    ])
+                    section("Document", [
+                        ("Find in Document", "⌘F"), ("Live Preview or Read", "⌥⌘E"), ("Toggle Source", "⌥⌘U"),
+                        ("Fold or Unfold Section", "⌥⌘K"), ("Show or Hide Inspector", "⌥⌘O"),
+                        ("Show Backlinks", "⌥⌘B"), ("Show Review", "⌥⌘R"), ("Enter or Exit Focus", "⇧⌘F")
+                    ])
+                    section("Live and Source", [
+                        ("Bold", "⌘B"), ("Italic", "⌘I"), ("Inline Code", "⌘E"), ("Insert Link", "⇧⌘K"),
+                        ("Toggle Task in Live", "⌥⌘↩"), ("Return to Reader", "⌘↩")
+                    ])
+                }.padding(.trailing, 12)
+            }.frame(height: 470)
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
-        }.padding(24).frame(width: 360)
+        }.padding(24).frame(width: 380)
     }
 }
