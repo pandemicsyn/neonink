@@ -156,7 +156,7 @@ extension SelectableReaderView.Coordinator {
     }
 
     /// Mount only visible controls. Looking up every glyph would defeat lazy layout.
-    func updateFoldButtons() {
+    func updateFoldButtons(scrolling: Bool = false) {
         guard !refreshingButtons, !isApplyingTextStorageUpdate else { return }
         updateArrival()
         guard let textView, let layoutManager,
@@ -191,7 +191,8 @@ extension SelectableReaderView.Coordinator {
             }
             let button = textView.foldButtons[control.id] ?? NSButton()
             let closed = appliedClosed.contains(control.id)
-            if button.superview == nil {
+            let isNew = button.superview == nil
+            if isNew {
                 button.isBordered = false
                 button.imagePosition = .imageOnly
                 button.target = self
@@ -199,20 +200,25 @@ extension SelectableReaderView.Coordinator {
                 textView.addSubview(button)
                 textView.foldButtons[control.id] = button
             }
-            let raw = UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: NSRange(location: range.location, length: min(100, range.length)))
-            let clean = raw.replacingOccurrences(of: "\u{fffc}", with: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            let label = clean.isEmpty ? (control.fold.kind == .listItem ? "list item" : "section") : clean
-            button.image = NSImage(systemSymbolName: FoldButton.symbol(collapsed: closed, rtl: rtl), accessibilityDescription: nil)
-            button.contentTintColor = closed ? currentThemeColors.accent.nsColor : currentThemeColors.mutedText.nsColor
-            button.toolTip = closed ? "Unfold \(label)" : "Fold \(label)"
-            button.setAccessibilityLabel(button.toolTip)
-            button.setAccessibilityExpanded(!closed)
+            // Scrolling can change geometry as lazy layout resolves. Only new
+            // buttons need their symbol, tooltip and accessibility state installed.
+            if !scrolling || isNew {
+                let raw = UTF16TextUtilities.safeSubstring(in: storage.mutableString, range: NSRange(location: range.location, length: min(100, range.length)))
+                let clean = raw.replacingOccurrences(of: "\u{fffc}", with: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let label = clean.isEmpty ? (control.fold.kind == .listItem ? "list item" : "section") : clean
+                button.image = NSImage(systemSymbolName: FoldButton.symbol(collapsed: closed, rtl: rtl), accessibilityDescription: nil)
+                button.contentTintColor = closed ? currentThemeColors.accent.nsColor : currentThemeColors.mutedText.nsColor
+                button.toolTip = closed ? "Unfold \(label)" : "Fold \(label)"
+                button.setAccessibilityLabel(button.toolTip)
+                button.setAccessibilityExpanded(!closed)
+            }
             // Extra line spacing sits above the letters, so center on the capitals.
             let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
             let middle = font.map { rect.minY + layoutManager.location(forGlyphAt: glyph).y - $0.capHeight / 2 } ?? rect.midY
             let size = NSSize(width: 22, height: 28)
-            button.frame = NSRect(x: max(0, textView.textContainerOrigin.x + edge + (rtl ? 4 : -size.width - 4)),
-                                  y: textView.textContainerOrigin.y + round(middle - size.height / 2), width: size.width, height: size.height)
+            let frame = NSRect(x: max(0, textView.textContainerOrigin.x + edge + (rtl ? 4 : -size.width - 4)),
+                               y: textView.textContainerOrigin.y + round(middle - size.height / 2), width: size.width, height: size.height)
+            if button.frame != frame { button.frame = frame }
             mounted.insert(control.id)
         }
         for id in textView.foldButtons.keys where !mounted.contains(id) {

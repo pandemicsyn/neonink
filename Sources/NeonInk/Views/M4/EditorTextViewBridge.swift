@@ -1404,7 +1404,7 @@ public struct EditorTextViewBridge: NSViewRepresentable {
 
     public func makeNSView(context: Context) -> NSScrollView {
         let appearance = NSAppearance(named: themeSnapshot.isDarkSurface ? .darkAqua : .aqua)
-        let scrollView = NSScrollView()
+        let scrollView = makeNoteScrollView()
         scrollView.appearance = appearance
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false

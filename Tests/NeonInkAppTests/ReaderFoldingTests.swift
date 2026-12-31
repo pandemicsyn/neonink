@@ -46,6 +46,11 @@ final class ReaderFoldingTests: XCTestCase, AppStoreFactoryTestSupport {
         let generation = controller.documentGeneration
         let button = try XCTUnwrap(text.foldButtons[regions[0].id])
         XCTAssertTrue(button.isAccessibilityExpanded())
+        let image = try XCTUnwrap(button.image)
+        let title = try XCTUnwrap(button.toolTip)
+        c.updateFoldButtons(scrolling: true)
+        XCTAssertTrue(button.image === image)
+        XCTAssertEqual(button.accessibilityLabel(), title)
         button.performClick(nil)
         XCTAssertFalse(button.isAccessibilityExpanded())
         XCTAssertFalse(text.string.contains("secret"))
