@@ -1,5 +1,6 @@
+import AppKit
+
 #if DEBUG
-    import AppKit
     import QuartzCore
 
     final class DiagnosticScrollView: NSScrollView {
