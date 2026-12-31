@@ -3,6 +3,64 @@ import AVFoundation
 import NeonInkCore
 import NeonInkKit
 import Observation
+import SwiftUI
+
+enum VoiceShortcut: String, CaseIterable {
+    case microphone, local
+    /// The raw letters are explicit shortcut choices saved by earlier releases.
+    case d, m, v
+
+    static let choices: [Self] = [.microphone, .d, .m, .v]
+
+    static func primary(_ saved: String?) -> Self {
+        guard let saved, let key = Self(rawValue: saved), choices.contains(key) else { return .microphone }
+        return key
+    }
+
+    var letter: String {
+        switch self {
+        case .microphone: "m"
+        case .local: "v"
+        case .d, .m, .v: rawValue
+        }
+    }
+
+    private var usesCommand: Bool { self == .microphone || self == .local }
+    var modifiers: NSEvent.ModifierFlags { usesCommand ? [.shift, .command] : [.control, .shift] }
+    var label: String { (usesCommand ? "⇧⌘" : "⌃⇧") + letter.uppercased() }
+    var binding: KeyboardShortcut {
+        KeyboardShortcut(KeyEquivalent(Character(letter)), modifiers: usesCommand ? [.shift, .command] : [.control, .shift])
+    }
+
+    func matches(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.modifierFlags.intersection([.control, .shift, .command, .option, .function]) == modifiers
+            && event.charactersIgnoringModifiers?.lowercased() == letter
+    }
+}
+
+/// Track the physical press even if a modifier comes up before the letter.
+struct VoiceShortcutPress {
+    var key: UInt16?
+    var hold: Bool
+    let modifiers: NSEvent.ModifierFlags
+
+    enum Action { case pass, consume, finishAndPass, finishAndConsume }
+
+    mutating func handle(_ event: NSEvent) -> Action {
+        guard let key else { return .pass }
+        if event.type == .flagsChanged, hold, !event.modifierFlags.isSuperset(of: modifiers) {
+            hold = false
+            return .finishAndPass
+        }
+        guard event.keyCode == key else { return .pass }
+        if event.type == .keyDown, event.isARepeat { return .consume }
+        if event.type == .keyUp {
+            self.key = nil
+            return hold ? .finishAndConsume : .pass
+        }
+        return .pass
+    }
+}
 
 @MainActor @Observable
 final class EditorDictation {
@@ -29,8 +87,9 @@ final class EditorDictation {
         if write { toggleEdit() } else { toggle() }
     }
 
-    func commandShortcut(write: Bool, writeFirst: Bool) -> String {
-        write == writeFirst ? shortcut : "e"
+    func commandShortcut(write: Bool, writeFirst: Bool) -> VoiceShortcut? {
+        if write == writeFirst { return shortcut }
+        return writeFirst ? .local : nil
     }
 
     var editTitle: String { editing ? (phase == .listening ? "Stop Recording" : "Cancel Voice Edit") : "Write by Voice…" }
@@ -80,8 +139,8 @@ final class EditorDictation {
     private(set) var fallback = ""
     let models = DictationModels()
     var settings = false
-    var shortcut = UserDefaults.standard.string(forKey: "dictation.shortcut") ?? "d" {
-        didSet { UserDefaults.standard.set(shortcut, forKey: "dictation.shortcut") }
+    var shortcut = VoiceShortcut.primary(UserDefaults.standard.string(forKey: "dictation.shortcut")) {
+        didSet { UserDefaults.standard.set(shortcut.rawValue, forKey: "dictation.shortcut") }
     }
 
     var hold = UserDefaults.standard.bool(forKey: "dictation.hold") {
@@ -137,7 +196,7 @@ final class EditorDictation {
         self.editor = editor
         self.theme = theme
         if sameSession, phase == .retry, keyMonitor == nil, let window = view.window {
-            installMonitor(in: view, window: window, key: nil, heldKey: nil)
+            installMonitor(in: view, window: window, key: nil, modifiers: [])
         }
     }
 
@@ -157,13 +216,8 @@ final class EditorDictation {
         }
     }
 
-    static func matches(_ event: NSEvent, shortcut: String) -> Bool {
-        event.type == .keyDown && event.modifierFlags.intersection([.control, .shift, .command, .option]) == [.control, .shift]
-            && event.charactersIgnoringModifiers?.lowercased() == shortcut
-    }
-
     func recordingKey(_ event: NSEvent?, write: Bool, writeFirst: Bool) -> UInt16? {
-        guard let event, Self.matches(event, shortcut: commandShortcut(write: write, writeFirst: writeFirst)) else { return nil }
+        guard let event, commandShortcut(write: write, writeFirst: writeFirst)?.matches(event) == true else { return nil }
         return event.keyCode
     }
 
@@ -253,8 +307,9 @@ final class EditorDictation {
         windowObservers.removeAll()
     }
 
-    private func installMonitor(in view: MarkdownSourceTextView, window: NSWindow, key: UInt16?, heldKey: UInt16?) {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+    private func installMonitor(in view: MarkdownSourceTextView, window: NSWindow, key: UInt16?, modifiers: NSEvent.ModifierFlags) {
+        var press = VoiceShortcutPress(key: key, hold: hold, modifiers: modifiers)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             if event.type == .keyDown, event.keyCode == 53, event.window === window,
                window.firstResponder === view, !view.hasMarkedText(), view.completion?.panel == nil, window.attachedSheet == nil,
@@ -263,13 +318,16 @@ final class EditorDictation {
                 return nil
             }
             guard self.phase == .preparing || self.phase == .listening else { return event }
-            if event.type == .keyDown, event.isARepeat, event.keyCode == key,
-               Self.matches(event, shortcut: self.shortcut) || Self.matches(event, shortcut: "e") { return nil }
-            if event.type == .keyUp, event.keyCode == heldKey {
+            switch press.handle(event) {
+            case .pass: return event
+            case .consume: return nil
+            case .finishAndPass:
+                self.releasedShortcut()
+                return event
+            case .finishAndConsume:
                 self.releasedShortcut()
                 return nil
             }
-            return event
         }
     }
 
@@ -292,7 +350,7 @@ final class EditorDictation {
         let event = NSApp.currentEvent
         let key = recordingKey(event, write: writer != nil, writeFirst: store.writeByVoiceFirst)
         let heldKey = hold ? key : nil
-        installMonitor(in: view, window: window, key: key, heldKey: heldKey)
+        installMonitor(in: view, window: window, key: key, modifiers: event?.modifierFlags.intersection([.command, .control, .shift]) ?? [])
         phase = .preparing
         observeWindow(window)
         let valid: @MainActor () -> Bool = { [weak self, weak editor, weak store, weak view, weak window] in

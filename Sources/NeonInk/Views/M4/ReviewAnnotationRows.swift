@@ -232,7 +232,7 @@ struct ReviewPrivateNoteRow: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSubmitEdit)
-        .help("Save private note (⇧⌘⏎)")
+        .help("Save private note (⇧⌘↩)")
 
         button.reviewSubmitShortcut(when: isEditFocused)
     }
@@ -535,7 +535,7 @@ struct ReviewSharedThreadRow: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSubmitReply)
-        .help("Send reply to shared thread (⇧⌘⏎)")
+        .help("Send reply to shared thread (⇧⌘↩)")
 
         button.reviewSubmitShortcut(when: isReplyFocused)
     }
