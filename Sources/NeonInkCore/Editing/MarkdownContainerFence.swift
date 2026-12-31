@@ -3,6 +3,7 @@
 package struct MarkdownContainerFence {
     package enum Line { case body, closing, outside }
 
+    package let language: String?
     private let quotes: Int
     private let indent: Int
     private let marker: Character
@@ -89,6 +90,7 @@ package struct MarkdownContainerFence {
               let first = rest.first, first == "`" || first == "~" else { return nil }
         let run = rest.prefix(while: { $0 == first }).count
         guard run >= 3, first != "`" || !rest.dropFirst(run).contains("`") else { return nil }
+        language = rest.dropFirst(run).split(whereSeparator: \.isWhitespace).first?.lowercased()
         quotes = depth
         indent = width
         marker = first

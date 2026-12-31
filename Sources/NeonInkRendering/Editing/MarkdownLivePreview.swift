@@ -265,7 +265,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
         }
         let line = storage.mutableString.substring(with: range)
         if media.isCode(at: range.location) {
-            return markup.codeParagraph(storage: storage, range: range)
+            return markup.codeParagraph(storage: storage, range: range, language: media.codeLanguage(at: range.location))
         }
         if let table = tables.paragraph(line, range: range, text: storage.mutableString, container: view?.textContainer) { return table }
         let context = listContext(at: range, in: storage.mutableString)

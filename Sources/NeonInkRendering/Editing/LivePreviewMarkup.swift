@@ -26,6 +26,7 @@ struct LivePreviewMarkup {
     private static let markers = Set("#*+-[_`~".utf8)
     private static let taskPrefix = try! NSRegularExpression(pattern: #"^[ \t]*([-*+][ \t]+\[([ xX]?)\])(?=\s|$)"#)
     private let theme: ResolvedThemeSnapshot
+    private let syntax: LiveCodeSyntax
     private let mono: NSFont
     private let bold: NSFont
     private let italic: NSFont
@@ -37,6 +38,7 @@ struct LivePreviewMarkup {
 
     init(theme: ResolvedThemeSnapshot, document: String? = nil) {
         self.theme = theme
+        syntax = LiveCodeSyntax(theme: theme)
         self.document = document
         parsed.countLimit = 512
         parsed.totalCostLimit = 4 * 1024 * 1024
@@ -196,10 +198,11 @@ struct LivePreviewMarkup {
         line.hasPrefix("    ") || line.prefix(4).drop(while: { $0 == " " }).first == "\t"
     }
 
-    func codeParagraph(storage: NSTextStorage, range: NSRange) -> NSTextParagraph {
+    func codeParagraph(storage: NSTextStorage, range: NSRange, language: String? = nil) -> NSTextParagraph {
         let display = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
         display.addAttributes([.font: mono, .backgroundColor: theme.colors.codeBackground.nsColor,
                                .foregroundColor: theme.colors.codeText.nsColor], range: NSRange(location: 0, length: range.length))
+        if let language { syntax.apply(to: display, language: language) }
         return NSTextParagraph(attributedString: display)
     }
 
