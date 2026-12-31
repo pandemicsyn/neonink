@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 20](docs/releases.md#10-beta-20)** adds [tag browsing and suggestions](docs/features.md#tags-and-smart-collections), syntax highlighting in Live and a scrolling improvement in Read.
+**[1.0 beta 21](docs/releases.md#10-beta-21)** fixes a crash when you press Escape while editing and adds optional email updates during setup.
+
+[1.0 beta 20](docs/releases.md#10-beta-20) added [tag browsing and suggestions](docs/features.md#tags-and-smart-collections), syntax highlighting in Live and a scrolling improvement in Read.
 
 [1.0 beta 19](docs/releases.md#10-beta-19) keeps [Ask](docs/features.md#ask-my-notes) beside your notes. Follow a source, dictate a follow-up or work with Codex or Claude Code across shared libraries.
 
