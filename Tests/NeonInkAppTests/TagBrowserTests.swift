@@ -59,7 +59,7 @@ import XCTest
             "Coastal walks": "#travel/iceland #outdoors",
             "Light kit": "#photography #gear",
             "Westfjords": "#travel/iceland #travel/iceland/summer",
-            "Sketchbook": "#art #ideas"
+            "Sketchbook": "#art/ink #ideas"
         ])
         let second = try await add("Studio", notes: [
             "Blue hour": "#travel/iceland #photography",
@@ -79,6 +79,9 @@ import XCTest
         host.frame = rect
         host.layoutSubtreeIfNeeded()
         try await wait { model.tree.documents["travel"]?.count == 5 }
+        try await wait { model.tagsInOpenNote == ["art/ink", "ideas"] }
+        XCTAssertEqual(model.tree.documents["art"], [original])
+        XCTAssertFalse(model.tagsInOpenNote.contains("art"))
         model.toggle("travel")
         model.select("travel/iceland")
         model.toggle("travel/iceland")
@@ -240,6 +243,12 @@ import XCTest
         XCTAssertEqual(options.suggestions("tri").rows, [.init(name: "tri"), .init(name: "trip")])
     }
 
+    func testPickerOnlyOffersParentsThatCanStandOnTheirOwn() async {
+        let options = await NoteTagOptions.load(source: .buffer, text: "#2026/winter #travel/north", including: nil)
+        XCTAssertEqual(options.suggestions("").rows, [.init(name: "travel")])
+        XCTAssertTrue(options.suggestions("2026").rows.isEmpty)
+    }
+
     func testReturnAddsTheTagHighlightedWithTheArrowKey() async throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -260,8 +269,11 @@ import XCTest
             return store.sourceEditor.readingPosition.view != nil && store.canTag(id)
         }
         let request = try XCTUnwrap(NoteTagRequest(id, in: store, query: "tr"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         var added = false
-        let host = NSHostingView(rootView: NoteTagPicker(store: store, request: request) { added = true })
+        let host = NSHostingView(rootView: NoteTagPicker(store: store, request: request) { added = true }.defaultAppStorage(defaults))
         let window = BrowserHostWindow(contentRect: NSRect(x: 0, y: 0, width: 318, height: 300), styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
@@ -279,11 +291,17 @@ import XCTest
             host.layoutSubtreeIfNeeded()
             return (window.firstResponder as? NSTextView)?.string == "tr"
         }
+        // The arrow can arrive before SwiftUI redraws for the new query.
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        field.insertText("a", replacementRange: NSRange(location: 2, length: 0))
+        XCTAssertEqual(field.string, "tra")
         try press("\u{f701}", 125, [.function, .numericPad])
         try await wait { accessibilityStaticText(under: host).contains { $0.hasPrefix("Adds #travel/iceland ") } }
+        XCTAssertFalse(defaults.bool(forKey: NoteTagRequest.learnedKey))
         try press("\r", 36)
         try await wait { added }
         XCTAssertEqual(store.sourceEditor.text, "#travel/iceland/winter #travel/iceland")
+        XCTAssertTrue(defaults.bool(forKey: NoteTagRequest.learnedKey))
     }
 
     func testTagBrowserCopyAndFooterStates() {

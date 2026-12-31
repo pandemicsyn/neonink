@@ -206,6 +206,10 @@ final class EditorSuggestionController: NSObject {
         }
         applying = false
         view.scrollRangeToVisible(view.selectedRange())
+        // The accepted words may themselves end in a tag or unfinished link.
+        // Local lookup can yield no panel and still own the next keystroke.
+        guard let storage = view.textStorage,
+              case .prose = MarkdownCompletion.input(in: storage.mutableString, caret: view.selectedRange().location) else { return }
         changed()
     }
 
@@ -275,6 +279,8 @@ final class EditorSuggestionController: NSObject {
         // Text after the caret has to stay put, and lines with right-to-left text may not end on the right.
         let inline = rest.allSatisfy(\.isWhitespace) && !Self.hasRightToLeft(storage.mutableString.substring(with: paragraph) + shown.text)
         if inline {
+            // Inline suggestions begin exactly where the typed words end.
+            // Only floating suggestions need an AI label beside the text.
             let afterSpace = shown.caret == paragraph.location || storage.mutableString.substring(with: NSRange(location: shown.caret - 1, length: 1)).allSatisfy(\.isWhitespace)
             overlay.setInline(shown.text, attributes: attributes, color: faint, indent: line.rect.minX, width: width, canWrapFirst: afterSpace)
             space.reserve(max(0, overlay.contentHeight - overlay.firstLineHeight), at: shown.caret)

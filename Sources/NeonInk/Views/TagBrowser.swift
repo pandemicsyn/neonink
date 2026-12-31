@@ -57,6 +57,7 @@ struct TagTree: Sendable {
     var document: DocumentID?
     var loaded: TagInventoryKey?
     var failed = false
+    private(set) var tagsInOpenNote = Set<String>()
 
     var needle: String {
         let input = filter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,6 +65,17 @@ struct TagTree: Sendable {
     }
 
     var matches: [DocumentID] { selected.flatMap { tree.documents[$0] } ?? [] }
+
+    /// The index also counts #travel/iceland under #travel. Only the tags
+    /// written in the open note (including unsaved edits) are duplicates.
+    func readOpenNoteTags(_ text: String?) async {
+        tagsInOpenNote = []
+        guard let text else { return }
+        let names = await Task.detached {
+            Set(MarkdownMetadata.extract(from: text).tags.map(MarkdownMetadata.key))
+        }.value
+        if !Task.isCancelled { tagsInOpenNote = names }
+    }
 
     func indexingProgress(in store: AppStore) -> SearchIndexProgress? {
         guard let progress = store.indexingProgress(for: scope), store.library(for: progress.libraryID)?.isSample == false else { return nil }
@@ -190,8 +202,14 @@ struct TagBrowser: View {
         focus = lastFocus == .documents && model.document == nil ? .tags : lastFocus
     }
 
+    private var openNoteText: String? {
+        guard let id = store.currentDocumentID, store.canTag(id) else { return nil }
+        return store.sourceEditor.isEditing ? store.sourceEditor.text : store.loadedDocument?.sourceText
+    }
+
     var body: some View {
         let key = model.key(store)
+        let text = openNoteText
         VStack(spacing: 0) {
             HStack {
                 Label("Browse Tags", systemImage: "tag").font(.headline)
@@ -250,7 +268,7 @@ struct TagBrowser: View {
                     }
                 }.foregroundStyle(colors.mutedText.swiftUIColor).font(.callout).lineLimit(2)
                 Spacer()
-                if let selected = model.selected, model.loaded == key {
+                if let key, model.loaded == key, let selected = model.selected, MarkdownMetadata.validTag(selected) != nil {
                     tagAction(selected)
                 }
                 Button("Cancel") { store.showsTagBrowser = false }.keyboardShortcut(.cancelAction)
@@ -265,6 +283,7 @@ struct TagBrowser: View {
         .task(id: Request(key: key, retry: retry)) {
             await model.load(key, store: store)
         }
+        .task(id: text) { await model.readOpenNoteTags(text) }
         .sheet(item: $renaming, onDismiss: restoreFocus) { request in
             TagRenameSheet(store: store, tag: request.id, scope: model.scope)
         }
@@ -281,7 +300,7 @@ struct TagBrowser: View {
 
     @ViewBuilder private func tagAction(_ tag: String? = nil) -> some View {
         if let id = store.currentDocumentID, model.scope == nil || model.scope == id.libraryID, store.canTag(id) {
-            let present = tag != nil && model.matches.contains(id) && !store.sourceEditor.session.hasUnsavedChanges
+            let present = tag.map(model.tagsInOpenNote.contains) == true
             let caption = tag == nil ? "Tag \(id.fileName)…" : present ? "Already in \(id.fileName)" : "Add to \(id.fileName)…"
             Button(caption, systemImage: "tag") {
                 adding = NoteTagRequest(id, in: store, tag: tag, query: model.filter)

@@ -20,7 +20,7 @@ package struct MarkdownCompletion: Equatable, Sendable {
         }
     }
 
-    private static let headingStart = try! NSRegularExpression(pattern: #"^(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))*[ \t]*$"#)
+    private static let headingStart = try! NSRegularExpression(pattern: #"(?m)^(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))*[ \t]*#{1,6}\z"#)
     private static let wiki = try! NSRegularExpression(pattern: #"\[\[([^\[\]\r\n]*\]?)\z"#)
     private static let tag = try! NSRegularExpression(pattern: #"(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]*)\z"#)
     private static let tail = try! NSRegularExpression(pattern: #"^[\p{L}\p{M}\p{N}_/-]+"#)
@@ -43,6 +43,7 @@ package struct MarkdownCompletion: Equatable, Sendable {
         let before = text.substring(with: NSRange(location: start, length: caret - start))
         let bounds = NSRange(location: 0, length: caret - start)
         let link = wiki.firstMatch(in: before, range: bounds)
+        if link == nil, before.hasSuffix("#"), headingStart.firstMatch(in: before, range: bounds) != nil { return .reserved }
         guard let match = link ?? tag.firstMatch(in: before, range: bounds),
               start == 0 || match.range.location > 0 else { return .prose }
         let prefix = (before as NSString).substring(to: match.range.location)
@@ -62,7 +63,6 @@ package struct MarkdownCompletion: Equatable, Sendable {
             let line = String(prefix.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? "")
             guard line.split(separator: "]", omittingEmptySubsequences: false).last?.contains("[[") != true,
                   !input.contains("//"), !input.hasPrefix("/") else { return .prose }
-            if input.isEmpty, headingStart.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil { return .reserved }
             let length = tail.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest))?.range.length ?? 0
             return make(.tag, input, length)
         }

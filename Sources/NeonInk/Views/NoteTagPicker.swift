@@ -13,10 +13,22 @@ struct NoteTagPicker: View {
     @State private var options: NoteTagOptions?
     @State private var input = ""
     @State private var index = 0
+    @State private var hovered: String?
     @State private var adding: String?
     @State private var problem: String?
+    @AppStorage(NoteTagRequest.learnedKey) private var learnedTags = false
 
     private var colors: ThemePaletteColors { store.activeColors }
+
+    /// Reset selection with the edit. A delayed reset can undo a Down Arrow
+    /// pressed before the next redraw.
+    private var query: Binding<String> {
+        Binding(get: { input }, set: { value in
+            guard input != value else { return }
+            input = value
+            index = 0
+        })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -43,6 +55,9 @@ struct NoteTagPicker: View {
         .background(colors.windowBackground.swiftUIColor.mix(with: colors.text.swiftUIColor, by: 0.05))
         .tint(colors.accent.swiftUIColor)
         .interactiveDismissDisabled(adding != nil)
+        .onChange(of: problem) {
+            if let problem { AccessibilityNotification.Announcement(problem).post() }
+        }
         .task {
             do {
                 (note, options) = try await request.load(in: store)
@@ -55,7 +70,7 @@ struct NoteTagPicker: View {
             guard let adding, let note else { return }
             do {
                 try await note.addTag(adding, in: store) { !Task.isCancelled }
-                UserDefaults.standard.set(true, forKey: NoteTagRequest.learnedKey)
+                learnedTags = true
                 added()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -73,12 +88,11 @@ struct NoteTagPicker: View {
                 if !input.hasPrefix("#") {
                     Text("#").foregroundStyle(colors.mutedText.swiftUIColor).accessibilityHidden(true)
                 }
-                TextField("Find or create a tag", text: $input)
+                TextField("Find or create a tag", text: query)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .focused($typing)
                     .onAppear { typing = true }
-                    .onChange(of: input) { index = 0 }
                     .onSubmit {
                         // The field can retain its submit handler across arrow
                         // presses. Read the current selection at Return.
@@ -86,11 +100,9 @@ struct NoteTagPicker: View {
                         if current.indices.contains(index) { add(current[index]) }
                     }
                     .onKeyPress(keys: [.upArrow, .downArrow]) { press in
-                        guard !rows.isEmpty else { return .ignored }
-                        index = (index + (press.key == .upArrow ? rows.count - 1 : 1)) % rows.count
-                        let active = rows[index]
-                        let name = active.isNew ? "Create #\(active.name)" : "#\(active.name)"
-                        AccessibilityNotification.Announcement("\(name), \(index + 1) of \(rows.count)").post()
+                        let count = options.suggestions(input).rows.count
+                        guard count > 0, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return .ignored }
+                        index = (index + (press.key == .upArrow ? count - 1 : 1)) % count
                         return .handled
                     }
                     .accessibilityHint("Use the arrow keys to choose a tag, then press Return to add it.")
@@ -103,13 +115,21 @@ struct NoteTagPicker: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 2) {
-                    ForEach(Array(rows.enumerated()), id: \.element.name) { position, row in
+                    ForEach(rows, id: \.name) { row in
                         choice(row, selected: row == selected)
-                            .onHover { if $0 { index = position } }
                     }
                 }
             }
-        }.disabled(adding != nil)
+        }
+        .disabled(adding != nil)
+        .onChange(of: selected) {
+            guard let selected, let position = rows.firstIndex(of: selected) else { return }
+            let name = selected.isNew ? "Create #\(selected.name)" : "#\(selected.name)"
+            AccessibilityNotification.Announcement("\(name), \(position + 1) of \(rows.count)").post()
+        }
+        .onChange(of: hint) {
+            if let hint { AccessibilityNotification.Announcement(hint).post() }
+        }
         Divider()
         Group {
             if let selected {
@@ -133,10 +153,16 @@ struct NoteTagPicker: View {
                 if selected { Image(systemName: "return").font(.caption).accessibilityHidden(true) }
             }
             .padding(.horizontal, 9).frame(height: 28)
-            .background(colors.accent.swiftUIColor.opacity(selected ? 0.18 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .background(selected ? colors.accent.swiftUIColor.opacity(0.18) : colors.text.swiftUIColor.opacity(hovered == row.name ? 0.06 : 0),
+                        in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // Results can move under a stationary pointer. Only a click chooses
+        // a different row from the one marked for Return.
+        .onHover { inside in
+            if inside { hovered = row.name } else if hovered == row.name { hovered = nil }
+        }
         .help("Add #\(row.name) to \(request.id.fileName)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

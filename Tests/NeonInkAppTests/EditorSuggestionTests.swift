@@ -330,9 +330,9 @@ final class EditorSuggestionTests: XCTestCase {
     }
 
     func testUnfinishedLinkAndHeadingMarkerLeaveWritingSuggestionsOff() async {
-        host("")
+        host("Field notes\n\n")
         EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
-        for part in ["#", " Welcome\n\n[[", "Aurora", "|the lights", "]"] {
+        for part in ["#", "#", "####", "\n> ##", " Welcome\n\n[[", "Aurora", "|the lights", "]"] {
             await suggest(typing: part)
             XCTAssertTrue(requests.isEmpty, part)
         }
@@ -348,6 +348,35 @@ final class EditorSuggestionTests: XCTestCase {
         XCTAssertNotNil(suggestion.text)
         await suggest(typing: "#")
         XCTAssertNil(suggestion.text)
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testAcceptingTextThatEndsInALocalTokenDoesNotAskAgain() async {
+        for token in ["#new", "[[Aurora", "[[Aurora|the"] {
+            requests = []
+            host("Look up", pause: .milliseconds(90))
+            EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+            reply = token
+            await suggest(typing: " ")
+            view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            XCTAssertEqual(view.string, "Look up " + token)
+            await view.completion?.request?.value
+            await suggestion.request?.value
+            XCTAssertEqual(requests.count, 1, token)
+            XCTAssertNil(suggestion.text, token)
+        }
+    }
+
+    func testTagAndLinkPrefixesStayLocalEvenWhenCodeHidesTheList() async {
+        host("~~~sh\n")
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        for input in ["#include", "\nif [[ -f path"] {
+            await suggest(typing: input)
+            await view.completion?.request?.value
+            XCTAssertNil(view.completion?.panel)
+            XCTAssertTrue(requests.isEmpty)
+        }
+        await suggest(typing: " ]]\n~~~\n\nOutside")
         XCTAssertEqual(requests.count, 1)
     }
 

@@ -455,7 +455,7 @@ If you type or the saved note changes while the service is working, Neon Ink kee
 
 ### Get suggestions while you write
 
-Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears in a small box beside the line. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.
+Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears beside the line in a small box marked **AI**. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.
 
 Open **Settings → Writing** and choose **Set Up…** next to **Autocomplete**. Suggestions start off.
 

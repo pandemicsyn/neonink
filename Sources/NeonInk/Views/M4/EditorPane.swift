@@ -369,7 +369,7 @@ public struct EditorPane: View {
             Spacer(minLength: 0)
             if showsResearch {
                 ResearchSelectionButton(colors: colors) { controller?.store?.researchSelection() }
-                    .labelStyle(ResearchSelectionButton.style(width: controlsWidth, savesAutomatically: state.savesAutomatically))
+                    .labelStyle(ResearchSelectionButton.style(width: remaining, savesAutomatically: state.savesAutomatically))
             }
             if state.savesAutomatically {
                 let status = state.autosaveStatus

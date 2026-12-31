@@ -62,7 +62,10 @@ struct NoteTagOptions: Sendable {
                 names.formUnion(others)
             }
         }
-        return Self(available: names.sorted(), existing: Set(current.tags.map(MarkdownMetadata.key)))
+        // A path like #2026/winter also appears under 2026 in Browse Tags,
+        // but a number on its own is not a valid tag.
+        return Self(available: names.filter { MarkdownMetadata.validTag($0) == $0 }.sorted(),
+                    existing: Set(current.tags.map(MarkdownMetadata.key)))
     }
 
     func suggestions(_ input: String) -> (rows: [Choice], hint: String?) {
