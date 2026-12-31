@@ -20,7 +20,9 @@ package struct MarkdownCompletion: Equatable, Sendable {
         }
     }
 
-    private static let headingStart = try! NSRegularExpression(pattern: #"(?m)^(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))*[ \t]*#{1,6}\z"#)
+    // Consume each run of spaces once. Sharing it between adjacent list
+    // markers makes a failed match backtrack exponentially on the typing path.
+    private static let headingStart = try! NSRegularExpression(pattern: #"^[ \t]*+(?:(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t])[ \t]*+)*+#{1,6}\z"#)
     private static let wiki = try! NSRegularExpression(pattern: #"\[\[([^\[\]\r\n]*\]?)\z"#)
     private static let tag = try! NSRegularExpression(pattern: #"(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]*)\z"#)
     private static let tail = try! NSRegularExpression(pattern: #"^[\p{L}\p{M}\p{N}_/-]+"#)
@@ -43,7 +45,10 @@ package struct MarkdownCompletion: Equatable, Sendable {
         let before = text.substring(with: NSRange(location: start, length: caret - start))
         let bounds = NSRange(location: 0, length: caret - start)
         let link = wiki.firstMatch(in: before, range: bounds)
-        if link == nil, before.hasSuffix("#"), headingStart.firstMatch(in: before, range: bounds) != nil { return .reserved }
+        if link == nil, before.hasSuffix("#") {
+            let line = (before as NSString).lineRange(for: NSRange(location: bounds.length, length: 0))
+            if headingStart.firstMatch(in: before, range: line) != nil { return .reserved }
+        }
         guard let match = link ?? tag.firstMatch(in: before, range: bounds),
               start == 0 || match.range.location > 0 else { return .prose }
         let prefix = (before as NSString).substring(to: match.range.location)
