@@ -4,6 +4,10 @@ Start with [Second Pour](Neon-Ink-Second-Pour.mp4). The 25-second film follows [
 
 Use the [demo skill](../../.agents/skills/neon-ink-demo/SKILL.md) for timing, framing and export. These files are production references. The sample libraries are separate so the media stays out of the document list.
 
+## Ten days of demos
+
+[Open the campaign plan](ten-days/README.md) for the nine finished clips from Days 1–4, suggested posts, sample notes and the remaining shot list.
+
 ## Sound and picture
 
 | Asset | Use |
