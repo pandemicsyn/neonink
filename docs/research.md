@@ -1,5 +1,13 @@
 # Reading performance on macOS
 
+## Editor and reader
+
+In our [reader benchmark](library-performance-results.md#editor-and-reader), Neon Ink rendered the first screen of a 2 MiB plain Markdown note in 85 ms. The test drew into memory. It excludes app startup, opening the window and display latency.
+
+We also measured 120 edits per run in a different 2 MiB note. In Live Preview, the 95th percentile was 9.69 ms per edit, including layout and drawing. That figure is the median of three runs.
+
+## Original reader study
+
 **Recommendation** — Start with selectable MarkdownKit, defer expensive previews and keep the Markdown source available at all times. The strongest evidence for that choice came from scrolling a long reference and opening a short document with two diagrams.
 
 [Download the interactive study](reader-study.html) and open it in a browser for all seven documents, individual timings, the selection control and a rotatable STL preview. The report uses anonymized document names and contains no source documents. The parser boundary and 2 MiB tests below came later.

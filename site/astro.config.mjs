@@ -7,13 +7,17 @@ import repoDocs from './integrations/repo-docs.mjs';
 
 export default defineConfig({
 	site,
+	// The homepage links to one recording in the demo folder.
+	vite: {
+		server: { fs: { allow: ['.', '../demo/media/ten-days'] } },
+	},
 	integrations: [
 		// Runs first so the generated pages exist before Starlight loads content.
 		repoDocs(),
 		starlight({
 			title: 'Neon Ink',
 			description:
-				'A native Markdown workspace for your Mac. Beautiful to read, effortless to navigate, and built for working alongside AI agents.',
+				'A native Mac app for taking notes in Markdown, with on-device dictation and optional support for Codex and Claude.',
 			logo: { src: './src/assets/logo.svg', alt: 'Neon Ink' },
 			favicon: '/favicon.svg',
 			customCss: ['./src/styles/theme.css'],

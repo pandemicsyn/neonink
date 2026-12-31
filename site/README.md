@@ -13,9 +13,13 @@ The landing page lives in `src/pages/index.astro`. The guides below are generate
 | `/install/`, `/releases/`, `/accessibility/`, `/features/`, `/themes/`, `/mcp/`, `/architecture/`, `/research/` | `docs/*.md` |
 | `/research/reader-study` | `docs/reader-study.html` |
 
-Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub. Milestone progress on the landing page is counted from the checkboxes in `ROADMAP.md`.
+Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub.
 
-The homepage pairs the Milestone 1 trailer (`public/neon-ink.mp4`) with its Iceland field journal artwork (`src/assets/aurora.png`). The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same journal. Each theme uses its own image. For Aurora, Porcelain and Silver, `integrations/interface-audit.mjs` reads `audit-cleanup/readers/` from the pinned `READER_COMMIT` on `pr-assets` during development and builds. Update those images on `pr-assets` and advance the pin. Keep the generated copies out of Git. Keep the window size and pane positions consistent when updating them because the mobile layout crops to the reading pane. The Appearance screenshot comes from the Milestone 1 pull request.
+The homepage is a product page. Say what the app does and show it with real captures. Keep steps, shortcuts and settings in the guides. The voice section links to one clip from [10 days of demos](../demo/media/ten-days/README.md).
+
+The images in `src/assets/home/` use the Neon theme and synthetic notes. The editor, 3D model, checklist and Smart Collection are window captures. The Inbox, autocomplete and rewrite images are frames from the demo clips.
+
+The reader previews in `public/readers/<theme-id>.webp` are 1920 × 1239 captures of the same Iceland journal, taken from a 1240 × 800 point window at 17 pt. Recapture all of them when the app window changes noticeably. Keep the window size and pane positions consistent because the phone layout crops to the reading pane.
 
 ### Design archive
 

@@ -1,6 +1,6 @@
 # Library performance and correctness results
 
-Neon Ink still opens an existing folder in place. Markdown and HTML on disk determine what the library contains. The index, scan checkpoints and reading state live in [Application Support](architecture.md#local-data-and-permissions). A second installation can index the same files with its own settings and permissions. The [beta reset](install.md#install-the-beta) leaves the earlier workspace on disk.
+Neon Ink opens an existing folder in place. Markdown and HTML on disk determine what the library contains. The index, scan checkpoints and reading state live in [Application Support](architecture.md#local-data-and-permissions). A second installation can index the same files with its own settings and permissions.
 
 The [five changes](library-performance-plan.md#scope-and-sequence) let a watcher report edits at known paths without requiring a complete scan. Search verifies each changed batch against the previous index and the app updates affected rows, review records and views. Saved collections request matching IDs without paging through ranked results. Reading positions and read receipts have their own transactions.
 

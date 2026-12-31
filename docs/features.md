@@ -182,7 +182,7 @@ The title is selected for you. Type a name and press Return to start writing, or
 
 **Write in Live Preview or Source.** Press `⌥⌘U` to switch between them. Both save to the file as you type. Press `⌘S` to save immediately. Other apps, sync services and agents with access to the folder can see the file.
 
-**Finish an unfiled note.** If this workspace has other unfinished notes, choose **Resume Note** above the document list, check the name and folder, then save the note. [Before updating from beta 12 or earlier](install.md#install-the-beta), save unfinished notes to a folder and back up your Mac. Adding the folder again won’t bring back unfiled notes from the previous workspace.
+**Finish an unfiled note.** Choose **Resume Note** above the document list, check the name and folder, then save the note.
 
 If Neon Ink can’t keep a recovery copy of an unsaved note, it cancels Quit. Check your storage and try again, or resume the note and save it to a library. Use **Discard Note** only if you no longer need the text. If the recovery file is damaged, Neon Ink keeps a copy and shows its location at launch.
 

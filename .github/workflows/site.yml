@@ -1,7 +1,6 @@
 name: Site
 
-# The site reads repo docs and the app's theme catalog at build time, so
-# changes to those files can break it too.
+# The site also reads the docs, one demo clip and the Mac theme catalog.
 on:
   pull_request:
     paths: &site-inputs
@@ -9,6 +8,7 @@ on:
       - README.md
       - ROADMAP.md
       - docs/**
+      - demo/media/ten-days/day-01/Write-by-Voice.mp4
       - Sources/NeonInkCore/ThemeCatalog.swift
       - .github/workflows/site.yml
   push:
