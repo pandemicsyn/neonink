@@ -1,5 +1,6 @@
 import Foundation
 import SentrySwift
+import Synchronization
 
 /// Sends crashes, selected handled errors, render traces and logs to Sentry.
 ///
@@ -9,6 +10,18 @@ import SentrySwift
 @MainActor
 enum CrashReporting {
     static let enabledDefaultsKey = "NeonInkCrashReportingEnabled"
+
+    private nonisolated static let updateAlertVisible = Mutex(false)
+
+    /// Sparkle runs its alerts inside a main queue block, so the queue stops until someone answers.
+    /// Sentry reads that wait as an app hang.
+    nonisolated static func setUpdateAlertVisible(_ visible: Bool) {
+        updateAlertVisible.withLock { $0 = visible }
+    }
+
+    private nonisolated static func isUpdateAlertWait(_ event: Event) -> Bool {
+        event.exceptions?.first?.mechanism?.type == "AppHang" && updateAlertVisible.withLock { $0 }
+    }
 
     struct Configuration: Equatable {
         var dsn: String
@@ -143,7 +156,7 @@ enum CrashReporting {
         options.enableCaptureFailedRequests = false
         options.tracePropagationTargets = []
         options.beforeSend = { event in
-            scrub(event)
+            isUpdateAlertWait(event) ? nil : scrub(event)
         }
     }
 
