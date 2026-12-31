@@ -3,7 +3,7 @@ import NeonInkCore
 import SwiftUI
 
 enum SavedCommandInput: String, CaseIterable, Codable, Sendable {
-    case selection, note, dictation, feedback, reading
+    case selection, note, dictation, feedback, reading, question
 
     var label: String {
         switch self {
@@ -12,6 +12,7 @@ enum SavedCommandInput: String, CaseIterable, Codable, Sendable {
         case .dictation: "New dictation"
         case .feedback: "Shared comment"
         case .reading: "Reading session"
+        case .question: "New question"
         }
     }
 
@@ -19,6 +20,7 @@ enum SavedCommandInput: String, CaseIterable, Codable, Sendable {
         switch self {
         case .feedback: [.original, .followUp]
         case .reading: [.reading]
+        case .question: [.rewrite]
         case .selection, .note, .dictation:
             [.original, .quote, .checklist, .openTasks, .rewrite, .review, .recap, .bugReport, .weekly, .meeting]
         }
@@ -151,9 +153,11 @@ struct SavedCommand: Codable, Hashable, Identifiable, Sendable {
     var destination: SavedCommandDestination = .ask
     var reading = SavedReadingSetup()
     var shortcut: SavedCommandShortcut?
+    var choosePhoto: Bool?
 
     var symbol: String {
-        switch format {
+        if input == .question { return "text.bubble" }
+        return switch format {
         case .original: input == .feedback ? "arrow.triangle.2.circlepath" : "text.alignleft"
         case .quote: "text.quote"
         case .openTasks: "calendar"

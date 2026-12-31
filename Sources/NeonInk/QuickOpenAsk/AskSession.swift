@@ -49,6 +49,56 @@ final class AskSession {
 
     enum Surface { case hidden, sheet, beside, note }
     var surface: Surface = .hidden
+    var recipe: SavedCommand?
+    private struct Draft {
+        let text: String
+        let command: SavedCommand?
+    }
+
+    private var drafts: [Draft] = []
+    var parkedDraft: String? { drafts.last?.text }
+    var hasAnswers: Bool { answer != nil || !history.isEmpty }
+
+    private var unfinished: Draft? {
+        guard answer == nil, !question.isEmpty else { return nil }
+        return Draft(text: question, command: recipe)
+    }
+
+    func startSeparate(_ text: String, command: SavedCommand?) {
+        if let pendingQuestion { drafts.append(Draft(text: pendingQuestion, command: nil)) }
+        if let unfinished { drafts.append(unfinished) }
+        hide()
+        surface = .sheet
+        loadDraft(Draft(text: text, command: command))
+    }
+
+    private func loadDraft(_ draft: Draft) {
+        resetAccess()
+        question = draft.text
+        keywords = ""
+        currentOnly = false
+        pendingQuestion = nil
+        recipe = draft.command
+        notice = nil
+    }
+
+    func closeConversation() {
+        guard let draft = drafts.popLast() else { store.endAsk(); return }
+        loadDraft(draft)
+        hide()
+    }
+
+    func restoreDraft() {
+        guard !busy, pendingQuestion == nil, let draft = drafts.popLast() else { return }
+        if let unfinished { drafts.insert(unfinished, at: 0) }
+        loadDraft(draft)
+    }
+
+    var requestText: String {
+        guard let recipe, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return question }
+        return recipe.instructions + "\n\n" + question
+    }
+
     private(set) var origin: NavigationEntry?
     private var checkedOrigin = false
     @ObservationIgnored private var expiry: Task<Void, Never>?
@@ -100,12 +150,13 @@ final class AskSession {
         if !question.isEmpty && question != text {
             pendingQuestion = text
         } else {
+            recipe = nil
             question = text
         }
     }
 
     func resolveDraft(replace: Bool) {
-        if replace, let pendingQuestion { question = pendingQuestion }
+        if replace, let pendingQuestion { recipe = nil; question = pendingQuestion }
         pendingQuestion = nil
     }
 
@@ -234,7 +285,7 @@ final class AskSession {
 
     var submission: AskSubmission? {
         guard !needsRefresh else { return nil }
-        return AskSubmission(question: question, sources: selected, previous: previous, includePrevious: includePrevious)
+        return AskSubmission(question: requestText, sources: selected, previous: previous, includePrevious: includePrevious)
     }
 
     func cancel() {
@@ -355,7 +406,7 @@ final class AskSession {
         let run = generation
         let valid: @MainActor () -> Bool = { [weak self] in
             guard let self, generation == run, self.configuration == configuration, store.utilityConfiguration == configuration,
-                  AskSubmission(question: question, sources: selected, previous: previous, includePrevious: includePrevious) == submission else { return false }
+                  AskSubmission(question: requestText, sources: selected, previous: previous, includePrevious: includePrevious) == submission else { return false }
             // The utility callback runs synchronously after service setup. Reopen the bounded
             // files here too, since filesystem notifications can lag behind an external save.
             return submission.sources.allSatisfy { self.current($0) }
@@ -389,6 +440,7 @@ final class AskSession {
 
     func followUp() {
         guard let answer, !busy else { return }
+        recipe = nil
         history.append(Turn(question: question, answer: answer))
         if history.count > 12 { history.removeFirst() }
         previous = answer

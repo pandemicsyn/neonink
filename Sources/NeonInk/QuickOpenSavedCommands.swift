@@ -4,6 +4,7 @@ import SwiftUI
 
 /// What a menu item asked Quick Open to show. The sheet takes it once.
 enum SavedCommandRequest: Equatable {
+    case askByVoice
     case manage
     case run(UUID)
 }
@@ -87,7 +88,7 @@ extension SavedCommandShortcut {
     func savedCommandHint(for command: SavedCommand, hasSelection: Bool) -> String? {
         if let issue = command.runIssue { return issue }
         switch command.input {
-        case .dictation: return nil
+        case .dictation, .question: return nil
         case .selection: return hasSelection ? nil : "Select text in a note first."
         case .note, .feedback:
             guard let document = loadedDocument, document.id == currentDocumentID, document.format == .markdown,
@@ -109,7 +110,7 @@ extension SavedCommandShortcut {
         switch input {
         case .selection: try? QuickOpenTextInput.capture(.selection, in: self).text
         case .note: try? QuickOpenTextInput.capture(.note, in: self).text
-        case .dictation, .feedback, .reading: nil
+        case .dictation, .feedback, .reading, .question: nil
         }
     }
 }

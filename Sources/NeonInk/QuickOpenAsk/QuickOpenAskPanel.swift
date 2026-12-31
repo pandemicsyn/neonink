@@ -10,6 +10,9 @@ struct QuickOpenAskPanel: View {
     let session: AskSession
     let inspector: Bool
     @State private var recording = false
+    @State private var reviewing = false
+    @State private var restoring = false
+    @State private var appended: DocumentID?
     @State private var insertion: CommandDestination?
     @State private var operation: Edit?
     @State private var refining = false
@@ -35,6 +38,12 @@ struct QuickOpenAskPanel: View {
                 Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
+                if session.parkedDraft != nil, session.pendingQuestion == nil, !recording, insertion == nil {
+                    Button("Previous Draft", systemImage: "arrow.counterclockwise") {
+                        if session.hasAnswers { restoring = true } else { session.restoreDraft() }
+                    }
+                    .labelStyle(.iconOnly).help("Restore the previous draft").disabled(session.busy)
+                }
                 if session.origin != nil, !recording {
                     Button("Return", systemImage: "arrow.uturn.backward", action: session.returnToReading)
                         .help("Return to the original paragraph")
@@ -43,7 +52,7 @@ struct QuickOpenAskPanel: View {
                     Button("Writing Settings", systemImage: "gearshape", action: openWritingSettings)
                         .labelStyle(.iconOnly).buttonStyle(.plain).help("Writing Settings")
                 }
-                Button("End Conversation", systemImage: "xmark.circle.fill") { store.endAsk(); dismiss() }
+                Button("End Conversation", systemImage: "xmark.circle.fill") { session.closeConversation(); dismiss() }
                     .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(muted).help("End conversation and discard the draft")
             }.padding(16).disabled(operation != nil)
             Divider()
@@ -91,12 +100,24 @@ struct QuickOpenAskPanel: View {
                 AskEscapeHandler(busy: session.busy, escape: goBack)
             }
         }
-        .onExitCommand { if inspector, !recording, operation == nil { goBack() } }
+        .onExitCommand { if !recording, !reviewing, !restoring, operation == nil { goBack() } }
         .onChange(of: session.configuration) {
             insertion = nil
             operation = nil
             recording = false
         }
+        .alert("Restore the previous draft?", isPresented: $restoring) {
+            Button("Cancel", role: .cancel) {}
+            Button("Restore Draft", role: .destructive) { session.restoreDraft() }
+        } message: { Text("This clears the answers in this conversation.") }
+        .sheet(isPresented: $reviewing, onDismiss: finishReview) {
+            if let answer = session.answer, let configuration = session.configuration {
+                AskReview(session: session, answer: answer, configuration: configuration) {
+                    appended = store.currentDocumentID
+                }
+            }
+        }
+        .onChange(of: session.answer) { if session.answer == nil { reviewing = false } }
         .task(id: operation) { if let operation { await edit(operation) } }
         .onChange(of: session.busy) {
             if !inspector, !session.busy, session.answer == nil { focused = true }
@@ -115,6 +136,17 @@ struct QuickOpenAskPanel: View {
             session.dictate(text)
             recording = false
             focused = true
+        }
+    }
+
+    private func finishReview() {
+        guard let appended else { return }
+        self.appended = nil
+        session.hide()
+        dismiss()
+        if inspector, store.currentDocumentID == appended, let view = store.sourceEditor.readingPosition.view,
+           !view.isHiddenOrHasHiddenAncestor {
+            view.window?.makeFirstResponder(view)
         }
     }
 
@@ -158,6 +190,12 @@ struct QuickOpenAskPanel: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let command = session.recipe {
+                        Text(verbatim: command.name).font(.headline)
+                        Text(verbatim: command.instructions).textSelection(.enabled)
+                        Text("These instructions go with your question.").font(.callout).foregroundStyle(muted)
+                        Divider()
+                    }
                     earlierAnswers
                     if let config = session.configuration {
                         let names = store.libraries.filter { config.libraryIDs.contains($0.id) }.map { store.libraryLabel(for: $0.id) }
@@ -253,8 +291,8 @@ struct QuickOpenAskPanel: View {
                             ? "Sends your question, the previous answer and \(pieces) to \(config.serviceName)."
                             : "Sends your question and \(pieces) to \(config.serviceName).")
                 }
-                if session.question.utf8.count > 4000 {
-                    Text("Shorten your question to ask again.")
+                if session.requestText.utf8.count > 4000 {
+                    Text(session.recipe == nil ? "Shorten your question to ask again." : "Shorten your question or the saved instructions.")
                 } else if count == 0 {
                     Text("Choose at least one passage to send.")
                 } else {
@@ -368,8 +406,13 @@ struct QuickOpenAskPanel: View {
                         session.notice = board.setString(answer.markdown, forType: .string) ? "Answer copied." : "Couldn’t copy the answer. Select the text and press ⌘C."
                     }
                     .labelStyle(.iconOnly).help("Copy Markdown")
-                    if CommandSelection(store) != nil {
-                        Button("Add to Note…") { if operation == nil { operation = .preview } }
+                    if CommandSelection(store) != nil, session.recipe == nil {
+                        Menu("Add to Note…") {
+                            Button("Current Note…") { if operation == nil { operation = .preview } }
+                            Button("Choose Note and Photo…") { reviewing = true }
+                        }.fixedSize()
+                    } else {
+                        Button("Add to Note…") { reviewing = true }
                     }
                     Spacer()
                     Button(inspector ? "Follow Up" : "Ask a Follow-up") {

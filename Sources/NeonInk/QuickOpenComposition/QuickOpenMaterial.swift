@@ -259,7 +259,7 @@ enum QuickOpenFormat: String, Hashable, CaseIterable {
         case .dictation:
             guard let transcript, transcript.contains(where: { !$0.isWhitespace }) else { throw SavedCommand.RunFailure.empty }
             input = .dictation(transcript)
-        case .reading: throw CommandDestination.Failure.unavailable
+        case .reading, .question: throw CommandDestination.Failure.unavailable
         }
         return try await capture(input, for: command, in: store)
     }

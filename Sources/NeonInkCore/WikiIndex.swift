@@ -240,3 +240,20 @@ package struct LocalAsset: Sendable {
         }
     }
 }
+
+package extension LocalAsset {
+    struct PhotoStamp: Equatable, Sendable {
+        package let identity: FilesystemIdentity
+        package let version: String
+    }
+
+    /// Read from the same descriptor as the thumbnail, even if a pathname
+    /// is replaced between discovery and preview.
+    var photoStamp: PhotoStamp? {
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0, info.st_nlink == 1, info.st_size == length else { return nil }
+        let version = "\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+        return PhotoStamp(identity: FilesystemIdentity(systemNumber: UInt64(bitPattern: Int64(info.st_dev)),
+                                                       fileNumber: UInt64(info.st_ino)), version: version)
+    }
+}

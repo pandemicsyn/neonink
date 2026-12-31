@@ -107,7 +107,11 @@ struct ReaderTitleBar: ToolbarContent {
                     .visibilityPriority(.high)
                     if capabilities.shouldDisplayEditorPane {
                         ToolbarItem(placement: .primaryAction) {
-                            DictationMenu(writeFirst: store.writeByVoiceFirst, voice: store.sourceEditor.dictation)
+                            DictationMenu(writeFirst: store.writeByVoiceFirst, voice: store.sourceEditor.dictation) {
+                                guard store.canPresentWorkspaceSheet, store.itemReaderWindow?.attachedSheet == nil else { return }
+                                store.savedCommandRequest = .askByVoice
+                                store.isQuickOpenPresented = true
+                            }
                         }
                     }
                 }

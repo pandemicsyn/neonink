@@ -3,6 +3,7 @@ import Foundation
 import NeonInkCore
 import NeonInkKit
 import NeonInkLinks
+import SwiftUI
 import XCTest
 
 final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
@@ -246,6 +247,15 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         session.resolveDraft(replace: true)
         XCTAssertEqual(session.question, "New question")
         XCTAssertNil(session.submission)
+        let command = SavedCommand(name: "New", input: .question, format: .rewrite, instructions: "Summarize.")
+        session.startSeparate("", command: command)
+        session.resume("Unrelated")
+        XCTAssertNil(session.recipe)
+        session.startSeparate("Recipe draft", command: command)
+        session.startSeparate("Voice", command: nil)
+        session.closeConversation()
+        XCTAssertEqual(session.question, "Recipe draft")
+        XCTAssertEqual(session.recipe, command)
         store.endAsk()
         XCTAssertNil(store.askSession)
         store.beginAsk("")
@@ -381,5 +391,129 @@ private final class AskFixture: SuggestionProvider, UtilityProvider {
     func finish(_ reply: String = "Too late") {
         continuation?.resume(returning: reply)
         continuation = nil
+    }
+}
+
+extension QuickOpenAskTests {
+    @MainActor
+    func testReviewLocalPhotoAndUndo() async throws {
+        let space = try makeEditorScratchWorkspace(prefix: "AskReview", libraryName: "Iceland", bindRoot: true)
+        let library = space.library
+        let id = DocumentID(libraryID: library.id, relativePath: "Lists/Print.md")
+        let url = try writeUTF8("Prints\n", to: id.relativePath, in: space.libraryURL)
+        try writeUTF8("Frame 17 for the print.\n\n![Wide](frame%2017.png)\n\n![Remote](https://example.org/frame.png)", to: "Plan.md", in: space.libraryURL)
+        try writeUTF8("Frame 29 at noon.", to: "Log.md", in: space.libraryURL)
+        let asset = space.libraryURL.appendingPathComponent("frame 17.png")
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8,
+                                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                                    bytesPerRow: 0, bitsPerPixel: 0))
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try data.write(to: asset)
+        let store = try makeStore(appSupportDir: space.stateURL.deletingLastPathComponent(), libraries: [library]).store
+        defer { store.shutdownMonitoring() }
+        let provider = AskFixture()
+        let tool = try XCTUnwrap(WritingChoice.options(.codex).last)
+        store.suggestionService.alternateTools[tool] = provider
+        try store.suggestionService.configureUtility(WritingChoice(kind: .codex, tool: tool), libraries: [library.id])
+        let index = try await store.searchCoordinator.openIndex().index
+        try await scan(store, library)
+        for path in ["Log.md", "Plan.md"] {
+            try await index.upsert(SearchRecord(libraryID: library.id, relativePath: path, revision: "r",
+                                                title: "Frame", headings: [], body: "Frame", outboundLinks: []))
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession()))
+        defer { window.contentView = nil }
+        window.layoutIfNeeded()
+        store.beginAsk("Earlier draft")
+        let session = try XCTUnwrap(store.askSession)
+        let command = try store.savedCommands.save(SavedCommand(name: "Print", input: .question, format: .rewrite,
+                                                                instructions: "Write one line.", includeSource: true, choosePhoto: true))
+        session.startSeparate("", command: command)
+        XCTAssertNil(session.submission)
+        session.dictate("Which frame?")
+        session.refresh()
+        try await waitFor { !session.busy }
+        session.send()
+        try await waitFor { !session.busy }
+        XCTAssertTrue(provider.prompts.first?.contains("Write one line.") == true)
+        XCTAssertFalse(provider.prompts.joined().contains("Earlier draft"))
+        let answer = try XCTUnwrap(session.answer)
+        XCTAssertTrue(AskAddition.candidates(for: answer, in: store).contains(id))
+        let photos = await AskPhoto.discover(in: library, sources: answer.sources, state: store.persistence.fileURL)
+        XCTAssertEqual(photos.map(\.path), ["frame 17.png"])
+        let photo = try XCTUnwrap(photos.first)
+        let configuration = try XCTUnwrap(session.configuration)
+        let old = try await CommandDestination.preview(id, in: store)
+        let stale = AskAddition(answer: answer, configuration: configuration, destination: old, photo: nil, links: false)
+        try "External edit\n".write(to: url, atomically: true, encoding: .utf8)
+        do { try await stale.apply(in: session); XCTFail("Stale destination") } catch {}
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "External edit\n")
+        try "Prints\n".write(to: url, atomically: true, encoding: .utf8)
+        try await scan(store, library)
+        let destination = try await CommandDestination.preview(id, in: store)
+        let proposal = AskAddition(answer: answer, configuration: configuration, destination: destination, photo: photo, links: true)
+        let markdown = try XCTUnwrap(proposal.markdown)
+        XCTAssertTrue(markdown.hasSuffix("![Photo](../frame%2017.png)"))
+        XCTAssertTrue(markdown.contains("[Iceland / Plan.md](neonink://"))
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "Prints\n")
+        try await proposal.apply(in: session)
+        let view = try XCTUnwrap(store.sourceEditor.readingPosition.view)
+        XCTAssertEqual(view.string, "Prints\n\n" + markdown + "\n")
+        do { try await proposal.apply(in: session); XCTFail("Duplicate append") } catch {}
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "Prints\n")
+        try data.write(to: asset, options: .atomic)
+        XCTAssertFalse(photo.matches(library))
+        XCTAssertFalse(proposal.current(in: session))
+        let plain = AskAddition(answer: answer, configuration: configuration, destination: destination, photo: nil, links: false)
+        XCTAssertFalse(try XCTUnwrap(plain.markdown).contains("]("))
+        try store.suggestionService.pauseUtility()
+        XCTAssertFalse(plain.current(in: session))
+        session.surface = .beside
+        session.restoreDraft()
+        XCTAssertEqual(session.surface, .beside)
+        XCTAssertEqual(session.question, "Earlier draft")
+        XCTAssertNil(session.recipe)
+        XCTAssertNil(session.answer)
+        XCTAssertNil(session.submission)
+    }
+
+    func testQuestionRecipeRequiresFreshInputAndAnExistingNote() throws {
+        let legacy = SavedCommand(name: "Old")
+        let encoded = try JSONEncoder().encode(legacy)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("choosePhoto"))
+        XCTAssertEqual(try JSONDecoder().decode(SavedCommand.self, from: encoded), legacy)
+        var command = SavedCommand(name: "New", input: .question, format: .rewrite, instructions: "Summarize.", choosePhoto: true)
+        XCTAssertEqual(try command.validated(against: []), command)
+        var options = SavedCommandOptionsMemory()
+        var draft = command
+        options.changeInput(.selection, in: &draft)
+        XCTAssertNil(draft.choosePhoto)
+        XCTAssertTrue(draft.instructions.isEmpty)
+        options.changeInput(.question, in: &draft)
+        XCTAssertEqual(command, draft)
+        command.destination = .newNote
+        XCTAssertThrowsError(try command.validated(against: []))
+        command.destination = .ask
+        command.instructions = " "
+        XCTAssertThrowsError(try command.validated(against: []))
+    }
+}
+
+@MainActor
+extension QuickOpenAskTests {
+    func testOnlyLocalReferencesAndUnambiguousNotes() throws {
+        let chosen = try source("Print list.md", "The plan")
+        let other = try source("Old/Print list.md", "The earlier plan")
+        let request = "Add it to my print list with a photo."
+        XCTAssertEqual(AskAddition.suggestedNote(in: [chosen.id], question: request), chosen.id)
+        XCTAssertNil(AskAddition.suggestedNote(in: [chosen.id, other.id], question: request))
+        XCTAssertTrue(AskAddition.accepts(AskAnswer(text: "Frame 17 [1]", sources: [chosen])))
+        XCTAssertTrue(AskAddition.accepts(AskAnswer(text: "24 / 7, under < 5 s", sources: [chosen])))
+        for text in ["Frame 17 [2]", "[1](https://example.org)", "![alt](a.png)", "`sh example`", "/tmp/example", "https://example.org"] {
+            XCTAssertFalse(AskAddition.accepts(AskAnswer(text: text, sources: [chosen])), text)
+        }
     }
 }
