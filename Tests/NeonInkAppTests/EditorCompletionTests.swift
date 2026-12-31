@@ -946,11 +946,13 @@ extension EditorCompletionTests {
         host()
         defer { cleanup() }
         let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
-        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1)
+        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1,
+                                            libraryLabel: "Northlight")
         EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
         let start = "#trip #trip/north #trips\n\nGo #tri"
         load(start)
         await completion.request?.value
+        XCTAssertEqual(completion.panel?.contentView?.accessibilityLabel(), "Tags in Northlight")
         let rows = suggestions(in: completion.panel)
         XCTAssertEqual(rows.map { $0.accessibilityLabel() }, ["#trip", "#trip/north, Nested in #trip", "#trips"])
         XCTAssertEqual(rows.map(\.visibleDetail), [nil, "Nested in #trip", nil])

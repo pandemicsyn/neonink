@@ -217,15 +217,29 @@ struct CommandDestination {
         try current.apply(text, range: selection.range, in: store, action: action)
     }
 
+    @MainActor func append(_ input: String, in store: AppStore, stillCurrent: @MainActor () -> Bool = { true }) async throws {
+        guard let addition = addition(input) else { throw Failure.empty }
+        try await insertAtEnd(addition, offset: text.utf16.count, action: "Add to Note", in: store, stillCurrent: stillCurrent)
+    }
+
+    @MainActor func addTag(_ name: String, in store: AppStore, stillCurrent: @MainActor () -> Bool = { true }) async throws {
+        guard store.canTag(id) else { throw Failure.unavailable }
+        let insertion = try await MarkdownTagInsertion.make(tag: name, in: text)
+        try await insertAtEnd(insertion.text, offset: insertion.offset, action: "Add Tag", in: store) {
+            stillCurrent() && store.canTag(id)
+        }
+    }
+
     /// Opening through the reader preserves navigation history and draft recovery.
     /// Never write around an unmounted editor or a pending conflict.
-    @MainActor func append(_ input: String, in store: AppStore, stillCurrent: @MainActor () -> Bool = { true }) async throws {
+    @MainActor private func insertAtEnd(_ addition: String, offset: Int, action: String, in store: AppStore,
+                                        stillCurrent: @MainActor () -> Bool) async throws {
         guard !hasDraft else { throw Failure.draft }
         guard writable else { throw Failure.readOnly }
-        guard let addition = addition(input) else { throw Failure.empty }
         let editor = store.sourceEditor
         if selection == nil {
             try await recheck(in: store)
+            guard stillCurrent() else { throw Failure.changed }
             guard !editor.hasUnpersistedBuffer, !editor.session.hasActiveConflict, !editor.session.hasUnsavedChanges,
                   !store.hasPendingReaderOpen, store.noteDrafts.active == nil else { throw Failure.currentEdit }
             if store.researchCoversReader { store.closeResearch(restore: false) }
@@ -252,7 +266,7 @@ struct CommandDestination {
         }
         let current = try await checked(in: store)
         guard stillCurrent() else { throw Failure.changed }
-        try current.apply(addition, preservingSelection: true, range: NSRange(location: text.utf16.count, length: 0), in: store, action: "Add to Note")
+        try current.apply(addition, preservingSelection: true, range: NSRange(location: offset, length: 0), in: store, action: action)
     }
 
     @MainActor private func apply(_ replacement: String, preservingSelection: Bool = false, range: NSRange, in store: AppStore, action: String) throws {
@@ -276,13 +290,20 @@ struct CommandDestination {
         }
         let normalized = EditorSourceNormalizer.normalizeToLF(replacement)
         let end = NSRange(location: range.location + normalized.utf16.count, length: 0)
-        let caret = preservingSelection ? selection?.range ?? end : end
+        var caret = preservingSelection ? selection?.range ?? end : end
+        // Joining an existing tag line can put the insertion just before
+        // trailing whitespace. Keep the cursor with the original text.
+        if preservingSelection, selection != nil, caret.location > range.location {
+            caret.location += normalized.utf16.count
+        } else if preservingSelection, selection != nil, NSMaxRange(caret) > range.location {
+            caret.length += normalized.utf16.count
+        }
         let viewport = view.visibleRect
         guard view.applyUndoableEdit(EditorTextEdit(replacementRange: range, replacementText: normalized,
                                                     resultingSelection: caret, actionName: action)) else { throw Failure.editor }
         if preservingSelection, selection != nil { view.scroll(viewport.origin) }
         // When this action opened another note, the window's old responder is
         // often the document list. Give Undo to the editor after sheet dismissal.
-        if store.isQuickOpenPresented { store.editorAfterQuickOpen = view }
+        if store.isQuickOpenPresented || store.tagRequest != nil || store.showsTagBrowser { store.editorAfterSheet = view }
     }
 }

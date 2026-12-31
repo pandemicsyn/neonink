@@ -157,6 +157,8 @@ struct TagBrowser: View {
     }
 
     @State private var renaming: RenameRequest?
+    @State private var adding: NoteTagRequest?
+    @State private var addedTag = false
     private struct RenameRequest: Identifiable { let id: String }
     private struct DocumentsIdentity: Hashable {
         let tag: String
@@ -248,6 +250,9 @@ struct TagBrowser: View {
                     }
                 }.foregroundStyle(colors.mutedText.swiftUIColor).font(.callout).lineLimit(2)
                 Spacer()
+                if let selected = model.selected, model.loaded == key {
+                    tagAction(selected)
+                }
                 Button("Cancel") { store.showsTagBrowser = false }.keyboardShortcut(.cancelAction)
                 Button("Open") {
                     if let id = model.document { model.open(id, store: store) }
@@ -263,7 +268,29 @@ struct TagBrowser: View {
         .sheet(item: $renaming, onDismiss: restoreFocus) { request in
             TagRenameSheet(store: store, tag: request.id, scope: model.scope)
         }
+        .sheet(item: $adding, onDismiss: {
+            if addedTag { store.showsTagBrowser = false } else { restoreFocus() }
+        }) { request in
+            NoteTagPicker(store: store, request: request) {
+                addedTag = true
+                adding = nil
+            }
+        }
         .onChange(of: focus) { if let focus { lastFocus = focus } }
+    }
+
+    @ViewBuilder private func tagAction(_ tag: String? = nil) -> some View {
+        if let id = store.currentDocumentID, model.scope == nil || model.scope == id.libraryID, store.canTag(id) {
+            let present = tag != nil && model.matches.contains(id) && !store.sourceEditor.session.hasUnsavedChanges
+            let caption = tag == nil ? "Tag \(id.fileName)…" : present ? "Already in \(id.fileName)" : "Add to \(id.fileName)…"
+            Button(caption, systemImage: "tag") {
+                adding = NoteTagRequest(id, in: store, tag: tag, query: model.filter)
+            }
+            .lineLimit(1).truncationMode(.middle)
+            .disabled(present)
+            .help(caption + "\n" + store.displayLocation(id))
+            .accessibilityIdentifier("tags.addToNote")
+        }
     }
 
     private var tagList: some View {
@@ -397,6 +424,7 @@ struct TagBrowser: View {
             } description: {
                 Text(Self.emptyLibraryDescription)
             } actions: {
+                tagAction()
                 if !model.filter.isEmpty {
                     Button("Clear Filter") { model.filter = "" }
                 }
@@ -407,6 +435,7 @@ struct TagBrowser: View {
             } description: {
                 Text("No tags match “\(model.filter)”.")
             } actions: {
+                tagAction()
                 Button("Clear Filter") { model.filter = "" }
             }
         }

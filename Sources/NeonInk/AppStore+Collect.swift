@@ -7,7 +7,7 @@ extension AppStore {
     var canCollect: Bool {
         welcomeFlow.setupLibraryID == nil && collectDraft == nil && creation == nil && !organizingItem && !creationLibraries.isEmpty &&
             choosingLibraryFor == nil && newNotePermit == nil && !showsVaultImport && !showsBearImport && !showsKeyboardHelp &&
-            !showsTagBrowser && !isQuickOpenPresented && !isDocumentChangesPresented &&
+            !showsTagBrowser && tagRequest == nil && !isQuickOpenPresented && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
             sharingEditorLibrary == nil && noteDrafts.launchNotice == nil && itemReaderWindow?.attachedSheet == nil
     }

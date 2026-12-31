@@ -63,16 +63,21 @@ final class EditorCompletionController: NSObject {
             view.selectedRange().length == 0 && window.firstResponder === view
     }
 
-    func changed(_ text: String) {
+    /// Decide before lookup starts. Neither Escape nor an empty result should
+    /// start a writing request for the same tag or link.
+    @discardableResult
+    func changed(_ text: String) -> Bool {
         close()
         guard !applying, active, let view, view.undoManager?.isUndoing != true, view.undoManager?.isRedoing != true,
-              let storage = view.textStorage else { return }
+              let storage = view.textStorage else { return applying }
         caret = view.selectedRange().location
-        guard let next = MarkdownCompletion.token(in: storage.mutableString, caret: caret) else {
+        let input = MarkdownCompletion.input(in: storage.mutableString, caret: caret)
+        guard case .candidate(let next) = input else {
             dismissed = nil
-            return
+            if case .reserved = input { return true }
+            return false
         }
-        guard next.kind != dismissed?.kind || next.range.location != dismissed?.range.location else { return }
+        guard next.kind != dismissed?.kind || next.range.location != dismissed?.range.location else { return true }
         dismissed = nil
         token = next
         if let window = view.window {
@@ -82,6 +87,7 @@ final class EditorCompletionController: NSObject {
         }
         snapshot = text
         lookup(next, text: text, refresh: false)
+        return true
     }
 
     private func lookup(_ next: MarkdownCompletion, text: String, refresh: Bool) {
@@ -195,8 +201,11 @@ final class EditorCompletionController: NSObject {
         applying = true
         defer { applying = false }
         view.breakUndoCoalescing()
-        view.applyUndoableEdit(.init(replacementRange: token.range, replacementText: replacement,
-                                     resultingSelection: NSRange(location: end, length: 0), actionName: "Complete Markdown"))
+        let inserted = view.applyUndoableEdit(.init(replacementRange: token.range, replacementText: replacement,
+                                                    resultingSelection: NSRange(location: end, length: 0), actionName: "Complete Markdown"))
+        if inserted, token.kind == .tag, source.library?.isSample == false {
+            UserDefaults.standard.set(true, forKey: NoteTagRequest.learnedKey)
+        }
     }
 
     private func show() {
@@ -213,14 +222,16 @@ final class EditorCompletionController: NSObject {
         let rowHeight = CompletionRowButton.height(twoLines: token?.kind == .note)
         let room = max(above, below) - 10
         // A very short space goes to the suggestions first.
-        let hint = room >= rowHeight + Self.hintHeight ? keyHint(width: width - 28) : nil
+        let tagTitle = token?.kind == .tag ? (source.libraryLabel.isEmpty ? "Tags in this note" : "Tags in \(source.libraryLabel)") : nil
+        let header: CGFloat = tagTitle != nil && room >= rowHeight + 24 && width >= 135 ? 24 : 0
+        let hint = room >= rowHeight + header + Self.hintHeight ? keyHint(width: width - 28) : nil
         let footer = hint == nil ? 0 : Self.hintHeight
-        let count = min(allMatches.count, Int((room - footer) / rowHeight))
+        let count = min(allMatches.count, Int((room - header - footer) / rowHeight))
         guard count > 0 else { close(); return }
         rows = Array(allMatches.prefix(count))
         shown = rows.map(presentation(of:))
         selected = min(count - 1, selected)
-        let height = CGFloat(count) * rowHeight + 8 + footer
+        let height = CGFloat(count) * rowHeight + 8 + footer + header
         let x = floor(min(max(anchor.minX, column.minX), column.maxX - width))
         let y = below >= height + 2 ? anchor.minY - height - 2 : anchor.maxY + 2
         let popup = NSPanel(contentRect: NSRect(x: x, y: y, width: width, height: height),
@@ -238,10 +249,10 @@ final class EditorCompletionController: NSObject {
         list.layer?.cornerRadius = 10
         list.setAccessibilityElement(true)
         list.setAccessibilityRole(.list)
-        list.setAccessibilityLabel("Markdown suggestions")
+        list.setAccessibilityLabel(tagTitle ?? "Markdown suggestions")
         list.setAccessibilityHelp(Self.keyHelp)
         for (i, content) in shown.enumerated() {
-            let frame = NSRect(x: 5, y: height - CGFloat(i + 1) * rowHeight - 4, width: width - 10, height: rowHeight)
+            let frame = NSRect(x: 5, y: height - header - CGFloat(i + 1) * rowHeight - 4, width: width - 10, height: rowHeight)
             let button = CompletionRowButton(content, frame: frame)
             button.target = self
             button.action = #selector(choose)
@@ -255,6 +266,15 @@ final class EditorCompletionController: NSObject {
             list.addSubview(line)
             hint.setFrameOrigin(NSPoint(x: 14, y: floor((footer - hint.frame.height) / 2)))
             list.addSubview(hint)
+        }
+        if let tagTitle, header > 0 {
+            let title = NSTextField(labelWithString: tagTitle)
+            title.font = .preferredFont(forTextStyle: .subheadline)
+            title.textColor = theme.colors.mutedText.nsColor
+            title.lineBreakMode = .byTruncatingTail
+            title.setAccessibilityElement(false)
+            title.frame = NSRect(x: 14, y: height - header, width: width - 28, height: header - 6)
+            list.addSubview(title)
         }
         view.suggestion?.close()
         panel = popup

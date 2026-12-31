@@ -143,7 +143,7 @@ final class EditorSuggestionController: NSObject {
         let help = explainedKeys ? "" : " Press Tab to insert or Escape to dismiss."
         explainedKeys = true
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
-            .announcement: "Suggestion: \(text).\(help)",
+            .announcement: "AI suggestion. \(text).\(help)",
             .priority: NSAccessibilityPriorityLevel.low.rawValue
         ])
     }
@@ -404,7 +404,14 @@ final class EditorSuggestionView: NSView {
         style.headIndent = 0
         // The editor's line spacing goes above each line and would leave the text low in the box.
         style.lineHeightMultiple = 1
-        set(text.trimmingCharacters(in: .whitespaces), attributes, style, tint ?? theme.colors.mutedText.nsColor, max(40, width - 2 * Self.padding.width))
+        // Dictation uses this bubble too. Label only the generated text, never
+        // the dictation preview or the string Tab inserts into the document.
+        let label = tint == nil ? NSAttributedString(string: "AI   ", attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+            .foregroundColor: theme.colors.text.nsColor, .paragraphStyle: style
+        ]) : nil
+        set(text.trimmingCharacters(in: .whitespaces), attributes, style, tint ?? theme.colors.mutedText.nsColor,
+            max(40, width - 2 * Self.padding.width), label: label)
     }
 
     private static func style(_ attributes: [NSAttributedString.Key: Any]) -> NSMutableParagraphStyle {
@@ -415,11 +422,14 @@ final class EditorSuggestionView: NSView {
         return style
     }
 
-    private func set(_ text: String, _ attributes: [NSAttributedString.Key: Any], _ style: NSParagraphStyle, _ color: NSColor, _ width: CGFloat) {
+    private func set(_ text: String, _ attributes: [NSAttributedString.Key: Any], _ style: NSParagraphStyle, _ color: NSColor, _ width: CGFloat,
+                     label: NSAttributedString? = nil) {
         var plain: [NSAttributedString.Key: Any] = [.paragraphStyle: style, .foregroundColor: color]
         plain[.font] = attributes[.font]
         container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
-        content.performEditingTransaction { content.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: plain)) }
+        let display = NSMutableAttributedString(string: text, attributes: plain)
+        if let label { display.insert(label, at: 0) }
+        content.performEditingTransaction { content.textStorage?.setAttributedString(display) }
         layout.ensureLayout(for: layout.documentRange)
         contentHeight = 0
         contentWidth = 0

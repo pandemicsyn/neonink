@@ -351,4 +351,27 @@ final class ReaderToolbarTests: XCTestCase {
             }
         }
     }
+
+    func testTagToolbarFitsWithResearchAndSaveAtEveryBreakpoint() async throws {
+        try await withWorkspace { workspace in
+            try await workspace.open(Self.note)
+            let store = workspace.store
+            let id = try XCTUnwrap(store.sourceEditor.session.documentID)
+            XCTAssertTrue(store.canTag(id))
+            for automatic in [true, false] {
+                for save in [EditorSaveState.dirty, .failed("Check permissions.")] {
+                    let pane = EditorPane(
+                        text: .constant("Aurora"), selection: .constant(EditorSelection(location: 0, length: 6)),
+                        state: EditorPaneState(documentID: "a", documentTitle: "a", savesAutomatically: automatic, saveState: save, canSave: true),
+                        themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
+                        actions: EditorPaneActions(onSave: {}, onReturnToReader: { _ in }), controller: store.sourceEditor
+                    )
+                    for width: CGFloat in [193, 220, 305, 350, 425, 445, 480, 490, 510, 520, 550, 600] {
+                        let view = NSHostingView(rootView: pane.toolbarRow(width: width, showsResearch: true, undoController: EditorUndoController()))
+                        XCTAssertLessThanOrEqual(view.fittingSize.width, width, "\(save), automatic \(automatic), \(width) pt")
+                    }
+                }
+            }
+        }
+    }
 }

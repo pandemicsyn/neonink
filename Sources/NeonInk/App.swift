@@ -624,6 +624,11 @@ struct NeonInkCommands: Commands {
                 }
                 .keyboardShortcut("d", modifiers: .command)
                 .disabled(favoriteTarget == nil)
+                let tagTarget = itemTarget.map { $0.folder ? nil : $0.id } ?? store.currentDocumentID
+                Button("Add Tag…", systemImage: "tag") {
+                    if let tagTarget { store.presentTagPicker(for: tagTarget) }
+                }
+                .disabled(!store.canPresentWorkspaceSheet || tagTarget.map(store.canTag) != true)
                 Divider()
                 FocusedLibraryCommands(store: store, itemTarget: itemTarget)
                 Button("Undo Move to Trash") { store.undoTrash() }
@@ -1271,7 +1276,11 @@ struct MainContentView: View {
         .sheet(isPresented: $store.showsKeyboardHelp) {
             KeyboardHelp(store: store)
         }
-        .sheet(isPresented: $store.showsTagBrowser) {
+        .sheet(item: $store.tagRequest, onDismiss: store.restoreEditorAfterSheet) { request in
+            NoteTagPicker(store: store, request: request) { store.tagRequest = nil }
+                .preferredColorScheme(store.preferredSwiftUIColorScheme)
+        }
+        .sheet(isPresented: $store.showsTagBrowser, onDismiss: store.restoreEditorAfterSheet) {
             TagBrowser(store: store)
                 .preferredColorScheme(store.preferredSwiftUIColorScheme)
         }
@@ -1284,12 +1293,7 @@ struct MainContentView: View {
                 store.quitAfterQuickOpen = false
                 return
             }
-            if let editor = store.editorAfterQuickOpen {
-                store.editorAfterQuickOpen = nil
-                if store.sourceEditor.readingPosition.view === editor, !editor.isHiddenOrHasHiddenAncestor {
-                    editor.window?.makeFirstResponder(editor)
-                }
-            }
+            store.restoreEditorAfterSheet()
             if let tab = quickOpenSettings {
                 quickOpenSettings = nil
                 presentSettings(tab: tab)

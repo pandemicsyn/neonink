@@ -434,6 +434,7 @@ public final class AppStore {
     }
 
     var showsTagBrowser = false
+    var tagRequest: NoteTagRequest?
     public var isQuickOpenPresented: Bool = false
     /// A failed save can raise a recovery notice while Quick Open is still
     /// holding unsaved text. A competing sheet can discard that work or
@@ -450,7 +451,16 @@ public final class AppStore {
 
     var quitAfterQuickOpen = false
     var quickOpenQuitRequest = 0
-    @ObservationIgnored weak var editorAfterQuickOpen: NSTextView?
+    @ObservationIgnored weak var editorAfterSheet: NSTextView?
+
+    func restoreEditorAfterSheet() {
+        guard let editor = editorAfterSheet else { return }
+        editorAfterSheet = nil
+        if sourceEditor.readingPosition.view === editor, !editor.isHiddenOrHasHiddenAncestor {
+            editor.window?.makeFirstResponder(editor)
+        }
+    }
+
     var chooseFolderAfterQuickOpen = false
     @ObservationIgnored var savedCommandRequest: SavedCommandRequest?
     @ObservationIgnored var readingAfterQuickOpen: SavedCommand?

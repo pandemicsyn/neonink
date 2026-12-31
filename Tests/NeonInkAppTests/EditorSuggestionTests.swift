@@ -308,6 +308,49 @@ final class EditorSuggestionTests: XCTestCase {
         view.completion?.close()
     }
 
+    func testTagsStayLocalAfterEscapeAndWhenThereAreNoMatches() async {
+        host("#travel\n\nA day out ", live: true)
+        let library = LibraryRecord(displayName: "Trip", rootPath: "/tmp/Trip")
+        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1)
+        EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        type("#tr")
+        await view.completion?.request?.value
+        XCTAssertNotNil(view.completion?.panel)
+        view.cancelOperation(nil)
+        await suggest(typing: "a")
+        XCTAssertNil(view.completion?.panel)
+        XCTAssertNil(suggestion.text)
+        type("\n#new")
+        await view.completion?.request?.value
+        await suggestion.request?.value
+        XCTAssertNil(view.completion?.panel)
+        XCTAssertTrue(requests.isEmpty)
+        await suggest(typing: " in town")
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testUnfinishedLinkAndHeadingMarkerLeaveWritingSuggestionsOff() async {
+        host("")
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        for part in ["#", " Welcome\n\n[[", "Aurora", "|the lights", "]"] {
+            await suggest(typing: part)
+            XCTAssertTrue(requests.isEmpty, part)
+        }
+        await suggest(typing: "] are")
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testTypingThroughAGeneratedHashSwitchesToLocalCompletion() async {
+        host("Look up")
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        reply = "#trip this week"
+        await suggest(typing: " ")
+        XCTAssertNotNil(suggestion.text)
+        await suggest(typing: "#")
+        XCTAssertNil(suggestion.text)
+        XCTAssertEqual(requests.count, 1)
+    }
+
     private let paragraphs = String(repeating: "Another line of the note.\n\n", count: 60)
 
     func testScrollingAwayHidesTheSuggestionAndStopsAPendingOne() async {

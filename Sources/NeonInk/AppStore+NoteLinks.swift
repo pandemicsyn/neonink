@@ -21,6 +21,7 @@ extension AppSceneCoordinator {
             guard let self, !isTerminating else { return }
             NSApp?.activate()
             store.showsTagBrowser = false
+            store.tagRequest = nil
             store.showsGettingStarted = false
             if url.isFileURL {
                 do { try await openMarkdownFile(url) }
