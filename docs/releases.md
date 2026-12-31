@@ -1,5 +1,23 @@
 # Release notes
 
+## 1.0 beta 20
+
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
+
+### Find and add tags
+
+Choose [Browse tags](features.md#tags-and-smart-collections) in the sidebar to explore one library or all connected libraries. Search any part of a tag name or expand a tag like `#travel` to see branches like `#travel/iceland`.
+
+In Live or Source, choose **Add tag** or type `#` in a paragraph to see matches from your library. Tag suggestions work on your Mac even with Autocomplete off. Press **⌘Z** to undo a tag you added.
+
+### Read code while you edit
+
+Add a language name like `swift` or `python` after the opening three backticks of a code block. Live now uses the same syntax colors as Read. Live colors one line at a time, so multiline comments and strings can look different. Very long lines stay plain.
+
+### Scroll through notes in Read
+
+Neon Ink skips unnecessary updates to folded sections as you scroll.
+
 ## 1.0 beta 19
 
 **Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
