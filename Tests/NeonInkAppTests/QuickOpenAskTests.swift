@@ -89,6 +89,22 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertFalse(try XCTUnwrap(session.submission).sources.contains { $0.text == opening })
     }
 
+    func testCitationRequiresUniqueRenderedLine() throws {
+        let text = "# Shoot plan\n\nWe picked **frame 17** for the print.\nNext line."
+        let excerpt = try XCTUnwrap(AskExcerpt(id: DocumentID(libraryID: library, relativePath: "A.md"),
+                                               libraryName: "Iceland", read: read(text), terms: ["frame"], allowFallback: false))
+        let line = "We picked frame 17 for the print."
+        let rendered = "Other frame. 🧊\n" + line
+        XCTAssertEqual(excerpt.renderedRange(in: rendered as NSString), (rendered as NSString).range(of: line))
+        XCTAssertNil(excerpt.renderedRange(in: (rendered + line) as NSString))
+        XCTAssertNil(excerpt.renderedRange(in: "Other frame."))
+        for prefix in ["- ", "- [ ] ", "* ", "> ", "1. ", "| Time | "] {
+            let value = try XCTUnwrap(AskExcerpt(id: excerpt.id, libraryName: "Iceland", read: read(prefix + line),
+                                                 terms: ["frame"], allowFallback: false))
+            XCTAssertEqual(value.renderedRange(in: rendered as NSString), (rendered as NSString).range(of: line))
+        }
+    }
+
     func testQuestionContractionsDoNotSelectUnrelatedPassages() {
         XCTAssertEqual(AskExcerpt.terms("What’s the plan for Friday's meeting?"), ["plan", "friday", "meeting"])
         XCTAssertEqual(AskExcerpt.terms("Which S train?"), ["s", "train"])
@@ -207,5 +223,163 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         let link = try XCTUnwrap(NoteLink(library: library, path: b.id.relativePath, heading: nil).url)
         XCTAssertTrue(markdown.hasSuffix("[2](\(link.absoluteString))"))
         XCTAssertTrue(AskAnswer(text: "No evidence [9]", sources: [a]).citations.isEmpty)
+    }
+
+    @MainActor
+    func testWindowKeepsDraftAndRequiresExplicitReplacement() throws {
+        let space = try makeEditorScratchWorkspace(prefix: "Ask", libraryName: "Trips", bindRoot: true)
+        let store = try makeStore(appSupportDir: space.stateURL.deletingLastPathComponent(), libraries: [space.library]).store
+        defer { store.shutdownMonitoring() }
+        store.beginAsk("Frame")
+        let session = try XCTUnwrap(store.askSession)
+        session.dictate("seventeen?")
+        session.hide()
+        XCTAssertEqual(session.surface, .hidden)
+        store.beginAsk("Another question?")
+        XCTAssertTrue(store.askSession === session)
+        XCTAssertEqual(session.question, "Frame seventeen?")
+        XCTAssertEqual(session.pendingQuestion, "Another question?")
+        session.resolveDraft(replace: false)
+        XCTAssertNil(session.pendingQuestion)
+        XCTAssertEqual(session.question, "Frame seventeen?")
+        store.beginAsk("New question")
+        session.resolveDraft(replace: true)
+        XCTAssertEqual(session.question, "New question")
+        XCTAssertNil(session.submission)
+        store.endAsk()
+        XCTAssertNil(store.askSession)
+        store.beginAsk("")
+        XCTAssertEqual(store.askSession?.question, "")
+        let fresh = try XCTUnwrap(store.askSession)
+        XCTAssertFalse(fresh.expireIfIdle(at: fresh.lastInteraction.addingTimeInterval(1799)))
+        XCTAssertTrue(fresh.expireIfIdle(at: fresh.lastInteraction.addingTimeInterval(1800)))
+        XCTAssertNil(store.askSession)
+    }
+
+    @MainActor
+    func testTwoSourcesFollowUpAndRevocation() async throws {
+        let space = try makeEditorScratchWorkspace(prefix: "Ask", libraryName: "Iceland", bindRoot: true)
+        let other = try makeEditorScratchWorkspace(prefix: "Excluded", libraryName: "Journal", bindRoot: true)
+        let library = space.library
+        try writeUTF8("Frame 17 for the print.", to: "Plan.md", in: space.libraryURL)
+        try writeUTF8("Frame 29 at noon.", to: "Log.md", in: space.libraryURL)
+        try writeUTF8("Frame secret-426", to: "Private.md", in: other.libraryURL)
+        let store = try makeStore(appSupportDir: space.stateURL.deletingLastPathComponent(), libraries: [library, other.library]).store
+        defer { store.shutdownMonitoring() }
+        let provider = AskFixture()
+        let tool = try XCTUnwrap(WritingChoice.options(.codex).last)
+        store.suggestionService.alternateTools[tool] = provider
+        try store.suggestionService.configureUtility(WritingChoice(kind: .codex, tool: tool), libraries: [library.id])
+        let index = try await store.searchCoordinator.openIndex().index
+        for folder in [library, other.library] {
+            try await scan(store, folder)
+            for note in store.documentsByLibrary[folder.id] ?? [] {
+                try await index.upsert(SearchRecord(libraryID: folder.id, relativePath: note.id.relativePath, revision: "r",
+                                                    title: "Frame", headings: [], body: "Frame", outboundLinks: []))
+            }
+        }
+        store.beginAsk("Which frame?")
+        let session = try XCTUnwrap(store.askSession)
+        session.refresh()
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.selected.count, 2)
+        session.send()
+        try await waitFor { !session.busy }
+        let answer = try XCTUnwrap(session.answer)
+        XCTAssertEqual(answer.citations, [1, 2])
+        let plan = try XCTUnwrap(answer.sources.first { $0.id.relativePath == "Plan.md" })
+        let log = try XCTUnwrap(answer.sources.first { $0.id.relativePath == "Log.md" })
+        store.readerContainerWidth = 900
+        store.selectInspector(.outline, pin: true)
+        session.open(plan)
+        await store.loadTask?.value
+        XCTAssertEqual(store.currentDocumentID, plan.id)
+        XCTAssertTrue(store.showsAskInspector)
+        XCTAssertNil(session.origin)
+        store.selectInspector(.review)
+        XCTAssertFalse(store.showsAskInspector)
+        store.beginAsk("")
+        session.open(plan)
+        await store.loadTask?.value
+        XCTAssertEqual(session.origin?.documentID, plan.id)
+        session.open(log)
+        await store.loadTask?.value
+        XCTAssertEqual(session.origin?.documentID, plan.id)
+        NeonInkCommands.performToggleInspectorCommand(on: store)
+        XCTAssertEqual(session.surface, .hidden)
+        XCTAssertEqual(store.pinnedInspector, .outline)
+        store.beginAsk("")
+        session.open(plan)
+        await store.loadTask?.value
+        XCTAssertEqual(session.origin?.documentID, log.id)
+        session.followUp()
+        session.dictate("Why not frame 29?")
+        session.reuseSources = true
+        XCTAssertNil(session.submission?.context)
+        session.includePrevious = true
+        session.open(log)
+        await store.loadTask?.value
+        XCTAssertFalse(session.needsRefresh)
+        XCTAssertEqual(session.submission?.context, answer.text)
+        session.send()
+        try await waitFor { provider.prompts.count == 2 }
+        store.openDocument(plan.id)
+        await store.loadTask?.value
+        XCTAssertEqual(session.submission?.context, answer.text)
+        XCTAssertTrue(session.busy)
+        XCTAssertFalse(session.expireIfIdle(at: session.lastInteraction.addingTimeInterval(1801)))
+        session.hide()
+        XCTAssertNil(session.origin)
+        provider.finish()
+        await Task.yield()
+        XCTAssertNil(session.answer)
+        XCTAssertFalse(provider.prompts.joined().contains("secret-426"))
+        XCTAssertTrue(try XCTUnwrap(provider.prompts.last).contains(answer.text))
+        XCTAssertEqual(session.history.count, 1)
+        store.beginAsk("")
+        XCTAssertEqual(session.question, "Why not frame 29?")
+        session.currentOnly = true
+        session.refresh()
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.selected.map(\.id), [plan.id])
+        session.send()
+        try await waitFor { provider.prompts.count == 3 }
+        store.openDocument(log.id)
+        await store.loadTask?.value
+        provider.finish("Still frame 17 [1]")
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.answer?.text, "Still frame 17 [1]")
+        try writeUTF8("Different content", to: "Log.md", in: space.libraryURL)
+        session.open(try XCTUnwrap(answer.sources.first { $0.id.relativePath == "Log.md" }))
+        XCTAssertNotNil(session.notice)
+        XCTAssertEqual(session.surface, .sheet)
+        try store.suggestionService.pauseUtility()
+        store.beginAsk("")
+        XCTAssertTrue(session.history.isEmpty)
+        XCTAssertNil(session.previous)
+        XCTAssertNil(session.submission)
+        XCTAssertEqual(provider.prompts.count, 3)
+    }
+}
+
+@MainActor
+private final class AskFixture: SuggestionProvider, UtilityProvider {
+    var prompts: [String] = []
+    private var continuation: CheckedContinuation<String, Never>?
+
+    func reply(to request: SuggestionRequest, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        throw CancellationError()
+    }
+
+    func complete(_ prompt: String, system: String, within timeout: Duration, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        guard allowed() else { throw CancellationError() }
+        prompts.append(prompt)
+        if prompts.count == 1 { return "Frame 17 [1] [2]" }
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func finish(_ reply: String = "Too late") {
+        continuation?.resume(returning: reply)
+        continuation = nil
     }
 }

@@ -337,6 +337,7 @@ struct NeonInkApp: App {
             store.openWhatsNew()
         }
         delegate.onLastWindowClosed = {
+            store.endAsk()
             store.sourceEditor.dictation.editorHidden()
             store.noteDrafts.park()
             if store.needsWorkspaceDraftFlush {
@@ -706,7 +707,7 @@ struct NeonInkCommands: Commands {
 
                 Divider()
 
-                Button(store.passageResearch != nil || (store.showOutline && !store.isDistractionFree) ? "Hide Inspector" : "Show Inspector") {
+                Button(store.inspectorVisible ? "Hide Inspector" : "Show Inspector") {
                     openMainReaderWindow()
                     Self.performToggleInspectorCommand(on: store)
                 }
@@ -818,6 +819,10 @@ struct NeonInkCommands: Commands {
 
     @MainActor
     static func performToggleInspectorCommand(on store: AppStore) {
+        if store.showsAskInspector {
+            store.askSession?.hide()
+            return
+        }
         if store.passageResearch != nil {
             store.closeResearch()
             return
@@ -841,6 +846,7 @@ struct NeonInkCommands: Commands {
 
     @MainActor
     static func performAnnotateSelectionInReviewCommand(on store: AppStore) {
+        if store.showsAskInspector { store.askSession?.hide() }
         store.isDistractionFree = false
         store.showOutline = true
         store.selectedInspectorTab = .review
@@ -1223,6 +1229,20 @@ struct MainContentView: View {
             guard isPresented else { return }
             presentSettings(tab: .privacy)
             store.requestsPrivacySettings = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+            if let window = event.object as? NSWindow, window === store.itemReaderWindow { store.endAsk() }
+        }
+        .onChange(of: store.utilityConfiguration) {
+            if let session = store.askSession, session.configuration != store.utilityConfiguration { session.resetAccess() }
+        }
+        .onChange(of: store.noteDrafts.active != nil || store.isPresentingWhatsNew || store.passageResearch != nil) { _, covered in
+            if covered, store.askSession?.surface == .beside { store.askSession?.hide() }
+        }
+        .onChange(of: store.requestsWritingSettings) { _, requested in
+            guard requested else { return }
+            store.requestsWritingSettings = false
+            presentSettings(tab: .suggestions)
         }
         .onChange(of: store.requestsAppearanceSettings) { _, isPresented in
             guard isPresented else { return }

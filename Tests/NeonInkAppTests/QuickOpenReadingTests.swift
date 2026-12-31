@@ -270,6 +270,12 @@ final class QuickOpenReadingTests: XCTestCase, AppStoreFactoryTestSupport {
             window.makeFirstResponder(nil)
             XCTAssertEqual(ReadingWindow.escape(in: store, window: window), .end)
 
+            store.beginAsk("")
+            store.askSession?.surface = .beside
+            XCTAssertEqual(ReadingWindow.escape(in: store, window: window), .pass)
+            store.endAsk()
+            XCTAssertEqual(ReadingWindow.escape(in: store, window: window), .end)
+
             // Host the field alongside the SwiftUI reader, outside its view hierarchy.
             let reader = try XCTUnwrap(window.contentView)
             let container = NSView(frame: reader.frame)

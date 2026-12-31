@@ -1,0 +1,20 @@
+# Ask provider checks on macOS
+
+These are local transport probes, not live account tests. The Mac app continues to use the existing single-request providers. It searches saved notes locally and sends only the question, checked passages and an optional previous answer.
+
+## Test setup
+
+On December 30, 2026, we ran the installed CLIs with temporary home and configuration directories, an empty working directory and a loopback HTTP endpoint in place of the model. A synthetic stdio MCP server advertised only two tools, `search` and `read`. The endpoint inspected the outgoing requests. It returned errors during tool discovery and scripted responses for a separate Codex lifecycle check. No account, personal server, real notes or paid inference were needed.
+
+- **Codex CLI 0.180.0** used app-server, an ephemeral read-only thread, the app’s feature restrictions, `approvalPolicy: never` and one standard MCP server. With the probe model `gpt-5.4`, the request included resource tools, `message_user` and `view_image`. Explicitly disabling `view_image` removed that tool. The resource and messaging tools remained. With `gpt-6-astra`, inspect `additional_tools` inside the input too. That request exposed orchestration and collaboration tools, including `spawn_agent`. An empty top-level tool list would give false assurance.
+- **Claude Code 2.1.358** ran in print mode with built-ins, settings sources and persistence disabled, strict MCP configuration, two explicitly allowed MCP tools and the dontAsk permission mode. Model requests included the two MCP names and, on some requests, a deferred tool placeholder. This does not establish an account-bound session. The app’s Claude probe checks plan and billing method, without pinning the identity of the signed-in account across turns.
+
+Neither result establishes the isolation required for automatic library access. Keep it unavailable. The synthetic server was a test double, not the bundled Neon Ink CLI. Claude was tested only through tool discovery.
+
+## Codex lifecycle with scripted Responses events
+
+Under the existing never-approve policy, unannotated MCP calls failed with an approval error. With accurate read-only annotations (`readOnlyHint: true`, `destructiveHint: false`, `openWorldHint: false`), the same policy allowed a synthetic search and read. The first turn returned a reference and one line from a synthetic shoot plan. Removing the test grant between turns made the next read return “revoked”. The second turn still contained the earlier line. A sentinel in a second synthetic folder never appeared. A third turn reported interrupted after `turn/interrupt`. Closing stdin exited the app server. We did not verify descendant cleanup or an authenticated account change.
+
+This establishes transport behavior only. The test server implemented its own narrow file lookup, without Neon Ink’s index, packaged bridge or grant checks. Before enabling search, repeat the [conversation checks](conversation.md#how-the-codex-path-could-work) against a dedicated bridge and verify the effective tools and account on every supported configuration. Do not carry a grant between services.
+
+The app tests cover a separate path. A deterministic provider receives real manual Ask payloads from a synthetic library. A second library contains a matching sentinel. The tests check explicit context, late replies, changed files and revocation without contacting a service.

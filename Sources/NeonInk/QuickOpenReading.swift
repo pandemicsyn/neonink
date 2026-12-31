@@ -199,7 +199,7 @@ struct ReadingWindow: NSViewRepresentable {
     static func escape(in store: AppStore, window: NSWindow) -> Escape {
         guard store.themes.readingSession != nil, window.attachedSheet == nil,
               store.noteDrafts.active == nil, !store.isPresentingWhatsNew, store.creation == nil,
-              store.passageResearch == nil, !store.sourceEditor.isEditing else { return .pass }
+              store.passageResearch == nil, !store.showsAskInspector, !store.sourceEditor.isEditing else { return .pass }
         let responder = window.firstResponder
         if let text = responder as? NSText, text.isEditable { return .pass }
         // Search results and the review inspector have their own use for Escape.

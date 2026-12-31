@@ -24,9 +24,14 @@ struct QuickOpenSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             switch search.route {
-            case let .ask(question):
-                QuickOpenAskPanel(store: store, initialQuestion: question, back: back,
-                                  dismiss: dismiss, openWritingSettings: writingSettings)
+            case .ask:
+                if let session = store.askSession {
+                    QuickOpenAskPanel(session: session, inspector: false, back: back, dismiss: dismiss,
+                                      openWritingSettings: writingSettings)
+                        .id(ObjectIdentifier(session))
+                } else {
+                    Color.clear.frame(height: 1).onAppear { back() }
+                }
             case let .compose(action):
                 composer(action)
             case .savedCommands:
@@ -226,7 +231,7 @@ struct QuickOpenSheet: View {
             if QuickOpenStore.canShowHeadings(in: store) {
                 Button("# Headings") { search.query = "#"; focus = .search }
             }
-            Button("? Ask") { search.route = .ask("") }
+            Button(store.askSession == nil ? "? Ask" : "Resume Ask") { ask("") }
 
             Spacer(minLength: 0)
             if case let .open(id) = search.selection, results.contains(.open(id)) {
@@ -318,6 +323,11 @@ struct QuickOpenSheet: View {
         focus = nil
     }
 
+    private func ask(_ question: String) {
+        store.beginAsk(question)
+        search.route = .ask(question)
+    }
+
     private func back() {
         guard !Self.repeatingKey, commandDraft == nil else { return }
         notice = nil
@@ -366,7 +376,7 @@ struct QuickOpenSheet: View {
         guard store.isQuickOpenPresented, search.route == .search, !Self.repeatingKey else { return }
         notice = nil
         switch action {
-        case let .ask(question): search.route = .ask(question)
+        case let .ask(question): ask(question)
         case let .compose(action):
             guard list.sections.flatMap(\.commands).contains(where: { $0.id == .compose(action) && $0.available }) else {
                 AccessibilityNotification.Announcement("Select text in a note first.").post()

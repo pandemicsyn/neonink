@@ -128,10 +128,10 @@ struct ReaderTitleBar: ToolbarContent {
                     .accessibilityIdentifier("reader.toolbar.reviewButton")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button(store.passageResearch != nil || store.showOutline ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right") {
+                    Button(store.inspectorVisible ? "Hide Inspector" : "Show Inspector", systemImage: "sidebar.right") {
                         NeonInkCommands.performToggleInspectorCommand(on: store)
                     }
-                    .help(store.passageResearch != nil || store.showOutline ? "Hide Inspector (⌥⌘O)" : "Show Inspector (⌥⌘O)")
+                    .help(store.inspectorVisible ? "Hide Inspector (⌥⌘O)" : "Show Inspector (⌥⌘O)")
                 }
                 .visibilityPriority(.high)
             }

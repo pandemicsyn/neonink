@@ -44,6 +44,30 @@ struct AskExcerpt: Identifiable, Equatable, Sendable {
               snippet: text, highlights: [highlight])
     }
 
+    /// Never substitute the first occurrence of a common search word for a
+    /// citation. Only reveal a line we can identify uniquely in the reader.
+    func renderedRange(in rendered: NSString) -> NSRange? {
+        let raw = text as NSString
+        let line = raw.lineRange(for: NSRange(location: highlight.location, length: highlight.length))
+        let content = raw.substring(with: line)
+        var phrase = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacing(/^(?:>\s*)+/, with: "")
+            .replacing(/^(?:[-+*]|[0-9]+[.)])\s+(?:\[[ xX]\]\s+)?/, with: "")
+            .replacing(/^#{1,6}\s+/, with: "")
+        // Tables render as cells. Use only the cell containing the hit.
+        if content.contains("|"), let hit = Range(NSRange(location: highlight.location - line.location, length: highlight.length), in: content),
+           let cell = content.split(separator: "|").first(where: { $0.startIndex <= hit.lowerBound && hit.upperBound <= $0.endIndex }) {
+            phrase = cell.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !phrase.isEmpty else { return nil }
+        let inline = try? AttributedString(markdown: phrase, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        let plain = inline.map { String($0.characters) } ?? phrase
+        guard !plain.isEmpty else { return nil }
+        let range = rendered.range(of: plain)
+        guard range.location != NSNotFound, rendered.range(of: plain, options: .backwards) == range else { return nil }
+        return range
+    }
+
     static func terms(_ query: String) -> [String] {
         let ignored: Set<String> = ["what", "which", "where", "when", "why", "who", "how", "can", "could", "would", "should", "have", "has", "did", "does", "do", "the", "was", "were", "and", "are", "is", "for", "this", "that", "our", "with", "about", "from", "you", "we", "my", "in", "of", "to", "it", "on", "a", "i"]
         var seen = Set<String>()

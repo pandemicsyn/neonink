@@ -88,7 +88,10 @@ In **Settings → Writing**, open **Questions and rewrites**. Choose a service, 
 
 1. Press `⌘K` and type `?` followed by a question, such as `? Which ferry did we choose?`. Press Return to look for passages in your saved notes. This search happens on your Mac.
 2. Choose **Full Passage** to see the exact wording. Uncheck anything you want to leave out. Check the service, model and usage details, then choose **Ask** or press `⌘Return`.
-3. Follow a source link to check the answer. You can copy the answer or preview adding it to the note you’re editing. For a follow-up, find new passages or choose **Use the same passages**. Include the previous answer only if you need it.
+3. Open a source to check the answer beside the note. In a narrow window, choose **Show Conversation** to switch back. **Return** takes you back to where you started.
+4. For a follow-up, type or use the microphone. Check the transcript, then find new passages or choose **Use the same passages**. Include the previous answer only if you need it. You can also copy the answer or preview adding it to the note you’re editing.
+
+Press Escape to hide Ask and stop a pending request. Press `⌘K` and choose **Resume Ask** to pick up your draft. The conversation stays in memory. Use the close button to end it. Ask keeps up to 12 earlier answers and clears the conversation after 30 minutes without activity.
 
 Questions use the words you choose to send. If the answer has no sources, try a more specific question. Your search stays on this Mac until you choose **Ask**.
 

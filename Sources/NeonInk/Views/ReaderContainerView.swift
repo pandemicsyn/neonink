@@ -28,7 +28,21 @@ struct ReaderContainerView: View {
         store.showSourceView && !store.sourceEditor.isEditing
     }
 
+    private var showsAsk: Bool {
+        store.showsAskInspector
+    }
+
+    private var askCoversReader: Bool { showsAsk && readerContainerWidth < 760 }
+
+    private func conversation(_ session: AskSession) -> some View {
+        QuickOpenAskPanel(session: session, inspector: true, back: session.hide, dismiss: session.hide,
+                          openWritingSettings: { store.requestsWritingSettings = true })
+            .foregroundStyle(store.activeColors.text.swiftUIColor)
+            .tint(store.activeColors.accent.swiftUIColor)
+    }
+
     private var shouldShowInspectorPanel: Bool {
+        guard !showsAsk else { return false }
         guard store.currentDocumentID != nil else { return false }
         return store.showOutline && !store.isDistractionFree
     }
@@ -54,7 +68,7 @@ struct ReaderContainerView: View {
             canReturnToReaderState: store.sourceEditor.paneState?.canReturnToReader ?? true,
             hasRecoverableDraft: store.sourceEditor.hasRecoverableDraft,
             isDistractionFree: store.isDistractionFree,
-            showInspector: store.passageResearch == nil && store.showOutline,
+            showInspector: !showsAsk && store.passageResearch == nil && store.showOutline,
             isReviewTabSelected: store.selectedInspectorTab == .review,
             hasActionableSelection: store.passageSelection.hasActionableSelection,
             hasActiveReviewSelection: store.documentReview.state.activeSelectionForCurrentDocument != nil,
@@ -330,7 +344,10 @@ struct ReaderContainerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                if let research = store.passageResearch, !store.researchCoversReader {
+                if showsAsk, !askCoversReader {
+                    Divider()
+                    Color.clear.frame(width: min(400, readerContainerWidth - 400))
+                } else if let research = store.passageResearch, !store.researchCoversReader {
                     Divider()
                     ResearchInspector(store: store, research: research)
                         .frame(width: min(380, readerContainerWidth - 400))
@@ -343,6 +360,25 @@ struct ReaderContainerView: View {
                     inspectorPanel(colors: colors)
                         .frame(width: inspectorWidth)
                 }
+            }
+            .disabled(askCoversReader)
+            .accessibilityHidden(askCoversReader)
+            // A single mounted composer preserves the draft, focus and recording
+            // when the reader crosses the split-view threshold.
+            .overlay(alignment: .trailing) {
+                if let session = store.askSession, showsAsk {
+                    conversation(session)
+                        .frame(width: askCoversReader ? nil : min(400, readerContainerWidth - 400))
+                }
+            }
+            if let session = store.askSession, session.surface == .note, store.passageResearch == nil {
+                Divider()
+                HStack {
+                    Button("Show Conversation", systemImage: "text.bubble") { session.surface = .beside }
+                    Spacer()
+                    if session.origin != nil { Button("Return", action: session.returnToReading) }
+                    Button("Hide", action: session.hide)
+                }.padding(10)
             }
             QuickOpenReadingFooter(store: store)
         }
@@ -359,7 +395,7 @@ struct ReaderContainerView: View {
                     .id(ObjectIdentifier(research))
             }
         }
-        .onChange(of: store.noteDrafts.active != nil || store.researchCoversReader) { _, covered in
+        .onChange(of: store.noteDrafts.active != nil || store.researchCoversReader || askCoversReader) { _, covered in
             if covered { store.sourceEditor.dictation.editorHidden() }
         }
         .opacity(store.noteDrafts.active == nil ? 1 : 0)

@@ -2185,7 +2185,7 @@ public final class DocumentReviewController {
     // MARK: - Helpers
 
     private func isReviewInspectorVisible(store: AppStore) -> Bool {
-        store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .review
+        !store.showsAskInspector && store.showOutline && !store.isDistractionFree && store.selectedInspectorTab == .review
     }
 
     private func shouldPinBaselineOnReviewStart(
