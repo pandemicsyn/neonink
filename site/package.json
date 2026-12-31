@@ -8,8 +8,8 @@
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
-    "deploy": "astro build && cf deploy ./dist",
-    "deploy:dry-run": "astro build && cf deploy ./dist --dry-run"
+    "deploy": "astro build && node integrations/package-worker.mjs && cf deploy --prebuilt",
+    "deploy:dry-run": "astro build && node integrations/package-worker.mjs && cf deploy --prebuilt --dry-run"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.4",
@@ -22,6 +22,7 @@
     "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
+    "@cloudflare/build-output-utils": "1.0.4",
     "cf": "^1.4.0"
   },
   "private": true

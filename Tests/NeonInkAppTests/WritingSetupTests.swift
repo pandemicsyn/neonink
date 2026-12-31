@@ -143,7 +143,7 @@ final class WritingSetupTests: XCTestCase {
         try await service.replaceKey(with: nil)
         XCTAssertNil(draft.suggestedService(in: service))
         XCTAssertTrue(draft.choices.isEmpty)
-        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertEqual(draft.action, "Continue without models")
     }
 
     func testOpenRouterUsesOnlyDeepSeekFlashLatestAndRespectsManualSelections() async throws {
@@ -198,7 +198,7 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertEqual(draft.choices[.utility], sol)
         XCTAssertFalse(draft.available(sol))
         draft.stage(nil, for: .utility)
-        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertEqual(draft.action, "Continue without models")
     }
 
     func testServiceActionsMatchAccountAndModelAvailability() {
@@ -226,16 +226,16 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertTrue(draft.summary.contains("default model"))
         XCTAssertTrue(draft.summary.contains("Codex and Claude Code"))
         XCTAssertEqual(draft.suggestedService(in: service), .codex)
-        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertEqual(draft.action, "Continue without models")
         XCTAssertFalse(draft.includeSample)
         draft.includeSample = true
-        XCTAssertEqual(draft.action, "Open without models")
+        XCTAssertEqual(draft.action, "Continue without models")
         XCTAssertTrue(draft.choices.isEmpty)
 
         service.alternateTools["sonnet"] = SetupProvider()
         let selected = WritingChoice(kind: .claude, tool: "sonnet")
         draft.stage(selected, for: .utility)
-        XCTAssertEqual(draft.action, "Save and open library")
+        XCTAssertEqual(draft.action, "Save and continue")
         XCTAssertNil(service.utilityChoice)
         XCTAssertEqual(draft.suggestedService(in: service), .codex)
         XCTAssertNil(draft.choices[.voice])

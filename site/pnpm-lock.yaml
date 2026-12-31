@@ -38,6 +38,9 @@ importers:
         specifier: ^5.2.0
         version: 5.2.0
     devDependencies:
+      '@cloudflare/build-output-utils':
+        specifier: 1.0.4
+        version: 1.0.4
       cf:
         specifier: ^1.4.0
         version: 1.4.0(@types/node@26.6.12)

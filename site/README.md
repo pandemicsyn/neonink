@@ -67,13 +67,21 @@ stages the signed Sparkle feed after publication. It updates `public/_redirects`
 for stable releases and for betas before the first stable release. Keep both in every deploy. Check the public
 files against the release artifacts after deployment.
 
-`cloudflare.config.ts` defines an assets-only Worker named `neonink-site` with no server code. `cf deploy ./dist` uploads the prerendered pages, serves Starlight's `404.html` for unknown paths, and attaches the `neonink.app` custom domain. The domain's zone must be in the same Cloudflare account.
+`cloudflare.config.ts` defines the `neonink-site` Worker. `integrations/package-worker.mjs` packages the prerendered site and the standalone signup module for `cf deploy --prebuilt`. Static assets still serve the update feed, redirects and Starlight’s `404.html`. The domain's zone must be in the same Cloudflare account.
+
+### Optional email updates
+
+After writing setup, **Get email updates** submits the address to `POST /api/onboarding/signup`. Skip and Escape open the library without submitting anything. This is single opt-in. The Worker limits requests by IP, recipient and overall volume per Cloudflare location. It checks global unsubscribes and existing segment membership before triggering `neonink.mac_updates_requested` with the signup source and consent wording.
+
+The Resend automation skips repeats, adds the contact to **Neon Ink updates – Mac onboarding** and sends the welcome email. Keep the wording in the event and app in sync. Use this segment for updates and include an unsubscribe link.
+
+Set `RESEND_API_KEY` in the GitHub `production` environment. The publish job binds it to `neonink-site`. Contact management requires a dedicated full-access key. Missing credentials return HTTP 503 on signup and leave the site available. Keep secrets out of Astro, app bundles and logs.
 
 ### Search indexing, `llms.txt` and zone redirects
 
 - **Sitemap and `robots.txt`**: Starlight generates `/sitemap-index.xml` and `/sitemap-0.xml` (excluding `/audit/`). `public/_redirects` redirects `/sitemap.xml` to `/sitemap-index.xml` (301), and `public/robots.txt` declares crawl rules, disallows `/audit/`, and points crawlers to `https://neonink.app/sitemap-index.xml`.
 - **`llms.txt` and JSON-LD**: `src/pages/llms.txt.ts` builds `/llms.txt` from `src/docs-meta.mjs` and the current release in `public/_redirects`. `src/structured-data.mjs` supplies Schema.org JSON-LD (`WebSite` + `SoftwareApplication` on `/`, `TechArticle` + `BreadcrumbList` on docs pages).
-- **HTTPS and `www` redirects**: Because `neonink-site` is assets-only (and `_redirects` does not support host- or scheme-level rules), handle canonical redirects in the Cloudflare `neonink.app` zone:
+- **HTTPS and `www` redirects**: Because `_redirects` does not support host- or scheme-level rules, handle canonical redirects in the Cloudflare `neonink.app` zone:
   1. Enable **Always Use HTTPS** (**SSL/TLS → Edge Certificates**) so `http://neonink.app/*` redirects to `https://neonink.app/*`.
   2. Add a proxied DNS record for `www` (for example `AAAA` `100::`, proxied) and a **Redirect Rule** matching `(http.host eq "www.neonink.app")` with a dynamic `301` target `concat("https://neonink.app", http.request.uri.path)` and **Preserve query string** enabled.
 
@@ -81,11 +89,11 @@ To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run 
 
 ### GitHub Actions publishing
 
-The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, `Sources/NeonInkCore/ThemeCatalog.swift` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy ./dist`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
+The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, `Sources/NeonInkCore/ThemeCatalog.swift` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy --prebuilt`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
 
-The publish job runs in the `production` GitHub environment, which only protected branches can use. In **Settings → Environments → production**, set two environment secrets:
+The publish job runs in the `production` GitHub environment, which only protected branches can use. In **Settings → Environments → production**, set the two required deployment secrets in addition to the signup secret above:
 
 - `CLOUDFLARE_API_TOKEN`: an account-owned API token with **Workers › Individual Workers › `neonink-site` › Editor** and **Zone › `neonink.app` › Workers Routes › Write**. Workers Routes Write lets the deploy keep the `neonink.app` Custom Domain attached. It needs no other permissions.
 - `CLOUDFLARE_ACCOUNT_ID`: the account that owns `neonink-site`. A per-Worker token cannot list accounts, so `cf` needs the ID.
 
-If either secret is missing, the publish job fails and the live site stays unchanged.
+If either Cloudflare secret is missing, the publish job fails and the live site stays unchanged.
