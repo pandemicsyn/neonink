@@ -47,7 +47,7 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-      - run: pnpm build
+      - run: pnpm run deploy:dry-run
       - name: Keep the build for publishing
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
@@ -88,16 +88,18 @@ jobs:
           node-version: 26
           cache: pnpm
           cache-dependency-path: site/pnpm-lock.yaml
-      # Installs the pinned cf CLI. cf deploy reads cloudflare.config.ts from the checkout.
+      # Package the approved static build with the Worker from the same commit.
       - run: pnpm install --frozen-lockfile
       - uses: actions/download-artifact@v8
         with:
           name: site-dist
           path: site/dist
+      - run: node integrations/package-worker.mjs
       - name: Deploy to Cloudflare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           CF_SEND_TELEMETRY: "false"
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
@@ -105,4 +107,12 @@ jobs:
             exit 1
           fi
           test -f dist/index.html
-          pnpm exec cf deploy ./dist
+          if [ -n "$RESEND_API_KEY" ]; then
+            credentials=$(mktemp --suffix=.json)
+            trap 'rm -f "$credentials"' EXIT
+            jq -n '{RESEND_API_KEY: env.RESEND_API_KEY}' > "$credentials"
+            pnpm exec cf deploy --prebuilt --secrets-file "$credentials"
+          else
+            echo "::warning::Missing RESEND_API_KEY. Deploying without changing existing Worker secrets."
+            pnpm exec cf deploy --prebuilt
+          fi

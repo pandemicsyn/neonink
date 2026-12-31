@@ -37,6 +37,20 @@ final class WelcomeFlowTests: XCTestCase {
         XCTAssertFalse(launch(try makePersistence()).welcomeFlow.isComplete)
     }
 
+    func testUpdatesStepPreservesSampleChoiceOnlyForCurrentSetup() {
+        let flow = WelcomeFlow(isComplete: false)
+        flow.setupLibraryID = UUID()
+        XCTAssertNil(flow.pendingUpdatesStep)
+        flow.pendingUpdatesStep = false
+        XCTAssertEqual(flow.pendingUpdatesStep, false)
+        flow.chooseAgain()
+        XCTAssertNil(flow.pendingUpdatesStep)
+        flow.setupLibraryID = UUID()
+        flow.pendingUpdatesStep = true
+        flow.setupLibraryID = nil
+        XCTAssertNil(flow.pendingUpdatesStep)
+    }
+
     func testMotionPauseSurvivesModelSetupAndChangingFolders() {
         let flow = WelcomeFlow(isComplete: false)
         XCTAssertFalse(flow.motionPaused)

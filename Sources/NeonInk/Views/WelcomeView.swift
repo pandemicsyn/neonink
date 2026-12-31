@@ -20,9 +20,17 @@ struct WelcomeView: View {
                     .frame(width: library == nil ? size.width : size.height * 1.35, height: size.height)
                     .frame(width: panel).clipped()
                 if let library {
-                    WritingSetupView(store: store, library: library, motionAvailable: motionAvailable, changeFolder: {
-                        store.changeFirstLibrary(library.id)
-                    }, finish: { store.finishWritingSetup(includeSample: $0) }).id(library.id)
+                    if let includeSample = flow.pendingUpdatesStep {
+                        WelcomeUpdates(motionAvailable: motionAvailable, flow: flow) { subscribed in
+                            guard flow.setupLibraryID == library.id else { return }
+                            store.finishWritingSetup(includeSample: includeSample)
+                            if subscribed { store.showBanner("Thanks for requesting updates. Previous unsubscribes still apply.") }
+                        }
+                    } else {
+                        WritingSetupView(store: store, library: library, motionAvailable: motionAvailable, changeFolder: {
+                            store.changeFirstLibrary(library.id)
+                        }, finish: { flow.pendingUpdatesStep = $0 }).id(library.id)
+                    }
                 } else {
                     WelcomeActions(store: store, motionAvailable: motionAvailable)
                 }

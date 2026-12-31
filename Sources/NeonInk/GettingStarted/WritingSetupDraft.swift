@@ -91,7 +91,7 @@ struct WritingSetupDraft {
     }
 
     var action: String {
-        choices.isEmpty ? "Open without models" : "Save and open library"
+        choices.isEmpty ? "Continue without models" : "Save and continue"
     }
 
     func tools(_ kind: SuggestionServiceKind) -> [String] {

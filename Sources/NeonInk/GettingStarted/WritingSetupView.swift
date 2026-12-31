@@ -159,7 +159,7 @@ struct WritingSetupView: View {
                     Button(configured ? "Skip changes" : "Skip models") { finish(draft.includeSample) }.buttonStyle(.plain).foregroundStyle(detail)
                 }
                 Button(action: save) {
-                    WritingSetupStyle.action(configured && draft.choices.isEmpty ? "Open library" : draft.action)
+                    WritingSetupStyle.action(configured && draft.choices.isEmpty ? "Keep current settings" : draft.action)
                 }
                 .buttonStyle(.plain).keyboardShortcut(.defaultAction)
                 .disabled(!draft.choices.values.allSatisfy(draft.available))

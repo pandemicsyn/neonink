@@ -269,7 +269,7 @@ the stable item forward and leaves the three Apple silicon download routes in
 follow betas. If the offer to retain changes after drafting, rebuild against the
 current feed with a new version. Review and commit those files together, then deploy
 the site normally.
-The assets-only Worker serves `https://neonink.app/updates/appcast-arm64.xml`
+The site Worker serves `https://neonink.app/updates/appcast-arm64.xml`
 (or `appcast-x86_64.xml` for Intel). GitHub Releases serves the DMG.
 Keep the XML byte-for-byte intact, including during site rollbacks. Verify after deployment.
 For a beta after stable, compare the feed with the beta artifact and all three
