@@ -90,7 +90,7 @@ struct InstructionSettings: View {
             .background(.background, in: .rect(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
             if let problem = validation ?? error {
-                Text(problem).foregroundStyle(.red)
+                Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(preview ? "This is the text Neon Ink adds. Your provider may include its own instructions." :
                     "New conversations and voice edits send these instructions to your chosen service. Keep secrets out of them.")
@@ -101,13 +101,16 @@ struct InstructionSettings: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save Changes") {
+                    error = nil
                     do {
                         try service.saveInstructions(draft)
                         dismiss()
                     } catch { self.error = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(!draft.valid || draft == service.writingInstructions)
+                }.buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
+                    .help("Save changes (⌘↩)").disabled(!draft.valid || draft == service.writingInstructions)
             }
         }
         .padding(22).frame(width: 610, height: 510)
+        .onChange(of: draft) { error = nil }
     }
 }
