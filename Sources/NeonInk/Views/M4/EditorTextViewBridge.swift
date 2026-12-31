@@ -1830,9 +1830,12 @@ public struct EditorTextViewBridge: NSViewRepresentable {
             syncTextAndSelectionToParentIfNeeded()
             if isApplyingProgrammaticUpdate { textView?.closeSuggestions() }
             else if let text = undoController.lastSynchronizedText {
-                textView?.completion?.changed(text)
                 textView?.dictationPreview?.close()
-                textView?.suggestion?.changed()
+                if textView?.completion?.changed(text) == true {
+                    textView?.suggestion?.close()
+                } else {
+                    textView?.suggestion?.changed()
+                }
             }
         }
 

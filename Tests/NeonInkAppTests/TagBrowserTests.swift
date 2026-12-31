@@ -59,7 +59,7 @@ import XCTest
             "Coastal walks": "#travel/iceland #outdoors",
             "Light kit": "#photography #gear",
             "Westfjords": "#travel/iceland #travel/iceland/summer",
-            "Sketchbook": "#art #ideas"
+            "Sketchbook": "#art/ink #ideas"
         ])
         let second = try await add("Studio", notes: [
             "Blue hour": "#travel/iceland #photography",
@@ -79,6 +79,9 @@ import XCTest
         host.frame = rect
         host.layoutSubtreeIfNeeded()
         try await wait { model.tree.documents["travel"]?.count == 5 }
+        try await wait { model.tagsInOpenNote == ["art/ink", "ideas"] }
+        XCTAssertEqual(model.tree.documents["art"], [original])
+        XCTAssertFalse(model.tagsInOpenNote.contains("art"))
         model.toggle("travel")
         model.select("travel/iceland")
         model.toggle("travel/iceland")
@@ -219,6 +222,86 @@ import XCTest
         XCTAssertFalse(store.isPresentingWhatsNew)
         XCTAssertNil(store.focusedLibraryItem)
         XCTAssertEqual(store.loadedDocument?.id, target)
+    }
+
+    func testTagChoicesKeepExactMatchesFirstAndOfferCreationWithoutRepeatingTags() {
+        let options = NoteTagOptions(available: ["air", "sea", "travel", "travel/iceland", "travel/north", "trip"], existing: ["sea"])
+        XCTAssertEqual(options.suggestions("  #TRAVEL ").rows.map(\.name), ["travel", "travel/iceland", "travel/north"])
+        XCTAssertEqual(options.suggestions("tr").rows, [
+            .init(name: "travel"), .init(name: "travel/iceland"), .init(name: "travel/north"), .init(name: "tr", isNew: true)
+        ])
+        XCTAssertEqual(options.suggestions("travel/").rows.map(\.name), ["travel/iceland", "travel/north"])
+        XCTAssertEqual(options.suggestions(" #Côte ").rows, [.init(name: "Côte", isNew: true)])
+        XCTAssertEqual(options.suggestions("#SEA").hint, "This note already has #SEA.")
+        XCTAssertTrue(options.suggestions("two words").rows.isEmpty)
+        XCTAssertTrue(options.suggestions("##ice").rows.isEmpty)
+        XCTAssertEqual(options.suggestions("").rows.map(\.name), ["air", "travel", "travel/iceland", "travel/north"])
+    }
+
+    func testExplicitTagFromAllLibrariesWinsOverLocalPartialMatch() async {
+        let options = await NoteTagOptions.load(source: .buffer, text: "#trip/north", including: "tri")
+        XCTAssertEqual(options.suggestions("tri").rows, [.init(name: "tri"), .init(name: "trip")])
+    }
+
+    func testPickerOnlyOffersParentsThatCanStandOnTheirOwn() async {
+        let options = await NoteTagOptions.load(source: .buffer, text: "#2026/winter #travel/north", including: nil)
+        XCTAssertEqual(options.suggestions("").rows, [.init(name: "travel")])
+        XCTAssertTrue(options.suggestions("2026").rows.isEmpty)
+    }
+
+    func testReturnAddsTheTagHighlightedWithTheArrowKey() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AppStore(persistence: PersistenceStore(fileURL: root.appendingPathComponent("Profile/state.json")), autoLaunchRestore: false)
+        defer { store.shutdownMonitoring() }
+        let folder = root.appendingPathComponent("Field Notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "#travel/iceland/winter".write(to: folder.appendingPathComponent("Aurora.md"), atomically: true, encoding: .utf8)
+        let library = try XCTUnwrap(store.addLibrary(url: folder))
+        let id = DocumentID(libraryID: library.id, relativePath: "Aurora.md")
+        let reader = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 640, height: 490), styleMask: .borderless, backing: .buffered, defer: true)
+        reader.contentView = NSHostingView(rootView: ReaderContainerView(store: store, reviewDraftSession: ReviewInspectorDraftSession())
+            .environment(AppSceneCoordinator()))
+        defer { reader.contentView = nil }
+        store.openDocument(id)
+        try await wait {
+            reader.contentView?.layoutSubtreeIfNeeded()
+            return store.sourceEditor.readingPosition.view != nil && store.canTag(id)
+        }
+        let request = try XCTUnwrap(NoteTagRequest(id, in: store, query: "tr"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var added = false
+        let host = NSHostingView(rootView: NoteTagPicker(store: store, request: request) { added = true }.defaultAppStorage(defaults))
+        let window = BrowserHostWindow(contentRect: NSRect(x: 0, y: 0, width: 318, height: 300), styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.close() }
+        window.contentView = host
+        window.orderFront(nil)
+        publishAccessibility()
+        func press(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            try window.sendEvent(XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code
+            )))
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return (window.firstResponder as? NSTextView)?.string == "tr"
+        }
+        // The arrow can arrive before SwiftUI redraws for the new query.
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        field.insertText("a", replacementRange: NSRange(location: 2, length: 0))
+        XCTAssertEqual(field.string, "tra")
+        try press("\u{f701}", 125, [.function, .numericPad])
+        try await wait { accessibilityStaticText(under: host).contains { $0.hasPrefix("Adds #travel/iceland ") } }
+        XCTAssertFalse(defaults.bool(forKey: NoteTagRequest.learnedKey))
+        try press("\r", 36)
+        try await wait { added }
+        XCTAssertEqual(store.sourceEditor.text, "#travel/iceland/winter #travel/iceland")
+        XCTAssertTrue(defaults.bool(forKey: NoteTagRequest.learnedKey))
     }
 
     func testTagBrowserCopyAndFooterStates() {

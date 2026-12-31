@@ -31,6 +31,22 @@ final class MarkdownCompletionTests: XCTestCase {
         }
     }
 
+    func testWidelySpacedListMarkersDoNotStallTagLookup() {
+        let markers = String(repeating: "-    ", count: 11)
+        let start = ContinuousClock.now
+        for text in [markers + "\nGo #", markers + "Go #"] {
+            guard case .candidate(let tag) = MarkdownCompletion.input(in: text as NSString, caret: text.utf16.count) else {
+                return XCTFail("Expected a tag after Go")
+            }
+            XCTAssertEqual(tag.kind, .tag)
+        }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1), "List spacing must not block typing")
+        let heading = "Earlier line\n" + markers + "> 1. ##"
+        guard case .reserved = MarkdownCompletion.input(in: heading as NSString, caret: heading.utf16.count) else {
+            return XCTFail("Expected a heading inside nested lists and a quote")
+        }
+    }
+
     func testParagraphContexts() {
         for input in ["Use \\` then [[", "Use ``a ` b`` then [[", "Use `<!--` then [[", "```\n<!--\n```\n[[",
                       "Use `open\n\n[[", "one ``two\n` x`` [[", "\u{FEFF}---\r\nkey: value\r\n---\r\n[["] {

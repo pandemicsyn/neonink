@@ -219,8 +219,11 @@ struct DocumentMenu: View {
                 if id.format == .markdown {
                     Button("Copy Link", systemImage: "link") { dismiss(); store.copyNoteLink(id) }
                         .disabled(store.loadedDocument?.id != id)
+                    if store.canTag(id) {
+                        Button("Add Tag…", systemImage: "tag") { dismiss(); store.presentTagPicker(for: id) }
+                    }
                 }
-            }
+            }.controlSize(.small)
             if !headings.isEmpty {
                 Divider()
                 TextField("Jump to heading", text: $filter)

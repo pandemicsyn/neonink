@@ -338,7 +338,14 @@ public struct EditorPane: View {
     func toolbarRow(width: CGFloat, showsResearch: Bool, undoController: EditorUndoController) -> some View {
         let controlsWidth = width - (standalone ? 80 : 0)
         let compact = controlsWidth < 220
-        let formattingWidth = state.savesAutomatically || controlsWidth >= 480 ? controlsWidth : min(controlsWidth, 444)
+        let tagTarget = controller.flatMap { controller -> DocumentID? in
+            guard !standalone, let id = controller.session.documentID, controller.store?.canTag(id) == true else { return nil }
+            return id
+        }
+        let showsTag = tagTarget != nil && controlsWidth >= 490
+        let reserved = showsTag ? (controlsWidth >= 600 ? 90.0 : 40.0) : 0.0
+        let remaining = controlsWidth - reserved
+        let formattingWidth = state.savesAutomatically || remaining >= 480 ? remaining : min(remaining, 444)
         // The progress label takes Research’s place during a manual save.
         let showsResearch = showsResearch && (state.savesAutomatically || !state.saveState.isSaving)
         return HStack(spacing: compact ? 4 : 8) {
@@ -352,11 +359,17 @@ public struct EditorPane: View {
             }
             MarkdownFormattingControls(width: formattingWidth, isEditable: state.isEditable,
                                        colors: colors, undoController: undoController,
+                                       addTag: showsTag ? nil : tagTarget.map { id in { controller?.store?.presentTagPicker(for: id) } },
                                        dispatchFormattingCommand: dispatchFormattingCommand)
+            if showsTag, let tagTarget, let store = controller?.store {
+                EditorAddTagButton(id: tagTarget, store: store, colors: colors, hasRoomForTitle: controlsWidth >= 600)
+                    .disabled(!state.isEditable)
+                    .id(tagTarget)
+            }
             Spacer(minLength: 0)
             if showsResearch {
                 ResearchSelectionButton(colors: colors) { controller?.store?.researchSelection() }
-                    .labelStyle(ResearchSelectionButton.style(width: controlsWidth, savesAutomatically: state.savesAutomatically))
+                    .labelStyle(ResearchSelectionButton.style(width: remaining, savesAutomatically: state.savesAutomatically))
             }
             if state.savesAutomatically {
                 let status = state.autosaveStatus
@@ -487,11 +500,47 @@ struct ResearchSelectionButton: View {
     }
 }
 
+private struct EditorAddTagButton: View {
+    let id: DocumentID
+    let store: AppStore
+    let colors: ThemePaletteColors
+    let hasRoomForTitle: Bool
+    @State private var tagRequest: NoteTagRequest?
+    @AppStorage(NoteTagRequest.learnedKey) private var learnedTags = false
+
+    var body: some View {
+        let showTitle = hasRoomForTitle && !learnedTags
+        Button {
+            tagRequest = NoteTagRequest(id, in: store)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "tag")
+                if showTitle { Text("Add tag") }
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .frame(width: showTitle ? 78 : 26, height: 24)
+        }
+        .buttonStyle(EditorChromeButtonStyle.neutral(colors: colors, fillOpacity: 0.6))
+        .help("Add a tag to this note, or type # as you write.")
+        .accessibilityLabel("Add tag to \(id.fileName)")
+        .accessibilityIdentifier("editor.toolbar.addTag")
+        .popover(item: $tagRequest, arrowEdge: .bottom) { request in
+            NoteTagPicker(store: store, request: request) {
+                tagRequest = nil
+                if let editor = store.sourceEditor.readingPosition.view, store.sourceEditor.session.documentID == id {
+                    editor.window?.makeFirstResponder(editor)
+                }
+            }
+        }
+    }
+}
+
 struct MarkdownFormattingControls: View {
     let width: CGFloat
     let isEditable: Bool
     let colors: ThemePaletteColors
     let undoController: EditorUndoController
+    var addTag: (() -> Void)?
     let dispatchFormattingCommand: (EditorMarkdownCommand) -> Void
 
     var body: some View {
@@ -614,6 +663,7 @@ struct MarkdownFormattingControls: View {
         Button("Insert Link   ⇧⌘K") {
             dispatchFormattingCommand(.link)
         }
+        if let addTag { Button("Add Tag…", systemImage: "tag", action: addTag) }
         Divider()
         headingMenuItems
     }

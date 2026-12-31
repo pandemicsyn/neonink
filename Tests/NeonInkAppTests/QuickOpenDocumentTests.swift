@@ -317,6 +317,86 @@ final class QuickOpenDocumentTests: XCTestCase, AppStoreFactoryTestSupport, Bool
         XCTAssertEqual(try Data(contentsOf: url), Data("Before\r\n\r\nNext\r\n".utf8))
     }
 
+    func testTagPickerDoesNotOpenAnInactiveNoteUntilConfirmedAndKeepsItsLineEndings() async throws {
+        let (store, id, url) = try fixture()
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving(after: .seconds(30))
+        let window = mount(store)
+        defer { window.contentView = nil }
+        store.presentTagPicker(for: id)
+        let request = try XCTUnwrap(store.tagRequest)
+        let (note, _) = try await request.load(in: store)
+        XCTAssertNil(store.currentDocumentID)
+        XCTAssertFalse(store.canPresentWorkspaceSheet)
+        XCTAssertEqual(try Data(contentsOf: url), Data("Before\r\n".utf8))
+        try await note.addTag("travel/iceland", in: store)
+        let view = try XCTUnwrap(store.sourceEditor.readingPosition.view)
+        XCTAssertEqual(store.currentDocumentID, id)
+        XCTAssertEqual(view.string, "Before\n\n#travel/iceland\n")
+        XCTAssertEqual(view.undoManager?.undoActionName, "Add Tag")
+        XCTAssertTrue(store.editorAfterSheet === view)
+        store.tagRequest = nil
+        store.restoreEditorAfterSheet()
+        XCTAssertTrue(window.firstResponder === view)
+        await store.sourceEditor.session.flushAutosave()
+        XCTAssertEqual(try Data(contentsOf: url), Data("Before\r\n\r\n#travel/iceland\r\n".utf8))
+    }
+
+    func testAddTagUsesTheLiveBufferAndKeepsSelectionAndUndo() async throws {
+        let (store, id, _) = try fixture("---\ntags: [Café]\n---\n\nThe coast\n\n#sea\n")
+        defer { store.shutdownMonitoring() }
+        store.sourceEditor.session.startAutosaving(after: .seconds(30))
+        let window = mount(store)
+        defer { window.contentView = nil }
+        await openFromStore(id, in: store)
+        let ready = await waitUntil {
+            window.contentView?.layoutSubtreeIfNeeded()
+            return store.sourceEditor.readingPosition.view != nil
+        }
+        XCTAssertTrue(ready)
+        let view = try XCTUnwrap(store.sourceEditor.readingPosition.view)
+        let selected = (view.string as NSString).range(of: "The coast")
+        XCTAssertTrue(view.insertPlainLFText("Sunset #west", replacing: selected))
+        let before = view.string
+        let range = (before as NSString).range(of: "Sunset")
+        view.setSelectedRange(range)
+        let request = try XCTUnwrap(NoteTagRequest(id, in: store, tag: "nature"))
+        let (note, options) = try await request.load(in: store)
+        XCTAssertEqual(options.existing, ["café", "sea", "west"])
+        XCTAssertTrue(options.suggestions("#West").rows.isEmpty)
+        try await note.addTag(request.initialTag, in: store)
+        XCTAssertTrue(view.string.hasSuffix("Sunset #west\n\n#sea #nature\n"))
+        XCTAssertEqual(view.selectedRange(), range)
+        do {
+            try await note.addTag("other", in: store)
+            XCTFail("Reused a stale picker")
+        } catch CommandDestination.Failure.changed {}
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, before)
+        XCTAssertEqual(view.selectedRange(), range)
+        _ = await store.sourceEditor.flushPendingDraft()
+    }
+
+    func testTagPickerRejectsChangedNotesAndCancelledActions() async throws {
+        let (store, id, url) = try fixture()
+        defer { store.shutdownMonitoring() }
+        let request = try XCTUnwrap(NoteTagRequest(id, in: store))
+        let (note, _) = try await request.load(in: store)
+        do {
+            try await note.addTag("sky", in: store) { false }
+            XCTFail("Continued a cancelled action")
+        } catch CommandDestination.Failure.changed {}
+        XCTAssertNil(store.currentDocumentID)
+        try Data("Changed elsewhere".utf8).write(to: url, options: .atomic)
+        do {
+            try await note.addTag("sky", in: store)
+            XCTFail("Edited another version")
+        } catch CommandDestination.Failure.changed {}
+        XCTAssertEqual(try Data(contentsOf: url), Data("Changed elsewhere".utf8))
+        XCTAssertNil(store.currentDocumentID)
+        XCTAssertNil(NoteTagRequest(DocumentID(libraryID: id.libraryID, relativePath: "Map.html"), in: store))
+    }
+
     func testChecklistPreviewUsesOnlySelectionSurvivesAutosaveAndCanUndo() async throws {
         let (store, id, _) = try fixture("Private\n\nBring lens\nCheck tide\n\nHidden")
         defer { store.shutdownMonitoring() }

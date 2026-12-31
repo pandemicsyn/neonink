@@ -20,6 +20,8 @@ In Quick Open, if only partial matches appear in your library, an exact filename
 
 Press **⌥⌘F** to search the selected library or **All Libraries**. From a folder, search covers its library. Choose another library beside the result count without retyping. Use ↑ and ↓ to move the outline, then Return to open the match. **Open** stays on the document in the reader.
 
+Choose **Library → Add Tag…**. Type a tag name, use ↑ and ↓ to choose a match or create a tag, then press Return. Escape cancels. Press ⌘Z in the note to undo.
+
 Choose **File → Browse Tags…**. Use ↑ and ↓ to move through tags and → or ← to expand or collapse a branch. Press Return to move to the matching notes, then Return again to open one.
 
 ## Collect and Research

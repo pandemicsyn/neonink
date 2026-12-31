@@ -351,4 +351,38 @@ final class ReaderToolbarTests: XCTestCase {
             }
         }
     }
+
+    func testTagToolbarFitsWithResearchAndSaveAtEveryBreakpoint() async throws {
+        try await withWorkspace { workspace in
+            try await workspace.open(Self.note)
+            let store = workspace.store
+            let id = try XCTUnwrap(store.sourceEditor.session.documentID)
+            XCTAssertTrue(store.canTag(id))
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            for automatic in [true, false] {
+                for save in [EditorSaveState.clean, .dirty, .saving, .saved(nil), .failed("Check permissions.")] {
+                    let pane = EditorPane(
+                        text: .constant("Aurora"), selection: .constant(EditorSelection(location: 0, length: 6)),
+                        state: EditorPaneState(documentID: "a", documentTitle: "a", savesAutomatically: automatic, saveState: save, canSave: true),
+                        themeSnapshot: AppearancePreferences.default.snapshot(for: .light),
+                        actions: EditorPaneActions(onSave: {}, onReturnToReader: { _ in }), controller: store.sourceEditor
+                    )
+                    for width: CGFloat in [193, 220, 305, 350, 425, 445, 480, 490, 510, 520, 550, 600, 690] {
+                        @MainActor func measure(learned: Bool) -> CGFloat {
+                            defaults.set(learned, forKey: NoteTagRequest.learnedKey)
+                            let row = pane.toolbarRow(width: width, showsResearch: true, undoController: EditorUndoController())
+                            let size = NSHostingView(rootView: row.defaultAppStorage(defaults)).fittingSize.width
+                            XCTAssertLessThanOrEqual(size, width, "\(save), automatic \(automatic), learned \(learned), \(width) pt")
+                            return size
+                        }
+                        let first = measure(learned: false)
+                        let later = measure(learned: true)
+                        if width >= 600 { XCTAssertGreaterThan(first, later) } else { XCTAssertEqual(first, later) }
+                    }
+                }
+            }
+        }
+    }
 }

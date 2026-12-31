@@ -20,37 +20,54 @@ package struct MarkdownCompletion: Equatable, Sendable {
         }
     }
 
-    private static let headingStart = try! NSRegularExpression(pattern: #"^(?:[ \t]*(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))*[ \t]*$"#)
-    private static let wiki = try! NSRegularExpression(pattern: #"\[\[([^\[\]|\r\n]*)\z"#)
+    // Consume each run of spaces once. Sharing it between adjacent list
+    // markers makes a failed match backtrack exponentially on the typing path.
+    private static let headingStart = try! NSRegularExpression(pattern: #"^[ \t]*+(?:(?:>|(?:[-+*]|[0-9]{1,9}[.)])[ \t])[ \t]*+)*+#{1,6}\z"#)
+    private static let wiki = try! NSRegularExpression(pattern: #"\[\[([^\[\]\r\n]*\]?)\z"#)
     private static let tag = try! NSRegularExpression(pattern: #"(?<![^\s(\[{"'“‘*])#([\p{L}\p{M}\p{N}_/-]*)\z"#)
     private static let tail = try! NSRegularExpression(pattern: #"^[\p{L}\p{M}\p{N}_/-]+"#)
     private static let destination = try! NSRegularExpression(pattern: #"(?i)(?:\]\([^)]*|\]\s*:\s*\S*|(?:[a-z][a-z0-9+.-]*:/{0,2}|www\.)\S*)\z"#)
 
-    /// Bounded preflight. Do not ask TextKit for the whole string on ordinary keystrokes.
     package static func token(in text: NSString, caret: Int) -> Self? {
-        guard caret >= 1, caret <= text.length else { return nil }
+        guard case .candidate(let token) = input(in: text, caret: caret) else { return nil }
+        return token
+    }
+
+    /// A tag or link still owns the next keystroke when the library has no matches.
+    package enum Input {
+        case prose, reserved, candidate(MarkdownCompletion)
+    }
+
+    /// Bounded preflight. Do not ask TextKit for the whole string on ordinary keystrokes.
+    package static func input(in text: NSString, caret: Int) -> Input {
+        guard caret >= 1, caret <= text.length else { return .prose }
         let start = max(0, caret - 1024)
         let before = text.substring(with: NSRange(location: start, length: caret - start))
         let bounds = NSRange(location: 0, length: caret - start)
         let link = wiki.firstMatch(in: before, range: bounds)
+        if link == nil, before.hasSuffix("#") {
+            let line = (before as NSString).lineRange(for: NSRange(location: bounds.length, length: 0))
+            if headingStart.firstMatch(in: before, range: line) != nil { return .reserved }
+        }
         guard let match = link ?? tag.firstMatch(in: before, range: bounds),
-              start == 0 || match.range.location > 0 else { return nil }
+              start == 0 || match.range.location > 0 else { return .prose }
         let prefix = (before as NSString).substring(to: match.range.location)
         let escapePrefix = prefix.hasSuffix("!") && link != nil ? prefix.dropLast() : prefix[...]
         guard escapePrefix.reversed().prefix(while: { $0 == "\\" }).count.isMultiple(of: 2),
-              destination.firstMatch(in: prefix, range: NSRange(prefix.startIndex..., in: prefix)) == nil else { return nil }
+              destination.firstMatch(in: prefix, range: NSRange(prefix.startIndex..., in: prefix)) == nil else { return .prose }
         let input = (before as NSString).substring(with: match.range(at: 1))
+        // Let the writer finish an alias or the second closing bracket themselves.
+        if link != nil, input.contains("|") || input.hasSuffix("]") { return .reserved }
         let after = text.substring(with: NSRange(location: caret, length: min(1024, text.length - caret)))
         let rest = String(after.prefix { !$0.isNewline && $0 != "[" })
         let offset = start + match.range.location
-        func make(_ kind: Kind, _ query: String, _ consumed: Int, _ suffix: String = "") -> Self {
-            Self(kind: kind, query: query, range: NSRange(location: offset, length: caret - offset + consumed), suffix: suffix)
+        func make(_ kind: Kind, _ query: String, _ consumed: Int, _ suffix: String = "") -> Input {
+            .candidate(Self(kind: kind, query: query, range: NSRange(location: offset, length: caret - offset + consumed), suffix: suffix))
         }
         if link == nil {
             let line = String(prefix.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last ?? "")
             guard line.split(separator: "]", omittingEmptySubsequences: false).last?.contains("[[") != true,
-                  !input.contains("//"), !input.hasPrefix("/") else { return nil }
-            if input.isEmpty, headingStart.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil { return nil }
+                  !input.contains("//"), !input.hasPrefix("/") else { return .prose }
             let length = tail.firstMatch(in: rest, range: NSRange(rest.startIndex..., in: rest))?.range.length ?? 0
             return make(.tag, input, length)
         }
@@ -66,7 +83,7 @@ package struct MarkdownCompletion: Equatable, Sendable {
         }
         let closed = closing.count == 2 && body[..<marker].allSatisfy { $0.isLetter || $0.isNumber || "_-./".contains($0) }
         let suffix = closed ? String(body[marker...]) : ""
-        guard suffix != "|", suffix != "\\|", body.utf16.count < 1024 else { return nil }
+        guard suffix != "|", suffix != "\\|", body.utf16.count < 1024 else { return .reserved }
         // Leave outer Markdown links intact so the parser can reject their labels.
         let loneBracket = after.hasPrefix("]") && !after.hasPrefix("](") && !after.hasPrefix("][")
         let consumed = closed ? body.utf16.count + 2 : (loneBracket ? 1 : 0)

@@ -31,7 +31,7 @@ extension SavedCommandShortcut {
     var canPresentWorkspaceSheet: Bool {
         canUseWorkspaceCommands && !showsGettingStarted &&
             creation == nil && !organizingItem && collectDraft == nil && choosingLibraryFor == nil && newNotePermit == nil &&
-            !showsVaultImport && !showsBearImport && !showsKeyboardHelp && !showsTagBrowser && !isDocumentChangesPresented &&
+            !showsVaultImport && !showsBearImport && !showsKeyboardHelp && !showsTagBrowser && tagRequest == nil && !isDocumentChangesPresented &&
             linkSheet == nil && activeSTLPreview == nil && exclusionsEditorLibrary == nil &&
             sharingEditorLibrary == nil && noteDrafts.launchNotice == nil && documentReview.comparison == nil &&
             libraryPendingRemoval == nil && renamingLibrary == nil

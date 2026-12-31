@@ -159,6 +159,9 @@ extension View {
                     Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "star.slash" : "star") {
                         store.toggleFavorite(id)
                     }.disabled(!store.canToggleFavorite(id))
+                    if store.canTag(id) {
+                        Button("Add Tag…", systemImage: "tag") { store.presentTagPicker(for: id) }
+                    }
                     Divider()
                 }
                 if folder, !target.root {

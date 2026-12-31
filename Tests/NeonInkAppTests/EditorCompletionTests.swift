@@ -397,6 +397,8 @@ private final class CompletionHostWindow: NSWindow {
 
 extension EditorCompletionTests: AppStoreFactoryTestSupport, BoolWaitUntilTestSupport {
     func testLiveReaderCompletesDuplicateNotesAcrossAutosave() async throws {
+        let previous = UserDefaults.standard.object(forKey: NoteTagRequest.learnedKey)
+        defer { UserDefaults.standard.set(previous, forKey: NoteTagRequest.learnedKey) }
         let workspace = try makeTempDirectory(prefix: "Completion")
         defer { try? FileManager.default.removeItem(at: workspace) }
         let root = workspace.appendingPathComponent("Journal")
@@ -943,14 +945,19 @@ extension EditorCompletionTests {
     }
 
     func testNestedTagNamesItsParentAndClicksReachTheRow() async throws {
+        let previous = UserDefaults.standard.object(forKey: NoteTagRequest.learnedKey)
+        defer { UserDefaults.standard.set(previous, forKey: NoteTagRequest.learnedKey) }
+        UserDefaults.standard.removeObject(forKey: NoteTagRequest.learnedKey)
         host()
         defer { cleanup() }
         let library = LibraryRecord(displayName: "Northlight", rootPath: "/tmp/Northlight")
-        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1)
+        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1,
+                                            libraryLabel: "Northlight")
         EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
         let start = "#trip #trip/north #trips\n\nGo #tri"
         load(start)
         await completion.request?.value
+        XCTAssertEqual(completion.panel?.contentView?.accessibilityLabel(), "Tags in Northlight")
         let rows = suggestions(in: completion.panel)
         XCTAssertEqual(rows.map { $0.accessibilityLabel() }, ["#trip", "#trip/north, Nested in #trip", "#trips"])
         XCTAssertEqual(rows.map(\.visibleDetail), [nil, "Nested in #trip", nil])
@@ -958,6 +965,7 @@ extension EditorCompletionTests {
         XCTAssertEqual(rows.map { $0.isAccessibilitySelected() }, [false, true, false])
         view.doCommand(by: #selector(NSResponder.insertTab(_:)))
         XCTAssertEqual(view.string, "#trip #trip/north #trips\n\nGo #trip/north")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: NoteTagRequest.learnedKey))
         view.undoManager?.undo()
         XCTAssertEqual(view.string, start)
         load(start)

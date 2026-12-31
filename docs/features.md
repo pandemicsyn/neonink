@@ -253,7 +253,13 @@ The converter reads Bear’s `net.shinyfrog.bear` metadata in TextBundle `info.j
 
 ### Tags and smart collections
 
-Type `#travel` in a note. Choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. A note tagged both `#travel` and `#travel/iceland` counts once under `#travel`.
+In Live or Source, click **Add tag** beside the formatting buttons. After you add a tag, look for the tag icon there. In a narrow window, open **Format**. You can also click the note’s title or right-click a note in the list and choose **Add Tag…**.
+
+Type a name like `travel` or `travel/iceland`. Choose a tag from this library or **Create** to use a new name. Click your choice or press Return. Neon Ink adds the tag at the end of the note. Press ⌘Z to undo.
+
+You can also type `#travel` right in a paragraph. As you type, the list shows tags from your library. It works with Autocomplete turned off. A space after `#` at the start of a line makes a heading.
+
+Choose **Browse tags** in the sidebar or **File → Browse Tags…**. Pick a library or browse all connected libraries. Expand a tag to see its branches, or filter by any part of a tag path. A note tagged both `#travel` and `#travel/iceland` counts once under `#travel`. To add a tag to the open note, choose **Add to** beside the note’s name and confirm the tag.
 
 Use ↑ and ↓ to select a tag, → to expand it and ← to collapse it. Press Return to move to the matches. Check the library and path, then click a document or use the arrow keys and Return to open it. Escape closes the browser without changing your place.
 
@@ -449,7 +455,7 @@ If you type or the saved note changes while the service is working, Neon Ink kee
 
 ### Get suggestions while you write
 
-Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears in a small box beside the line. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.
+Pause for a second in Live or Source to see the next few words in gray. Press **Tab** to insert them, **Escape** to dismiss them or keep typing. If you type the same words, the suggestion gets shorter as you go. When there’s text after the insertion point, the suggestion appears beside the line in a small box marked **AI**. Your note changes only when you press Tab, and **⌘Z** undoes it in one step.
 
 Open **Settings → Writing** and choose **Set Up…** next to **Autocomplete**. Suggestions start off.
 
@@ -463,6 +469,8 @@ Open **Settings → Writing** and choose **Set Up…** next to **Autocomplete**.
 If you need to sign in to Claude Code or Codex, follow the steps in Terminal, then return to **Writing**. Choose **Check again** if your models haven’t appeared. Switching accounts also changes the account that tool uses elsewhere on your Mac. Your plan’s limits apply.
 
 When you pause, Neon Ink sends up to 1,000 characters before the insertion point and up to 500 after it. That can include text from nearby paragraphs. It sends nothing from [excluded notes](#libraries-and-discovery) or standalone files. With OpenRouter, Neon Ink asks for companies that don’t store the text. Your key stays in Keychain. Neon Ink checks your sign-in status with Claude Code or Codex before sending text. The service handles your sign-in. Neon Ink turns off tools, connected servers and saved conversations for suggestions.
+
+While you type a tag or a `[[note link]]`, Neon Ink pauses AI suggestions and looks for matches on your Mac. Once you go back to writing, nearby text can include the tags and links you just wrote.
 
 If suggestions stop, open **Settings → Writing** to see why.
 

@@ -308,6 +308,78 @@ final class EditorSuggestionTests: XCTestCase {
         view.completion?.close()
     }
 
+    func testTagsStayLocalAfterEscapeAndWhenThereAreNoMatches() async {
+        host("#travel\n\nA day out ", live: true)
+        let library = LibraryRecord(displayName: "Trip", rootPath: "/tmp/Trip")
+        let source = EditorCompletionSource(library: library, path: "Today.md", items: [], search: nil, revision: 1, metadataRevision: 1)
+        EditorCompletionController.configure(view, source: source, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        type("#tr")
+        await view.completion?.request?.value
+        XCTAssertNotNil(view.completion?.panel)
+        view.cancelOperation(nil)
+        await suggest(typing: "a")
+        XCTAssertNil(view.completion?.panel)
+        XCTAssertNil(suggestion.text)
+        type("\n#new")
+        await view.completion?.request?.value
+        await suggestion.request?.value
+        XCTAssertNil(view.completion?.panel)
+        XCTAssertTrue(requests.isEmpty)
+        await suggest(typing: " in town")
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testUnfinishedLinkAndHeadingMarkerLeaveWritingSuggestionsOff() async {
+        host("Field notes\n\n")
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        for part in ["#", "#", "####", "\n> ##", " Welcome\n\n[[", "Aurora", "|the lights", "]"] {
+            await suggest(typing: part)
+            XCTAssertTrue(requests.isEmpty, part)
+        }
+        await suggest(typing: "] are")
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testTypingThroughAGeneratedHashSwitchesToLocalCompletion() async {
+        host("Look up")
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        reply = "#trip this week"
+        await suggest(typing: " ")
+        XCTAssertNotNil(suggestion.text)
+        await suggest(typing: "#")
+        XCTAssertNil(suggestion.text)
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testAcceptingTextThatEndsInALocalTokenDoesNotAskAgain() async {
+        for token in ["#new", "[[Aurora", "[[Aurora|the"] {
+            requests = []
+            host("Look up", pause: .milliseconds(90))
+            EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+            reply = token
+            await suggest(typing: " ")
+            view.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            XCTAssertEqual(view.string, "Look up " + token)
+            await view.completion?.request?.value
+            await suggestion.request?.value
+            XCTAssertEqual(requests.count, 1, token)
+            XCTAssertNil(suggestion.text, token)
+        }
+    }
+
+    func testTagAndLinkPrefixesStayLocalEvenWhenCodeHidesTheList() async {
+        host("~~~sh\n")
+        EditorCompletionController.configure(view, source: .buffer, document: "test", theme: AppearancePreferences.default.snapshot(for: .light))
+        for input in ["#include", "\nif [[ -f path"] {
+            await suggest(typing: input)
+            await view.completion?.request?.value
+            XCTAssertNil(view.completion?.panel)
+            XCTAssertTrue(requests.isEmpty)
+        }
+        await suggest(typing: " ]]\n~~~\n\nOutside")
+        XCTAssertEqual(requests.count, 1)
+    }
+
     private let paragraphs = String(repeating: "Another line of the note.\n\n", count: 60)
 
     func testScrollingAwayHidesTheSuggestionAndStopsAPendingOne() async {
