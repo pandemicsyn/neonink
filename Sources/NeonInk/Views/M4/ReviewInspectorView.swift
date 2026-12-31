@@ -654,7 +654,7 @@ public struct ReviewInspectorView: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSubmit)
-        .help("\(title) (⇧⌘⏎)")
+        .help("\(title) (⇧⌘↩)")
         .accessibilityLabel(title)
 
         button.reviewSubmitShortcut(when: bindSubmitShortcut)
