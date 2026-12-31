@@ -5,32 +5,26 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.20</title>
-      <pubDate>Thu, 31 Dec 2026 17:08:26 GMT</pubDate>
+      <title>Neon Ink 1.0.0-beta.21</title>
+      <pubDate>Thu, 31 Dec 2026 20:59:24 GMT</pubDate>
       <description sparkle:format="markdown">**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](https://neonink.app/install/#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
 
-### Find and add tags
+### Press Escape while you write
 
-Choose [Browse tags](https://neonink.app/features/#tags-and-smart-collections) in the sidebar to explore one library or all connected libraries. Search any part of a tag name or expand a tag like `#travel` to see branches like `#travel/iceland`.
+Pressing Escape in Live or Source could quit Neon Ink unexpectedly when there was nothing to cancel. That’s fixed.
 
-In Live or Source, choose **Add tag** or type `#` in a paragraph to see matches from your library. Tag suggestions work on your Mac even with Autocomplete off. Press **⌘Z** to undo a tag you added.
+### Hear about new releases
 
-### Read code while you edit
-
-Add a language name like `swift` or `python` after the opening three backticks of a code block. Live now uses the same syntax colors as Read. Live colors one line at a time, so multiline comments and strings can look different. Very long lines stay plain.
-
-### Scroll through notes in Read
-
-Neon Ink skips unnecessary updates to folded sections as you scroll.</description>
-      <sparkle:version>1100.0.20</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.20</sparkle:shortVersionString>
+After you choose your writing tools during setup, you can sign up for occasional emails about new releases and major milestones. Neon Ink sends only the address you enter. Choose **Skip** to go straight to your notes.</description>
+      <sparkle:version>1100.0.21</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.21</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.20/NeonInk-1.0.0-beta.20-arm64.dmg" type="application/octet-stream" length="50871127" sparkle:edSignature="eTGMp7S037StTeTOlblTgbfH4OJq8P+vuHHZLZMdL9msH4wBY42RtTbdd4lp4nIi+nqJ1DEOEg8I6AOkMN47CA=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.21/NeonInk-1.0.0-beta.21-arm64.dmg" type="application/octet-stream" length="50877148" sparkle:edSignature="aUmBHzqEGCWDKlQ9RzDfisdgXvC2iaakSCS1AW3pIQFuDvjVPms/lniX2Ui+Dt4Tam/usGSVLS0omWlUp1BvCQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: XrK86J2lqVH2BkiN4+9hsJGS0/T4lk3x1qswrI6Q1cB52UXw7Ak8C+BzL9Z2mBYHbvKxaAjpr2dpHpJmPXcAAA==
-length: 2469
+edSignature: AxX+Jn0M5PEvhTGeS3Jris2oCZNaTRhhfkM8hGpqH2RQI4MX7zw1rbl1RC/HjJ3Cho0a2/q715be5mTsqDlMCg==
+length: 2007
 -->
