@@ -27,6 +27,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         let openingLength: Int
         let closingLength: Int
         let kind: FenceKind
+        let language: String?
         /// Shared by all of a diagram's display paragraphs. A body edit
         /// invalidates only its own source. Moving a fence preserves it.
         var diagramSource: String?
@@ -235,6 +236,14 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     func isCode(at offset: Int) -> Bool {
         guard let index = fenceIndex(at: offset) else { return false }
         return fences[index].kind == .code
+    }
+
+    func codeLanguage(at offset: Int) -> String? {
+        guard let index = fenceIndex(at: offset) else { return nil }
+        let fence = fences[index]
+        guard fence.kind == .code, offset >= fence.range.location + fence.openingLength,
+              offset < NSMaxRange(fence.range) - fence.closingLength else { return nil }
+        return fence.language
     }
 
     /// TextKit asks for a paragraph synchronously. Leave source readable until the asset arrives.
@@ -602,7 +611,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
             let openingLength: Int
             let character: Character
             let count: Int
-            let isMermaid: Bool
+            let language: String?
         }
 
         var lists = MarkdownContainerFence.ListContext()
@@ -667,7 +676,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                 listCursor = cursor
                 fences.append(Fence(range: NSRange(location: line.location, length: cursor - line.location),
                                     openingLength: line.length, closingLength: closingLength,
-                                    kind: .code, isContainer: true))
+                                    kind: .code, language: container.language, isContainer: true))
                 continue
             }
             guard prefixLength <= 3, let parsed = Self.parseFenceLine(lineText) else { continue }
@@ -682,7 +691,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                             range: blockRange,
                             openingLength: open.openingLength,
                             closingLength: line.length,
-                            kind: open.isMermaid ? .mermaid : .code
+                            kind: open.language == "mermaid" ? .mermaid : .code, language: open.language
                         )
                     )
                     listCursor = cursor
@@ -701,7 +710,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     openingLength: line.length,
                     character: parsed.character,
                     count: parsed.count,
-                    isMermaid: language == "mermaid"
+                    language: language
                 )
             }
         }
@@ -712,7 +721,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     range: NSRange(location: open.start, length: totalLength - open.start),
                     openingLength: open.openingLength,
                     closingLength: 0,
-                    kind: .code
+                    kind: .code, language: open.language
                 )
             )
         }
