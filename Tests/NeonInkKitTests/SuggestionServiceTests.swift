@@ -54,6 +54,16 @@ private actor Router {
     """#
 }
 
+private struct VoiceChangeProbe: SuggestionProvider, VoiceEditProvider {
+    let change: @MainActor @Sendable () throws -> Void
+    func reply(to _: SuggestionRequest, allowed _: @escaping @MainActor () -> Bool) async throws -> String { "" }
+    func edit(_ prompt: String, system: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+        try await change()
+        guard await allowed() else { throw CancellationError() }
+        return "Done"
+    }
+}
+
 private actor WritingToolSpy: SuggestionProvider, VoiceEditProvider {
     private(set) var stops = 0
     func stop() { stops += 1 }
@@ -193,6 +203,84 @@ final class SuggestionServiceTests: XCTestCase {
         XCTAssertTrue(restored.voiceEnabled)
     }
 
+    func testInstructionOverridesPersistIndependentlyOfStyleAndAccess() throws {
+        let initial = service()
+        try initial.setVoiceInstructions("Keep headings.")
+        var instructions = service().writingInstructions
+        XCTAssertEqual(instructions, WritingInstructions())
+        instructions.general = "Prefer the project index."
+        instructions.ask = "Cite the title."
+        instructions.voice = "Make a checklist."
+        try initial.saveInstructions(instructions)
+        let restored = service()
+        XCTAssertEqual(restored.writingInstructions, instructions)
+        XCTAssertFalse(restored.voiceEnabled)
+        XCTAssertFalse(restored.voiceUsesTools)
+        XCTAssertEqual(restored.voiceInstructions, "Keep headings.")
+        XCTAssertEqual(instructions.chatPrompt, "Prefer the project index.\n\nCite the title.")
+        let single = instructions.voicePrompt(style: restored.voiceInstructions, tools: false)
+        XCTAssertTrue(single.hasPrefix("Make a checklist."))
+        XCTAssertTrue(single.contains("Keep headings."))
+        XCTAssertTrue(single.contains("Return ONLY JSON"))
+        XCTAssertFalse(single.contains("Prefer the project index."))
+        let agent = instructions.voicePrompt(style: restored.voiceInstructions, tools: true)
+        XCTAssertTrue(agent.hasPrefix("Prefer the project index.\n\nMake a checklist."))
+        XCTAssertTrue(agent.contains("completedElsewhere"))
+        XCTAssertFalse(agent.contains("Cite the title."))
+        instructions.ask = WritingInstructions.askDefault
+        try restored.saveInstructions(instructions)
+        XCTAssertEqual(service().writingInstructions, instructions)
+        for invalid in ["   ", "bad\0text", String(repeating: "🌙", count: 3001)] {
+            var draft = instructions
+            draft.voice = invalid
+            XCTAssertThrowsError(try restored.saveInstructions(draft))
+            XCTAssertEqual(service().writingInstructions, instructions)
+        }
+    }
+
+    func testEditingInstructionsPreservesAutocompletePause() async throws {
+        let service = try await ready()
+        await router.set(status: 429, reply: "{}")
+        _ = await service.suggest(request, for: library)
+        let reason = try XCTUnwrap(service.problem)
+        var draft = service.writingInstructions
+        draft.voice = "Preserve lists."
+        try service.saveInstructions(draft)
+        XCTAssertEqual(service.problem, reason)
+        _ = await service.suggest(request, for: library)
+        let sent = await sentCount()
+        XCTAssertEqual(sent, 1)
+    }
+
+    func testOnlyRelevantInstructionChangesCancelVoice() async throws {
+        let edit = try VoiceEdit(note: "One", selection: NSRange(location: 0, length: 0), transcript: "Title")
+        for tools in [false, true] {
+            for section in ["ask", "general", "voice"] {
+                let service = service()
+                let provider = VoiceChangeProbe { [weak service] in
+                    guard let service else { return }
+                    var draft = service.writingInstructions
+                    switch section {
+                    case "ask": draft.ask += "!"
+                    case "general": draft.general += "!"
+                    default: draft.voice += "!"
+                    }
+                    try service.saveInstructions(draft)
+                }
+                service.alternateTools = ["sonnet": provider]
+                try service.configureVoice(WritingChoice(kind: .claude, tool: "sonnet"), instructions: "", tools: tools)
+                let shouldCancel = section == "voice" || (section == "general" && tools)
+                do {
+                    let reply = try await service.voiceEdit(edit, for: library, agent: tools ? provider : nil) { true }
+                    XCTAssertFalse(shouldCancel)
+                    XCTAssertEqual(reply, "Done")
+                } catch is CancellationError {
+                    XCTAssertTrue(shouldCancel)
+                }
+            }
+        }
+    }
+
     func testVoiceAgentNeedsSeparateOptIn() async throws {
         let initial = try await ready()
         XCTAssertFalse(initial.voiceUsesTools)
@@ -311,6 +399,9 @@ final class SuggestionServiceTests: XCTestCase {
         } catch is CancellationError {}
         try service.setVoiceEnabled(true)
         XCTAssertTrue(self.service().voiceEnabled)
+        var overrides = service.writingInstructions
+        overrides.voice = "Keep the original tense."
+        try service.saveInstructions(overrides)
         try service.setVoiceInstructions("Use checklists.")
         XCTAssertEqual(self.service().voiceInstructions, "Use checklists.")
         let edit = try VoiceEdit(note: "One note", selection: NSRange(location: 0, length: 0), transcript: "Add a title")
@@ -326,7 +417,8 @@ final class SuggestionServiceTests: XCTestCase {
         let data = try XCTUnwrap(requests.last?.httpBody)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
-        XCTAssertEqual(messages.first?["content"], VoiceEdit.system(instructions: "Use checklists."))
+        XCTAssertEqual(messages.first?["content"], self.service().writingInstructions.voicePrompt(style: "Use checklists.", tools: false))
+        XCTAssertTrue(messages.first?["content"]?.hasPrefix("Keep the original tense.") == true)
         try service.setVoiceInstructions(" ")
         XCTAssertEqual(self.service().voiceInstructions, VoiceEdit.defaultInstructions)
         XCTAssertEqual(messages.last?["content"], edit.prompt)

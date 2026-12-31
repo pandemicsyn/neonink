@@ -47,7 +47,7 @@ enum NeonInkSettingsTab: String, CaseIterable, Hashable, Sendable {
         case .appearance: "General Dock app icon themes light dark system colors palette import export landscape background empty reader motion speed light animated still plain aurora"
         case .privacy: "Sentry share diagnostics crashes errors render timings JavaScript HTML files reports previews scripts"
         case .research: "Exa key web search Collect credits spending budget monthly limit libraries"
-        case .suggestions: "suggestions write by voice OpenRouter key AI utility model questions and rewrites service ask my notes format text autocomplete complete type ahead writing Tab libraries edit by voice dictation prompt"
+        case .suggestions: "suggestions write by voice OpenRouter key AI utility model questions and rewrites service ask my notes format text autocomplete complete type ahead writing Tab libraries edit by voice dictation prompt agent instructions writing style"
         case .agents: "Codex CLI Claude Code Cursor Grok Bot Grokbot custom connector This computer Desktop extension MCP server URL token replace revoke port connect app plugin prompt setup access permissions libraries sharing exclusions reset Command Line Launch at Login Activity"
         }
     }

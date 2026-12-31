@@ -11,6 +11,7 @@ final class AgentConnection: VoiceEditProvider {
     let choice: WritingChoice
     let port: Int
     let document: DocumentID?
+    private let chatPrompt: String
     private let tool: CommandLineTool
     private let resolveHelper: @MainActor (Int) async throws -> URL
     private var process: JSONLineProcess?
@@ -29,7 +30,9 @@ final class AgentConnection: VoiceEditProvider {
     var approve: Permission = { _, _ in false }
 
     init(choice: WritingChoice, port: Int, document: DocumentID? = nil, tool: CommandLineTool? = nil,
+         instructions: WritingInstructions = WritingInstructions(),
          resolveHelper: @escaping @MainActor (Int) async throws -> URL = AgentConnection.bundledHelper) throws {
+        chatPrompt = instructions.chatPrompt
         self.resolveHelper = resolveHelper
         guard let executable = tool ?? CommandLineTool.writingTool(choice.kind), let model = choice.tool,
               WritingChoice.options(choice.kind).contains(model) else { throw SuggestionError.unavailable }
@@ -60,7 +63,7 @@ final class AgentConnection: VoiceEditProvider {
         return reply
     }
 
-    func turn(_ input: String, instructions: String = AgentInstructions.conversation,
+    func turn(_ input: String, instructions: String? = nil,
               allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard !closed, !active, allowed(), !Task.isCancelled else { throw CancellationError() }
         active = true
@@ -86,7 +89,7 @@ final class AgentConnection: VoiceEditProvider {
         defer { access.cancel() }
         do {
             let result = try await withTaskCancellationHandler {
-                try await perform(input, instructions: instructions, allowed: allowed)
+                try await perform(input, instructions: instructions ?? chatPrompt, allowed: allowed)
             } onCancel: {
                 Task { @MainActor in self.stop() }
             }
@@ -104,7 +107,7 @@ final class AgentConnection: VoiceEditProvider {
     private func perform(_ input: String, instructions: String, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         let helper = try await resolveHelper(port)
         guard !closed, allowed(), !Task.isCancelled else { throw CancellationError() }
-        let system = AgentInstructions.shared + "\n\n" + instructions
+        let system = instructions
         if choice.kind == .claude {
             switch await WritingAccountProbe.check(.claude, tool: tool, timeout: .seconds(10), agentSettings: true) {
             case .ready: break

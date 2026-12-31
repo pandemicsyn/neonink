@@ -42,6 +42,7 @@ struct SuggestionSettingsView: View {
     let store: AppStore
     @State var editing: WritingFeature? = nil
     var probe: @Sendable (SuggestionServiceKind) async -> WritingAccountStatus = WritingAccountProbe.check
+    @State private var instructionsOpen = false
     @State private var options = false
     @State private var error: String?
     private var service: SuggestionService { store.suggestionService }
@@ -50,7 +51,12 @@ struct SuggestionSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Writing").font(.title2.bold())
+                HStack {
+                    Text("Writing").font(.title2.bold())
+                    Spacer()
+                    Button("Agent Instructions…", systemImage: "text.alignleft") { instructionsOpen = true }
+                        .sheet(isPresented: $instructionsOpen) { InstructionSettings(service: service) }
+                }
                 Text("Choose how Neon Ink helps you write. Each feature works independently.").writingDetail()
                 if let error { Text(error).foregroundStyle(.red) }
                 feature(.autocomplete)
@@ -332,8 +338,8 @@ private struct WritingSetup: View {
                 Text("Requires Agents and a saved Command Line sign-in. The request includes the note’s relative path and library ID. Your agent can search shared libraries, save changes to other writable notes and use its other configured tools. These may share data with other services. ⌘Z only undoes the active note edit.")
                     .foregroundStyle(.secondary).writingNotice()
             }
-            DisclosureGroup("Editing instructions") {
-                TextEditor(text: $prompt).frame(height: 84).padding(6).accessibilityLabel("Editing instructions")
+            DisclosureGroup("Writing style") {
+                TextEditor(text: $prompt).frame(height: 84).padding(6).accessibilityLabel("Writing style")
                 Button("Restore Default") { prompt = VoiceEdit.defaultInstructions }
             }
             Text("Write by Voice becomes the default for \(store.sourceEditor.dictation.shortcut.label). Press \(VoiceShortcut.local.label) for local dictation.").fixedSize(horizontal: false, vertical: true)

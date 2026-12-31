@@ -105,6 +105,18 @@ This mode uses Agents sharing settings. The agent can search across shared libra
 
 Back ends the session. Stopping work won’t undo a change that has already been saved. Check **Changes** before repeating a request.
 
+### Customize agent instructions
+
+Open **Settings → Writing → Agent Instructions…**. You can edit the instructions before connecting a service. Keep private details and keys out of them. Your chosen service receives the relevant instructions with your request.
+
+- **General Agent** guides agent conversations and voice edits with agent tools on.
+- **Ask My Notes** guides the agent you open with **Use Agent…**. It leaves questions with manually chosen passages alone.
+- **Write by Voice** guides every voice edit. For example, ask it to turn spoken lists into Markdown checkboxes. **Dictate on This Mac** stays local and literal.
+
+Expand **View Full Instructions** to check the text Neon Ink will send with your changes. General Agent shows the combined Ask instructions. Write by Voice includes your saved writing style, the current tool setting and the fixed response format the editor needs. Your provider may add instructions of its own.
+
+Choose **Save Changes** to apply all three sections to new conversations and voice edits. **Restore Default** resets only the selected section. Choose **Cancel** to discard unsaved changes.
+
 ### Add an answer to another note
 
 Ask for a short entry in plain text, such as “Write a line for my print list about the frame we picked.” You can also open the microphone menu in the editor, choose **Ask My Notes by Voice…**, check the transcript and choose **Choose Passages**. This starts a fresh conversation. Use **Previous Draft** in Ask to return to an unfinished question.
@@ -426,7 +438,7 @@ Write by Voice turns speech into Markdown without a chat reply. It uses the sele
 
 For Codex or Claude Code, you can turn on **Use agent tools while writing** in Write by Voice settings. [Connect your agent](#work-with-an-agent) and share the current library first. The request also includes the note’s relative path and library ID. Try “Add the camera settings from my shoot log here.” The agent can consult other shared notes, use its configured tools and change other writable notes when asked. It skips requests for interactive approval during dictation. Use **Dictate on This Mac** for literal transcription.
 
-To set a writing style, choose **Edit…** next to **Write by Voice** and expand **Editing instructions**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Changes**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. To reset the prompt, choose **Restore Default** and save.
+To set a writing style, choose **Edit…** next to **Write by Voice** and expand **Writing style**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Changes**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. To reset the prompt, choose **Restore Default** and save.
 
 1. In **Live** or **Source**, place the cursor near the passage you mean or select some text.
 2. Press your dictation shortcut (**⇧⌘M** by default) or choose **Write by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
