@@ -4,9 +4,9 @@
 
 **10 days · 10 hero videos · 10 companion clips.** Give each day one question worth answering. The first post shows the whole outcome. The second gives someone a small trick they can try immediately.
 
-**Days 1–7 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 8–10 are still in planning.
+**Days 1–8 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 9–10 are still in planning.
 
-All fifteen cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1 and 3–7 are 4∶3. Each MP4 includes stereo audio.
+The first fifteen clips use [Second Pour](../Second-Pour.wav). Day 8 introduces two arrangements of Last Light. Day 2 is 16∶9. Days 1 and 3–8 are 4∶3. Each MP4 includes stereo audio.
 
 ## Day 1 — Write by Voice
 
@@ -146,8 +146,27 @@ Film the companion first so First light becomes the fourth tagged note. Browse t
 
 ## Day 8 — Writing help on your terms
 
-- [ ] **Hero · 20s** — Accept a gray suggestion with Tab, dismiss another with Escape and select a sentence for a rewrite. Show that rewriting still works with Autocomplete off.
-- [ ] **Companion** — Show where to opt into Autocomplete and choose which libraries can use it. Finish with a single accepted suggestion.
+- [ ] **9 AM · [Last light](https://github.com/pandemicsyn/neonink/blob/541e38519497efc61aee955ca7e3678d4ff729b3/demo/media/ten-days/day-08/Last-Light.mp4) · 22s**
+
+> I kept “a deep, luminous blue.” I skipped the bit about the kettle.
+>
+> Press Tab to accept a suggestion or Esc to keep writing. Want a shorter sentence? Select it and preview a rewrite.
+>
+> [neonink.app](https://neonink.app/)
+
+- [ ] **3 PM · [Optional autocomplete](https://github.com/pandemicsyn/neonink/blob/541e38519497efc61aee955ca7e3678d4ff729b3/demo/media/ten-days/day-08/Optional-Autocomplete.mp4) · 12s**
+
+> I don’t want AI finishing my journal entries. But when I’m writing project notes or technical docs? Tab complete is pretty handy.
+>
+> So in Neon Ink, you can turn it on for the libraries where you want it and leave it off everywhere else.
+>
+> Off by default.
+>
+> [neonink.app](https://neonink.app/)
+
+**For a retake** — Copy the [draft](day-08/Last%20light%20draft.md) to the root of ink-demos and set the image path to `Iceland/sky.png`. Keep the [finished entry](day-08/Last%20light.md) for reference. Type “Above the cabin the sky turned” on a new line. Accept a suggestion with Tab. Type “. We put”, dismiss the next suggestion with Esc and finish the sentence. Select the opening sentence and use ⌘K → Rewrite Selection. Send for Preview, compare and replace. The recorded take used Codex for suggestions and Claude Code for the rewrite. The model responses can vary. Restore the original Writing settings after filming.
+
+**Music** — [Last Light · Guitar](day-08/Last-Light-Guitar.mp3) for the main film and [Last Light · Rhodes](day-08/Last-Light-Rhodes.mp3) for the companion. Both are original 48-second ElevenLabs instrumentals. The edits add quiet keyboard sounds.
 
 ## Day 9 — Your agent writes. You review.
 
@@ -164,7 +183,7 @@ Use a synthetic engineering project. Request review explicitly after the save. R
 ## Production notes
 
 - **Look** — Neon dark theme, Aurora imagery and real Mac captures. Establish the whole workspace. Show the shortcut or click. Move closer for details and hold the result long enough to read on a phone. Skip captions that repeat the action. Close on Neon Ink and neonink.app.
-- **Sound** — Days 1–7 use Second Pour. Day 6 extends the track to 28 seconds. Try the faster Aurora score for Day 10. Reuse the existing mixes first. Spend ElevenLabs credits selectively on a natural voice take or a cue when the cut needs it. Keep narration sparse. Caption speech and check every clip muted.
+- **Sound** — Days 1–7 use Second Pour. Day 6 extends Second Pour to 28 seconds. Day 8 uses Last Light. Try the faster Aurora score for Day 10. Reuse the existing mixes first. Spend ElevenLabs credits selectively on a natural voice take or a cue when the cut needs it. Keep narration sparse. Caption speech and check every clip muted.
 - **Continuity** — Reuse the repo’s Iceland notes. Keep the two shoot logs together in ink-demos. Prepare the migration plan in a disposable library. Share only the synthetic libraries needed for the take.
 - **Recording order** — Keep the Iceland notes for Days 4–7. Keep the Day 7 library permissions consistent across both clips. Keep the Claude setup off camera.
 - **Before posting** — Verify the exact client, current labels, source links and visible permissions. Check for stray overlays and private data. Label time cuts when agent work is condensed.

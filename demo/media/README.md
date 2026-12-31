@@ -6,7 +6,7 @@ Use the [demo skill](../../.agents/skills/neon-ink-demo/SKILL.md) for timing, fr
 
 ## Ten days of demos
 
-[Open the campaign plan](ten-days/README.md) for the fifteen finished clips from Days 1–7, suggested posts, sample notes and the remaining shot list.
+[Open the campaign plan](ten-days/README.md) for the seventeen finished clips from Days 1–8, suggested posts, sample notes and the remaining shot list.
 
 ## Sound and picture
 
