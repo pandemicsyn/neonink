@@ -4,9 +4,9 @@
 
 **10 days · 10 hero videos · 10 companion clips.** Give each day one question worth answering. The first post shows the whole outcome. The second gives someone a small trick they can try immediately.
 
-**Days 1–3 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 4–10 are still in planning.
+**Days 1–4 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 5–10 are still in planning.
 
-All seven cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1 and 3 are 4∶3. Each MP4 includes stereo audio.
+All nine cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1, 3 and 4 are 4∶3. Each MP4 includes stereo audio.
 
 ## Day 1 — Write by Voice
 
@@ -68,8 +68,23 @@ All seven cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1 an
 
 ## Day 4 — Tags and Smart Collections
 
-- [ ] **Hero · 20–25s** — “One project, three folders.” Browse #travel/iceland across libraries. Open a saved collection of unfinished trip tasks. Check off the last task in a note and show it leaving the collection.
-- [ ] **Companion** — Type a partial nested tag and accept the local suggestion with AI Autocomplete off.
+- [ ] **9 AM · [Tags and Smart Collections](day-04/Tags-and-Smart-Collections.mp4) · 25s**
+
+> One trip. Three libraries. One tag.
+>
+> Save `tag:travel/iceland has:task` as a Smart Collection to see just the notes with unfinished tasks. Pack the tripod, check it off and move on. The note leaves the collection and keeps its tag.
+>
+> [neonink.app](https://neonink.app/)
+
+- [ ] **3 PM · [Nested tags](day-04/Nested-Tags.mp4) · 12s**
+
+> Type `#travel`, press ↓ to select `#travel/iceland`, then press Return. Neon Ink fills in the rest of the tag.
+>
+> [neonink.app](https://neonink.app/)
+
+**For a retake** — Copy [First light](day-04/First%20light.md) and [Camera bag](day-04/Camera%20bag.md) into Field Notes, [Cabin keys](day-04/Cabin%20keys.md) into Journal and [Blue hour](day-04/Blue%20hour.md) into ink-demos. Update the image path in Blue hour to point to your copy of [the Aurora sky](../../Field%20Notes/Iceland/sky.png).
+
+Film the companion first so First light becomes the fourth tagged note. Browse the tag, then search All Libraries for `tag:travel/iceland has:task`. Choose Save Collection and name it Iceland to-dos. In Camera bag, press ⌥⌘Return on the tripod task. Switch to Cabin keys to show the updated list.
 
 ## Day 5 — Ask your notes
 
