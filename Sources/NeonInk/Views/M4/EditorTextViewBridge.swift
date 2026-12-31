@@ -496,7 +496,9 @@ public final class MarkdownSourceTextView: NSTextView {
         if let onCancelDraft, !hasMarkedText(), enclosingScrollView?.isFindBarVisible != true {
             onCancelDraft()
         } else {
-            super.cancelOperation(sender)
+            // No AppKit superclass implements this action, so calling `super` raises an exception.
+            // Pass the command on as AppKit does for a view without this override.
+            nextResponder?.doCommand(by: cancel)
         }
     }
 

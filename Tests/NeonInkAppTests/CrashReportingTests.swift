@@ -49,6 +49,28 @@ final class CrashReportingTests: XCTestCase {
         XCTAssertNil(kept.data?["request"])
     }
 
+    @MainActor
+    func testWaitingOnAnUpdateAlertIsNotReportedAsAHang() {
+        let options = Options()
+        CrashReporting.configurePrivacy(options)
+        func event(_ mechanism: String) -> Event {
+            let exception = Exception(value: "Test", type: "Test")
+            exception.mechanism = Mechanism(type: mechanism)
+            let event = Event(level: .error)
+            event.exceptions = [exception]
+            return event
+        }
+        let delegate = NeonInkAppDelegate()
+        defer { CrashReporting.setUpdateAlertVisible(false) }
+
+        XCTAssertNotNil(options.beforeSend?(event("AppHang")))
+        delegate.standardUserDriverWillShowModalAlert()
+        XCTAssertNil(options.beforeSend?(event("AppHang")))
+        XCTAssertNotNil(options.beforeSend?(event("nsexception")))
+        delegate.standardUserDriverDidShowModalAlert()
+        XCTAssertNotNil(options.beforeSend?(event("AppHang")))
+    }
+
     func testNoDSNLeavesReportingOff() {
         XCTAssertNil(CrashReporting.configuration(info: [:], environment: [:]))
         XCTAssertNil(CrashReporting.configuration(info: ["NeonInkSentryDSN": "  "], environment: [:]))

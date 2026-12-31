@@ -81,6 +81,14 @@ final class NeonInkAppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDeleg
         AppVersionDisplay()
     }
 
+    nonisolated func standardUserDriverWillShowModalAlert() {
+        CrashReporting.setUpdateAlertVisible(true)
+    }
+
+    nonisolated func standardUserDriverDidShowModalAlert() {
+        CrashReporting.setUpdateAlertVisible(false)
+    }
+
     nonisolated var supportsGentleScheduledUpdateReminders: Bool { true }
 
     nonisolated func standardUserDriverShouldHandleShowingScheduledUpdate(

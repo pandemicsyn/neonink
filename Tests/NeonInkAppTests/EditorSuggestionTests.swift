@@ -127,6 +127,22 @@ final class EditorSuggestionTests: XCTestCase {
         XCTAssertEqual(view.string, "Tea,\t")
     }
 
+    func testEscapeWithNothingToCancelReachesTheNextResponder() {
+        final class Recorder: NSResponder {
+            var commands: [Selector] = []
+            override func doCommand(by selector: Selector) { commands.append(selector) }
+        }
+        host("Tea")
+        let recorder = Recorder()
+        let next = view.nextResponder
+        view.nextResponder = recorder
+        defer { view.nextResponder = next }
+        let cancel = #selector(NSResponder.cancelOperation(_:))
+        view.doCommand(by: cancel)
+        XCTAssertEqual(recorder.commands, [cancel])
+        XCTAssertEqual(view.string, "Tea")
+    }
+
     func testTypingTheSuggestionShortensItWithoutAnotherRequest() async {
         host("If any differ")
         await suggest(typing: ",")
