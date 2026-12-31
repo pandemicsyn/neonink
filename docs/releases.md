@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.0 beta 21
+
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
+
+### Press Escape while you write
+
+Pressing Escape in Live or Source could quit Neon Ink unexpectedly when there was nothing to cancel. That’s fixed.
+
+### Hear about new releases
+
+After you choose your writing tools during setup, you can sign up for occasional emails about new releases and major milestones. Neon Ink sends only the address you enter. Choose **Skip** to go straight to your notes.
+
 ## 1.0 beta 20
 
 **Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
