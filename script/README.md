@@ -139,6 +139,45 @@ The JSON report records the input revision, viewport in points, backing scale an
 
 **Memory** reports process footprint, peak footprint and resident memory. WebKit helper processes run separately. **Diagram cache** measures cold WebKit rendering, in-memory hits and reopening from disk with a fresh service and isolated cache. The test verifies the cache outcomes and compares the returned images.
 
+### Measure real mouse wheel and trackpad input
+
+Run `demo/launch --scroll` on an idle Mac. This packages a debug demo with a temporary library. Open **Scroll Lab → Scroll Test.md**. For a wheel, try five separate notches, pause for a second, then scroll faster. For a trackpad, scroll down slowly for two seconds, pause for a second, then flick down and let the note coast. Stay away from the edges of the document. Repeat in Read and Source. Wait a second after each gesture. Quit the demo to stop recording.
+
+The printed session directory contains `gestures.log`. Lines beginning with `[ScrollInput] {` contain JSON with the mode, maximum display refresh rate and samples. Each sample has five fields in order.
+
+1. Milliseconds since the scroll view received the first event.
+2. Momentum flag (0 for direct input, 1 for momentum).
+3. Kind (0 for a scroll event, 1 for a clip origin change, 2 for a display callback).
+4. Vertical input units requested or points moved, positive down. Zero for display callbacks.
+5. Milliseconds from the event timestamp to the scroll view’s wheel handler (kind 0), from the oldest pending nonzero event to the observed origin change (kind 1, −1 if unmatched), or between display callbacks (kind 2).
+
+Only the demo with this flag records timings. For events, `precise` indicates points when true and wheel units when false. The report includes the scroll view’s `linePoints` setting. Compare wheel units with observed movement separately. Clip movement can include reflow and rubber-banding. Compare direct input and momentum separately. Display callbacks are a scheduling signal and do not measure physical presentation. Keep debug and release timings separate.
+
+### Compare scrolling against AppKit
+
+On an unlocked, idle Mac, keep the floating test panel visible. Run the release test separately from other builds and measurements.
+
+```sh
+caffeinate -diu -t 1800 &
+NEONINK_RUN_BENCHMARKS=1 NEONINK_COMPARE_SCROLL=1 \
+  swift test -c release -Xswiftc -warnings-as-errors --test-product NeonInkAppTests \
+  --filter ReaderPerformanceBenchmarkTests/testScrollComparison
+```
+
+The test generates a temporary note with headings and TypeScript blocks. Set `NEONINK_SCROLL_PROSE=1` to substitute prose under the same headings. It runs AppKit, Source, Live and Read, then reverses the order. AppKit is a stock TextKit 2 text view with Source typography. Live and Read include folding. The isolated views exclude the surrounding SwiftUI window, editor reading-position controller, sidebar and inspector.
+
+Set `NEONINK_SCROLL_WINDOW=1` to mount the complete main content view in a 1480 × 900 test window instead. This uses a temporary store and library, switches between Live, Source and Read, and measures each with Research closed and open. The inspector uses local sample results without making a search. Check the reported viewport sizes because opening Research narrows the document. For a size-matched control, omit the window flag and set, for example, `NEONINK_SCROLL_VIEWPORT=942x932` to use the measured document width and height in points. The app content runs in XCTest without the packaged app’s scene lifecycle. Events go directly to the note scroll view, so the comparison still excludes gesture routing and hardware latency.
+
+For a pointer comparison, set `NEONINK_SCROLL_POINTER=note` or `NEONINK_SCROLL_POINTER=outside`. The probe moves the test window around the stationary pointer. Leave the pointer near the display center and check for skipped measurements if the window cannot fit. The default centers the window. Compare `pointer_over_note` across runs because AppKit can update the cursor as text moves beneath it.
+
+For cursor measurements, add `NEONINK_SCROLL_FOCUSED=1` and run with `NEONINK_SCROLL_POINTER=note` and `outside` separately. This brings the benchmark to the front and focuses the document. Avoid typing or clicking during the run. Otherwise the panel ignores mouse events, which can change cursor routing and exaggerate delays. The test checks focus and attempts to return to the previous app afterward.
+
+Each `[NeonInkCursor]` line reports the number of cursor update events and total elapsed time dispatching them across all phases in that view. This includes AppKit event handling and excludes cursor work outside event dispatch. The comparison now polls the XCTest event queue every millisecond to avoid batching cursor events. Keep focus and polling behavior consistent when comparing results.
+
+Each phase lasts one target refresh rate's worth of callbacks. After idle, the probe delivers precise wheel events directly to each scroll view, requesting 2,400 then 14,000 points in total. Check `travel_points` and compare the same phase and document revision across modes. In each `[NeonInkDisplay]` record, `main_cpu` measures main-thread CPU time between callbacks, including deferred work. Compare it with elapsed callback time (`host`) and display-link timestamps (`display`). A late callback alone doesn't prove a missed presentation. These events bypass hardware, event queueing and momentum. Repeat noisy runs before attributing delays to a view.
+
+Set `NEONINK_COMPARE_SCROLL=offscreen` instead of `1` to run without showing a panel. Each `[NeonInkOffscreen]` record summarizes 144 steps, each including event delivery, a main queue turn, layout and a full viewport bitmap draw. Use these times to compare rendering work across views. A full redraw costs more than reusing pixels during normal scrolling, and this test measures no display cadence.
+
 ### Live display check
 
 On an unlocked Mac, run this separately from the offscreen measurements. It briefly shows a non-activating panel with the generated 2 MiB survey and closes it automatically. Keep the panel visible and the display configuration unchanged.

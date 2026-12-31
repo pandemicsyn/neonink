@@ -2,8 +2,8 @@
 # Give each run fresh files and a separate library list for editing tests.
 set -eu
 cd "$(dirname "$0")/.."
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--agents" ]; }; then
-    echo "Usage: demo/launch [--agents]" >&2
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--agents" ] && [ "$1" != "--scroll" ]; }; then
+    echo "Usage: demo/launch [--agents|--scroll]" >&2
     exit 2
 fi
 mkdir -p .build
@@ -16,6 +16,36 @@ if [ "$#" -eq 1 ]; then
     script/build --product NeonInkCLI
     python3 -B script/demo_app.py "$session"
     binary="$session/Neon Ink Dev.app/Contents/MacOS/NeonInk"
+    if [ "$1" = "--scroll" ]; then
+        mkdir "$session/Scroll Lab"
+        python3 - "$session/Scroll Lab/Scroll Test.md" <<'PYTHON'
+from pathlib import Path
+import sys
+
+note = "# Scroll Test\n\nScroll down slowly. Pause, then flick and let the note coast.\n\n"
+section = """## Session {number}
+
+Keep the **current selection** when switching between documents. Each session has its own messages.
+
+```typescript
+type Session = {{
+  createdAt: number;
+  lastMessage?: string;
+}};
+const [messages, setMessages] = useState<Message[]>([]);
+const [session, setSession] = useState<Session | null>(null);
+```
+
+"""
+Path(sys.argv[1]).write_text(note + "".join(section.format(number=i) for i in range(1, 241)), encoding="utf-8")
+PYTHON
+        umask 077
+        echo "Open Scroll Lab → Scroll Test.md. Gesture timings go to $session/gestures.log"
+        NSUnbufferedIO=YES
+        export NSUnbufferedIO
+        exec "$binary" --state-path "$session/state.json" --add-library "$session/Scroll Lab" \
+            --scroll-probe >"$session/gestures.log"
+    fi
     set -- --open-settings agents
 fi
 exec "$binary" "$@" --state-path "$session/state.json" \
