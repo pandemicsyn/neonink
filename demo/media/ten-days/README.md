@@ -4,9 +4,9 @@
 
 **10 days · 10 hero videos · 10 companion clips.** Give each day one question worth answering. The first post shows the whole outcome. The second gives someone a small trick they can try immediately.
 
-**Days 1–6 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 7–10 are still in planning.
+**Days 1–7 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 8–10 are still in planning.
 
-All thirteen cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1 and 3–6 are 4∶3. Each MP4 includes stereo audio.
+All fifteen cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1 and 3–7 are 4∶3. Each MP4 includes stereo audio.
 
 ## Day 1 — Write by Voice
 
@@ -124,12 +124,25 @@ Film the companion first so First light becomes the fourth tagged note. Browse t
 
 **Camera source** — Run [camera.py](day-06/camera.py) with Python 3.11 and `bpy==4.3.0` in a scratch directory. It creates `aurora-render/` with the STL and a transparent render. The [finished illustration](day-06/One.png) adds the sky and lettering.
 
-## Day 7 — Claude Desktop remembers the last trip
+## Day 7 — Compare shoot logs with Claude Desktop
 
-- [ ] **Hero · 25s** — Start in an already connected Claude Desktop chat. “Use Neon Ink to compare my Iceland and Norway shoot logs. What should I change next time?” Show the lookup, one concrete recommendation and the supporting passages in Neon Ink.
-- [ ] **Companion** — Compare the libraries Claude can see through Neon Ink with the library access panel. Leave Journal off. Skip the Claude installer entirely.
+- [ ] **9 AM · [Compare shoot logs](https://github.com/pandemicsyn/neonink/blob/18d6d23f927586532314cc57e7f90534c4ef379a/demo/media/ten-days/day-07/Compare-Shoot-Logs.mp4) · 25s**
 
-Prepare two synthetic shoot logs with a meaningful difference. Library grants apply to all connected clients.
+> Why did the aurora look sharper in Norway? I asked Claude Desktop to compare two shoot logs in Neon Ink. It found the difference in my notes. Two seconds in Norway, eight in Iceland.
+>
+> [neonink.app](https://neonink.app/)
+
+- [ ] **3 PM · [Library access](https://github.com/pandemicsyn/neonink/blob/18d6d23f927586532314cc57e7f90534c4ef379a/demo/media/ten-days/day-07/Library-Access.mp4) · 12s**
+
+> Which libraries can Claude see through Neon Ink? Ask Claude, then check Settings → Agents. In this demo, only ink-demos is shared. The same permissions apply to every connected app.
+>
+> [neonink.app](https://neonink.app/)
+
+**Recorded prompt**
+
+> Use Neon Ink to compare my Iceland and Norway shoot logs. What should I change next time? Give me one recommendation in two short sentences.
+
+**For a retake** — Copy both logs into the Shoot-Logs folder in ink-demos and change the image paths to `../Iceland/sky.png`. Use a Local session in Claude Desktop. Hide both side panels. Ask “Which libraries can you see through Neon Ink?” and compare the reply with Settings → Agents → Library access. Keep Journal and Field Notes off. Show the [Iceland](day-07/Iceland%20shoot%20log.md) and [Norway](day-07/Norway%20shoot%20log.md) sample logs, send the comparison prompt, label the shortened wait and expand the tool list to show both reads. Finish on the exposure tables in Neon Ink.
 
 ## Day 8 — Writing help on your terms
 
@@ -151,9 +164,9 @@ Use a synthetic engineering project. Request review explicitly after the save. R
 ## Production notes
 
 - **Look** — Neon dark theme, Aurora imagery and real Mac captures. Establish the whole workspace. Show the shortcut or click. Move closer for details and hold the result long enough to read on a phone. Skip captions that repeat the action. Close on Neon Ink and neonink.app.
-- **Sound** — Days 1–6 use Second Pour. Day 6 extends the track to 28 seconds. Try the faster Aurora score for Day 10. Reuse the existing mixes first. Spend ElevenLabs credits selectively on a natural voice take or a cue when the cut needs it. Keep narration sparse. Caption speech and check every clip muted.
-- **Continuity** — Reuse the repo’s Iceland notes. Prepare the Norway log and migration plan in disposable libraries. Share only the synthetic libraries needed for the take.
-- **Recording order** — Keep the Iceland notes for Days 4–7. Record the Claude workflow before changing the library layout. Keep the Claude setup off camera.
+- **Sound** — Days 1–7 use Second Pour. Day 6 extends the track to 28 seconds. Try the faster Aurora score for Day 10. Reuse the existing mixes first. Spend ElevenLabs credits selectively on a natural voice take or a cue when the cut needs it. Keep narration sparse. Caption speech and check every clip muted.
+- **Continuity** — Reuse the repo’s Iceland notes. Keep the two shoot logs together in ink-demos. Prepare the migration plan in a disposable library. Share only the synthetic libraries needed for the take.
+- **Recording order** — Keep the Iceland notes for Days 4–7. Keep the Day 7 library permissions consistent across both clips. Keep the Claude setup off camera.
 - **Before posting** — Verify the exact client, current labels, source links and visible permissions. Check for stray overlays and private data. Label time cuts when agent work is condensed.
 
 [Demo skill](../../../.agents/skills/neon-ink-demo/SKILL.md) · [Media library](../README.md) · [Agent setup](../../../docs/mcp.md)
