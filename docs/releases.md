@@ -1,5 +1,27 @@
 # Release notes
 
+## 1.0 beta 19
+
+**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
+
+### Follow an answer back to your notes
+
+Press **⌘K** and type **?** to [ask about your notes](features.md#ask-my-notes). Choose the passages to send. Open a source to read it beside the conversation, then type or dictate a follow-up. Choose **Return** to go back to your original paragraph.
+
+[Add an answer to another note](features.md#add-an-answer-to-another-note) with a link to the source and a photo already in your library. Check the addition before saving. You can save the steps as a command for next time.
+
+### Work with Codex or Claude Code
+
+Choose [Use Agent…](features.md#work-with-an-agent) in Ask My Notes to let your agent search shared libraries and make changes in writable ones. It can also use its own tools and services outside Neon Ink. Check your sharing settings before sending. Stopping a request leaves saved changes in place.
+
+[Write by Voice](features.md#write-by-voice) turns spoken directions into Markdown edits. Turn on agent tools if you want it to consult other notes. In **Settings → Writing → Agent Instructions…**, you can edit and preview the instructions for conversations and voice edits separately.
+
+### New voice shortcuts
+
+The default voice shortcut is now **⇧⌘M**. When Write by Voice is on, use **⇧⌘V** to dictate locally. You can change the main shortcut in **Dictation Settings**.
+
+[Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.19
+
 ## 1.0 beta 18
 
 **Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.

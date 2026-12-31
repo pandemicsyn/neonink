@@ -2,7 +2,9 @@
 
 Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
 
-**[1.0 beta 18](docs/releases.md#10-beta-18)** can suggest a model for each writing tool during [setup](docs/install.md#choose-your-models). Choose the tools you want or go straight to your notes. You can explore the Field Notes sample library at your own pace.
+**[1.0 beta 19](docs/releases.md#10-beta-19)** keeps [Ask](docs/features.md#ask-my-notes) beside your notes. Follow a source, dictate a follow-up or work with Codex or Claude Code across shared libraries.
+
+[1.0 beta 18](docs/releases.md#10-beta-18) introduced setup suggestions. Neon Ink can suggest a model for each writing tool during [setup](docs/install.md#choose-your-models). Choose the tools you want or go straight to your notes. You can explore the Field Notes sample library at your own pace.
 
 [1.0 beta 17](docs/releases.md#10-beta-17) added the Neon Ink drop to your menu bar when the [agent server](docs/mcp.md#set-up-access) is on. Click it to open your **Inbox** or pause agent access.
 
