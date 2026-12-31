@@ -530,7 +530,7 @@ struct SelectableReaderView: NSViewRepresentable {
 
         func makeScrollView() -> NSScrollView {
             let appearance = Self.nsAppearance(for: parent.themeSnapshot)
-            let scrollView = NSScrollView()
+            let scrollView = makeNoteScrollView()
             scrollView.appearance = appearance
             scrollView.hasVerticalScroller = true
             scrollView.hasHorizontalScroller = false
@@ -1450,7 +1450,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         private func handleScrollBoundsChange() {
-            defer { mermaidController?.handleViewportChanged(); updateFoldButtons() }
+            defer { mermaidController?.handleViewportChanged(); updateFoldButtons(scrolling: true) }
             guard !isApplyingProgrammaticUpdate, let bounds = scrollView?.contentView.bounds,
                   bounds.size == viewportSize else { return }
             // AppKit can snap a fractional origin to a pixel after layout.
