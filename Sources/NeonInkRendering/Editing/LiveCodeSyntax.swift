@@ -52,10 +52,10 @@ struct LiveCodeSyntax {
             switch self {
             case .python, .ruby, .shell, .config: "#.*"
             case .sql, .lua: "--.*"
-            case .html: "<!--.*?-->"
-            case .css: #"/\*.*?\*/"#
+            case .html: "<!--.*?(?:-->|$)"
+            case .css: #"/\*.*?(?:\*/|$)"#
             case .json: "(?!)"
-            default: #"//.*|/\*.*?\*/"#
+            default: #"//.*|/\*.*?(?:\*/|$)"#
             }
         }
 
@@ -82,7 +82,9 @@ struct LiveCodeSyntax {
         @MainActor var pattern: NSRegularExpression {
             if let cached = Self.patterns[self] { return cached }
             // A single pass keeps comment markers inside strings literal and vice versa.
-            let strings = #""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`"#
+            // An unfinished string consumes the rest of this line. Otherwise
+            // every escaped quote can start another scan to the end.
+            let strings = #""(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|`(?:[^`\\]|\\.)*(?:`|\\?$)"#
             let numbers = #"\b(?:0[xX][\da-fA-F]+|0[bB][01]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"#
             let words = keywords.replacingOccurrences(of: " ", with: "|")
             let pattern = #"(\#(comment))|(\#(strings))|(\#(numbers))|\b(\#(words))\b"#

@@ -39,6 +39,24 @@ final class LiveCodeSyntaxTests: XCTestCase {
         XCTAssertEqual(try color("const"), palette.keyword)
     }
 
+    func testUnfinishedTokensConsumeTheLineWithoutRetryingEachDelimiter() {
+        let syntax = LiveCodeSyntax(theme: theme)
+        let palette = MarkdownDocumentRenderer.syntaxColors(for: theme.colors, useExtendedPalette: theme.useExtendedPalette)
+        for quote in ["\"", "'", "`"] {
+            let line = quote + String(repeating: "\\" + quote, count: 2047) + "\\"
+            let display = NSMutableAttributedString(string: line)
+            syntax.apply(to: display, language: "ts")
+            var range = NSRange()
+            XCTAssertEqual(display.attribute(.foregroundColor, at: 0, effectiveRange: &range) as? NSColor, palette.string)
+            XCTAssertEqual(range, NSRange(location: 0, length: 4096))
+        }
+        for (language, opener) in [("ts", "/* "), ("css", "/* "), ("html", "<!-- ")] {
+            let display = NSMutableAttributedString(string: String(repeating: opener, count: 4096 / opener.count))
+            syntax.apply(to: display, language: language)
+            XCTAssertEqual(display.attribute(.foregroundColor, at: display.length - 1, effectiveRange: nil) as? NSColor, palette.comment)
+        }
+    }
+
     func testNestedAndUnfinishedFencesAndLongLines() {
         let root = FileManager.default.temporaryDirectory
         let media = LivePreviewMedia(document: root.appendingPathComponent("test.md"), libraryRoot: root, theme: .lightDefault)
