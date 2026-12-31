@@ -4,9 +4,9 @@
 
 **10 days · 10 hero videos · 10 companion clips.** Give each day one question worth answering. The first post shows the whole outcome. The second gives someone a small trick they can try immediately.
 
-**Days 1–4 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 5–10 are still in planning.
+**Days 1–6 are ready to post.** All times are Pacific. Check a box only after publishing. No dates are booked yet. Days 7–10 are still in planning.
 
-All nine cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1, 3 and 4 are 4∶3. Each MP4 includes stereo audio.
+All thirteen cuts use [Second Pour](../Second-Pour.wav). Day 2 is 16∶9. Days 1 and 3–6 are 4∶3. Each MP4 includes stereo audio.
 
 ## Day 1 — Write by Voice
 
@@ -88,15 +88,41 @@ Film the companion first so First light becomes the fourth tagged note. Browse t
 
 ## Day 5 — Ask your notes
 
-- [ ] **Hero · 25s** — “You wrote it down somewhere.” Press ⌘K and ask “What settings did I use with the 20 mm lens?” Review the passages, ask, then follow the source to the Aurora camera table. Hold on f/1.8, 3 seconds, ISO 1600.
-- [ ] **Companion** — Open the source beside the conversation and use Return to get back to the original paragraph.
+- [ ] **9 AM · [Ask My Notes](https://github.com/pandemicsyn/neonink/blob/d81f4dc6ce58aa0f04d1505cd6ff4275295f5aee/demo/media/ten-days/day-05/Ask-My-Notes.mp4) · 25s**
+
+> “What settings did I use with the 20 mm lens?”
+>
+> Press ⌘K, type `?` and ask your notes. Choose which passages to send, then follow the citation straight to the camera settings table.
+>
+> [neonink.app](https://neonink.app/)
+
+- [ ] **3 PM · [Follow the sources](https://github.com/pandemicsyn/neonink/blob/d81f4dc6ce58aa0f04d1505cd6ff4275295f5aee/demo/media/ten-days/day-05/Follow-the-Sources.mp4) · 12s**
+
+> Did the settings match the shoot plan? Open both sources alongside the answer in Neon Ink. Click Return to pick up where you left off.
+>
+> [neonink.app](https://neonink.app/)
+
+**For a retake** — In a copy of [Field Notes](../../Field%20Notes/Iceland/), open [Camera bag](day-04/Camera%20bag.md) and check all three tasks. Keep [Aurora](../../Field%20Notes/Iceland/Aurora.md) and [Shoot-Plan](../../Field%20Notes/Iceland/Shoot-Plan.md) in the same folder. Press ⌘K and enter `? What settings did I use with the 20 mm lens?`. Press Return and keep Camera bag, Aurora and Shoot-Plan selected. Click Ask. Open the Aurora citation and hold on the 20 mm row (f/1.8, 3 seconds, ISO 1600). Follow the Shoot-Plan citation to the fast-moving folds branch, then click Return to get back to Camera bag.
 
 ## Day 6 — Beautiful technical writing
 
-- [ ] **Hero · 28s** — “Markdown for people who build things.” Follow one aurora camera enclosure design. Establish the document, show Live code colors, reveal the Mermaid assembly diagram, fold a section, give the STL a two-second cameo and finish on the HTML test report.
-- [ ] **Companion** — Add a language to a fenced code block, show the syntax colors and fold the surrounding section.
+- [ ] **9 AM · [Aurora One](https://github.com/pandemicsyn/neonink/blob/d81f4dc6ce58aa0f04d1505cd6ff4275295f5aee/demo/media/ten-days/day-06/Aurora-One.mp4) · 28s**
 
-Prepare a matching enclosure model. The previously published Lagoon terrain clip is a framing reference. Keep STL and Mermaid inside this story.
+> Can a camera keep its lens clear at −24 °C?
+>
+> Follow Aurora One from Python firmware and a Mermaid diagram to a 3D model and a simulated cold chamber test. Start with one Markdown note in Neon Ink.
+>
+> [neonink.app](https://neonink.app/)
+
+- [ ] **3 PM · [Syntax highlighting](https://github.com/pandemicsyn/neonink/blob/d81f4dc6ce58aa0f04d1505cd6ff4275295f5aee/demo/media/ten-days/day-06/Syntax-Highlighting.mp4) · 12s**
+
+> Add `python` after the opening backticks to see syntax highlighting in Live Preview. Click the arrow beside the heading to fold the whole section.
+>
+> [neonink.app](https://neonink.app/)
+
+**For a retake** — Open [Aurora One](day-06/Aurora%20One.md) in Neon. For the companion, remove the Python label, then type it back in lowercase. For the main demo, show the camera illustration, firmware and assembly diagram. Fold Firmware. Command-click the [STL](day-06/Aurora-One.stl), select 3D, zoom twice and drag across the lens. Choose Show in Document, then Command-click the [test report](day-06/Cold-Chamber.html). Keep “⌘-click to open the HTML report.” on screen through the chart. Cut directly to the end card. The camera is a concept and the test data is simulated.
+
+**Camera source** — Run [camera.py](day-06/camera.py) with Python 3.11 and `bpy==4.3.0` in a scratch directory. It creates `aurora-render/` with the STL and a transparent render. The [finished illustration](day-06/One.png) adds the sky and lettering.
 
 ## Day 7 — Claude Desktop remembers the last trip
 
@@ -125,8 +151,8 @@ Use a synthetic engineering project. Request review explicitly after the save. R
 ## Production notes
 
 - **Look** — Neon dark theme, Aurora imagery and real Mac captures. Establish the whole workspace. Show the shortcut or click. Move closer for details and hold the result long enough to read on a phone. Skip captions that repeat the action. Close on Neon Ink and neonink.app.
-- **Sound** — Use Second Pour for eight heroes. Try the faster Aurora score for days 6 and 10. Reuse the existing mixes first. Spend ElevenLabs credits selectively on a natural voice take or a cue when the cut needs it. Keep narration sparse. Caption speech and check every clip muted.
-- **Continuity** — Reuse the repo’s Iceland notes. Prepare the Norway log, camera enclosure and migration plan in disposable libraries. Share only the synthetic libraries needed for the take.
+- **Sound** — Days 1–6 use Second Pour. Day 6 extends the track to 28 seconds. Try the faster Aurora score for Day 10. Reuse the existing mixes first. Spend ElevenLabs credits selectively on a natural voice take or a cue when the cut needs it. Keep narration sparse. Caption speech and check every clip muted.
+- **Continuity** — Reuse the repo’s Iceland notes. Prepare the Norway log and migration plan in disposable libraries. Share only the synthetic libraries needed for the take.
 - **Recording order** — Keep the Iceland notes for Days 4–7. Record the Claude workflow before changing the library layout. Keep the Claude setup off camera.
 - **Before posting** — Verify the exact client, current labels, source links and visible permissions. Check for stray overlays and private data. Label time cuts when agent work is condensed.
 
