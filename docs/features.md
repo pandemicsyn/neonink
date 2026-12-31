@@ -95,6 +95,16 @@ Press Escape to hide Ask and stop a pending request. Press `⌘K` and choose **R
 
 Questions use the words you choose to send. If the answer has no sources, try a more specific question. Your search stays on this Mac until you choose **Ask**.
 
+### Work with an agent
+
+To let Codex or Claude Code search and act on your behalf, open **Settings → Agents**, turn on the server and [share the libraries you choose](mcp.md#choose-what-to-share). Choose **Read & Write** for notes you want the agent to change. Under **Command Line**, choose **Save Sign-In**.
+
+Press `⌘K`, choose **Ask My Notes**, then **Use Agent…**. Check the service, model and shared libraries. Type or dictate a request, such as “Find the notes from Iceland and move the shoot plans into my existing Photography folder.” Choose **Send**. Continue in the same conversation to refer to the earlier results.
+
+This mode uses Agents sharing settings. The agent can search across shared libraries and save changes to writable notes. It can also use its configured tools and services, including file access outside Neon Ink. The agent receives the open note’s relative path and library ID when it’s available and shared. Your provider’s usage limits and charges apply.
+
+Back ends the session. Stopping work won’t undo a change that has already been saved. Check **Changes** before repeating a request.
+
 ### Add an answer to another note
 
 Ask for a short entry in plain text, such as “Write a line for my print list about the frame we picked.” You can also open the microphone menu in the editor, choose **Ask My Notes by Voice…**, check the transcript and choose **Choose Passages**. This starts a fresh conversation. Use **Previous Draft** in Ask to return to an unfinished question.
@@ -412,14 +422,18 @@ While Write by Voice is on, it comes first in the microphone and Edit menus and 
 
 When you finish a voice edit, Neon Ink sends the transcript, full note, selection and starting cursor position to your chosen service. Audio stays on your Mac. Ordinary dictation still works locally.
 
+Write by Voice turns speech into Markdown without a chat reply. It uses the selection, nearby text and spoken corrections to work out what belongs in the note.
+
+For Codex or Claude Code, you can turn on **Use agent tools while writing** in Write by Voice settings. [Connect your agent](#work-with-an-agent) and share the current library first. The request also includes the note’s relative path and library ID. Try “Add the camera settings from my shoot log here.” The agent can consult other shared notes, use its configured tools and change other writable notes when asked. It skips requests for interactive approval during dictation. Use **Dictate on This Mac** for literal transcription.
+
 To set a writing style, choose **Edit…** next to **Write by Voice** and expand **Editing instructions**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Changes**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. To reset the prompt, choose **Restore Default** and save.
 
 1. In **Live** or **Source**, place the cursor near the passage you mean or select some text.
 2. Press your dictation shortcut (**⇧⌘M** by default) or choose **Write by Voice** from the microphone menu or **Edit**. Speak a request like “Move the train booking to Done and check it off.” You can also dictate a paragraph and ask for a Markdown checklist.
 3. Press the same shortcut again or click **Apply**. If you use **Hold shortcut to talk**, release the keys. To cancel before sending, press **Escape** while recording.
-4. Neon Ink applies the changes and saves automatically. Press **⌘Z** once to undo the whole voice edit.
+4. Neon Ink applies the changes and saves automatically. Press **⌘Z** once to undo the edit in the active note. Saves to other notes are separate.
 
-If you type or the saved note changes while the service is working, Neon Ink keeps your changes and sets the response aside. Choose **Retry** to send the same request with the updated note. Leaving the note discards the request. For excluded notes, standalone files and the built-in Field Notes sample, use **Dictate on This Mac** instead.
+If you type or the saved note changes while the service is working, Neon Ink keeps your changes and sets the response aside. For a single-note edit, choose **Retry** to send the same request with the updated note. If the agent request hasn’t been sent, you can still retry. Once sent, copy your transcript and check other notes for changes before trying again. Leaving the note discards the request. For excluded notes, standalone files and the built-in Field Notes sample, use **Dictate on This Mac** instead.
 
 ### Get suggestions while you write
 

@@ -381,18 +381,18 @@ actor CodexSuggestions: SuggestionProvider, VoiceEditProvider, UtilityProvider {
         case "turn/completed":
             // Each thread is new and holds one turn, so this is always the answer to its request.
             guard let turn = message.params?.turn, let text = turns[thread]?.text else { return }
-            finish(thread, turn.status == "completed" ? .success(text) : .failure(problem(turn.error?.kind)), interrupting: false)
+            finish(thread, turn.status == "completed" ? .success(text) : .failure(Self.problem(turn.error?.kind, title: tool.title)), interrupting: false)
         default: break
         }
     }
 
-    private func problem(_ kind: String?) -> SuggestionError {
+    static func problem(_ kind: String?, title: String) -> SuggestionError {
         switch kind {
         case "usageLimitExceeded", "sessionBudgetExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded",
-             "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded": .usageLimit(tool.title)
+             "organizationSpendLimitExceeded", "gatewaySpendLimitExceeded": .usageLimit(title)
         case "rateLimitExceeded", "serverOverloaded": .busy
-        case "unauthorized": .signedOut(tool.title)
-        case "modelNotFound": .outdated(tool.title)
+        case "unauthorized": .signedOut(title)
+        case "modelNotFound": .outdated(title)
         default: .unavailable
         }
     }

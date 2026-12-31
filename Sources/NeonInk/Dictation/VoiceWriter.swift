@@ -4,6 +4,8 @@ import NeonInkKit
 @MainActor
 struct VoiceWriter {
     var serviceID: String?
+    var tools = false
+    var agentSubmitted: () -> Bool = { false }
     let recipient: String
     let send: (VoiceEdit, @escaping @MainActor () -> Bool) async throws -> String
 }
@@ -26,19 +28,34 @@ extension AppStore {
             showBanner("Choose Dictate on This Mac in Field Notes. Write by Voice works in your own libraries.", kind: .warning)
             return nil
         }
-        let recipient = choice.recipient
+        let tools = service.voiceUsesTools
+        let scope = tools ? AgentScope(self) : nil
+        if tools, scope?.context(self) != document {
+            showBanner("Share this note’s library in Settings → Agents or turn off agent tools in Write by Voice.", kind: .warning)
+            return nil
+        }
+        let recipient = choice.recipient + (tools ? " with agent tools" : "")
         let permitted: @MainActor () -> Bool = { [weak self] in
             guard let self, let library = library(for: document.libraryID), !library.isSample, !offlineLibraryIDs.contains(document.libraryID),
                   !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
-            return service.voiceChoice == choice && service.voiceEnabled
+            return service.voiceChoice == choice && service.voiceEnabled && service.voiceUsesTools == tools &&
+                (!tools || (AgentScope(self) == scope && scope?.context(self) == document))
         }
         guard permitted() else {
             showBanner("Voice editing is unavailable for excluded or offline notes.", kind: .warning)
             return nil
         }
         let serviceID = choice.model?.id ?? choice.tool
-        return VoiceWriter(serviceID: serviceID, recipient: recipient) { request, current in
-            try await service.voiceEdit(request, for: document.libraryID) { current() && permitted() }
+        var submitted = false
+        return VoiceWriter(serviceID: serviceID, tools: tools, agentSubmitted: { submitted }, recipient: recipient) { request, current in
+            let connection = try scope.map { try AgentConnection(choice: choice, port: $0.port, document: document) }
+            connection?.submitted = { submitted = true }
+            defer {
+                if let paths = connection?.saves.paths, !paths.isEmpty {
+                    self.showBanner("Saved changes to " + paths.joined(separator: ", "))
+                }
+            }
+            return try await service.voiceEdit(request, for: document.libraryID, agent: connection) { current() && permitted() }
         }
     }
 }

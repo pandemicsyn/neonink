@@ -77,6 +77,7 @@ public final class SuggestionService {
         var rejectedKey: Bool?
         var model: SuggestionModel?
         var routing: String?
+        var voiceUsesTools: Bool?
         var voiceInstructions: String?
         var utility: UtilitySettings?
         var voiceEnabled: Bool?
@@ -99,6 +100,7 @@ public final class SuggestionService {
             paused = try values.decodeIfPresent(Bool.self, forKey: .paused)
             libraries = try values.decode([UUID: LibraryRootIdentity].self, forKey: .libraries)
             utility = try? values.decode(UtilitySettings.self, forKey: .utility)
+            voiceUsesTools = try values.decodeIfPresent(Bool.self, forKey: .voiceUsesTools)
             voiceInstructions = try values.decodeIfPresent(String.self, forKey: .voiceInstructions)
             voiceEnabled = try values.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
             // Only a missing choice can inherit the legacy shared provider.
@@ -186,10 +188,13 @@ public final class SuggestionService {
         return choice.kind == .openRouter ? state.hasKey && !keyRejected && choice.model != nil && !changingKey : provider(choice) != nil
     }
 
-    package func configureVoice(_ choice: WritingChoice, instructions: String) throws {
+    package var voiceUsesTools: Bool { state.voiceUsesTools == true && state.voiceChoice?.kind != .openRouter }
+
+    package func configureVoice(_ choice: WritingChoice, instructions: String, tools: Bool = false) throws {
         guard ready(choice) else { throw SuggestionError.unavailable }
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         try update {
+            $0.voiceUsesTools = tools && choice.kind != .openRouter
             $0.voiceChoice = choice
             $0.voiceEnabled = true
             $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text
@@ -431,7 +436,7 @@ public final class SuggestionService {
     }
 
     /// Voice editing has its own opt-in, independent of automatic suggestions.
-    public func voiceEdit(_ edit: VoiceEdit, for id: UUID, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
+    public func voiceEdit(_ edit: VoiceEdit, for id: UUID, agent: (any VoiceEditProvider)? = nil, noteAllowed: @escaping @MainActor () -> Bool) async throws -> String {
         let revision = generation
         guard let root = registeredRoot(id) else { throw SuggestionError.folder }
         let allowed: @MainActor () -> Bool = { [weak self] in
@@ -440,7 +445,7 @@ public final class SuggestionService {
         }
         guard allowed() else { throw CancellationError() }
         let token = UUID()
-        let task = Task { try await requestVoiceEdit(edit, allowed: allowed) }
+        let task = Task { try await requestVoiceEdit(edit, agent: agent, allowed: allowed) }
         active[token] = { task.cancel() }
         defer { active[token] = nil }
         do {
@@ -463,9 +468,10 @@ public final class SuggestionService {
         return try await usage.measure(metric, provider: name, work)
     }
 
-    private func requestVoiceEdit(_ edit: VoiceEdit, allowed: @escaping @MainActor () -> Bool) async throws -> String {
+    private func requestVoiceEdit(_ edit: VoiceEdit, agent: (any VoiceEditProvider)?, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard allowed(), let choice = voiceChoice else { throw CancellationError() }
-        let system = VoiceEdit.system(instructions: voiceInstructions)
+        guard voiceUsesTools == (agent != nil) else { throw SuggestionError.unavailable }
+        let system = VoiceEdit.system(instructions: voiceInstructions, tools: voiceUsesTools)
         let reply: String
         switch choice.kind {
         case .openRouter:
@@ -481,7 +487,7 @@ public final class SuggestionService {
             reply = try await measured(.voice, choice) { try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
                                                                                                             model: model, routing: choice.routing, key: key, tokens: 8192, timeout: 60)) }
         case .codex, .claude:
-            guard let provider = provider(choice) as? any VoiceEditProvider else { throw SuggestionError.unavailable }
+            guard let provider = agent ?? (provider(choice) as? any VoiceEditProvider) else { throw SuggestionError.unavailable }
             reply = try await measured(.voice, choice) { try await provider.edit(edit.prompt, system: system, allowed: allowed) }
         }
         guard allowed() else { throw CancellationError() }
@@ -708,6 +714,7 @@ package extension SuggestionService {
             // Keep an active choice even if its key is temporarily unavailable.
             // A model someone turned off is just a remembered preference.
             guard state.voiceEnabled != true || voiceChoice == nil || voiceChoice == voice else { throw SetupError.sharedSettings }
+            next.voiceUsesTools = false
             next.voiceChoice = voice
             next.voiceEnabled = true
         }
