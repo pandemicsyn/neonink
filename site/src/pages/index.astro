@@ -1,54 +1,34 @@
 ---
 import { Image } from 'astro:assets';
 import ThemePicker from '../components/ThemePicker.astro';
-import roadmap from '../data/generated/roadmap.json';
-import catalog from '../data/generated/themes.json';
-import Landing from '../layouts/Landing.astro';
-import appearanceShot from '../assets/screenshots/appearance.png';
 import Aurora from '../components/Aurora.astro';
-import Trailer from '../components/Trailer.astro';
+import catalog from '../data/generated/themes.json';
+import release from '../data/generated/release.json';
+import Landing from '../layouts/Landing.astro';
+import editor from '../assets/home/editor.png';
+import model from '../assets/home/model.png';
+import inbox from '../assets/home/inbox.png';
+import autocomplete from '../assets/home/autocomplete.png';
+import rewrite from '../assets/home/rewrite.png';
+import checklist from '../assets/home/checklist.png';
+import collection from '../assets/home/collection.png';
+import voiceDemo from '../../../demo/media/ten-days/day-01/Write-by-Voice.mp4';
 
-const description = 'Read and edit Markdown on your Mac. Open folders you already use and review changes from your agents in the same place.';
-const shotSizes = '(min-width: 75rem) 71rem, (min-width: 50rem) calc(100vw - 4rem), (min-width: 25rem) 92vw, calc(100vw - 2rem)';
-const shotWidths = [640, 960, 1200, 1600];
+const version = release.version?.replace(/^(\d+\.\d+)\.0-beta\.(\d+)$/, '$1 beta $2');
+const description = 'A native Markdown editor for Mac with voice writing, autocomplete and plugins for Codex and Claude.';
 
-const firstUnstarted = roadmap.milestones.findIndex((m) => m.done === 0 && m.total > 0);
-const milestones = roadmap.milestones.map((m, i) => {
-	const state = m.done === m.total ? 'done' : m.done > 0 || i === firstUnstarted ? 'next' : 'planned';
-	const nextLabel = m.done > 0 ? 'In progress' : 'Up next';
-	const filled = m.total ? Math.round((m.done / m.total) * 6) : 0;
-	return {
-		...m,
-		state,
-		ticks: Array.from({ length: 6 }, (_, k) => k < filled),
-		status: `${state === 'done' ? 'Done' : state === 'next' ? nextLabel : 'Planned'} ${m.done}/${m.total}`,
-	};
-});
+const wide = { widths: [640, 960, 1400, 2048], sizes: '(min-width: 70rem) 64rem, (min-width: 40rem) 92vw, 172vw' };
+const half = { widths: [480, 800, 1160], sizes: '(min-width: 56rem) 36rem, 92vw' };
 
 const rows = (['light', 'dark'] as const).map((appearance) => ({
 	appearance,
-	label: appearance === 'light' ? 'By day' : 'By night',
+	label: appearance === 'light' ? 'Light' : 'Dark',
 	themes: catalog.themes.filter((t) => t.appearance === appearance),
 }));
-const cardStyle = (c: Record<string, string>) =>
-	[
-		`--c-bg:${c.readerBackground}`,
-		`--c-text:${c.text}`,
-		`--c-border:${c.border}`,
-		`--c-h1:${c.heading1}`,
-		`--c-h2:${c.heading2}`,
-		`--c-link:${c.link}`,
-		`--c-code-bg:${c.inlineCodeBackground}`,
-		`--c-code:${c.inlineCodeText}`,
-		`--c-accent:${c.accent}`,
-		`--c-keyword:${c.syntaxKeyword}`,
-		`--c-string:${c.syntaxString}`,
-		`--c-type:${c.syntaxType}`,
-	].join(';');
 ---
 
 <Landing
-	title="Neon Ink — For everything you write. And everything your agents write."
+	title="Neon Ink — Markdown editor for Mac"
 	description={description}
 >
 	<header class="site-header">
@@ -58,12 +38,13 @@ const cardStyle = (c: Record<string, string>) =>
 				Neon Ink
 			</a>
 			<div class="nav-links">
-				<a href="#how">Review agent work</a>
-				<a href="#folders">Reader</a>
-				<a href="#themes">Themes</a>
-				<a href="/releases/">Release notes</a>
-				<a href="/overview/">Docs</a>
+				<a href="#editor">Editor</a>
+				<a href="#agents">Agents</a>
+				<a href="#ai">AI writing</a>
+				<a href="#voice">Voice</a>
+				<a href="#organize">Organize</a>
 			</div>
+			<a href="/overview/">Docs</a>
 			<ThemePicker />
 		</nav>
 	</header>
@@ -71,11 +52,9 @@ const cardStyle = (c: Record<string, string>) =>
 	<main>
 		<section class="hero">
 			<div class="wrap">
-				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> Neon Ink 1.0 beta 21</p>
+				<p class="eyebrow"><span class="md" aria-hidden="true">#</span> <a href="/releases/">Neon Ink {version}</a></p>
 				<h1 class="display">For everything <em>you</em> write.<br /> And everything <em>your agents</em> write.</h1>
-				<p class="lede">
-					{description}
-				</p>
+				<p class="lede">{description}</p>
 				<div class="actions">
 					<a class="button primary" href="/download">
 						<svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -83,195 +62,129 @@ const cardStyle = (c: Record<string, string>) =>
 						</svg>
 						Download for Mac
 					</a>
-					<Trailer />
 				</div>
-				<p class="requirements">Apple silicon · macOS 27 or later <a href="/install/#install-the-beta">Save your work before updating</a></p>
+				<p class="requirements">Apple silicon · macOS 27 or later</p>
 			</div>
-			<div class="horizon">
+			<div class="horizon" id="themes">
 				<Aurora />
-				<div class="reader" role="img" aria-label="Chasing the aurora open in Neon Ink, with a photo, camera settings table and outline."></div>
-			</div>
-		</section>
-
-		<section class="band" id="how">
-			<div class="wrap">
-				<p class="eyebrow">Agent review</p>
-				<h2 class="section-title">
-					<span class="md" aria-hidden="true">##</span>Review what your agents write.
-				</h2>
-				<p class="section-lede">
-					Ask a question beside the paragraph that matters. When your agent replies, check what changed before you sign off.
-				</p>
-				<ol class="timeline">
-					<li>
-						<span class="when">01 · Inbox</span>
-						<p>Your agent asks you to review a migration plan. The request appears in your Inbox.</p>
-					</li>
-					<li>
-						<span class="when">02 · Ask a question</span>
-						<p>Select the rollout paragraph and ask in a shared comment, “How do we roll back if the migration fails?” Your private notes stay on your Mac.</p>
-					</li>
-					<li>
-						<span class="when">03 · Your agent replies</span>
-						<p>Your agent reads the plan and your shared comment, replies in the thread and adds rollback steps. You can follow the edits in Changes.</p>
-					</li>
-					<li>
-						<span class="when">04 · Approve</span>
-						<p>Compare the two versions. Resolve the thread when you have an answer. Approve the revised plan when you’re ready. Later edits clear approval and leave resolved threads closed.</p>
-					</li>
-				</ol>
-				<p class="more">
-					Agent access is off by default. Start the local MCP server, then choose which folders to share and what your agent can do. While Neon Ink is running, your agent can send work even with the reader window closed. <a href="/mcp/">Connect an agent with MCP →</a>
-				</p>
-			</div>
-		</section>
-
-		<section class="band alt" id="folders">
-			<div class="wrap split">
-				<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Start with the folders you already have.</h2>
-				<ol class="principles">
-					<li>
-						<span class="num">01</span>
-						<div>
-							<h3>Open a folder. That’s your library.</h3>
-							<p>
-								Start with your notes or a project folder. You don’t need an agent. Personal edits stay out of your Inbox. Removing a library leaves the folder intact and deletes its drafts, private notes, comments and approvals in Neon Ink.
-							</p>
-						</div>
-					</li>
-					<li>
-						<span class="num">02</span>
-						<div>
-							<h3>Read Markdown and HTML together</h3>
-							<p>
-								Open HTML files in a read-only preview that blocks network access. You can turn off JavaScript in Settings.
-								Zoom in on a diagram or inspect a linked 3D model, then return to your place.
-							</p>
-						</div>
-					</li>
-					<li>
-						<span class="num">03</span>
-						<div>
-							<h3>Catch up and keep your place</h3>
-							<p>
-								Find a file by name with Quick Open or search inside your documents. Open Changes to see file edits and expand an agent session. Return to a folder and pick up where you left off.
-							</p>
-						</div>
-					</li>
-					<li>
-						<span class="num">04</span>
-						<div>
-							<h3>Save as you write</h3>
-							<p>
-								Press ⌘N to create a Markdown file in your folder. Edits save automatically in Live Preview and Source. If someone changes the file while you’re writing, compare both versions and choose what to keep. HTML stays read-only.
-							</p>
-						</div>
-					</li>
-				</ol>
-			</div>
-		</section>
-
-		<section class="band" id="themes">
-			<div class="wrap">
-				<div class="section-head">
-					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>One theme for day, one for night.</h2>
-					<p>
-						Choose a light theme and a dark theme. Let macOS switch between them. Your font, text size and reading width stay the same. Preview themes here, including Porcelain, Aurora and Silver.
-					</p>
-				</div>
-
-				<div class="gallery">
-					{
-						rows.map((row) => (
-							<div class="gallery-row">
-								<h3 class="row-label">{row.label}</h3>
-								<div class="cards">
-									{row.themes.map((theme) => (
-										<button
-											class="theme-card"
-											type="button"
-											data-ni-try={theme.id}
-											data-ni-appearance={row.appearance}
-											aria-pressed={String(theme.id === catalog.defaults[row.appearance])}
-										>
-											<span class="mini" style={cardStyle(theme.colors)} aria-hidden="true">
-												<span class="mini-h1">Field notes</span>
-												<span class="mini-h2">Reading</span>
-												<span class="mini-text">
-													See how <span class="mini-link">links</span> and <span class="mini-code">code</span> look together.
-												</span>
-												<span class="mini-swatches">
-													<span style="background:var(--c-accent)" />
-													<span style="background:var(--c-h2)" />
-													<span style="background:var(--c-keyword)" />
-													<span style="background:var(--c-string)" />
-													<span style="background:var(--c-type)" />
-												</span>
-											</span>
-											<span class="card-name">
-												{theme.name}
-												<span class="card-check">Active</span>
-											</span>
-											<span class="card-desc">{theme.description}</span>
-										</button>
-									))}
-								</div>
-							</div>
-						))
-					}
-				</div>
-
-				<figure class="appearance">
-					<Image
-						src={appearanceShot}
-						widths={shotWidths}
-						sizes={shotSizes}
-						alt="Light and dark theme choices in Neon Ink, with Paper and Midnight selected."
-					/>
-					<figcaption>Settings → Appearance in the Mac app.</figcaption>
-				</figure>
-			</div>
-		</section>
-
-		<section class="band" id="roadmap">
-			<div class="wrap">
-				<div class="section-head">
-					<h2 class="section-title"><span class="md" aria-hidden="true">##</span>Where things stand.</h2>
-					<p>
-						1.0 beta 21 fixes a crash when you press Escape while editing. You can also <a href="/features/#tags-and-smart-collections">browse tags across libraries</a> or type <code>#</code> to see suggestions as you write. Live highlights code in your reader theme. Updating from beta 12 or earlier? <a href="/install/#install-the-beta">Save your edits before updating</a>, then add your folders again. Your files stay in place. See the <a href="/releases/#10-beta-21">release notes</a>.
-					</p>
-				</div>
-				<ol class="milestones">
-					{
-						milestones.map((m) => (
-							<li class:list={['milestone', m.state]}>
-								<span class="num">{m.number.padStart(2, '0')}</span>
-								<span class="m-title">{m.title}</span>
-								<span
-									class="ticks"
-									role="img"
-									aria-label={`${m.done} of ${m.total} tasks complete`}
+				<div class="reader" role="img" aria-label="A journal entry in Neon Ink shows a photo of the northern lights and the camera settings for the shot."></div>
+				<div class="palettes">
+					{rows.map((row) => (
+						<div class="choices" role="group" aria-label={row.label}>
+							<span>{row.label}</span>
+							{row.themes.map((theme) => (
+								<button
+									type="button"
+									data-ni-try={theme.id}
+									data-ni-appearance={row.appearance}
+									aria-pressed={String(theme.id === catalog.defaults[row.appearance])}
+									aria-label={theme.name}
+									title={theme.name}
+									style={`--paper:${theme.colors.readerBackground};--ink:${theme.colors.heading2};--edge:${theme.colors.border}`}
 								>
-									{m.ticks.map((on) => (
-										<span class:list={{ on }} />
-									))}
-								</span>
-								<span class="m-status">{m.status}</span>
-							</li>
-						))
-					}
-				</ol>
-				<p class="more"><a href="/roadmap/">Read the full roadmap →</a></p>
+									<span aria-hidden="true">Aa</span>
+								</button>
+							))}
+						</div>
+					))}
+				</div>
+				<p class="palette-help">Eleven <a href="/themes/">themes</a>, with automatic switching between light and dark.</p>
 			</div>
 		</section>
 
-		<section class="band alt closing">
+		<section class="band" id="editor" aria-labelledby="editor-title">
 			<div class="wrap">
-				<p class="display closing-line">Your files, <em>beautifully</em> read.</p>
+				<div class="intro">
+					<h2 id="editor-title">Notes that look good while you’re still writing them</h2>
+					<p>Neon Ink formats Markdown as you type, so there’s no preview pane to check. Images, tables, highlighted code and diagrams all show up right in the note.</p>
+				</div>
+				<div class="shot editor-shot">
+					<Image src={editor} {...wide} alt="An engineering note in Neon Ink with a product photo, highlighted Python code and a Mermaid diagram." />
+				</div>
+				<div class="split details">
+					<Image class="shot" src={model} {...half} alt="A 3D model of a camera in Neon Ink’s STL viewer." />
+					<dl>
+						<div>
+							<dt>3D models</dt>
+							<dd>Link an <a href="/features/#stl-models">STL file</a> in a note and you can turn it around without leaving the app.</dd>
+						</div>
+						<div>
+							<dt>Mermaid diagrams</dt>
+							<dd><a href="/features/#mermaid-diagrams">Flowcharts and sequence diagrams</a> are drawn in place, next to the text that explains them.</dd>
+						</div>
+						<div>
+							<dt>Really fast</dt>
+							<dd>It’s a native Mac app. The first screen of a 2 MB note <a href="/research/#editor-and-reader">renders in 85 ms</a>.</dd>
+						</div>
+						<div>
+							<dt>Plain files</dt>
+							<dd>Your notes are Markdown files in ordinary folders. <a href="/features/#import-obsidian-vaults">Obsidian vaults</a> work as they are.</dd>
+						</div>
+					</dl>
+				</div>
+			</div>
+		</section>
+
+		<section class="band tint" id="agents" aria-labelledby="agents-title">
+			<div class="wrap">
+				<div class="intro">
+					<h2 id="agents-title">Codex and Claude can use it too</h2>
+					<p>The Codex plugin and Claude extension let your agents search, write and reorganize your notes. Ask Codex to plan tomorrow’s shoot and the finished note shows up in your Inbox. You choose which libraries they can touch.</p>
+					<p class="more"><a href="/mcp/">Plugins and MCP support</a></p>
+				</div>
+				<div class="shot inbox-shot">
+					<Image src={inbox} {...wide} alt="A shoot plan written by Codex, open from the Neon Ink Inbox. It has a camera settings table and a packing checklist." />
+				</div>
+			</div>
+		</section>
+
+		<section class="band" id="ai" aria-labelledby="ai-title">
+			<div class="wrap split">
+				<div class="copy">
+					<h2 id="ai-title">Autocomplete and rewrites from the AI you already use</h2>
+					<p>Suggestions appear in gray as you type. When a sentence comes out clumsy, Neon Ink can rewrite it and show you the new version before anything changes.</p>
+					<p>It runs on your Codex or Claude Code account, or on any OpenRouter model with your own key.</p>
+				</div>
+				<div class="stack">
+					<Image class="shot" src={autocomplete} {...half} alt="Autocomplete finishes “Above the cabin the sky turned” with “a deep, luminous blue” in gray." />
+					<Image class="shot" src={rewrite} {...half} alt="A rewrite preview. “We made the decision to stay outside for a little while longer” becomes “We decided to stay outside a little longer.”" />
+				</div>
+			</div>
+		</section>
+
+		<section class="band tint" id="voice" aria-labelledby="voice-title">
+			<div class="wrap">
+				<div class="intro">
+					<h2 id="voice-title">Just say what you want in the note</h2>
+					<p>Write by Voice turns a rambling thought into clean Markdown. If you change your mind halfway through a sentence, it keeps up.</p>
+				</div>
+				<div class="split spoken">
+					<blockquote>“Okay, for tomorrow, make me a checklist. Tripod, spare batteries, the 35 millimeter lens. <em>No, actually, I’ll take the 20.</em> And the batteries are already packed, so check those off.”</blockquote>
+					<Image class="shot" src={checklist} {...half} alt="The finished note. Tomorrow’s checklist has the tripod, spare batteries checked off, and the 20 mm lens." />
+				</div>
+				<p class="aside">Regular dictation is built in too. It runs entirely on your Mac with Apple Speech or Parakeet. <a href={voiceDemo}>Watch Write by Voice (25 seconds)</a></p>
+			</div>
+		</section>
+
+		<section class="band" id="organize" aria-labelledby="organize-title">
+			<div class="wrap split reverse">
+				<div class="copy">
+					<h2 id="organize-title">Find the note you’re thinking of</h2>
+					<p>Search covers the full text of every library. Nested tags work across folders, and <a href="/features/#tags-and-smart-collections">Smart Collections</a> keep themselves up to date as your notes change.</p>
+					<p><a href="/features/#ask-my-notes">Ask My Notes</a> answers questions from your own writing and links to the notes it used.</p>
+				</div>
+				<Image class="shot" src={collection} {...half} alt="A Smart Collection called Iceland to-dos lists four notes with unfinished tasks from two libraries." />
+			</div>
+		</section>
+
+		<section class="band closing">
+			<div class="wrap">
+				<h2>Get Neon Ink</h2>
+				<p>No AI account needed. The editor is great on its own.</p>
 				<div class="actions">
 					<a class="button primary" href="/download">Download for Mac</a>
-					<a class="button" href="/install/">Set up your first review</a>
 				</div>
+				<p class="requirements">Apple silicon · macOS 27 or later</p>
 			</div>
 		</section>
 	</main>
@@ -279,10 +192,10 @@ const cardStyle = (c: Record<string, string>) =>
 	<footer class="site-footer">
 		<div class="wrap footer">
 			<span>Neon Ink · neonink.app</span>
-			<a href="/roadmap/">Roadmap</a>
 			<a href="/features/">Features</a>
-			<a href="/architecture/">Architecture</a>
 			<a href="/releases/">Release notes</a>
+			<a href="/roadmap/">Roadmap</a>
+			<a href="/architecture/">Architecture</a>
 			<a href="/overview/#license">License</a>
 		</div>
 	</footer>
@@ -336,6 +249,7 @@ const cardStyle = (c: Record<string, string>) =>
 		align-items: center;
 		gap: 0.75rem 1.5rem;
 		padding-block: 1rem;
+		font-size: 0.9375rem;
 	}
 
 	.brand {
@@ -343,6 +257,7 @@ const cardStyle = (c: Record<string, string>) =>
 		align-items: center;
 		gap: 0.6rem;
 		margin-right: auto;
+		font-size: 1.0625rem;
 		font-weight: 600;
 		text-decoration: none;
 		color: var(--ni-heading1);
@@ -356,19 +271,19 @@ const cardStyle = (c: Record<string, string>) =>
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.25rem 1.5rem;
-		font-size: 0.9375rem;
 	}
 
-	.nav-links a {
+	.nav a:not(.brand) {
 		color: var(--ni-muted-text);
 		text-decoration: none;
 	}
 
-	.nav-links a:hover {
+	.nav a:not(.brand):hover {
 		color: var(--ni-text);
 	}
 
-	@media (max-width: 48rem) {
+	@media (max-width: 56rem) {
+		.nav { gap: 0.75rem 1rem; }
 		.nav-links {
 			order: 3;
 			justify-content: space-between;
@@ -387,8 +302,7 @@ const cardStyle = (c: Record<string, string>) =>
 		letter-spacing: -0.02em;
 	}
 
-	.display em,
-	.closing-line em {
+	.display em {
 		color: var(--ni-accent);
 	}
 
@@ -399,7 +313,7 @@ const cardStyle = (c: Record<string, string>) =>
 
 	.hero {
 		text-align: center;
-		padding-block: clamp(2rem, 4vw, 4rem) clamp(3rem, 6vw, 6rem);
+		padding-block: clamp(2rem, 3.6vw, 3.5rem) clamp(3rem, 5vw, 5rem);
 		isolation: isolate;
 	}
 
@@ -410,13 +324,13 @@ const cardStyle = (c: Record<string, string>) =>
 	}
 
 	.hero h1 {
-		font-size: clamp(2rem, 7.5vw, 6rem);
+		font-size: clamp(1.6rem, 7.9vw, 5.5rem);
 		line-height: 1.04;
 		text-wrap: balance;
 	}
 
 	.lede {
-		max-width: 39rem;
+		max-width: 42rem;
 		margin: 1.5rem auto;
 		font-size: clamp(1rem, 1rem + 0.3vw, 1.25rem);
 		line-height: 1.5;
@@ -429,23 +343,14 @@ const cardStyle = (c: Record<string, string>) =>
 	}
 
 	.requirements {
-		display: flex;
-		justify-content: center;
-		flex-wrap: wrap;
-		gap: 0.25rem 1rem;
 		margin: 1rem 0 0;
 		font-size: 0.875rem;
 		color: var(--ni-muted-text);
 	}
 
-	.requirements a {
-		color: var(--ni-link);
-		text-underline-offset: 0.2em;
-	}
-
 	.horizon {
 		position: relative;
-		padding: clamp(4rem, 7vw, 8rem) 4vw 0;
+		padding: clamp(3.25rem, 6vw, 6.5rem) 4vw 0;
 	}
 
 	.reader {
@@ -470,17 +375,10 @@ const cardStyle = (c: Record<string, string>) =>
 
 	@media (max-width: 40rem) {
 		.reader {
-			aspect-ratio: 1 / 1.44;
-			background-size: 260% auto;
-			background-position: 69.4% 94%;
-		}
-
-		:global(:root[data-theme='light'][data-light='porcelain']) .reader,
-		:global(:root[data-theme='dark'][data-dark='silver']) .reader,
-		:global(:root[data-theme='dark'][data-dark='aurora']) .reader {
-			/* The newer captures place the reading pane at x=764–1484 of 1920. */
-			background-size: 270% auto;
-			background-position: 63.55% 55%;
+			/* Frame the reading pane, x=790–1830 of 1920. */
+			aspect-ratio: 1 / 1.01;
+			background-size: 184.6% auto;
+			background-position: 89.8% 78%;
 		}
 
 		.hero .actions {
@@ -523,391 +421,138 @@ const cardStyle = (c: Record<string, string>) =>
 		background: color-mix(in oklab, var(--ni-accent) 88%, var(--ni-heading1));
 	}
 
-	/* Screenshots */
-	figure {
-		margin: 0;
+	/* The theme controls sit with the journal they change. */
+	.eyebrow a { text-decoration: none; }
+	.eyebrow a:hover { text-decoration: underline; }
+	.palettes, .choices {
 		display: flex;
-		flex-direction: column;
-		gap: 1rem;
+		align-items: center;
+		justify-content: center;
 	}
-
-	figcaption {
-		font-family: var(--ni-font-mono);
-		font-size: 0.8125rem;
+	.palettes { flex-wrap: wrap; gap: 0.65rem 2.75rem; margin-top: 2.25rem; }
+	.choices { gap: 0.25rem; }
+	.choices > span {
+		margin-right: 0.5rem;
+		font-size: 0.9375rem;
+		color: var(--ni-blockquote-text);
+	}
+	.choices button {
+		display: grid;
+		place-items: center;
+		background: none;
+		border: 0;
+		padding: 0.15rem;
+		border-radius: 0.6rem;
+		cursor: pointer;
+	}
+	.choices button span {
+		display: grid;
+		place-items: center;
+		width: 2.45rem;
+		height: 2.45rem;
+		border-radius: 0.5rem;
+		border: 1px solid var(--edge);
+		color: var(--ink);
+		background: var(--paper);
+		font: 1.35rem var(--ni-font-serif);
+	}
+	.choices button:hover { box-shadow: 0 0 0 1px var(--ni-muted-text); }
+	.choices button[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--ni-accent); }
+	.palette-help {
+		font-size: 0.9rem;
 		color: var(--ni-muted-text);
+		text-wrap: balance;
 	}
+	.palette-help { margin: 1.15rem auto 0; }
+	p a:not(.button), dd a { text-underline-offset: 0.18em; }
 
 	/* Sections */
 	.band {
-		border-top: 1px solid var(--ni-hairline);
-		padding-block: clamp(5rem, 10vw, 7.5rem);
+		border-block-start: 1px solid var(--ni-hairline);
+		padding-block: clamp(4rem, 9vw, 8rem);
+		scroll-margin-top: 0;
 	}
-
-	.band.alt {
-		background: var(--ni-sidebar-background);
-	}
-
-	.section-title {
+	.tint { background: var(--ni-sidebar-background); }
+	.intro { max-width: 46rem; margin: 0 auto clamp(2.25rem, 5vw, 4rem); text-align: center; }
+	h2 {
 		margin: 0;
-		font-family: var(--ni-font-serif);
-		font-weight: 400;
-		font-size: clamp(2.5rem, 1.75rem + 2.4vw, 3.25rem);
-		line-height: 1.05;
-		letter-spacing: -0.01em;
 		color: var(--ni-heading1);
+		font: 400 clamp(2.5rem, 5vw, 4.25rem)/1.03 var(--ni-font-serif);
+		letter-spacing: -0.018em;
+		text-wrap: balance;
 	}
-
-	.section-title .md {
-		display: block;
-		font-size: 0.9375rem;
-		margin-bottom: 0.75rem;
-		letter-spacing: 0;
-	}
-
-	.section-lede {
-		max-width: 39rem;
-		margin: 1.5rem 0 4rem;
-		font-size: 1.1875rem;
+	.copy h2 { font-size: clamp(2.5rem, 4.2vw, 3.5rem); }
+	.intro p, .copy p {
+		margin: 1.25rem 0 0;
+		font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
 		color: var(--ni-blockquote-text);
+		text-wrap: pretty;
 	}
+	.intro p { text-wrap: balance; }
+	.band p a:not(.button), dd a { color: var(--ni-heading1); text-decoration-color: var(--ni-accent); }
+	.band p a:not(.button):hover, dd a:hover { color: var(--ni-link); }
 
-	.section-head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: flex-end;
-		gap: 1.5rem 5rem;
-		margin-bottom: 3.5rem;
+	.shot {
+		width: 100%;
+		max-width: 64rem;
+		margin-inline: auto;
+		border-radius: clamp(0.5rem, 1.3vw, 1rem);
+		box-shadow: 0 1.5rem 4rem #05051b40, 0 0 0 1px var(--ni-border);
 	}
+	div.shot { overflow: hidden; }
 
-	.section-head .section-title {
-		flex: 1 1 26rem;
+	/* A whole window is unreadable on a phone. Frame the note instead. */
+	@media (max-width: 40rem) {
+		.editor-shot { aspect-ratio: 1330 / 1800; }
+		.editor-shot img { width: 186%; max-width: none; margin: -15% 0 0 -62%; }
+		.inbox-shot { aspect-ratio: 1020 / 820; }
+		.inbox-shot img { width: 178%; max-width: none; margin: -12.8% 0 0 -59%; }
 	}
-
-	.section-head p {
-		flex: 1 1 22rem;
-		margin: 0;
-		color: var(--ni-muted-text);
-	}
-
 	.split {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 3rem 5rem;
-	}
-
-	.split .section-title {
-		flex: 1 1 18rem;
-	}
-
-	/* Principles */
-	.principles {
-		flex: 2 1 35rem;
-		margin: 0;
-		padding: 0;
-		list-style: none;
-	}
-
-	.principles li {
-		display: flex;
-		gap: 1.75rem;
-		padding-block: 1.75rem;
-		border-top: 1px solid var(--ni-border);
-	}
-
-	.principles li:last-child {
-		border-bottom: 1px solid var(--ni-border);
-	}
-
-	.num {
-		font-family: var(--ni-font-mono);
-		font-size: 0.875rem;
-		color: var(--ni-accent);
-		padding-top: 0.25rem;
-	}
-
-	.principles h3 {
-		margin: 0 0 0.375rem;
-		font-size: 1.3125rem;
-		font-weight: 600;
-		color: var(--ni-heading1);
-	}
-
-	.principles p {
-		margin: 0;
-		color: var(--ni-muted-text);
-	}
-
-	/* Agent timeline */
-	.timeline {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 1px;
-		margin: 0;
-		padding: 0;
-		list-style: none;
-		background: var(--ni-border);
-		border: 1px solid var(--ni-border);
-		border-radius: 0.75rem;
-		overflow: hidden;
-	}
-
-	@media (min-width: 65rem) {
-		.timeline { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-	}
-
-	@media (max-width: 38rem) {
-		.timeline { grid-template-columns: 1fr; }
-		.hero h1 { font-size: clamp(2rem, 9vw, 3.25rem); }
-		.nav-links a[href="#folders"] { display: none; }
-	}
-
-	@media (max-width: 22rem) {
-		.nav-links a[href="#themes"] { display: none; }
-		.actions {
-			display: grid;
-			grid-template-columns: minmax(0, 1fr);
-			justify-items: stretch;
-		}
-	}
-
-	.timeline li {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		padding: 2rem 1.75rem;
-		background: var(--ni-window-background);
-	}
-
-	.when {
-		font-family: var(--ni-font-mono);
-		font-size: 0.8125rem;
-		color: var(--ni-accent);
-	}
-
-	.timeline p {
-		margin: 0;
-		font-size: 1.1875rem;
-		font-weight: 600;
-		line-height: 1.35;
-		color: var(--ni-heading1);
-	}
-
-	/* Theme gallery */
-	.gallery {
-		display: flex;
-		flex-direction: column;
-		gap: 2.5rem;
-	}
-
-	.row-label {
-		margin: 0 0 1rem;
-		font-family: var(--ni-font-mono);
-		font-size: 0.8125rem;
-		font-weight: 400;
-		color: var(--ni-muted-text);
-	}
-
-	.cards {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
-		gap: 1.25rem;
-	}
-
-	.theme-card {
-		display: flex;
-		flex-direction: column;
-		gap: 0.75rem;
-		padding: 0;
-		border: 0;
-		background: none;
-		color: inherit;
-		font: inherit;
-		text-align: start;
-		cursor: pointer;
-	}
-
-	.mini {
-		display: flex;
-		flex-direction: column;
-		gap: 0.3rem;
-		padding: 1.1rem 1.1rem 1rem;
-		border-radius: 0.75rem;
-		background: var(--c-bg);
-		color: var(--c-text);
-		border: 1px solid var(--c-border);
-		box-shadow: 0 0 0 2px transparent;
-		font-size: 0.8125rem;
-		line-height: 1.45;
-		transition: box-shadow 120ms ease;
-	}
-
-	.theme-card:hover .mini {
-		box-shadow: 0 0 0 2px var(--ni-border);
-	}
-
-	.theme-card[aria-pressed='true'] .mini {
-		box-shadow: 0 0 0 2px var(--ni-accent);
-	}
-
-	.mini-h1 {
-		font-weight: 700;
-		font-size: 1.0625rem;
-		color: var(--c-h1);
-	}
-
-	.mini-h2 {
-		font-weight: 650;
-		color: var(--c-h2);
-	}
-
-	.mini-link {
-		color: var(--c-link);
-		text-decoration: underline;
-		text-underline-offset: 2px;
-	}
-
-	.mini-code {
-		font-family: var(--ni-font-mono);
-		font-size: 0.75rem;
-		padding: 0 0.25rem;
-		border-radius: 0.25rem;
-		background: var(--c-code-bg);
-		color: var(--c-code);
-	}
-
-	.mini-swatches {
-		display: flex;
-		gap: 0.3rem;
-		margin-top: 0.4rem;
-	}
-
-	.mini-swatches span {
-		width: 0.875rem;
-		height: 0.875rem;
-		border-radius: 0.25rem;
-	}
-
-	.card-name {
-		display: flex;
 		align-items: center;
-		gap: 0.5rem;
-		font-weight: 600;
-		color: var(--ni-heading1);
+		grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+		gap: clamp(2.5rem, 6vw, 5rem);
 	}
+	.reverse .copy { order: 1; }
+	.reverse { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); }
+	.stack { display: grid; gap: 1.25rem; }
 
-	.card-check {
-		display: none;
-		font-family: var(--ni-font-mono);
-		font-size: 0.6875rem;
-		font-weight: 500;
-		padding: 0.05rem 0.45rem;
-		border-radius: 99px;
-		background: var(--ni-accent);
-		color: var(--ni-on-accent);
-	}
+	.details { max-width: 64rem; margin: clamp(2.5rem, 5vw, 4rem) auto 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	dl { margin: 0; display: grid; gap: 1.5rem; }
+	dt { color: var(--ni-heading1); font-weight: 600; font-size: 1.125rem; }
+	dd { margin: 0.2rem 0 0; color: var(--ni-blockquote-text); text-wrap: pretty; }
 
-	.theme-card[aria-pressed='true'] .card-check {
-		display: inline-block;
-	}
-
-	.card-desc {
-		margin-top: -0.4rem;
-		font-size: 0.875rem;
-		line-height: 1.45;
-		color: var(--ni-muted-text);
-	}
-
-	.appearance {
-		margin-top: 4.5rem;
-	}
-
-	.appearance :global(img) {
-		border-radius: 0.875rem;
-	}
-
-	/* Roadmap */
-	.milestones {
+	.spoken { max-width: 68rem; margin-inline: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	blockquote {
 		margin: 0;
-		padding: 0;
-		list-style: none;
-		border-top: 1px solid var(--ni-border);
-	}
-
-	.milestone {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		gap: 0.75rem 2rem;
-		padding-block: 1.625rem;
-		border-bottom: 1px solid var(--ni-border);
-	}
-
-	.milestone .num {
-		width: 1.75rem;
-		padding: 0;
-		color: var(--ni-muted-text);
-	}
-
-	.m-title {
-		flex: 1 1 18rem;
-		font-size: 1.3125rem;
-		font-weight: 600;
+		font: 400 clamp(1.75rem, 2.9vw, 2.5rem)/1.2 var(--ni-font-serif);
 		color: var(--ni-heading1);
+		text-wrap: pretty;
 	}
+	blockquote em { color: var(--ni-accent); }
+	.aside { max-width: 46rem; margin: clamp(2.25rem, 5vw, 3.5rem) auto 0; text-align: center; color: var(--ni-blockquote-text); text-wrap: balance; }
 
-	.ticks {
-		display: flex;
-		gap: 4px;
-		width: 10rem;
+	.closing { text-align: center; }
+	.closing p:not(.requirements) { margin: 1rem auto 1.75rem; color: var(--ni-blockquote-text); }
+	.closing .actions { justify-content: center; }
+
+	@media (max-width: 56rem) {
+		.split { grid-template-columns: minmax(0, 1fr); gap: 2.25rem; }
+		.reverse .copy { order: initial; }
+		.palettes { flex-direction: column; gap: 0.8rem; align-items: flex-start; width: fit-content; margin-inline: auto; }
+		.choices > span { width: 4rem; text-align: left; }
 	}
-
-	.ticks span {
-		flex: 1;
-		height: 6px;
-		border-radius: 2px;
-		background: var(--ni-border);
+	@media (max-width: 28rem) {
+		.choices button span { width: 2rem; height: 2rem; font-size: 1.15rem; }
+		.choices > span { width: 3.75rem; margin-right: 0.25rem; font-size: 0.875rem; }
+		.choices { gap: 0.15rem; }
+		.nav { gap: 0.75rem; font-size: 0.875rem; }
 	}
-
-	.ticks span.on {
-		background: var(--ni-accent);
-	}
-
-	.m-status {
-		width: 7.5rem;
-		text-align: right;
-		font-family: var(--ni-font-mono);
-		font-size: 0.8125rem;
-		color: var(--ni-muted-text);
-	}
-
-	.milestone.done .m-status {
-		color: var(--ni-accent);
-	}
-
-	.milestone.next .m-status {
-		color: var(--ni-text);
-	}
-
-	.more {
-		margin: 2rem 0 0;
-	}
-
-	.more a {
-		color: var(--ni-link);
-		text-underline-offset: 0.25em;
-	}
-
-	/* Closing */
-	.closing .wrap {
-		display: flex;
-		flex-direction: column;
-		gap: 2.5rem;
-	}
-
-	.closing-line {
-		font-size: clamp(3rem, 1.5rem + 5vw, 5.75rem);
-		line-height: 1;
-		max-width: 14ch;
+	@media (max-width: 23rem) {
+		.nav-links { font-size: 0.8rem; }
+		.choices > span { width: auto; margin-right: 0; font-size: 0.8rem; }
+		.choices button span { width: 1.8rem; height: 1.8rem; }
 	}
 
 	/* Footer */
@@ -928,16 +573,4 @@ const cardStyle = (c: Record<string, string>) =>
 		margin-right: auto;
 	}
 
-	@media (max-width: 40rem) {
-		.m-status {
-			width: auto;
-			text-align: start;
-		}
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		.mini {
-			transition: none;
-		}
-	}
 </style>
