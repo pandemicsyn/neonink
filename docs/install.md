@@ -4,17 +4,11 @@ Neon Ink requires a Mac with Apple silicon and macOS 27 or later. You can check 
 
 ## Install the beta
 
-**Before updating from beta 12 or earlier**, save any edits you want to keep, [export your custom themes](themes.md#settings--appearance) and back up your Mac. Beta 13 starts with an empty library list. Your Markdown, HTML and attachments stay where they are. [Add the same folders again](#open-a-folder) to open them.
-
-The previous workspace stays on your Mac. Its recovery drafts, comments, approvals, saved collections, favorites and reading history won’t appear in the new workspace. Agent access starts off. To reconnect an agent, follow [Set up access](mcp.md#set-up-access).
-
-Already running an earlier beta? Choose **Neon Ink → Check for Updates…**. Betas 1–5 may show your installed version as `1.0.0`. After updating, choose **Neon Ink → About Neon Ink** to confirm the beta number.
-
-For a new installation, follow these steps.
-
 1. [Download Neon Ink for Mac](https://neonink.app/download). You can [verify the download](#verify-the-download) before opening it.
 2. Open the disk image, drag **Neon Ink** to **Applications** and eject the image.
 3. Open **Neon Ink** from Applications. If macOS blocks the app, stop and leave your security settings in place.
+
+If you already have Neon Ink, choose **Neon Ink → Check for Updates…**.
 
 ### Verify the download
 
@@ -85,7 +79,7 @@ If the preview looks right, ask the agent to save through Neon Ink and request r
 - HTML previews block network access and run JavaScript by default, including after edits. To turn scripts off, use **Settings → Privacy → Run JavaScript in all HTML files**.
 - The beta sends crash reports, errors and rendering diagnostics to Sentry by default. Reports omit document text and error details and hide your home folder in file paths. To opt out, turn off **Share diagnostics** in the same pane.
 - While running, Neon Ink checks for updates about once an hour on stable releases and every 60–90 minutes on betas. It asks before installing. To check now, choose **Neon Ink → Check for Updates…**. Choose **Update available** in the sidebar or the agent menu to read the highlights before installing. Critical updates can open the update dialog directly.
-- Open **Help → What’s New** anytime. When an update keeps your workspace, you can also open **What’s New** in the sidebar or dismiss it for that version. A fresh workspace skips the sidebar prompt. Press Escape to return to your document.
+- Choose **Help → What’s New** to see what changed. You can dismiss the **What’s New** prompt in the sidebar for this version. Press Escape to return to your document.
 
 ## Remove Neon Ink
 

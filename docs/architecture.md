@@ -136,8 +136,6 @@ The active sheet watches the verified file and its parent directory. Its two vno
 
 Neon Ink reads documents from their original folders. It stores workspace files in `~/Library/Application Support/NeonInk/Workspace-v3/`, outside your libraries. You can open the same notes in another installation without copying the workspace.
 
-The first beta with this workspace starts fresh. Previous beta data stays in its original location. Add your folders again and explicitly reauthorize any agent connections you want to use.
-
 | Path | Contents and storage guarantees |
 |---|---|
 | `state.json` | Registered libraries, folder references, root directory identities (`LibraryRootIdentity` pairing `(st_dev, st_ino)` with persistent volume UUID when available), display names, sidebar order, exclusions, theme preferences, navigation, favorites and saved collection definitions |

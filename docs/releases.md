@@ -2,8 +2,6 @@
 
 ## 1.0 beta 21
 
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
-
 ### Press Escape while you write
 
 Pressing Escape in Live or Source could quit Neon Ink unexpectedly when there was nothing to cancel. That’s fixed.
@@ -13,8 +11,6 @@ Pressing Escape in Live or Source could quit Neon Ink unexpectedly when there wa
 After you choose your writing tools during setup, you can sign up for occasional emails about new releases and major milestones. Neon Ink sends only the address you enter. Choose **Skip** to go straight to your notes.
 
 ## 1.0 beta 20
-
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
 
 ### Find and add tags
 
@@ -31,8 +27,6 @@ Add a language name like `swift` or `python` after the opening three backticks o
 Neon Ink skips unnecessary updates to folded sections as you scroll.
 
 ## 1.0 beta 19
-
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
 
 ### Follow an answer back to your notes
 
@@ -54,8 +48,6 @@ The default voice shortcut is now **⇧⌘M**. When Write by Voice is on, use **
 
 ## 1.0 beta 18
 
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
-
 ### A little help choosing a model
 
 After you open your first folder, [writing setup](install.md#choose-your-models) explains what each tool does. Choose **Set up…** beside a tool. If you’re signed in or have added an OpenRouter key, you may see a suggested model. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
@@ -72,8 +64,6 @@ Add [Field Notes](install.md#try-quick-open-with-field-notes) alongside your own
 
 ## 1.0 beta 17
 
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or later, your workspace carries over.
-
 ### Look for the drop in your menu bar
 
 When you [turn on the agent server](mcp.md#set-up-access), the Neon Ink drop now takes the place of the radio icon. Click it to open your **Inbox** or pause agent access, even with the reader window closed.
@@ -83,8 +73,6 @@ The drop dims when access is paused. A dot means an update is ready. If you see 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.17
 
 ## 1.0 beta 16
-
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13, 14 or 15, your workspace carries over.
 
 ### Do more from ⌘K
 
@@ -111,8 +99,6 @@ Beta 16 added the [Field Notes sample library](install.md#try-quick-open-with-fi
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.16
 
 ## 1.0 beta 15
-
-**Updating from beta 12 or earlier?** Save unfinished edits and [read what changes first](install.md#install-the-beta). You’ll need to add your folders again. Your files stay in place. If you’re on beta 13 or 14, your workspace carries over.
 
 ### Organize notes with your agent
 
@@ -142,8 +128,6 @@ We also fixed a Live Preview issue that could move the cursor to the title when 
 
 ## 1.0 beta 14
 
-**Updating from beta 12 or earlier?** Save any unfinished edits and [read what changes first](install.md#install-the-beta). You’ll start with an empty workspace and need to add your folders again. Your files stay where they are. If you’re already on beta 13, your libraries carry over.
-
 ### Close the window, keep your place
 
 Closing the window now leaves Neon Ink in the Dock. Click its icon to bring the window back. Choose **Neon Ink → Quit Neon Ink** (`⌘Q`) when you’re done.
@@ -158,11 +142,7 @@ We also shortened the last step of setup so you can get to your notes sooner.
 
 ## 1.0 beta 13
 
-### Before you update, save your work
-
-**Beta 13 starts with an empty workspace.** If you’re on beta 12 or earlier, save any unfinished edits, [export your custom themes](themes.md#settings--appearance) and back up your Mac before installing.
-
-Your Markdown, HTML and attachments stay where they are. [Add your folders again](install.md#open-a-folder) to open them. Your old workspace stays on your Mac, but its recovery drafts, comments, approvals, favorites, collections and reading history won’t carry over. Agent access starts off. You can [reconnect your agents](mcp.md#set-up-access) when you’re ready.
+Beta 13 created a new workspace and left the original files and previous workspace on disk.
 
 ### Find your place again
 
