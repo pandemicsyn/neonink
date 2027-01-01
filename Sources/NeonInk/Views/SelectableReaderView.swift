@@ -70,7 +70,7 @@ private final class PrintableReader: NSTextView {
 final class NeonInkTextView: NSTextView {
     weak var passageActions: PassageSelectionController?
     var isReadingMarkdown = true
-    var videoViews: [UUID: ReaderVideoView] = [:]
+    var videoViews: [Int: ReaderVideoView] = [:]
     var hasVideoCandidates = false
 
     /// Printing (including Save as PDF) must not depend on the folded viewport.
@@ -203,6 +203,7 @@ final class NeonInkTextView: NSTextView {
 
     var researchCovered = false {
         didSet {
+            if researchCovered { for view in videoViews.values { view.player?.pause() } }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
     }

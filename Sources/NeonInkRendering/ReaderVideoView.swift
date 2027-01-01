@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// Serve only this attachment, pinned to the descriptor validated by the library.
 /// AVFoundation requests ranges on a private serial queue, including after seeks.
 private final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
+    let queue = DispatchQueue(label: "app.neonink.video", qos: .userInitiated)
     let video: ReaderWikiAttachment.Video
     private lazy var file = video.library.openLocalAsset(video.path)
     let url = URL(string: "neonink-video://local/\(UUID().uuidString).mp4")!
@@ -20,29 +21,63 @@ private final class VideoLoader: NSObject, AVAssetResourceLoaderDelegate {
             info.contentLength = Int64(file.length)
             info.isByteRangeAccessSupported = true
         }
+        guard let data = request.dataRequest else {
+            request.finishLoading()
+            return true
+        }
+        let offset = Int(data.currentOffset)
+        let start = Int(data.requestedOffset)
+        guard start >= 0, offset >= start, offset <= file.length, data.requestedLength >= 0 else { return false }
+        let end = data.requestsAllDataToEndOfResource ? file.length : start + min(file.length - start, data.requestedLength)
+        respond(to: request, from: offset, through: end)
+        return true
+    }
+
+    /// Yield to seeks and cancellations between chunks, even for an open-ended request.
+    private func respond(to request: AVAssetResourceLoadingRequest, from offset: Int, through end: Int) {
+        guard !request.isCancelled, let file else { return }
         do {
-            if let data = request.dataRequest {
-                var offset = Int(data.currentOffset)
-                let start = Int(data.requestedOffset)
-                guard start >= 0, offset >= start, offset <= file.length, data.requestedLength >= 0 else { return false }
-                let end = data.requestsAllDataToEndOfResource ? file.length : start + min(file.length - start, data.requestedLength)
-                while offset < end {
-                    if request.isCancelled { return true }
-                    let next = offset + min(end - offset, 256 * 1024)
-                    data.respond(with: try file.read(offset..<next))
-                    offset = next
+            if offset < end {
+                let next = offset + min(end - offset, 256 * 1024)
+                request.dataRequest?.respond(with: try file.read(offset..<next))
+                if next < end {
+                    queue.async(execute: DispatchWorkItem { [weak self] in
+                        self?.respond(to: request, from: next, through: end)
+                    })
+                    return
                 }
             }
             request.finishLoading()
         } catch {
             request.finishLoading(with: error)
         }
-        return true
     }
 }
 
 package final class ReaderVideoView: AVPlayerView {
-    package var videoID: UUID { loader.video.id }
+    package func matches(_ video: ReaderWikiAttachment.Video) -> Bool {
+        let current = loader.video
+        return current.id == video.id || (current.stamp != nil && current.stamp == video.stamp &&
+            current.library == video.library && current.path == video.path && current.title == video.title)
+    }
+
+    package var showAttachment: (() -> Void)? {
+        didSet {
+            guard actionPopUpButtonMenu == nil else { return }
+            let menu = NSMenu()
+            let item = menu.addItem(withTitle: "Show Attachment Options…", action: #selector(openAttachment), keyEquivalent: "")
+            item.target = self
+            actionPopUpButtonMenu = menu
+        }
+    }
+
+    @objc private func openAttachment() { showAttachment?() }
+
+    override package func scrollWheel(with event: NSEvent) {
+        if let scroll = enclosingScrollView { scroll.scrollWheel(with: event) }
+        else { super.scrollWheel(with: event) }
+    }
+
     private let loader: VideoLoader
     private var observation: NSKeyValueObservation?
 
@@ -52,7 +87,7 @@ package final class ReaderVideoView: AVPlayerView {
         setAccessibilityLabel(video.title)
         controlsStyle = .inline
         let asset = AVURLAsset(url: loader.url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
-        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "app.neonink.video", qos: .userInitiated))
+        asset.resourceLoader.setDelegate(loader, queue: loader.queue)
         let item = AVPlayerItem(asset: asset)
         player = AVPlayer(playerItem: item)
         observation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in

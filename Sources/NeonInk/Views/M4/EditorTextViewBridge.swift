@@ -33,13 +33,22 @@ public final class MarkdownSourceTextView: NSTextView {
     var foldFilter: LiveFoldFilter?
 
     var videoViews: [Int: ReaderVideoView] = [:]
+    private var videoUpdatePending = false
+
+    @objc private func scheduleVideoUpdate() {
+        guard !videoUpdatePending, livePreview?.hasVideos == true || !videoViews.isEmpty else { return }
+        videoUpdatePending = true
+        DispatchQueue.main.async { [weak self] in
+            self?.videoUpdatePending = false
+            self?.updateVideos()
+        }
+    }
+
     var pendingPositionRestore: (() -> Void)?
 
     override public func layout() {
         super.layout()
-        if livePreview?.hasVideos == true || !videoViews.isEmpty {
-            DispatchQueue.main.async { [weak self] in self?.updateVideos() }
-        }
+        scheduleVideoUpdate()
         folding?.schedule()
         // SwiftUI can mount a zero-width editor for an entire run loop.
         // Wait for the real column width, then scroll outside the layout pass.
@@ -524,9 +533,18 @@ public final class MarkdownSourceTextView: NSTextView {
         dictationPreview?.close()
     }
 
+    private weak var videoClip: NSClipView?
+
     override public func viewDidMoveToWindow() {
         closeSuggestions()
         super.viewDidMoveToWindow()
+        if let videoClip { NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: videoClip) }
+        videoClip = window == nil ? nil : enclosingScrollView?.contentView
+        if let videoClip {
+            videoClip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(scheduleVideoUpdate), name: NSView.boundsDidChangeNotification, object: videoClip)
+        }
+        scheduleVideoUpdate()
         // AppKit can leave a mounted text view unregistered until its editable state changes.
         if window != nil { updateDragTypeRegistration() }
         scheduleFocusIfAttached()
@@ -589,6 +607,7 @@ public final class MarkdownSourceTextView: NSTextView {
     var researchCovered = false {
         didSet {
             if oldValue, !researchCovered { folding?.resumeSync() }
+            if researchCovered { for view in videoViews.values { view.player?.pause() } }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
             if oldValue != researchCovered { modelHint?.refresh() }
         }

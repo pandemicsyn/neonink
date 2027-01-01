@@ -34,12 +34,19 @@ import XCTest
         let video = try XCTUnwrap(editor.videoViews[offset])
         XCTAssertGreaterThan(video.frame.minY, editor.textContainerOrigin.y + 30)
         XCTAssertEqual(video.frame.width, 480)
-        editor.setSelectedRange(NSRange(location: offset + 2, length: 0))
+        XCTAssertEqual(video.accessibilityLabel(), "Reflections")
+        editor.insertText("New paragraph.\n\n", replacementRange: NSRange(location: 0, length: 0))
+        layout.ensureLayout(for: layout.documentRange)
+        editor.updateVideos()
+        let shifted = (editor.string as NSString).range(of: "![").location
+        XCTAssertGreaterThan(shifted, offset)
+        XCTAssertTrue(editor.videoViews[shifted] === video)
+        editor.setSelectedRange(NSRange(location: shifted + 2, length: 0))
         editor.livePreview?.selectionDidChange()
         layout.ensureLayout(for: layout.documentRange)
         editor.updateVideos()
         XCTAssertTrue(editor.videoViews.isEmpty)
-        XCTAssertEqual(editor.string, markdown)
+        XCTAssertEqual(editor.string, "New paragraph.\n\n" + markdown)
     }
 
     func testLocalMP4Playback() async throws {
@@ -57,7 +64,10 @@ import XCTest
         let doc = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: theme, contentWidth: 360, images: images)
         XCTAssertTrue(doc.attributedString.string.contains("File not found"))
         XCTAssertTrue(doc.attributedString.string.contains("Link"))
-        let parent = SelectableReaderView(renderedDocument: doc, sourceText: source, sourceRevision: nil, documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
+        func presentation(_ document: RenderedMarkdownDocument) -> SelectableReaderView {
+            SelectableReaderView(renderedDocument: document, sourceText: source, sourceRevision: nil, documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
+        }
+        let parent = presentation(doc)
         let coordinator = parent.makeCoordinator()
         let scroll = coordinator.makeScrollView()
         scroll.frame = NSRect(x: 0, y: 0, width: 400, height: 640)
@@ -85,6 +95,19 @@ import XCTest
         player.play()
         for _ in 0..<100 where player.currentTime().seconds <= 1 { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertGreaterThan(player.currentTime().seconds, 1)
+        let resized = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: theme, contentWidth: 300, images: images)
+        coordinator.applyViewUpdate(presentation(resized))
+        XCTAssertTrue(reader.videoViews[0] === first)
+        XCTAssertGreaterThan(player.currentTime().seconds, 1)
+        XCTAssertNotNil(first.actionPopUpButtonMenu)
+        reader.researchCovered = true
+        XCTAssertEqual(player.rate, 0)
+        reader.researchCovered = false
+        try Data("replacement".utf8).write(to: root.appendingPathComponent("Lake.MP4"), options: .atomic)
+        let replaced = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: theme, contentWidth: 300, images: images)
+        coordinator.applyViewUpdate(presentation(replaced))
+        XCTAssertNotNil(reader.videoViews[0])
+        XCTAssertFalse(reader.videoViews[0] === first)
         SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator)
         XCTAssertEqual(player.rate, 0)
         XCTAssertTrue(reader.videoViews.isEmpty)

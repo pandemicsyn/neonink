@@ -453,9 +453,10 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                     var video: ReaderWikiAttachment.Video?
                     if let path = display.videoPath {
                         let link = WikiLink.decode(sourcePath)
-                        let title = link?.caption ?? display.title
+                        let alt = link == nil ? (Markdown.Document(parsing: lineKey).child(at: 0)?.child(at: 0) as? Markdown.Image)?.plainText : nil
+                        let title = link?.caption ?? alt.flatMap { $0.isEmpty ? nil : $0 } ?? display.title
                         self?.hasVideos = true
-                        video = .init(library: resolver.context, path: path, title: title)
+                        video = .init(stamp: display.videoStamp, library: resolver.context, path: path, title: title)
                         image = video?.placeholder(link, width: 480)
                     } else if let cg = display.image {
                         let size = CGSize(width: cg.width, height: cg.height)

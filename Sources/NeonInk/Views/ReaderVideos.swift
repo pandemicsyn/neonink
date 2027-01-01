@@ -1,6 +1,22 @@
 import AppKit
 import NeonInkRendering
 
+@MainActor
+private func placeVideo(_ video: ReaderWikiAttachment.Video, at offset: Int, frame: CGRect,
+                        in parent: NSTextView, previous: inout [Int: ReaderVideoView]) -> ReaderVideoView {
+    // Prefer the same occurrence. An edit above the paragraph can shift its
+    // offset, so also match the underlying file and consume each player once.
+    let key = previous[offset]?.matches(video) == true ? offset :
+        previous.keys.filter { previous[$0]?.matches(video) == true }.min { abs($0 - offset) < abs($1 - offset) }
+    if let key, let view = previous.removeValue(forKey: key) {
+        if view.frame != frame { view.frame = frame }
+        return view
+    }
+    let view = ReaderVideoView(video: video, frame: frame)
+    parent.addSubview(view)
+    return view
+}
+
 extension NeonInkTextView {
     func removeVideos() {
         for view in videoViews.values {
@@ -19,7 +35,8 @@ extension NeonInkTextView {
         let viewport = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
         let glyphs = layoutManager.glyphRange(forBoundingRect: viewport, in: textContainer)
         let range = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-        var visible = Set<UUID>()
+        var previous = videoViews
+        videoViews.removeAll(keepingCapacity: true)
         textStorage.enumerateAttribute(.attachment, in: range) { value, span, _ in
             guard let attachment = value as? ReaderWikiAttachment, let video = attachment.video else { return }
             let glyph = layoutManager.glyphIndexForCharacter(at: span.location)
@@ -28,20 +45,15 @@ extension NeonInkTextView {
             let size = layoutManager.attachmentSize(forGlyphAt: glyph)
             let rect = NSRect(x: origin.x + line.minX + point.x, y: origin.y + line.minY + point.y - size.height, width: size.width, height: size.height)
             guard rect.intersects(self.visibleRect) else { return }
-            let key = video.id
-            visible.insert(key)
-            if let view = self.videoViews[key] {
-                view.frame = rect
-            } else {
-                let view = ReaderVideoView(video: video, frame: rect)
-                self.videoViews[key] = view
-                self.addSubview(view)
+            let view = placeVideo(video, at: span.location, frame: rect, in: self, previous: &previous)
+            self.videoViews[span.location] = view
+            if let url = textStorage.attribute(.link, at: span.location, effectiveRange: nil) as? URL {
+                view.showAttachment = { [weak self] in self?.onLinkTap?(url.absoluteString) }
             }
         }
-        for (key, view) in videoViews where !visible.contains(key) {
+        for view in previous.values {
             view.player?.pause()
             view.removeFromSuperview()
-            videoViews[key] = nil
         }
     }
 }
@@ -71,14 +83,7 @@ extension MarkdownSourceTextView {
                   let video = attachment.video else { return true }
             let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
             let rect = attachment.fittedBounds(frame).offsetBy(dx: origin.x + frame.minX, dy: origin.y + frame.minY)
-            if let view = previous[offset], view.videoID == video.id {
-                self.videoViews[offset] = previous.removeValue(forKey: offset)
-                if view.frame != rect { view.frame = rect }
-            } else {
-                let view = ReaderVideoView(video: video, frame: rect)
-                self.videoViews[offset] = view
-                self.addSubview(view)
-            }
+            self.videoViews[offset] = placeVideo(video, at: offset, frame: rect, in: self, previous: &previous)
             return true
         }
     }

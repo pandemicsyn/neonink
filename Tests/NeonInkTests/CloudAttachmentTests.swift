@@ -220,6 +220,9 @@ final class CloudAttachmentTests: XCTestCase {
             try Data().write(to: root.appendingPathComponent(name))
             let display = await images.display(MarkdownAttachment.href(for: name))
             XCTAssertNil(display?.videoPath)
+            let link = try XCTUnwrap(WikiLink.matches("![[\(name)]]").first)
+            let embedded = await WikiImages(context).display(link.href)
+            XCTAssertNil(embedded?.videoPath)
         }
     }
 

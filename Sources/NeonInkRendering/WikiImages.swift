@@ -32,6 +32,7 @@ struct AttachmentDisplay: Sendable {
     let title: String
     let href: String
     var videoPath: String?
+    var videoStamp: LocalAsset.PhotoStamp?
     var image: CGImage?
     var status: String?
 
@@ -240,6 +241,7 @@ public actor WikiImages {
         case .local:
             if path.lowercased().hasSuffix(".mp4") {
                 result.videoPath = path
+                result.videoStamp = context.openLocalAsset(path)?.photoStamp
             } else if preview, let data = context.file(path, readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
                       let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
                 result.image = LivePreviewMedia.thumbnail(source)
@@ -267,7 +269,8 @@ enum WikiImageLayout {
 
 package final class ReaderWikiAttachment: NSTextAttachment {
     package struct Video: Sendable {
-        package let id = UUID()
+        let id = UUID()
+        let stamp: LocalAsset.PhotoStamp?
         package let library: WikiLibrary
         package let path: String
         package let title: String
@@ -390,7 +393,7 @@ extension MarkdownDocumentRenderer {
             let attachment = ReaderWikiAttachment()
             if let path = display.videoPath, original?.destination == nil {
                 let title = link?.caption ?? label
-                let video = ReaderWikiAttachment.Video(library: images.context, path: path, title: title)
+                let video = ReaderWikiAttachment.Video(stamp: display.videoStamp, library: images.context, path: path, title: title)
                 let image = video.placeholder(link)
                 attachment.video = video
                 attachment.image = image
