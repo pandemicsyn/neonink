@@ -198,6 +198,34 @@ final class CloudAttachmentTests: XCTestCase {
         XCTAssertEqual(unavailable?.status, "File unavailable")
     }
 
+    func testVideoRequiresAnUnambiguousLocalMP4() async throws {
+        let (root, context) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for folder in ["A", "B"] {
+            let dir = root.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data().write(to: dir.appendingPathComponent("Clip.mp4"))
+        }
+        let images = WikiImages(context)
+        let wiki = try XCTUnwrap(WikiLink.matches("![[Clip.mp4]]").first)
+        let ambiguous = await images.display(wiki.href)
+        XCTAssertEqual(ambiguous?.status, "Choose a file")
+        XCTAssertNil(ambiguous?.videoPath)
+        let drive = ICloudDrive(metadata: { _ in ICloudMetadata(isUbiquitous: true, availability: .cloudOnly) },
+                                startDownload: { _ in XCTFail("Rendering a video must not download it") })
+        let cloud = await WikiImages(context, drive: drive).display(MarkdownAttachment.href(for: "A/Clip.mp4"))
+        XCTAssertEqual(cloud?.status, "Download")
+        XCTAssertNil(cloud?.videoPath)
+        for name in ["Clip.mov", "Clip.m4v"] {
+            try Data().write(to: root.appendingPathComponent(name))
+            let display = await images.display(MarkdownAttachment.href(for: name))
+            XCTAssertNil(display?.videoPath)
+            let link = try XCTUnwrap(WikiLink.matches("![[\(name)]]").first)
+            let embedded = await WikiImages(context).display(link.href)
+            XCTAssertNil(embedded?.videoPath)
+        }
+    }
+
     func testMarkdownImageSyntaxDecodesOnlyFilesThatMayBeImages() async throws {
         let (root, context) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

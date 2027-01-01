@@ -70,6 +70,8 @@ private final class PrintableReader: NSTextView {
 final class NeonInkTextView: NSTextView {
     weak var passageActions: PassageSelectionController?
     var isReadingMarkdown = true
+    var videoViews: [Int: ReaderVideoView] = [:]
+    var hasVideoCandidates = false
 
     /// Printing (including Save as PDF) must not depend on the folded viewport.
     func printableReader() -> NSTextView? {
@@ -201,6 +203,7 @@ final class NeonInkTextView: NSTextView {
 
     var researchCovered = false {
         didSet {
+            if researchCovered { for view in videoViews.values { view.player?.pause() } }
             if researchCovered, window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
     }
@@ -225,7 +228,7 @@ final class NeonInkTextView: NSTextView {
     }
 
     private func visibleAccessibleOverlays() -> [NSView] {
-        (accessibleOverlayViews + Array(foldButtons.values) + subviews.filter { $0 is ShowSectionButton }).filter { $0.superview === self && !$0.isHidden }
+        (accessibleOverlayViews + Array(foldButtons.values) + subviews.filter { $0 is ShowSectionButton || $0 is ReaderVideoView }).filter { $0.superview === self && !$0.isHidden }
     }
 
     /// Registering AppKit accessibility overrides can synchronously query the
@@ -430,6 +433,7 @@ struct SelectableReaderView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.textView?.removeVideos()
         coordinator.releaseReader()
         coordinator.detachMermaidController()
         coordinator.detachFromPassageController()
@@ -739,6 +743,7 @@ struct SelectableReaderView: NSViewRepresentable {
                     }
                 }
 
+                textView.hasVideoCandidates = !view.isSourceMode && displayedDocument?.hasEmbeddedFiles == true
                 if view.isSourceMode, let sourceText = view.sourceText {
                     let attr = MarkdownDocumentRenderer.makeSourceAttributedString(
                         text: sourceText,
@@ -846,6 +851,7 @@ struct SelectableReaderView: NSViewRepresentable {
             }
             syncMermaidDiagrams(view: view, effectiveRenderedDocument: displayedDocument)
             updateFoldButtons()
+            textView.updateVideos()
         }
 
         private func syncMermaidDiagrams(
@@ -923,6 +929,7 @@ struct SelectableReaderView: NSViewRepresentable {
                 MainActor.assumeIsolated {
                     self?.updateColumnInsets()
                     self?.updateFoldButtons()
+                    self?.textView?.updateVideos()
                 }
             }
             scrollView.contentView.postsFrameChangedNotifications = true
@@ -1450,7 +1457,7 @@ struct SelectableReaderView: NSViewRepresentable {
         }
 
         private func handleScrollBoundsChange() {
-            defer { mermaidController?.handleViewportChanged(); updateFoldButtons(scrolling: true) }
+            defer { mermaidController?.handleViewportChanged(); updateFoldButtons(scrolling: true); textView?.updateVideos() }
             guard !isApplyingProgrammaticUpdate, let bounds = scrollView?.contentView.bounds,
                   bounds.size == viewportSize else { return }
             // AppKit can snap a fractional origin to a pixel after layout.

@@ -707,6 +707,27 @@ final class LivePreviewMediaTests: XCTestCase {
         XCTAssertEqual(changes, 4)
     }
 
+    func testMP4UsesPlayerAwayFromCaretAndKeepsSourceEditable() async throws {
+        let root = try makeAutoCleaningTempDirectory(prefix: "LiveVideo")
+        try Data().write(to: root.appendingPathComponent("Lake.mp4"))
+        let library = LibraryRecord(displayName: "Clips", rootPath: root.path)
+        let context = WikiLibrary(library: library, source: DocumentID(libraryID: library.id, relativePath: "Trip.md"))
+        let media = LivePreviewMedia(document: root.appendingPathComponent("Trip.md"), libraryRoot: root, theme: .lightDefault)
+        media.wikiImages = WikiImages(context)
+        defer { media.detach() }
+        for line in ["![Lake](Lake.mp4)", "![[Lake.mp4|320]]"] {
+            let storage = NSTextStorage(string: line)
+            let range = NSRange(location: 0, length: storage.length)
+            try await waitForMedia {
+                let paragraph = media.paragraph(line, range: range, storage: storage, active: NSNotFound)
+                let attachment = paragraph?.attributedString.attribute(.attachment, at: 0, effectiveRange: nil) as? MediaAttachment
+                return media.hasVideos && attachment?.video?.path == "Lake.mp4"
+            }
+            XCTAssertNil(media.paragraph(line, range: range, storage: storage, active: 1))
+            XCTAssertEqual(storage.string, line)
+        }
+    }
+
     func testPlaceholderArrivalAndRemovalRefreshLiveWithoutDownloading() async throws {
         let root = try makeTempDirectory()
         let placeholder = root.appendingPathComponent(".Trail.png.icloud")
