@@ -32,10 +32,14 @@ public final class MarkdownSourceTextView: NSTextView {
     var folding: LiveFolding?
     var foldFilter: LiveFoldFilter?
 
+    var videoViews: [Int: ReaderVideoView] = [:]
     var pendingPositionRestore: (() -> Void)?
 
     override public func layout() {
         super.layout()
+        if livePreview?.hasVideos == true || !videoViews.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.updateVideos() }
+        }
         folding?.schedule()
         // SwiftUI can mount a zero-width editor for an entire run loop.
         // Wait for the real column width, then scroll outside the layout pass.

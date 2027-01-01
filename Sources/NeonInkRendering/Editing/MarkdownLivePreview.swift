@@ -27,6 +27,7 @@ public final class MarkdownLivePreview: NSObject, @MainActor NSTextContentStorag
     private var active = NSNotFound
     public weak var suggestionSpace: SuggestionSpace?
 
+    package var hasVideos: Bool { media.hasVideos }
     public var isLoadingMedia: Bool { media.isLoading }
     /// Excludes diagrams, which can take long enough that nobody should wait for them.
     public var isLoadingImages: Bool { media.isLoadingImages }

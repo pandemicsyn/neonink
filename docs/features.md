@@ -64,6 +64,7 @@ If Neon Ink can’t tell where the link belongs, choose **Copy** and paste it yo
 - If a link omits the extension and both the .md and .markdown files exist, choose the intended file before opening it.
 - Follow relative Markdown links and inspect references in **Backlinks** (`⌥⌘B`) in the local index. Each reference shows the surrounding passage or its heading. Identical mentions in one note are numbered in reading order. Select a reference to jump to that link, then use Back to return to your paragraph and restore the filter and selected reference in Backlinks. If the source changed or the rendered links don’t match the index, Neon Ink opens the source at the recorded heading when available and skips the highlight.
 - **Follow wiki links.** Click `[[Iceland]]` in Read or Command-click in Live. Use `[[Trips/Iceland#Route|Directions]]` to give a section a shorter label or `[[#Route]]` to stay in this note. Use a name from the note’s YAML `aliases` list once indexing finishes, or include `.md` or `.markdown` to specify a filename. For a relative path, start with `./` or `../`. When several paths match, use the arrow keys to choose a folder, then press Return to open or Escape to cancel. Plain links keep Read or Live. A heading in another note opens in Read. Press ⌘[ to return to your previous mode and passage. For an unavailable reference, retry or search the library’s text for the name without its file extension. The Backlinks panel shows the source heading and nearby text for unambiguous wiki references. [Agent tools](#agent-tools) can follow these backlinks too.
+- **Play a local MP4.** Put `![Walkthrough](clips/demo.mp4)` or `![[demo.mp4]]` on its own line in a note. Keep the video in the same library. In **Read** or **Live**, click Play to start. In Live, move the caret off the embed line to see the player. Use `![[demo.mp4|480]]` to set the width. In Read, scrolling the video completely out of view stops playback.
 - **Use embeds.** Put `![[Blue hour.png|480]]` on its own line for a 480-point preview, or use `480x320` to set both dimensions. Read and Live align the picture with the text and shrink it to fit a narrower column. Use `![[Blue hour.png|Northern lights over the ridge]]` to supply a description instead of a size. Click the image in Read or Command-click it in Live to see the filename, folder and actions. In Live you can also put the caret on the image line and press Option-Command-Return. Press Return to open a supported file like a PNG or PDF, or reveal a CSV in Finder. Escape closes the sheet. A section embed like `![[Iceland#Route]]` links to the original section. Comparisons keep the saved reference.
 - [Organize files and folders](#create-and-organize-files-and-folders), [open an Obsidian vault](#import-obsidian-vaults), [import from Bear](#import-from-bear) or [search by tag](#tags-and-smart-collections).
 - **Favorites.** Click the star beside the title or press ⌘D to keep a document handy. You can also right-click a document in the list and choose **Add to Favorites**, even before downloading it from iCloud. Choose **Favorites** in the sidebar to filter starred documents across libraries by name or path. Removing a star leaves the document open.
@@ -226,7 +227,7 @@ In a vault, **Read** hides paired `%% comments %%`. Switch to **Live** or **Sour
 
 Editing a paragraph leaves other properties, comments and plugin blocks in place. You can read fenced Dataview and Tasks queries as code. Neon Ink doesn’t run Obsidian plugins or templates.
 
-**Follow-up candidates.** Style callouts and highlights, preview embedded notes, sections and blocks in place and play local audio and video.
+**Follow-up candidates.** Style callouts and highlights, preview embedded notes, sections and blocks in place and play local audio.
 
 ### Import from Bear
 
@@ -366,6 +367,7 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 | Format | What you can do |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
+| MP4 | Inline playback in **Read** and **Live** |
 | HTML | [Isolated previews](#html-previews) for `.html` and `.htm` files |
 | Mermaid | [Inline diagrams with zoom and selectable source](#mermaid-diagrams) |
 | STL | [Local models with a thumbnail and a 3D viewer](#stl-models) |

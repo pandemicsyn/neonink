@@ -31,6 +31,7 @@ package enum AttachmentAction {
 struct AttachmentDisplay: Sendable {
     let title: String
     let href: String
+    var videoPath: String?
     var image: CGImage?
     var status: String?
 
@@ -207,7 +208,7 @@ public actor WikiImages {
             switch target {
             case .unavailable: return AttachmentDisplay(title: link.label, href: href, status: "File unavailable")
             case .missing:
-                guard link.isImage else { return nil }
+                guard link.isImage || link.path.lowercased().hasSuffix(".mp4") else { return nil }
                 return AttachmentDisplay(title: link.label, href: href, status: "File not found")
             case .ambiguous: return AttachmentDisplay(title: link.label, href: href, status: "Choose a file")
             case .unique(let resolved): path = resolved
@@ -237,8 +238,10 @@ public actor WikiImages {
             }
         case .unavailable: result.status = "File unavailable"
         case .local:
-            if preview, let data = context.file(path, readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
-               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
+            if path.lowercased().hasSuffix(".mp4") {
+                result.videoPath = path
+            } else if preview, let data = context.file(path, readLimit: LivePreviewMedia.maxImageFileBytes)?.data,
+                      let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) {
                 result.image = LivePreviewMedia.thumbnail(source)
             }
         }
@@ -262,9 +265,36 @@ enum WikiImageLayout {
     }
 }
 
-private final class ReaderWikiAttachment: NSTextAttachment {
+package final class ReaderWikiAttachment: NSTextAttachment {
+    package struct Video: Sendable {
+        package let id = UUID()
+        package let library: WikiLibrary
+        package let path: String
+        package let title: String
+
+        func placeholder(_ link: WikiLink?, width: CGFloat = 800) -> NSImage {
+            let natural = CGSize(width: width, height: width * 9 / 16)
+            let size = link?.displaySize(natural) ?? natural
+            let name = (path as NSString).lastPathComponent
+            let image = NSImage(size: size, flipped: false) { rect in
+                NSColor.controlBackgroundColor.setFill()
+                rect.fill()
+                let style = NSMutableParagraphStyle()
+                style.alignment = .center
+                style.lineBreakMode = .byTruncatingMiddle
+                let label = NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.linkColor, .paragraphStyle: style])
+                label.draw(in: CGRect(x: 0, y: rect.midY - 12, width: rect.width, height: 24))
+                return true
+            }
+            image.accessibilityDescription = title
+            return image
+        }
+    }
+
+    package fileprivate(set) var video: Video?
+
     /// TextKit can resize between debounced document renders.
-    override func attachmentBounds(
+    override package func attachmentBounds(
         for _: NSTextContainer?, proposedLineFragment line: CGRect, glyphPosition _: CGPoint, characterIndex _: Int
     ) -> CGRect {
         guard line.width > 0, line.width < bounds.width else { return bounds }
@@ -355,18 +385,29 @@ extension MarkdownDocumentRenderer {
                 continue
             }
             if let destination = original?.destination { attrs[.link] = destination }
-            guard let cg = display.image else {
+            let link = WikiLink.decode(href)
+            let label = text.attributedSubstring(from: range).string
+            let attachment = ReaderWikiAttachment()
+            if let path = display.videoPath, original?.destination == nil {
+                let title = link?.caption ?? label
+                let video = ReaderWikiAttachment.Video(library: images.context, path: path, title: title)
+                let image = video.placeholder(link)
+                attachment.video = video
+                attachment.image = image
+                attachment.bounds = WikiImageLayout.fit(image.size, width: width)
+                attrs[.toolTip] = title
+            } else if let cg = display.image {
+                let description = link?.imageDescription ?? label
+                let natural = CGSize(width: cg.width, height: cg.height)
+                let size = link?.displaySize(natural) ?? natural
+                attachment.image = NSImage(cgImage: cg, size: size)
+                attachment.image?.accessibilityDescription = description
+                attachment.bounds = WikiImageLayout.fit(size, width: width)
+                attrs[.toolTip] = original?.destination?.absoluteString ?? "Show attachment options for \(description)"
+            } else {
                 if let url = attrs[.link] as? URL { text.addAttribute(.link, value: url, range: range) }
                 continue
             }
-            let link = WikiLink.decode(href)
-            let description = link?.imageDescription ?? text.attributedSubstring(from: range).string
-            let natural = CGSize(width: cg.width, height: cg.height)
-            let size = link?.displaySize(natural) ?? natural
-            let attachment = ReaderWikiAttachment()
-            attachment.image = NSImage(cgImage: cg, size: size)
-            attachment.image?.accessibilityDescription = description
-            attachment.bounds = WikiImageLayout.fit(size, width: width)
             let string = text.mutableString
             let end = NSMaxRange(range)
             if range.location == 0 || string.character(at: range.location - 1) == 10,
@@ -377,7 +418,6 @@ extension MarkdownDocumentRenderer {
                 text.addAttribute(.paragraphStyle, value: style, range: string.paragraphRange(for: range))
                 attrs[.paragraphStyle] = style
             }
-            attrs[.toolTip] = original?.destination?.absoluteString ?? "Show attachment options for \(description)"
             attrs[.attachment] = attachment
             text.replaceCharacters(in: range, with: NSAttributedString(string: "\u{fffc}", attributes: attrs))
         }

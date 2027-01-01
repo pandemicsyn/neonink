@@ -78,7 +78,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     private var observedLines: [String] = []
     private weak var trackedStorage: NSTextStorage?
     private var storageGeneration: UInt64 = 0
-    private var actions: [String: String] = [:]
+    private(set) var hasVideos = false
+    private var actions: [String: (href: String, video: ReaderWikiAttachment.Video?)] = [:]
     private let images = NSCache<NSString, NSImage>()
 
     private(set) var indexCount = 0
@@ -115,6 +116,7 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         resetWikiImages()
         for line in observedLines { images.removeObject(forKey: RequestPayload.imageKey(line) as NSString) }
         actions.removeAll()
+        hasVideos = false
         observedLines.removeAll()
         failed.removeAll()
         pendingImageRanges.removeAll()
@@ -291,7 +293,8 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
         if continued { return Self.attachmentParagraph(line, range: range, attachment: nil) }
         let attachment = MediaAttachment()
         attachment.image = image
-        attachment.action = actions[cacheKey]
+        attachment.action = actions[cacheKey]?.href
+        attachment.video = actions[cacheKey]?.video
         if case .image(let path, _, _) = payload, let link = WikiLink.decode(path) {
             attachment.wiki = link
             if image.accessibilityDescription == nil { image.accessibilityDescription = link.imageDescription }
@@ -447,14 +450,21 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
                         image = nil
                         break
                     }
-                    if let cg = display.image {
+                    var video: ReaderWikiAttachment.Video?
+                    if let path = display.videoPath {
+                        let link = WikiLink.decode(sourcePath)
+                        let title = link?.caption ?? display.title
+                        self?.hasVideos = true
+                        video = .init(library: resolver.context, path: path, title: title)
+                        image = video?.placeholder(link, width: 480)
+                    } else if let cg = display.image {
                         let size = CGSize(width: cg.width, height: cg.height)
                         image = NSImage(cgImage: cg, size: WikiLink.decode(sourcePath)?.displaySize(size) ?? size)
                         image?.accessibilityDescription = WikiLink.decode(sourcePath)?.imageDescription ?? display.title
                     } else {
                         image = Self.actionImage(display.label)
                     }
-                    self?.actions[cacheKey] = display.href
+                    self?.actions[cacheKey] = (display.href, video)
                     break
                 }
                 await self?.observeImage(path: sourcePath, line: lineKey)
@@ -894,26 +904,32 @@ final class LivePreviewMedia: NSObject, @MainActor NSTextStorageDelegate {
     }
 }
 
-final class MediaAttachment: NSTextAttachment {
+package final class MediaAttachment: NSTextAttachment {
     var action: String?
     var wiki: WikiLink?
+    package var video: ReaderWikiAttachment.Video?
+
     private static let maxHeight: CGFloat = 360
     private static let fallbackWidth: CGFloat = 680
 
-    override func attachmentBounds(
+    override package func attachmentBounds(
         for attributes: [NSAttributedString.Key: Any],
         location: any NSTextLocation,
         textContainer: NSTextContainer?,
         proposedLineFragment line: CGRect,
         position: CGPoint
     ) -> CGRect {
+        fittedBounds(line)
+    }
+
+    package func fittedBounds(_ line: CGRect) -> CGRect {
         guard let size = image?.size,
               size.width.isFinite,
               size.height.isFinite,
               size.width > 0,
               size.height > 0 else { return .zero }
 
-        if wiki != nil, line.width.isFinite, line.width > 0 {
+        if wiki != nil || video != nil, line.width.isFinite, line.width > 0 {
             return WikiImageLayout.fit(size, width: line.width)
         }
 

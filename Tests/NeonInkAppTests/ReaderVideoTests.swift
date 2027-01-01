@@ -1,0 +1,92 @@
+import AVKit
+@testable import NeonInk
+@testable import NeonInkCore
+@testable import NeonInkRendering
+import XCTest
+
+@MainActor final class ReaderVideoTests: XCTestCase {
+    func testLivePlayerFollowsParagraphAndCaret() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryRecord(displayName: "Clips", rootPath: root.path)
+        let source = DocumentID(libraryID: library.id, relativePath: "Trip.md")
+        let context = WikiLibrary(library: library, source: source)
+        let demo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("demo/media/Neon-Ink-Lagoon.mp4")
+        try FileManager.default.copyItem(at: demo, to: root.appendingPathComponent("Lake.mp4"))
+        let editor = MarkdownSourceTextView.makeTextKit2Editor()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 520), styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = editor
+        defer { editor.livePreview?.detach(); window.contentView = nil }
+        let markdown = "# Reflections\n\nFrom the shore.\n\n![Reflections](Lake.mp4)\n\nEvening"
+        editor.string = markdown
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.setPresentation(.init(fileURL: root.appendingPathComponent("Trip.md"), libraryRoot: root, wiki: context), theme: AppearancePreferences.default.snapshot(for: .light))
+        let layout = try XCTUnwrap(editor.textLayoutManager)
+        for _ in 0..<100 where editor.videoViews.isEmpty {
+            layout.ensureLayout(for: layout.documentRange)
+            editor.layoutSubtreeIfNeeded()
+            editor.updateVideos()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let offset = (markdown as NSString).range(of: "![").location
+        let video = try XCTUnwrap(editor.videoViews[offset])
+        XCTAssertGreaterThan(video.frame.minY, editor.textContainerOrigin.y + 30)
+        XCTAssertEqual(video.frame.width, 480)
+        editor.setSelectedRange(NSRange(location: offset + 2, length: 0))
+        editor.livePreview?.selectionDidChange()
+        layout.ensureLayout(for: layout.documentRange)
+        editor.updateVideos()
+        XCTAssertTrue(editor.videoViews.isEmpty)
+        XCTAssertEqual(editor.string, markdown)
+    }
+
+    func testLocalMP4Playback() async throws {
+        _ = NSApplication.shared
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let demo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("demo/media/Neon-Ink-Lagoon.mp4")
+        try FileManager.default.copyItem(at: demo, to: root.appendingPathComponent("Lake.MP4"))
+        let source = "![Reflection](Lake.MP4)\n\n![[Lake.MP4|240]]\n\n[Link](Lake.MP4)\n\n![[Missing.mp4]]"
+        let (loaded, _) = try await renderMarkdown(source, in: root)
+        let library = LibraryRecord(id: loaded.id.libraryID, displayName: "Test", rootPath: root.path)
+        let theme = AppearancePreferences.default.snapshot(for: .light)
+        let images = WikiImages(WikiLibrary(library: library, source: loaded.id))
+        let doc = await MarkdownDocumentRenderer.render(document: try XCTUnwrap(loaded.parsedDocument), outline: [], snapshot: theme, contentWidth: 360, images: images)
+        XCTAssertTrue(doc.attributedString.string.contains("File not found"))
+        XCTAssertTrue(doc.attributedString.string.contains("Link"))
+        let parent = SelectableReaderView(renderedDocument: doc, sourceText: source, sourceRevision: nil, documentFormat: .markdown, isSourceMode: false, themeSnapshot: theme, findMatches: [], activeFindMatchIndex: 0, findRevision: 0, scrollTarget: nil, scrollRequestRevision: 0, onContentWidthChange: { _ in }, onReadingPositionChange: { _, _ in }, onLinkTap: { _ in })
+        let coordinator = parent.makeCoordinator()
+        let scroll = coordinator.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 400, height: 640)
+        let window = NSWindow(contentRect: scroll.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = scroll
+        defer { window.contentView = nil }
+        scroll.layoutSubtreeIfNeeded()
+        coordinator.applyViewUpdate(parent)
+        let reader = try XCTUnwrap(coordinator.textView)
+        let views = reader.videoViews.values.sorted { $0.frame.minY < $1.frame.minY }
+        XCTAssertEqual(views.count, 2)
+        let first = try XCTUnwrap(views.first)
+        XCTAssertGreaterThan(first.frame.width, 240)
+        XCTAssertLessThanOrEqual(first.frame.width, 360)
+        XCTAssertEqual(views.last?.frame.width, 240)
+        XCTAssertLessThan(first.frame.maxY, try XCTUnwrap(views.last?.frame.minY))
+        let player = try XCTUnwrap(first.player)
+        let item = try XCTUnwrap(player.currentItem)
+        for _ in 0..<200 where item.status == .unknown { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(item.status, .readyToPlay, String(describing: item.error))
+        XCTAssertEqual(player.rate, 0)
+        let sought = await player.seek(to: CMTime(seconds: 1, preferredTimescale: 600))
+        XCTAssertTrue(sought)
+        player.isMuted = true
+        player.play()
+        for _ in 0..<100 where player.currentTime().seconds <= 1 { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertGreaterThan(player.currentTime().seconds, 1)
+        SelectableReaderView.dismantleNSView(scroll, coordinator: coordinator)
+        XCTAssertEqual(player.rate, 0)
+        XCTAssertTrue(reader.videoViews.isEmpty)
+    }
+}
