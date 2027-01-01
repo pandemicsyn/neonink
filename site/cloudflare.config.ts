@@ -12,7 +12,7 @@ export default defineConfig({
 			RECIPIENTS: bindings.rateLimit({ namespace: '1002', simple: { limit: 1, period: 60 } }),
 		},
 		assets: {
-			runWorkerFirst: ['/api/onboarding/signup'],
+			runWorkerFirst: ['/api/onboarding/signup', '/*.mp4'],
 			htmlHandling: 'auto-trailing-slash',
 			notFoundHandling: '404-page',
 		},

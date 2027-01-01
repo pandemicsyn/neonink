@@ -71,7 +71,7 @@ stages the signed Sparkle feed after publication. It updates `public/_redirects`
 for stable releases and for betas before the first stable release. Keep both in every deploy. Check the public
 files against the release artifacts after deployment.
 
-`cloudflare.config.ts` defines the `neonink-site` Worker. `integrations/package-worker.mjs` packages the prerendered site and the standalone signup module for `cf deploy --prebuilt`. Static assets still serve the update feed, redirects and Starlight’s `404.html`. The domain's zone must be in the same Cloudflare account.
+`cloudflare.config.ts` defines the `neonink-site` Worker. `integrations/package-worker.mjs` packages the prerendered site and the standalone signup module for `cf deploy --prebuilt`. Static assets still serve the update feed, redirects and Starlight’s `404.html`. Requests for `.mp4` files go through the Worker, which answers the byte ranges that Safari on iPhone needs for playback and Chrome needs for seeking. The domain's zone must be in the same Cloudflare account.
 
 ### Optional email updates
 
