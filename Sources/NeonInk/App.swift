@@ -1228,10 +1228,6 @@ struct MainContentView: View {
                 presentSettings(tab: .privacy)
                 store.requestsPrivacySettings = false
             }
-            if store.requestsAppearanceSettings {
-                presentSettings(tab: .appearance)
-                store.requestsAppearanceSettings = false
-            }
             if let tab = coordinator.consumeInitialSettingsTabIfNeeded(initialSettingsTab) {
                 Task { @MainActor in
                     presentSettings(tab: tab)
@@ -1256,11 +1252,6 @@ struct MainContentView: View {
             guard requested else { return }
             store.requestsWritingSettings = false
             presentSettings(tab: .suggestions)
-        }
-        .onChange(of: store.requestsAppearanceSettings) { _, isPresented in
-            guard isPresented else { return }
-            presentSettings(tab: .appearance)
-            store.requestsAppearanceSettings = false
         }
     }
 

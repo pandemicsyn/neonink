@@ -249,16 +249,14 @@ struct SidebarView: View {
 
     private func footer(colors: ThemePaletteColors) -> some View {
         HStack(spacing: 0) {
-            Button {
-                store.requestsAppearanceSettings = true
-            } label: {
+            SettingsLink {
                 // Same columns as the rows above, without their space for a menu.
                 HStack(spacing: SidebarMetrics.nameSpacing) {
-                    Image(systemName: "paintpalette")
+                    Image(systemName: "gearshape")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(colors.mutedText.swiftUIColor)
                         .frame(width: SidebarMetrics.iconWidth)
-                    Text("Appearance")
+                    Text("Settings")
                         .font(.system(size: 13))
                         .foregroundStyle(colors.text.swiftUIColor)
                         .lineLimit(1)
@@ -268,9 +266,8 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Choose themes in Appearance")
-            .accessibilityLabel("Appearance")
-            .accessibilityHint("Choose light and dark themes or customize the palette")
+            .help("Open Settings (⌘,)")
+            .accessibilityLabel("Settings")
 
             Button {
                 store.quickOpen()
