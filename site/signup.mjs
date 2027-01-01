@@ -42,8 +42,33 @@ async function subscribe(env, email) {
 	return reply(result.ok ? 202 : 503);
 }
 
+// Static assets ignore Range. Safari on iPhone needs it to play video, and Chrome needs it to seek.
+async function video(request, env) {
+	const asset = await env.ASSETS.fetch(request);
+	if (asset.status !== 200) return asset;
+	const headers = new Headers(asset.headers);
+	headers.set('Accept-Ranges', 'bytes');
+	const [, first, last] = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('Range') ?? '') ?? [];
+	const validator = request.headers.get('If-Range');
+	const ignored = request.method !== 'GET' || !(first || last) || (first && last && Number(last) < Number(first))
+		|| (validator && validator !== headers.get('ETag'));
+	if (ignored) return new Response(asset.body, { headers });
+
+	const data = await asset.arrayBuffer();
+	const size = data.byteLength;
+	const start = first ? Number(first) : Math.max(0, size - Number(last));
+	const end = first && last ? Math.min(Number(last), size - 1) : size - 1;
+	if (start >= size) {
+		return new Response(null, { status: 416, headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${size}` } });
+	}
+	headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+	headers.set('Content-Length', String(end - start + 1));
+	return new Response(data.slice(start, end + 1), { status: 206, headers });
+}
+
 async function handle(request, env) {
 	const { pathname } = new URL(request.url);
+	if (pathname.endsWith('.mp4')) return video(request, env);
 	if (pathname !== '/api/onboarding/signup') return env.ASSETS.fetch(request);
 	if (request.method !== 'POST') return reply(405);
 	if (!env.RESEND_API_KEY) return reply(503);
