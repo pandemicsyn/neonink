@@ -493,7 +493,6 @@ public final class AppStore {
     }
 
     var requestsWritingSettings = false
-    var requestsAppearanceSettings = false
     public var availableUpdate: AvailableUpdateReminder?
     @ObservationIgnored public var onOpenAvailableUpdate: (@MainActor () -> Void)?
 
