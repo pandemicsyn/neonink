@@ -1,5 +1,17 @@
 # Release notes
 
+## 1.0 beta 22
+
+### Play MP4s inside your notes
+
+Watch a local video in **Read** or **Live**. Keep the MP4 in the same library as your note and put `![Walkthrough](clips/demo.mp4)` or `![[demo.mp4]]` on its own line. In Live, move the caret off that line to see the player.
+
+Click Play when you’re ready. You can resize the reader or edit the text above the video without losing your place.
+
+### Open Settings from the sidebar
+
+Look for the gear labeled **Settings** at the bottom of the sidebar.
+
 ## 1.0 beta 21
 
 ### Press Escape while you write
