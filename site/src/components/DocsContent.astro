@@ -1,0 +1,9 @@
+---
+import MarkdownContent from '@astrojs/starlight/components/MarkdownContent.astro';
+import DocsDirectory from './DocsDirectory.astro';
+import { PAGES } from '../docs-meta.mjs';
+
+const { id } = Astro.locals.starlightRoute.entry;
+const page = PAGES.find((entry) => entry.route === id);
+---
+{page && !page.source ? <DocsDirectory /> : <MarkdownContent><slot /></MarkdownContent>}

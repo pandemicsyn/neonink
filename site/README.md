@@ -8,12 +8,31 @@ The landing page lives in `src/pages/index.astro`. The guides below are generate
 
 | Site page | Source |
 | --- | --- |
-| `/overview/` | `README.md` |
+| `/docs/`, `/guides/`, `/compare/`, `/developers/` | [Page list](src/docs-meta.mjs) and [directory layout](src/components/DocsDirectory.astro) |
+| Individual guides, app setup, comparisons and technical references | [Guides](../docs/guides/), [agents](../docs/agents/), [comparisons](../docs/compare/) and [developers](../docs/developers/) |
+| `/markdown/` | [Writing Markdown for Neon Ink](../Sources/NeonInkDesktop/MarkdownGuide.md), also bundled with the app |
 | `/roadmap/` | `ROADMAP.md` |
-| `/install/`, `/releases/`, `/accessibility/`, `/features/`, `/themes/`, `/mcp/`, `/architecture/`, `/research/` | `docs/*.md` |
+| `/install/`, `/releases/`, `/accessibility/`, `/themes/`, `/mcp/`, `/architecture/`, `/research/` | `docs/*.md` |
 | `/research/reader-study` | `docs/reader-study.html` |
 
-Edit the originals, not the generated copies (they are gitignored). Repo-relative links are rewritten to site routes, and anything not published links to GitHub.
+Edit the originals. The generated copies are ignored by Git. Repo-relative links to published pages become site URLs. Other repository links go to GitHub. The README and [feature ideas](../docs/features.md) live on GitHub.
+
+### Add a guide
+
+1. Write one task in `docs/guides/<slug>.md` and register it in the appropriate group in [docs-meta.mjs](src/docs-meta.mjs). Use lowercase words separated by hyphens. The path after `docs/` determines the URL. A short label can differ from the search title.
+2. Follow [Copy and tone](../PRODUCT.md#copy-and-tone). Start with the action and name the control. Show what gets sent, changed or deleted before the step that does it. Put less common cases in `<details>`. Keep headings descriptive because site search gives them extra weight. The [editing guide](../docs/design/docs-site/voice.md) includes examples and research on common prose patterns.
+3. Link to related guides with relative Markdown paths. Keep the same paths in [release notes](../docs/releases.md). The [Mac app](../Sources/NeonInkCore/WhatsNewReleaseNotes.swift) and [update feed](../script/appcast.py) recognize new slugs in the four published folders. Update both if you add a new folder.
+4. Run `pnpm test` and `pnpm build`. The build follows links from the homepage, checks headings, titles and canonical URLs, and looks for each page in the sitemap and `llms.txt`. Check the built search results for the words a reader would type. Pagefind runs on the production build.
+
+### Add a comparison
+
+Pair a page in `docs/compare/` with a practical guide. Register the pair under `COMPARISONS` in [docs-meta.mjs](src/docs-meta.mjs). The directories use the app name, guide and one-sentence result from that entry. Link both articles to each other.
+
+Show a decision someone can make before downloading. Give a reason to keep using the other app. Cite its own help beside each claim, name the version of Neon Ink, and date the check. Show the result of a reproducible example with synthetic notes. Check price, device and sync details again when a relevant release ships. Keep the [research and examples](../docs/design/docs-site/comparisons.md) with the site design.
+
+### Reuse an example
+
+Only use a clip when the sequence matters. [GuideExample](src/components/GuideExample.astro) loads the tag and voice demos on request. Keep the steps readable without playing them. Include a description, local English captions and an entry for the source file in the [Site workflow](../.github/workflows/site.yml). The vault screenshots come from a pinned [pr-assets snapshot](src/pages/examples/%5Bshot%5D.png.ts) at build time. Fetch that branch before building a shallow clone.
 
 The homepage is a product page. Say what the app does and show it with real captures. Keep steps, shortcuts and settings in the guides. The voice section links to one clip from [10 days of demos](../demo/media/ten-days/README.md).
 
@@ -57,8 +76,8 @@ Run from `site/`:
 | --- | --- |
 | `pnpm install` | Install dependencies |
 | `pnpm dev` | Start the dev server at `localhost:4321`. Repo docs resync on save. |
-| `pnpm test` | Check Markdown links, theme choices and reader previews |
-| `pnpm build` | Build the static site to `dist/` |
+| `pnpm test` | Check guide metadata, content generation, themes, videos and Worker behavior |
+| `pnpm build` | Build and check the static site in `dist/` |
 | `pnpm preview` | Serve the built site locally |
 | `pnpm run deploy:dry-run` | Build and check the Worker without uploading |
 | `pnpm run deploy` | Build and deploy to Cloudflare (`pnpm deploy` is a pnpm built-in, so include `run`) |
@@ -83,8 +102,10 @@ Set `RESEND_API_KEY` in the GitHub `production` environment. The publish job bin
 
 ### Search indexing, `llms.txt` and zone redirects
 
+The What’s New panel in beta 23 and earlier opens `/features/` and `/overview/`. Two rules in `public/_redirects` send those copies of the app to the guide indexes. New release notes link directly to the relevant guide.
+
 - **Sitemap and `robots.txt`**: Starlight generates `/sitemap-index.xml` and `/sitemap-0.xml` (excluding `/audit/`). `public/_redirects` redirects `/sitemap.xml` to `/sitemap-index.xml` (301), and `public/robots.txt` declares crawl rules, disallows `/audit/`, and points crawlers to `https://neonink.app/sitemap-index.xml`.
-- **`llms.txt` and JSON-LD**: `src/pages/llms.txt.ts` builds `/llms.txt` from `src/docs-meta.mjs` and the current release in `public/_redirects`. `src/structured-data.mjs` supplies Schema.org JSON-LD (`WebSite` + `SoftwareApplication` on `/`, `TechArticle` + `BreadcrumbList` on docs pages).
+- **`llms.txt` and JSON-LD**: `src/pages/llms.txt.ts` builds `/llms.txt` from `src/docs-meta.mjs` and the current release in `public/_redirects`. `src/structured-data.mjs` supplies Schema.org JSON-LD (`WebSite` + `SoftwareApplication` on `/`, `CollectionPage` for directories, `Article` for comparisons and `TechArticle` for guides, each with a `BreadcrumbList`).
 - **HTTPS and `www` redirects**: Because `_redirects` does not support host- or scheme-level rules, handle canonical redirects in the Cloudflare `neonink.app` zone:
   1. Enable **Always Use HTTPS** (**SSL/TLS → Edge Certificates**) so `http://neonink.app/*` redirects to `https://neonink.app/*`.
   2. Add a proxied DNS record for `www` (for example `AAAA` `100::`, proxied) and a **Redirect Rule** matching `(http.host eq "www.neonink.app")` with a dynamic `301` target `concat("https://neonink.app", http.request.uri.path)` and **Preserve query string** enabled.
@@ -93,7 +114,7 @@ To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run 
 
 ### GitHub Actions publishing
 
-The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, `Sources/NeonInkCore/ThemeCatalog.swift`, `Sources/NeonInkDesktop/MarkdownGuide.md` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy --prebuilt`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
+The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, the featured demo clips, `Sources/NeonInkCore/ThemeCatalog.swift`, `Sources/NeonInkDesktop/MarkdownGuide.md` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy --prebuilt`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
 
 The publish job runs in the `production` GitHub environment, which only protected branches can use. In **Settings → Environments → production**, set the two required deployment secrets in addition to the signup secret above:
 

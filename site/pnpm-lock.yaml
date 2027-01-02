@@ -13,6 +13,9 @@ importers:
 
   .:
     dependencies:
+      '@astrojs/markdown-satteri':
+        specifier: ^0.5.1
+        version: 0.5.1
       '@astrojs/starlight':
         specifier: ^0.43.4
         version: 0.43.4(astro@7.5.3(@types/node@26.6.12)(yaml@2.9.1))(supports-color@10.2.2)
@@ -44,6 +47,9 @@ importers:
       cf:
         specifier: ^1.4.0
         version: 1.4.0(@types/node@26.6.12)
+      ultrahtml:
+        specifier: ^1.7.0
+        version: 1.7.0
 
 packages:
 

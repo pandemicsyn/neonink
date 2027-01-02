@@ -1,0 +1,91 @@
+---
+import Search from '@astrojs/starlight/components/Search.astro';
+import { breadcrumbs, groupFor, PROJECT, REPO_URL } from '../docs-meta.mjs';
+
+const { id } = Astro.locals.starlightRoute.entry;
+const group = groupFor(id);
+const trail = breadcrumbs(id);
+const sidebar = group && group !== PROJECT ? group : undefined;
+---
+<header class="guide-header"><slot name="header" /></header>
+<div class="guide-wrap guide-shell" data-doc={id}>
+	{id !== 'docs' && (
+		<div class="guide-tools print:hidden">
+			<nav aria-label="Breadcrumb">
+				{trail.length ? trail.map((item) => <a href={item.href}>{item.label}</a>) : <a href="/docs/">Docs home</a>}
+			</nav>
+			<Search />
+		</div>
+	)}
+	<div class:list={['guide-layout', { 'with-group': sidebar }]}>
+		{sidebar && (
+			<aside class="guide-siblings print:hidden">
+				<details open>
+					<summary>{sidebar.label}</summary>
+					<nav aria-label={sidebar.label}>
+						<h2>{sidebar.label}</h2>
+						{sidebar.pages.map(({ route, label, href }) => (
+							<a href={href} aria-current={route === id ? 'page' : undefined}>{label}</a>
+						))}
+					</nav>
+				</details>
+			</aside>
+		)}
+		<slot />
+	</div>
+	<footer class="guide-footer print:hidden">
+		<nav aria-label="More from Neon Ink">
+			{id !== 'docs' && id !== 'guides' && <a href="/guides/">All guides</a>}
+			<a href="/compare/">Compare</a>
+			<a href="/releases/">Release notes</a>
+			<a href="/roadmap/">Roadmap</a>
+			<a href="/developers/">Developers</a>
+			<a href={REPO_URL + '/blob/main/LICENSE'}>License</a>
+		</nav>
+	</footer>
+</div>
+
+<script>
+	// Starlight exposes the shortcut separately through aria-keyshortcuts.
+	const search = document.querySelector('site-search');
+	const trigger = search?.querySelector('button[data-open-modal]');
+	const label = trigger?.querySelector('span');
+	if (trigger && label) {
+		label.removeAttribute('aria-hidden');
+		trigger.querySelector('kbd')?.setAttribute('aria-hidden', 'true');
+		trigger.removeAttribute('aria-label');
+	}
+
+	// Pagefind mounts on idle. Give its field a name that survives typing.
+	const container = search?.querySelector('#starlight__search');
+	if (container) {
+		const labelField = () => {
+			const input = container.querySelector('input');
+			if (!input) return;
+			input.setAttribute('aria-label', 'Search Neon Ink guides');
+			if (container.closest('dialog[open]')) input.focus();
+			observer.disconnect();
+		};
+		const observer = new MutationObserver(labelField);
+		observer.observe(container, { childList: true, subtree: true });
+		labelField();
+	}
+
+	const group = document.querySelector<HTMLDetailsElement>('.guide-siblings details');
+	if (group) {
+		const narrow = matchMedia('(max-width: 55rem)');
+		const setLayout = () => { group.open = !narrow.matches; };
+		setLayout();
+		narrow.addEventListener('change', setLayout);
+	}
+
+	// Let keyboard readers scroll wide reference tables without adding a tab
+	// stop to tables that fit in the column.
+	const tables = new ResizeObserver((entries) => {
+		for (const { target } of entries) {
+			if (target.scrollWidth > target.clientWidth) target.setAttribute('tabindex', '0');
+			else target.removeAttribute('tabindex');
+		}
+	});
+	document.querySelectorAll('.sl-markdown-content table').forEach((table) => tables.observe(table));
+</script>

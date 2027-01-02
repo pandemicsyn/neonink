@@ -19,14 +19,14 @@ NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", NS)
 SU = "{" + NS + "}"
 
-# Keep in sync with site/integrations/repo-docs.mjs.
+# Keep in sync with site/src/docs-meta.mjs and WhatsNewReleaseNotes.swift.
 DOC_ROUTES = {
-    "README.md": "/overview/",
+    "README.md": "/docs/",
     "docs/install.md": "/install/",
+    "Sources/NeonInkDesktop/MarkdownGuide.md": "/markdown/",
     "docs/accessibility.md": "/accessibility/",
     "docs/releases.md": "/releases/",
     "ROADMAP.md": "/roadmap/",
-    "docs/features.md": "/features/",
     "docs/themes.md": "/themes/",
     "docs/mcp.md": "/mcp/",
     "docs/architecture.md": "/architecture/",
@@ -105,6 +105,9 @@ def rewrite_doc_links(markdown, source_path="docs/releases.md"):
         suffix = f"#{fragment}" if fragment else ""
         if repo_path in DOC_ROUTES:
             return f"[{label}]({SITE_URL}{DOC_ROUTES[repo_path]}{suffix})"
+        guide = re.fullmatch(r"docs/((?:guides|agents|compare|developers)/[a-z0-9-]+)\.md", repo_path)
+        if guide:
+            return f"[{label}]({SITE_URL}/{guide[1]}/{suffix})"
         return f"[{label}](https://github.com/{REPO}/blob/main/{repo_path}{suffix})"
 
     # Consume code spans with equal-length backtick runs before matching links.

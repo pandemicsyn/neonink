@@ -1,0 +1,87 @@
+---
+import { Image } from 'astro:assets';
+import inbox from '../assets/home/inbox.png';
+import { COMPARISONS, DEVELOPERS, getPage, GUIDE_GROUPS, groupFor } from '../docs-meta.mjs';
+
+const { id } = Astro.locals.starlightRoute.entry;
+const home = id === 'docs';
+const groups = home ? [
+	['guides/editor', 'guides/create-note', 'guides/dictate'],
+	['guides/find-notes', 'guides/tags', 'guides/icloud'],
+	['guides/recover-edits', 'guides/missing-request', 'agents/access'],
+].map((routes) => {
+	const pages = routes.map(getPage);
+	return { label: groupFor(pages[0]!.route)!.label, pages };
+}) : GUIDE_GROUPS;
+const migrations = COMPARISONS.pages.map((page) => ({ ...page, guide: getPage(page.guide) }));
+---
+{(home || id === 'guides') && (
+	<div class:list={{ 'guide-home': home }} data-pagefind-ignore>
+		{home && <>
+			<div class="guide-starts">
+				<a href="/guides/open-folder/">
+					<img src="/readers/daybreak.webp" alt="" width="1920" height="1239" />
+					<h2>
+						<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18" /></svg>
+						Open a folder
+					</h2>
+					<p>Read your Markdown notes where you keep them.</p>
+				</a>
+				<a href="/guides/review/">
+					<Image src={inbox} alt="" widths={[500, 760, 1050]} sizes="(min-width: 70rem) 32rem, 46vw" loading="eager" />
+					<h2>
+						<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm3 5h8m-8 4h5" /></svg>
+						Review an agent’s draft
+					</h2>
+					<p>Ask about a passage and check the revision.</p>
+				</a>
+			</div>
+			<section class="guide-migrate">
+				<h2>Bring your notes</h2>
+				{migrations.map(({ app, guide, href, result }) => (
+					<div>
+						<a href={guide.href}>{guide.label}</a>
+						<span>{result}</span>
+						<a href={href}>Compare with {app}</a>
+					</div>
+				))}
+			</section>
+		</>}
+		<div class:list={['guide-groups', { 'guide-all': !home }]}>
+			{groups.map(({ label, pages }) => (
+				<section>
+					<h2>{label}</h2>
+					{pages.map((page) => <a href={page.href}>{page.label}</a>)}
+				</section>
+			))}
+		</div>
+		{home && <nav class="guide-more" aria-label="More guides">
+			<a href="/guides/">All guides</a>
+			<a href="/mcp/">Connect an app</a>
+			<a href="/accessibility/">Keyboard and VoiceOver</a>
+		</nav>}
+	</div>
+)}
+{id === 'compare' && (
+	<div class="guide-index">
+		<p>Choose the app you use today. You can try Neon Ink with a few notes first.</p>
+		{migrations.map(({ href, title, description, guide }) => (
+			<section>
+				<h2><a href={href}>{title}</a></h2>
+				<p>{description}</p>
+				<a href={guide.href}>{guide.title}</a>
+			</section>
+		))}
+	</div>
+)}
+{id === 'developers' && (
+	<div class="guide-index">
+		<p>To connect a desktop app or choose which notes to share, start with <a href="/mcp/">Connect an app</a>.</p>
+		{DEVELOPERS.pages.map((page) => (
+			<section>
+				<h2><a href={page.href}>{page.title}</a></h2>
+				<p>{page.description}</p>
+			</section>
+		))}
+	</div>
+)}

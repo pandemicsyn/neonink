@@ -1,18 +1,14 @@
 import type { APIRoute } from 'astro';
 import release from '../data/generated/release.json';
-import { PAGES, REPO_URL } from '../docs-meta.mjs';
+import { GROUPS, PAGES, REPO_URL } from '../docs-meta.mjs';
 import { site } from '../social.mjs';
 
 export const prerender = true;
 
 export const GET: APIRoute = () => {
 	const version = release.version;
-	const orderedPages = [...PAGES].sort((a, b) => a.order - b.order);
-	const productPages = orderedPages.filter((page) => page.section === 'product');
-	const technicalPages = orderedPages.filter((page) => page.section === 'under-the-hood');
-
-	const formatPages = (pages: typeof orderedPages) =>
-		pages.map((page) => `- [${page.title}](${new URL(`/${page.route}/`, site).href}): ${page.description}`).join('\n');
+	const formatPages = (pages: typeof PAGES) =>
+		pages.map((page) => `- [${page.title}](${new URL(page.href, site).href}): ${page.description}`).join('\n');
 
 	const versionLine = version
 		? `Current download: Neon Ink ${version} for Apple silicon Macs running macOS 27 or later.`
@@ -45,14 +41,11 @@ export const GET: APIRoute = () => {
 		'',
 		'The server uses Streamable HTTP (MCP revision 2026-07-28) with bearer tokens in Keychain. For read_section and update_section, pass the section_id from the latest outline and omit expected_revision. Use move_document for a Markdown move or rename within one writable library. Preview with expected_revision, inspect link_changes and skipped_count, then include the returned preview_id and preview: false to commit.',
 		'',
-		'## Product documentation',
+		'## Documentation',
 		'',
-		formatPages(productPages),
+		formatPages(PAGES.filter((page) => !page.source)),
 		'',
-		'## Under the hood',
-		'',
-		formatPages(technicalPages),
-		'',
+		...GROUPS.flatMap(({ label, pages }) => [`## ${label}`, '', formatPages(pages), '']),
 		'## Links',
 		'',
 		`- [Homepage](${new URL('/', site).href}): Product overview, screenshots and theme previews`,

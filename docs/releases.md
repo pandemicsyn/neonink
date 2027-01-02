@@ -32,7 +32,7 @@ After you choose your writing tools during setup, you can sign up for occasional
 
 ### Find and add tags
 
-Choose [Browse tags](features.md#tags-and-smart-collections) in the sidebar to explore one library or all connected libraries. Search any part of a tag name or expand a tag like `#travel` to see branches like `#travel/iceland`.
+Choose [Browse tags](guides/tags.md) in the sidebar to explore one library or all connected libraries. Search any part of a tag name or expand a tag like `#travel` to see branches like `#travel/iceland`.
 
 In Live or Source, choose **Add tag** or type `#` in a paragraph to see matches from your library. Tag suggestions work on your Mac even with Autocomplete off. Press **⌘Z** to undo a tag you added.
 
@@ -48,15 +48,15 @@ Neon Ink skips unnecessary updates to folded sections as you scroll.
 
 ### Follow an answer back to your notes
 
-Press **⌘K** and type **?** to [ask about your notes](features.md#ask-my-notes). Choose the passages to send. Open a source to read it beside the conversation, then type or dictate a follow-up. Choose **Return** to go back to your original paragraph.
+Press **⌘K** and type **?** to [ask about your notes](guides/ask.md). Choose the passages to send. Open a source to read it beside the conversation, then type or dictate a follow-up. Choose **Return** to go back to your original paragraph.
 
-[Add an answer to another note](features.md#add-an-answer-to-another-note) with a link to the source and a photo already in your library. Check the addition before saving. You can save the steps as a command for next time.
+[Add an answer to another note](guides/ask.md#add-an-answer-to-another-note) with a link to the source and a photo already in your library. Check the addition before saving. You can save the steps as a command for next time.
 
 ### Work with Codex or Claude Code
 
-Choose [Use Agent…](features.md#work-with-an-agent) in Ask My Notes to let your agent search shared libraries and make changes in writable ones. It can also use its own tools and services outside Neon Ink. Check your sharing settings before sending. Stopping a request leaves saved changes in place.
+Choose [Use Agent…](guides/ask-agent.md) in Ask My Notes to let your agent search shared libraries and make changes in writable ones. It can also use its own tools and services outside Neon Ink. Check your sharing settings before sending. Stopping a request leaves saved changes in place.
 
-[Write by Voice](features.md#write-by-voice) turns spoken directions into Markdown edits. Turn on agent tools if you want it to consult other notes. In **Settings → Writing → Agent Instructions…**, you can edit and preview the instructions for conversations and voice edits separately.
+[Write by Voice](guides/write-by-voice.md) turns spoken directions into Markdown edits. Turn on agent tools if you want it to consult other notes. In **Settings → Writing → Agent Instructions…**, you can edit and preview the instructions for conversations and voice edits separately.
 
 ### New voice shortcuts
 
@@ -68,7 +68,7 @@ The default voice shortcut is now **⇧⌘M**. When Write by Voice is on, use **
 
 ### A little help choosing a model
 
-After you open your first folder, [writing setup](install.md#choose-your-models) explains what each tool does. Choose **Set up…** beside a tool. If you’re signed in or have added an OpenRouter key, you may see a suggested model. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
+After you open your first folder, [writing setup](guides/writing-tools.md) explains what each tool does. Choose **Set up…** beside a tool. If you’re signed in or have added an OpenRouter key, you may see a suggested model. Neon Ink looks for GPT-6 Luna with Codex first, then Sonnet with Claude Code, then DeepSeek Flash Latest with OpenRouter.
 
 You can pick a different model for each tool or skip setup. Only the tools you choose turn on when you save. Already using Neon Ink? Change your models anytime in **Settings → Writing**.
 
@@ -76,7 +76,7 @@ You can pick a different model for each tool or skip setup. Only the tools you c
 
 The welcome music fades as you move into writing setup. You can pause the northern lights on either screen.
 
-Add [Field Notes](install.md#try-quick-open-with-field-notes) alongside your own library during setup or later from **Help → Getting Started…**. The guided tour is gone. Open a sample note and press **⌘K** to try Quick Open for yourself.
+Add [Field Notes](guides/field-notes.md) alongside your own library during setup or later from **Help → Getting Started…**. The guided tour is gone. Open a sample note and press **⌘K** to try Quick Open for yourself.
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.18
 
@@ -94,13 +94,13 @@ The drop dims when access is paused. A dot means an update is ready. If you see 
 
 ### Do more from ⌘K
 
-Press **⌘K** to open [Quick Open](features.md#quick-open). Find a note and press → to preview it, copy a link or add a thought without leaving the note you’re writing. If you quit with an unfinished addition, Neon Ink asks what you’d like to do.
+Press **⌘K** to open [Quick Open](guides/find-notes.md). Find a note and press → to preview it, copy a link or add a thought without leaving the note you’re writing. If you quit with an unfinished addition, Neon Ink asks what you’d like to do.
 
 Try `#` to jump to a heading, `>writing` to open Writing settings or `>theme` to preview a different look. Select a few lines and type `>checklist` to turn them into tasks right on your Mac.
 
 ### Save a command for next time
 
-Select a passage, press **⌘K** and type `>saved`. Try [Clip to research](features.md#save-a-command-for-next-time) to collect quotes in one note with a link back to each source. Give the command a name and run it on a new passage whenever you like.
+Select a passage, press **⌘K** and type `>saved`. Try [Clip to research](guides/commands.md) to collect quotes in one note with a link back to each source. Give the command a name and run it on a new passage whenever you like.
 
 You can also dictate a recap and turn it into decisions and next steps. If you ask a model to format it from Quick Open, it receives the transcript and instructions. The open note stays out of that request.
 
@@ -108,11 +108,11 @@ You can also dictate a recap and turn it into decisions and next steps. If you a
 
 In **Settings → Writing**, set up **Questions and rewrites** and choose which libraries to search. Then try a question in Quick Open, like `? Which ferry did we choose?`. Press Return to find passages on your Mac.
 
-[Review the passages](features.md#ask-my-notes), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
+[Review the passages](guides/ask.md#choose-passages-yourself), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
 
 After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes.
 
-Beta 16 added the [Field Notes sample library](install.md#try-quick-open-with-field-notes) alongside your own notes. Its optional tour included a prepared answer you could read offline.
+Beta 16 added the [Field Notes sample library](guides/field-notes.md) alongside your own notes. Its optional tour included a prepared answer you could read offline.
 
 [Download Neon Ink for Mac](https://neonink.app/download) · Apple silicon · macOS 27 or later · Build 1100.0.16
 
@@ -120,7 +120,7 @@ Beta 16 added the [Field Notes sample library](install.md#try-quick-open-with-fi
 
 ### Organize notes with your agent
 
-Ask your agent to [move or rename a Markdown note](mcp.md#move-or-rename-a-note) in a library with **Read & Write** access. Preview the destination and link fixes before saving. Your comments, reading position and approval follow the note.
+Ask your agent to [move or rename a Markdown note](developers/tools.md#move-or-rename-a-note) in a library with **Read & Write** access. Preview the destination and link fixes before saving. Your comments, reading position and approval follow the note.
 
 Choose your app in **Settings → Agents** to [connect it](mcp.md#set-up-access). If an agent still shows the old tools after updating, reconnect it. In Claude Desktop’s row, choose **Manage… → Reconnect**.
 
@@ -128,17 +128,17 @@ Connected agents can no longer spend your Exa credits through Neon Ink. You can 
 
 ### Write with your voice
 
-Open a Markdown note in a library. Press **⌃⇧D** in Live or Source to [dictate on your Mac](features.md#dictate-in-a-note). Press it again to insert the text. You don’t need an AI provider.
+Open a Markdown note in a library. Press **⌃⇧D** in Live or Source to [dictate on your Mac](guides/dictate.md). Press it again to insert the text. You don’t need an AI provider.
 
-[Write by Voice](features.md#write-by-voice) starts off. Turn it on in **Settings → Writing** to use your dictation shortcut for voice edits. Try saying “Turn the packing list into checkboxes.” Press **⌃⇧E** to dictate locally. Turning Write by Voice off restores your usual shortcut to local dictation.
+[Write by Voice](guides/write-by-voice.md) starts off. Turn it on in **Settings → Writing** to use your dictation shortcut for voice edits. Try saying “Turn the packing list into checkboxes.” Press **⌃⇧E** to dictate locally. Turning Write by Voice off restores your usual shortcut to local dictation.
 
 **When you finish a voice edit**, your chosen provider receives your transcript, full note, selection, cursor position and editing instructions. Audio stays on your Mac. Voice editing works across your libraries, even where Autocomplete is off. Excluded notes stay out.
 
 ### Finish a sentence
 
-Turn on [Autocomplete](features.md#get-suggestions-while-you-write) in **Settings → Writing** and choose which libraries can send nearby text to your provider. Pause as you type, then press **Tab** to accept a suggestion or **Escape** to dismiss it.
+Turn on [Autocomplete](guides/autocomplete.md) in **Settings → Writing** and choose which libraries can send nearby text to your provider. Pause as you type, then press **Tab** to accept a suggestion or **Escape** to dismiss it.
 
-Open [Settings → Usage](features.md#check-usage-and-spending) to see writing activity and estimated spending. You can pause or clear your history at any time.
+Open [Settings → Usage](guides/usage.md) to see writing activity and estimated spending. You can pause or clear your history at any time.
 
 We also fixed a Live Preview issue that could move the cursor to the title when you clicked in the body of a note.
 
@@ -202,7 +202,7 @@ In Obsidian vaults, Read now follows your line break setting and hides `%% comme
 
 Try `has:task modified:7d` to find notes changed in the past week that still have unfinished tasks. Choose **Save Collection…** to keep the list in your sidebar. It updates as you check things off.
 
-You can also [rename or merge a tag](features.md#tags-and-smart-collections) and see which notes and collections will change before you save.
+You can also [rename or merge a tag](guides/tags.md#rename-or-merge-tags) and see which notes and collections will change before you save.
 
 ### Catch up on agent edits when you’re ready
 
@@ -228,7 +228,7 @@ If Neon Ink quits partway through a rename, it picks up where it left off. Your 
 
 ### Use Neon Ink from Terminal
 
-Install `neonink` in **Settings → Agents → Command Line**. You can [search notes, read comments and preview edits](mcp.md#use-the-command-line) with the same library permissions you give your agents.
+Install `neonink` in **Settings → Agents → Command Line**. You can [search notes, read comments and preview edits](developers/command-line.md) with the same library permissions you give your agents.
 
 **On your first launch after updating**, search results may be incomplete while Neon Ink rebuilds its index on your Mac. Your files stay where they are.
 
@@ -244,7 +244,7 @@ Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
 ### Start writing with ⌘N
 
-Press **⌘N** and Neon Ink creates `Untitled.md` in your folder right away. Type a title and press Return to start writing in Live Preview, or press Escape to keep the suggested name. Even a blank note stays in your folder. To finish a [new note from an earlier beta](features.md#create-and-organize-files-and-folders), choose **Resume Draft**. It stays private until you save it.
+Press **⌘N** and Neon Ink creates `Untitled.md` in your folder right away. Type a title and press Return to start writing in Live Preview, or press Escape to keep the suggested name. Even a blank note stays in your folder. To finish a [new note from an earlier beta](guides/create-note.md#finish-an-unfiled-note), choose **Resume Draft**. It stays private until you save it.
 
 ### Save as you go
 
@@ -252,7 +252,7 @@ Live Preview and Source save your edits automatically, including in files opened
 
 ### Cite a bullet and keep reading
 
-In Live Preview or Source, select a whole top-level bullet with one line of plain text, including its marker. Press **⌃⌘R** to [find sources](features.md#find-sources-for-a-passage). Choose **Read** to expand an excerpt, **Cite** to add a link or **Copy** to paste it yourself. You’ll see confirmation beside the source you chose. Choose **Collect** to keep it as a separate note.
+In Live Preview or Source, select a whole top-level bullet with one line of plain text, including its marker. Press **⌃⌘R** to [find sources](guides/cite.md). Choose **Read** to expand an excerpt, **Cite** to add a link or **Copy** to paste it yourself. You’ll see confirmation beside the source you chose. Choose **Collect** to keep it as a separate note.
 
 ### Choose where to use Exa
 
@@ -270,7 +270,7 @@ Select a passage and press **⌃⌘R**. Edit the search before sending it to Exa
 
 ### Save a web page alongside your notes
 
-Press **⌥⌘L** to open [Collect](features.md#collect-a-web-page). Paste a link and save it as a bookmark, or choose **Preview on My Mac** to keep an excerpt or article where permitted. Pick a folder and add tags. You can do all of this without an account or API key.
+Press **⌥⌘L** to open [Collect](guides/collect.md). Paste a link and save it as a bookmark, or choose **Preview on My Mac** to keep an excerpt or article where permitted. Pick a folder and add tags. You can do all of this without an account or API key.
 
 ### Choose who can use your Exa credits
 
@@ -306,7 +306,7 @@ Already using Neon Ink? Choose **Neon Ink → Check for Updates…**.
 
 ### Open just what you need from iCloud Drive
 
-Add a folder or an Obsidian vault in [iCloud Drive](features.md#icloud-drive). Press **⌘K** to find a note by name, even if it’s still in iCloud. Choose **Download & Open** to read it. You can download an embedded image or file right from the note. Browsing and searching leave the rest in iCloud. Text search covers files already on your Mac.
+Add a folder or an Obsidian vault in [iCloud Drive](guides/icloud.md). Press **⌘K** to find a note by name, even if it’s still in iCloud. Choose **Download & Open** to read it. You can download an embedded image or file right from the note. Browsing and searching leave the rest in iCloud. Text search covers files already on your Mac.
 
 ### Know where your notes will go
 
@@ -340,7 +340,7 @@ Browse nested tags, follow wiki links to a heading and preview embedded images. 
 
 ### Open just one file
 
-Choose **Open With → Neon Ink** in Finder to read or edit a Markdown file without adding its folder. In a library, click the note title to copy a link to the note or a heading. From Terminal, use the [command-line helper](features.md#link-to-a-markdown-note-or-heading) to jump straight to a section.
+Choose **Open With → Neon Ink** in Finder to read or edit a Markdown file without adding its folder. In a library, click the note title to copy a link to the note or a heading. From Terminal, use the [command-line helper](developers/command-line.md#open-a-file-or-heading) to jump straight to a section.
 
 ## 1.0 beta 4
 

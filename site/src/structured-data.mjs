@@ -1,5 +1,5 @@
 // @ts-check
-import { REPO_URL } from './docs-meta.mjs';
+import { breadcrumbs, getPage, REPO_URL } from './docs-meta.mjs';
 import { site } from './social.mjs';
 
 const SITE_URL = new URL('/', site).href;
@@ -85,18 +85,25 @@ export function landingJsonLd({ title, description, softwareVersion }) {
  */
 export function docJsonLd({ route, title, description, lastUpdated }) {
 	const url = new URL(`/${route}/`, site).href;
+	const directory = !getPage(route).source;
+	const comparison = route.startsWith('compare/');
+	const trail = [
+		{ label: 'Neon Ink', href: '/' },
+		...breadcrumbs(route),
+		{ label: title, href: url },
+	];
 	/** @type {Record<string, unknown>} */
 	const article = {
-		'@type': 'TechArticle',
-		'@id': `${url}#article`,
-		headline: title,
+		'@type': directory ? 'CollectionPage' : comparison ? 'Article' : 'TechArticle',
+		'@id': `${url}#${directory ? 'webpage' : 'article'}`,
+		[directory ? 'name' : 'headline']: title,
 		description,
 		url,
 		inLanguage: 'en',
 		image: IMAGE_URL,
 		isPartOf: { '@id': WEBSITE_ID },
 		about: { '@id': APP_ID },
-		author: AUTHOR,
+		author: comparison ? { '@type': 'Organization', name: 'Neon Ink', url: SITE_URL } : AUTHOR,
 	};
 	if (lastUpdated) article.dateModified = lastUpdated;
 
@@ -106,20 +113,12 @@ export function docJsonLd({ route, title, description, lastUpdated }) {
 			article,
 			{
 				'@type': 'BreadcrumbList',
-				itemListElement: [
-					{
-						'@type': 'ListItem',
-						position: 1,
-						name: 'Neon Ink',
-						item: SITE_URL,
-					},
-					{
-						'@type': 'ListItem',
-						position: 2,
-						name: title,
-						item: url,
-					},
-				],
+				itemListElement: trail.map(({ label, href }, index) => ({
+					'@type': 'ListItem',
+					position: index + 1,
+					name: label,
+					item: new URL(href, site).href,
+				})),
 			},
 		],
 	};

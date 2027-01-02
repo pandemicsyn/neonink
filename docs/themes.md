@@ -16,7 +16,7 @@ Light and dark themes share one gallery. Pick any card to apply it immediately, 
 
 **Extended palette** adds colors for headings, list markers and syntax highlighting. It starts on for both modes. **Manage Themes** (•••) → **Reset to Default Pair** restores Paper and Midnight with extended colors.
 
-For syntax highlighting in **Live** and **Read**, put a language name such as `typescript`, `swift` or `python` right after the opening three backticks. Live colors one line at a time, so multiline strings and comments can look different in Read. Very long lines stay plain in Live.
+[Highlight code](guides/editor.md#highlight-code) in Live and Read by naming the language in your Markdown.
 
 Under **App Icon**, pick a Dock icon independently or choose **Use Current Theme’s Icon** to copy the current theme’s icon once. Each built-in theme has a matching icon. Custom themes use their base theme’s icon. Finder always shows Neon.
 
@@ -39,5 +39,3 @@ Expand **Landscape** in the theme editor. **Automatic** picks colors from the re
 Choose **Export JSON…** from a theme’s menu to share it. Choose **Manage Themes → Import Theme…** to see a preview before saving. Neon Ink checks the file format and offers to rename duplicates. A theme contains color data only. It cannot run code or load external assets.
 
 Neon Ink exports **Automatic** landscapes in version 1 and **Handpicked** landscapes in version 2, which keeps all four colors you chose. You can import either version.
-
-See the [roadmap](../ROADMAP.md) for the first milestone and the [architecture](architecture.md) for rendering and caching.

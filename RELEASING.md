@@ -83,7 +83,7 @@ installation and libraries separate from the test profile.
    **Review**, choose **Comment**, ask “Where should I stand for the midnight
    shot?” and choose **Save for future sharing**. Select another sentence,
    choose **Note**, type a unique reminder and choose **Save Private Note**.
-   Run the [keyboard and VoiceOver checks](docs/accessibility.md#keyboard-and-voiceover)
+   Run the [keyboard and VoiceOver checks](docs/release-accessibility.md#keyboard-and-voiceover)
    using that shared thread. Discard test drafts without sending them.
 5. [Connect a test client](docs/mcp.md#set-up-access). Grant **Read & Write**
    only to **Field Notes**. Close the reader window and give the client this task.
@@ -102,7 +102,7 @@ installation and libraries separate from the test profile.
    check the added sentence and **Resolve** the thread. Confirm approval is still separate.
    Choose **Approve**, then edit and save the plan outside Neon Ink. Check that
    approval clears and the thread stays resolved. Use this edit for the
-   [appearance, resizing and motion checks](docs/accessibility.md#appearance-resizing-and-motion).
+   [appearance, resizing and motion checks](docs/release-accessibility.md#appearance-resizing-and-motion).
 7. Leave **Shoot-Plan.md** open, quit Neon Ink and launch it again from
    Applications. Check that the revised plan and diagram reopen, the thread
    stays resolved and the edit still needs approval. Switch the diagram to
@@ -118,7 +118,7 @@ find 'Field Notes' Journal -type f ! -name .DS_Store -exec shasum -a 256 {} + | 
 diff -u original.sha256 final.sha256
 ```
 
-[Revoke the test token](docs/mcp.md#control-or-stop-access) and confirm that
+[Revoke the test token](docs/guides/agent-connection.md#control-or-stop-access) and confirm that
 the client disconnects. Then [uninstall Neon Ink](docs/install.md#remove-neon-ink)
 and run the following check.
 An empty diff means the library files and their contents survived removal.

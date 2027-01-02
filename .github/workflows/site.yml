@@ -1,6 +1,6 @@
 name: Site
 
-# The site also reads the docs, one demo clip and the Mac theme catalog.
+# The site also reads the docs, demo clips and the Mac theme catalog.
 on:
   pull_request:
     paths: &site-inputs
@@ -9,6 +9,8 @@ on:
       - ROADMAP.md
       - docs/**
       - demo/media/ten-days/day-01/Write-by-Voice.mp4
+      - demo/media/ten-days/day-01/One-Voice-Two-Modes.mp4
+      - demo/media/ten-days/day-04/Nested-Tags.mp4
       - Sources/NeonInkCore/ThemeCatalog.swift
       - Sources/NeonInkDesktop/MarkdownGuide.md
       - .github/workflows/site.yml
