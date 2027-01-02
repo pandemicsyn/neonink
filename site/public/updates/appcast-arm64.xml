@@ -5,26 +5,20 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <title>Neon Ink</title>
     <sparkle:bundleIdentifier>app.neonink.NeonInk</sparkle:bundleIdentifier>
     <item>
-      <title>Neon Ink 1.0.0-beta.22</title>
-      <pubDate>Fri, 01 Jan 2027 21:14:51 GMT</pubDate>
-      <description sparkle:format="markdown">### Play MP4s inside your notes
+      <title>Neon Ink 1.0.0-beta.23</title>
+      <pubDate>Sat, 02 Jan 2027 06:41:02 GMT</pubDate>
+      <description sparkle:format="markdown">### Give your agent a Markdown guide
 
-Watch a local video in **Read** or **Live**. Keep the MP4 in the same library as your note and put `![Walkthrough](clips/demo.mp4)` or `![[demo.mp4]]` on its own line. In Live, move the caret off that line to see the player.
-
-Click Play when you’re ready. You can resize the reader or edit the text above the video without losing your place.
-
-### Open Settings from the sidebar
-
-Look for the gear labeled **Settings** at the bottom of the sidebar.</description>
-      <sparkle:version>1100.0.22</sparkle:version>
-      <sparkle:shortVersionString>1.0.0-beta.22</sparkle:shortVersionString>
+Agents can look up the Markdown your version of Neon Ink supports, from wiki links and tasks to Mermaid diagrams and inline MP4s. Run `neonink markdown` offline or ask a connected agent to use `get_markdown_guide`.</description>
+      <sparkle:version>1100.0.23</sparkle:version>
+      <sparkle:shortVersionString>1.0.0-beta.23</sparkle:shortVersionString>
       <sparkle:channel>beta</sparkle:channel>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
       <sparkle:fullReleaseNotesLink>https://neonink.app/releases/</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.22/NeonInk-1.0.0-beta.22-arm64.dmg" type="application/octet-stream" length="50914216" sparkle:edSignature="SXXzIyyhm/81nrEAIvdOzlRPb5cRn7zsW1JR1hTMN5wh3iIiiObIeAiG04reWzciD5SzSPglQ6uP5yqADAVsDQ=="></enclosure>
+      <enclosure url="https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.23/NeonInk-1.0.0-beta.23-arm64.dmg" type="application/octet-stream" length="50941353" sparkle:edSignature="BqBa0yYRjCX4cfmGvCoupfj/DGtc2JzMlv1CMZDq9jth/ZmdzLKpXYGPmIUM931wHAFaliRENLXogdPgIwe9BQ=="></enclosure>
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: hQKZlu2RhKevdL8twezYIXcpuS0glcjz2A3vm5ygpvNRbf7FetJerMqRDSqMxTZU8/5AlPZS6MkKNOG2bbLIAg==
-length: 1823
+edSignature: E+X+P9ZAZbUA3clAj/9gGrClr2Urs+7xU4k7Xo9rrwfjktcdu9q4skLSPKgcjZg7Gm9RnbRy6/C7SVJI+tD1Bw==
+length: 1593
 -->
