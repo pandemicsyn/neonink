@@ -23,8 +23,8 @@ importers:
         specifier: ^5.3.1
         version: 5.3.1
       '@fontsource/instrument-serif':
-        specifier: ^5.3.1
-        version: 5.3.1
+        specifier: ^6.0.0
+        version: 6.0.0
       astro:
         specifier: ^7.5.3
         version: 7.5.3(@types/node@26.6.12)(yaml@2.9.1)
@@ -395,8 +395,8 @@ packages:
   '@fontsource-variable/jetbrains-mono@5.3.1':
     resolution: {integrity: sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg==}
 
-  '@fontsource/instrument-serif@5.3.1':
-    resolution: {integrity: sha512-Z1xRLMeqGfl774ebhwMG7LeOjheQVb/y8vonL7stYirkT/tKA506JJr2Pa0gwHBaiYMMf6CN+cw9bpPhBKdhHQ==}
+  '@fontsource/instrument-serif@6.0.0':
+    resolution: {integrity: sha512-pUP1DxGYTtO3t8fmo7wSJwQa5wXtvyG+As1nTWqtwGuIdvfowd2TKgqTMiL7Vo3lKHsPr8bHi2vGLiCGhDBhXw==}
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -2355,7 +2355,7 @@ snapshots:
 
   '@fontsource-variable/jetbrains-mono@5.3.1': {}
 
-  '@fontsource/instrument-serif@5.3.1': {}
+  '@fontsource/instrument-serif@6.0.0': {}
 
   '@img/colour@1.1.0': {}
 
