@@ -31,14 +31,13 @@ If you see **Read only**, turn on **Choose passages myself** before your first q
 
 Open a cited passage to read it beside the answer. In a narrow window, choose **Show Conversation** to switch back. **Return** takes you to the note you started from.
 
-<details>
-<summary>Add an answer to another note</summary>
+## Add an answer to another note
 
-Ask about notes from one personal library. Under the answer, choose **Add to Note…** or **Choose Note and Photo…**. Check the destination in that library. You can include source links or a local photo. Photos stay on your Mac.
+1. Ask about notes from one personal library. Under the answer, choose **Add to Note…** or **Choose Note and Photo…**.
+2. Check the destination in that library. You can include source links or a local photo. Photos stay on your Mac.
+3. Compare **Preview** and **Markdown**. Choose **Add to Note**. Press **⌘Z** in the editor to undo the addition.
 
-Compare **Preview** and **Markdown** before choosing **Add to Note**. Press **⌘Z** in the editor to undo the addition. To reuse the steps, choose [Save as Command…](commands.md) before adding the entry. Each run starts a fresh conversation.
-
-</details>
+To reuse the steps, choose [Save as Command…](commands.md) before adding the entry. Each run starts a fresh conversation.
 
 <details>
 <summary>Resume or close a conversation</summary>

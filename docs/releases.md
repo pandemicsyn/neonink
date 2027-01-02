@@ -108,7 +108,7 @@ You can also dictate a recap and turn it into decisions and next steps. If you a
 
 In **Settings → Writing**, set up **Questions and rewrites** and choose which libraries to search. Then try a question in Quick Open, like `? Which ferry did we choose?`. Press Return to find passages on your Mac.
 
-[Review the passages](guides/ask.md), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
+[Review the passages](guides/ask.md#choose-passages-yourself), leave out anything you don’t want to share, then choose **Ask** to send your question and the selected text to your chosen service. Follow a source link to check the answer.
 
 After you choose your first folder, you can set up writing tools or skip them. Neon Ink checks whether you’re signed in to Claude Code or Codex without sending your notes.
 
