@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Neon Ink guides · Layout study</title>
+  <link rel="stylesheet" href="study.css">
+  <script defer src="study.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="folder-icon" viewBox="0 0 24 24">
+      <path d="M3 18V6a1.8 1.8 0 0 1 1.8-1.8h4.7l2.4 2.7h7.3A1.8 1.8 0 0 1 21 8.7V18a1.8 1.8 0 0 1-1.8 1.8H4.8A1.8 1.8 0 0 1 3 18Z"/><path d="M3 10h18"/>
+    </symbol>
+    <symbol id="review-icon" viewBox="0 0 24 24">
+      <path d="M5.5 4.5h13a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-5 3.2v-3.2h-.5A2.5 2.5 0 0 1 3 15V7a2.5 2.5 0 0 1 2.5-2.5Z"/><path d="M7.5 9.2h9M7.5 13h5.2"/>
+    </symbol>
+    <symbol id="find-icon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5.2 5.2"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.5 14.6A9 9 0 0 1 9.4 3.5a9 9 0 1 0 11.1 11.1Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4.3 4.3l2.1 2.1m11.2 11.2 2.1 2.1M4.3 19.7l2.1-2.1M17.6 6.4l2.1-2.1"/></symbol>
+    <symbol id="next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  </svg>
+  <a class="skip" href="#content">Skip to content</a>
+  <header>
+    <div class="bar wrap">
+      <a class="brand" href="#home" aria-label="Neon Ink home"><img alt="" width="30" height="30" src="../../../site/src/assets/logo.svg"><span>Neon Ink</span></a>
+      <nav aria-label="Site">
+        <a href="#home" id="docs-tab">Docs</a>
+        <a href="#compare" id="compare-tab">Compare</a>
+        <a href="#install" id="install-tab">Install</a>
+      </nav>
+      <button type="button" class="theme" aria-label="Switch to dark appearance" title="Switch to dark appearance" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#moon"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="wrap" id="content" tabindex="-1">
+    <div class="tools">
+      <a class="crumb" href="#all" hidden>All guides</a>
+      <div class="search" role="search" hidden>
+        <svg class="icon" aria-hidden="true"><use href="#find-icon"/></svg>
+        <input aria-label="Search the guides" aria-controls="matches" autocomplete="off" spellcheck="false" type="search" placeholder="Search the guides">
+        <kbd>⌘K</kbd>
+      </div>
+    </div>
+    <section id="matches" aria-label="Search results" hidden>
+      <h1>Search results</h1>
+      <h2 aria-live="polite" aria-atomic="true"></h2>
+      <ul></ul>
+      <button type="button">Clear search</button>
+    </section>
+    <div class="layout">
+      <aside hidden>
+        <details>
+          <summary>Guides</summary>
+          <nav aria-label="Related pages"></nav>
+        </details>
+      </aside>
+      <div class="pages">
+        <article id="home" data-path="/docs/">
+          <h1>Neon Ink guides</h1>
+          <div class="starts">
+            <a class="start" href="#folder">
+              <img src="../../../site/public/readers/daybreak.webp" alt="" width="1920" height="1239">
+              <h2><svg class="icon" aria-hidden="true"><use href="#folder-icon"/></svg>Open a folder<svg class="icon go" aria-hidden="true"><use href="#next"/></svg></h2>
+              <p>Read your Markdown notes where you keep them.</p>
+            </a>
+            <a class="start" href="#review">
+              <img src="../../../site/src/assets/home/inbox.png" alt="" width="1814" height="968">
+              <h2><svg class="icon" aria-hidden="true"><use href="#review-icon"/></svg>Review an agent’s draft<svg class="icon go" aria-hidden="true"><use href="#next"/></svg></h2>
+              <p>Ask about a passage and check the revision.</p>
+            </a>
+          </div>
+
+          <section class="bring">
+            <h2>Bring your notes</h2>
+            <div><a href="#bear">Import from Bear</a><span>Save copies in a new folder.</span><a href="#vs-bear">Compare with Bear</a></div>
+            <div><a href="#obsidian">Open an Obsidian vault</a><span>Edit the same files in both apps.</span><a href="#vs-obsidian">Compare with Obsidian</a></div>
+          </section>
+
+          <div class="topics">
+            <section>
+              <h2>Read and write</h2>
+              <a href="#editor">Choose Read, Live or Source</a>
+              <a href="#new">Create a note</a>
+              <a href="#dictate">Dictate on your Mac</a>
+            </section>
+            <section>
+              <h2>Find and organize</h2>
+              <a href="#find">Find a note or passage</a>
+              <a href="#tags">Browse tags</a>
+              <a href="#icloud">Open a note in iCloud Drive</a>
+            </section>
+            <section>
+              <h2>Fix a problem</h2>
+              <a href="#recover">Recover unsaved changes</a>
+              <a href="#request">Find a missing review request</a>
+              <a href="#access">Choose what agents can access</a>
+            </section>
+          </div>
+          <nav class="more" aria-label="More guides">
+            <a href="#all">All guides</a>
+            <a href="#connect">Connect an app</a>
+            <a href="https://neonink.app/accessibility/">Keyboard and VoiceOver</a>
+          </nav>
+        </article>
+
+        <article id="all" data-path="/guides/">
+          <h1>All guides</h1>
+          <div class="topics directory">
+            <section>
+              <h2>Start here</h2>
+              <a href="#install">Install Neon Ink on your Mac</a>
+              <a href="#folder">Open a folder</a>
+              <a href="#bear">Import notes from Bear</a>
+              <a href="#obsidian">Open an Obsidian vault</a>
+            </section>
+            <section>
+              <h2>Read and write</h2>
+              <a href="#editor">Choose Read, Live or Source</a>
+              <a href="#new">Create a note</a>
+              <a href="#dictate">Dictate on your Mac</a>
+              <a href="https://neonink.app/guides/ask/">Ask about your notes</a>
+              <a href="https://neonink.app/guides/collect/">Save a web page</a>
+            </section>
+            <section>
+              <h2>Find and organize</h2>
+              <a href="#find">Find a note or passage</a>
+              <a href="#tags">Browse tags</a>
+              <a href="#collections">Save a Smart Collection</a>
+              <a href="#icloud">Open a note in iCloud Drive</a>
+              <a href="https://neonink.app/guides/move/">Move or rename a note</a>
+            </section>
+            <section>
+              <h2>Review with agents</h2>
+              <a href="#review">Review an agent’s draft</a>
+              <a href="#access">Choose what agents can access</a>
+              <a href="#connect">Connect an app</a>
+              <a href="https://neonink.app/guides/comments/">Leave a shared comment</a>
+            </section>
+            <section>
+              <h2>Fix a problem</h2>
+              <a href="#recover">Recover unsaved changes</a>
+              <a href="#request">Find a missing review request</a>
+              <a href="https://neonink.app/guides/libraries/">Reconnect a folder</a>
+            </section>
+            <section>
+              <h2>Reference</h2>
+              <a href="https://neonink.app/accessibility/">Keyboard and VoiceOver</a>
+              <a href="https://neonink.app/themes/">Themes and reading preferences</a>
+              <a href="https://neonink.app/guides/formats/">Supported formats</a>
+              <a href="https://neonink.app/install/#privacy-and-updates">Privacy and updates</a>
+            </section>
+          </div>
+        </article>
+
+        <article id="install" data-path="/install/" data-terms="requirements download macos update setup">
+          <h1>Install Neon Ink on your Mac</h1>
+          <p>You’ll need a Mac with Apple silicon and macOS 27 or later. Check both in <strong>Apple menu → About This Mac</strong>.</p>
+          <ol>
+            <li><a href="https://neonink.app/download">Download Neon Ink for Mac</a>. You can <a href="https://neonink.app/install/#verify-the-download">verify the download</a> before opening it.</li>
+            <li>Open the disk image. Drag <strong>Neon Ink</strong> to <strong>Applications</strong> and eject the image.</li>
+            <li>Open <strong>Neon Ink</strong> from Applications. If macOS blocks the app, leave your security settings in place.</li>
+          </ol>
+          <p>To update an existing copy, choose <strong>Neon Ink → Check for Updates…</strong></p>
+          <details><summary>Remove Neon Ink</summary><p>Save your work and quit Neon Ink. In Finder, open Applications and move Neon Ink to the Trash. Your notes, app data and Keychain items stay on your Mac.</p></details>
+          <p class="related"><a href="#folder">Open a folder</a><a href="https://neonink.app/install/#privacy-and-updates">Privacy and updates</a></p>
+        </article>
+
+        <article id="folder" data-path="/guides/open-folder/" data-terms="add library folder finder markdown first launch sample field notes setup">
+          <h1>Open a folder</h1>
+          <p>In Neon Ink, a library is a folder on your Mac. Adding it leaves the files in place. Edits save to those same files.</p>
+          <ol>
+            <li>On first launch, click <strong>Choose Folder…</strong> If you’ve already opened Neon Ink, choose <strong>File → Add Library…</strong></li>
+            <li>Select the folder with your Markdown notes. You can skip the writing tools during setup. Agent access starts off.</li>
+            <li>Choose the library in the sidebar. Press <kbd>⌘K</kbd>, type part of a filename and press Return.</li>
+          </ol>
+          <figure>
+            <img src="../../../site/public/readers/daybreak.webp" alt="Field Notes selected in the sidebar. Aurora is open from the Iceland folder." width="1920" height="1239">
+            <figcaption>The path beneath the note’s title tells you which copy you opened.</figcaption>
+          </figure>
+          <details><summary>Try a sample first</summary><p>Choose <strong>Help → Getting Started…</strong> to add Field Notes. Press <kbd>⌘K</kbd> and look for <strong>Shoot-Plan</strong>. The built-in sample stays private.</p></details>
+          <p class="related"><a href="#new">Create a note</a><a href="#find">Find a note or passage</a></p>
+        </article>
+
+        <article id="bear" data-path="/guides/import-bear/" data-terms="import from bear notes backup bear2bk textbundle export migrate markdown tags attachments locked">
+          <h1>Import notes from Bear</h1>
+          <p>Neon Ink saves Markdown copies in a new folder. Your original backup or export stays untouched. Later edits in Bear won’t update the copies.</p>
+          <p>Each import can include up to 256 MiB in total, with up to 64 MiB per file inside the export. For a larger library, export smaller groups of notes. Each import needs a new folder.</p>
+          <ol>
+            <li>In Bear on your Mac, choose <strong>File → Backup Notes…</strong> You can also <a href="https://bear.app/faq/export-your-notes/">export a few notes</a> to try first.</li>
+            <li>In Neon Ink, choose <strong>File → Import from Bear…</strong> Click <strong>Choose Export…</strong> and select your <code>.bear2bk</code> backup, a TextBundle or a Markdown export. For Markdown with attachments, select the entire export folder.</li>
+            <li>Under <strong>Save in</strong>, choose a location outside the export and your existing libraries. Name a new folder.</li>
+            <li>Choose <strong>Preview</strong>. Look under <strong>New folder</strong> for the files you expect. Open <strong>Warnings</strong> for missing links and tags that will share a name. Review tags with emoji or symbols by hand.</li>
+          </ol>
+          <p class="notice"><strong>Neon Ink skips encrypted notes in a backup.</strong> <a href="https://bear.app/faq/backup-restore/">Bear keeps them encrypted</a>. Keep the originals in Bear. A plain Markdown copy won’t have Bear’s password protection.</p>
+          <p>Archived and trashed notes start out unchecked. If you change the export, choose <strong>Back</strong> and preview it again.</p>
+          <p>Choose <strong>Import</strong>. The new library opens with agent access off. Open one note to make sure its photo appears and its links work.</p>
+          <details><summary>My export is too large</summary><p>Each import can contain up to 20,000 entries. The Markdown text of one note can be up to 4 MiB. A single oversized attachment or note can still prevent a smaller batch from opening.</p></details>
+          <details><summary>The files are there, but the library didn’t open</summary><p>Check the new folder in Finder. Choose <strong>Retry Adding Library</strong> to open the existing copies.</p></details>
+          <details><summary>Neon Ink couldn’t save the list of imported notes</summary><p>Your notes are ready. Choose <strong>Try Again</strong> to save the list that matches each Bear note to its new file. This won’t copy your notes a second time.</p></details>
+          <p class="related"><a href="#tags">Browse tags</a><a href="#vs-bear">Compare Neon Ink and Bear</a></p>
+        </article>
+
+        <article id="obsidian" data-path="/guides/obsidian-vault/" data-terms="open obsidian vault import wiki links plugins dataview markdown folder">
+          <h1>Open an Obsidian vault</h1>
+          <p>Neon Ink opens your vault in place, so <strong>edits save to the same files you use in Obsidian.</strong> To try an edit first, open a copy of the folder.</p>
+          <ol>
+            <li>Choose <strong>File → Open Obsidian Vault…</strong></li>
+            <li>Select the vault and press Return to preview it. If two vaults have the same name, use the parent folder to tell them apart. Use <strong>Browse…</strong> if yours is missing.</li>
+            <li>Review the list of skipped folders and unavailable files, then choose <strong>Add Library</strong>. Your vault settings and agent permissions stay as they were.</li>
+          </ol>
+          <h2>Follow a wiki link</h2>
+          <p>After indexing, click a wiki link in <strong>Read</strong> or Command-click it in <strong>Live</strong>. Press <kbd>⌘[</kbd> to return. Dataview queries appear as code because Neon Ink doesn’t run Obsidian plugins.</p>
+          <p class="notice"><strong>Before sharing a vault</strong>, look in Source. Read hides <code>%% comments %%</code>, but the saved file still includes them. Agents with read access can see them.</p>
+          <details><summary>A file is unavailable</summary><p>Choose <strong>Show in Finder</strong>. Once you can open the file, choose <strong>Check Again</strong>. For a file in iCloud Drive, you can download it when you open it.</p></details>
+          <details><summary>The vault overlaps a library</summary><p>Expand <strong>Full paths</strong> to see both locations. If the vault is inside a library, look for its folder in the sidebar. Excluded folders stay excluded. If the vault contains a library, open that library or choose a separate folder.</p></details>
+          <p class="related"><a href="#vs-obsidian">Compare Neon Ink and Obsidian</a><a href="#access">Choose what agents can access</a></p>
+        </article>
+
+        <article id="editor" data-path="/guides/editor/" data-terms="live preview editing raw markdown modes read source">
+          <h1>Choose Read, Live or Source</h1>
+          <p>The menu in the reader toolbar shows the current mode. Choose a mode there to switch without leaving your note.</p>
+          <dl class="choices">
+            <dt>Read</dt><dd>Follow a link or select a passage to highlight it or leave a comment.</dd>
+            <dt>Live</dt><dd>Click a paragraph to edit its Markdown. The rest of the note stays formatted.</dd>
+            <dt>Source</dt><dd>See the Markdown for the entire file, including the markers for links and headings.</dd>
+          </dl>
+          <p>Live and Source save to the file as you type. Press <kbd>⌥⌘U</kbd> to switch between them. Press <kbd>⌘Return</kbd> to read the saved paragraph.</p>
+          <p class="related"><a href="#recover">Recover unsaved changes</a><a href="https://neonink.app/themes/">Change how your notes look</a></p>
+        </article>
+
+        <article id="new" data-path="/guides/create-note/" data-terms="new note create file save autosave untitled">
+          <h1>Create a note</h1>
+          <p>Neon Ink creates a Markdown file as soon as you choose <strong>New Note</strong>. Even a blank note stays in the folder until you move it to the Trash.</p>
+          <ol>
+            <li>Select a library or folder in the sidebar.</li>
+            <li>Choose <strong>File → New Note</strong> or press <kbd>⌘N</kbd>.</li>
+            <li>Type a filename and press Return. Press Escape to keep the suggested name.</li>
+          </ol>
+          <p>Start writing in Live. Neon Ink saves as you type. Other apps with access to the folder can see the saved file.</p>
+          <p class="related"><a href="#editor">Choose Read, Live or Source</a><a href="#dictate">Dictate on your Mac</a></p>
+        </article>
+
+        <article id="dictate" data-path="/guides/dictate/" data-terms="dictation speech voice microphone transcription local offline">
+          <h1>Dictate on your Mac</h1>
+          <p>Regular dictation turns speech into text on your Mac. You don’t need a writing service.</p>
+          <ol>
+            <li>Open a library note in <strong>Live</strong> or <strong>Source</strong>. Put the cursor where you want the words.</li>
+            <li>Choose <strong>Edit → Dictate on This Mac</strong>. Allow microphone access the first time. Wait for the timer, then speak.</li>
+            <li>Choose <strong>Insert</strong>. To cancel before inserting anything, press Escape.</li>
+          </ol>
+          <p>Press <kbd>⌘Z</kbd> to undo the dictation. Neon Ink discards the audio.</p>
+          <p class="notice"><strong>Check the shortcut.</strong> The default is <kbd>⇧⌘M</kbd>. If Write by Voice is on, use <kbd>⇧⌘V</kbd> for local dictation. Write by Voice sends your transcript, full note, selection, cursor position and instructions to your writing service.</p>
+          <details>
+            <summary>How does Write by Voice change the text?</summary>
+            <p>In this example, the speaker asks for a packing list and changes their mind about a lens. Dictation keeps both lens sizes in the transcript. Write by Voice puts just the 20 mm lens on the checklist.</p>
+            <p><a href="../../../demo/media/ten-days/day-01/One-Voice-Two-Modes.mp4">Compare the two results</a> · 12 seconds</p>
+          </details>
+          <p class="related"><a href="https://neonink.app/guides/write-by-voice/">How Write by Voice works</a></p>
+        </article>
+
+        <article id="find" data-path="/guides/find-notes/" data-terms="quick open search text filename filter names paths">
+          <h1>Find a note or passage</h1>
+          <h2>Find by filename with Quick Open</h2>
+          <p>Press <kbd>⌘K</kbd> and type part of the name or folder. Use the library and path to tell files apart, then press Return.</p>
+          <h2>Find words in a note</h2>
+          <dl class="choices">
+            <dt>Search text</dt><dd>For a phrase across notes, press <kbd>⌥⌘F</kbd>. Choose a library or <strong>All Libraries</strong>. Type <code>release pla</code> to find “release plan.”</dd>
+            <dt>Find</dt><dd>Press <kbd>⌘F</kbd> to find a word in the open note. To jump to a heading, press <kbd>⌘K</kbd> and type <code>#</code> followed by part of its name.</dd>
+          </dl>
+          <p>Text search skips notes stored only in iCloud. You can still find them by name in Quick Open.</p>
+          <p class="related"><a href="#icloud">Open a note in iCloud Drive</a><a href="#tags">Browse tags</a></p>
+        </article>
+
+        <article id="tags" data-path="/guides/tags/" data-terms="nested hashtags collections organize find">
+          <h1>Browse tags</h1>
+          <p>A note with two tags appears under both. You still have one file.</p>
+          <ol>
+            <li>Choose <strong>Browse tags</strong> in the sidebar.</li>
+            <li>Choose a library or <strong>All Libraries</strong>. Type part of a tag, or expand a branch such as <code>#travel</code>.</li>
+            <li>Select <code>#travel/iceland</code> to see matching notes, then open one.</li>
+          </ol>
+          <h2>Search by tag</h2>
+          <p>Press <kbd>⌥⌘F</kbd> and enter <code>tag:travel tag:photography</code> to find notes with both tags.</p>
+          <h2>Add a nested tag</h2>
+          <p>In Live or Source, type <code>#travel</code>. Use the down arrow to select <code>#travel/iceland</code> and press Return. If it’s your first time using this tag in the library, type the full name.</p>
+          <p><a href="../../../demo/media/ten-days/day-04/Nested-Tags.mp4">Watch a nested tag fill in</a> · 12 seconds</p>
+          <p class="related"><a href="#collections">Save a Smart Collection</a></p>
+        </article>
+
+        <article id="collections" data-path="/guides/collections/" data-terms="smart collections saved search filter tasks tags">
+          <h1>Save a Smart Collection</h1>
+          <p>Save a search to keep a list of notes with unfinished tasks. This example uses the tag <code>#travel/iceland</code>. You can use any tag in your notes.</p>
+          <ol>
+            <li>Open <strong>Search text</strong> with <kbd>⌥⌘F</kbd> and choose <strong>All Libraries</strong>.</li>
+            <li>Enter <code>tag:travel/iceland has:task</code>.</li>
+            <li>Choose <strong>Save Collection…</strong>, type <strong>Iceland to-dos</strong> and press Return.</li>
+          </ol>
+          <p>Choose <strong>Iceland to-dos</strong> in the sidebar to see the matching notes.</p>
+          <figure>
+            <img src="../../../site/src/assets/home/collection.png" alt="Iceland to-dos shows Camera bag with one task left, Pack the tripod." width="1360" height="950">
+            <figcaption>When you check off the last task, <strong>Pack the tripod</strong>, the note leaves the list. You can still find <strong>Camera bag</strong> in Field Notes.</figcaption>
+          </figure>
+          <p>Removing the collection leaves your notes and favorites alone.</p>
+          <p class="related"><a href="#tags">Browse tags</a><a href="https://neonink.app/guides/tags/">More search filters</a></p>
+        </article>
+
+        <article id="icloud" data-path="/guides/icloud/" data-terms="icloud drive download unavailable missing file offline">
+          <h1>Open a note in iCloud Drive</h1>
+          <p>macOS syncs your folder. A cloud with a down arrow means a file still needs to download.</p>
+          <ol>
+            <li>Press <kbd>⌘K</kbd> and type the note’s name.</li>
+            <li>Choose <strong>Download &amp; Open</strong>. Other notes can stay in iCloud.</li>
+            <li>To see an image that’s still in iCloud, choose <strong>Download</strong> beside it.</li>
+          </ol>
+          <p>Before going offline, select the folder in Finder and choose <strong>Keep Downloaded</strong>.</p>
+          <p class="related"><a href="#find">Find a note or passage</a></p>
+        </article>
+
+        <article id="recover" data-path="/guides/recover-edits/" data-terms="unsaved changes conflict save failure restore lost edits draft failed recovery saved file">
+          <h1>Recover unsaved changes</h1>
+          <p class="notice">If Neon Ink can’t keep a recovery copy, <strong>leave the editor open</strong>. Copy your text somewhere safe. Check the space on your Mac and press <kbd>⌘S</kbd> to try again.</p>
+          <h2>Restore changes from a recovery copy</h2>
+          <p>Choose <strong>Review Changes</strong>, then <strong>Restore Changes…</strong> in the editor. Restoring puts your text back in the editor. The saved file stays as it was until you edit or choose <strong>Save</strong>.</p>
+          <h2>Compare with Saved File</h2>
+          <ol>
+            <li>If another app saved first, choose <strong>Compare with Saved File</strong>. If you need more time, <strong>Later</strong> keeps your edits.</li>
+            <li>Compare <strong>Your changes</strong> and the <strong>Saved file</strong>. Choose <strong>Use Saved Change</strong> for each change you want to take from disk.</li>
+            <li>Read the result. Choose <strong>Save Changes to File</strong> to write it to disk.</li>
+          </ol>
+          <p class="related"><a href="#editor">Choose Read, Live or Source</a></p>
+        </article>
+
+        <article id="review" data-path="/guides/review/" data-terms="review an agent draft inbox requested changes resolve approve a revision rollback shared comment plan">
+          <h1>Review an agent’s draft</h1>
+          <p>Press <kbd>⇧⌘I</kbd> to open <strong>Inbox</strong> and choose the request. It stays there until you mark it reviewed.</p>
+          <p>For a first request, <a href="#connect">connect an app</a> and choose <a href="#access">Read &amp; Write</a> for a project library. All connected apps will have that access. Ask your agent to send a saved draft to your Inbox for review.</p>
+          <details><summary>Try a review with sample notes</summary><p>The built-in Field Notes sample stays private. Use the <a href="https://neonink.app/guides/sample-review/">downloadable review example</a> and share only the downloaded Field Notes library. Leave Journal off.</p></details>
+          <h2>Ask about a passage</h2>
+          <p>In <strong>Read</strong>, select a sentence and choose <strong>Comment</strong>. If you’re reading a plan for photographing the northern lights, you might ask, “What should I change if the lights blur together?”</p>
+          <p class="notice">Every connected app with access to the library can read the quote and your shared comment. Choose <strong>Note</strong> for a private thought.</p>
+          <p>Read the quote and choose <strong>Share with Agents</strong>. When access is off, <strong>Save for future sharing</strong> makes the comment available if you grant access later.</p>
+          <h2>Compare the revision</h2>
+          <p>Ask your agent to reply and update the plan. In <strong>Review</strong>, choose <strong>Compare with Review Version</strong>. Did the new advice answer your question?</p>
+          <dl class="choices">
+            <dt>Resolve</dt><dd>Close the comment thread.</dd>
+            <dt>Mark Reviewed</dt><dd>Remove the request from your Inbox.</dd>
+            <dt>Approve</dt><dd>Sign off on this saved revision. Only you can approve it. A later edit clears approval.</dd>
+          </dl>
+          <p class="related"><a href="#request">Find a missing review request</a><a href="#access">Choose what agents can access</a></p>
+        </article>
+
+        <article id="connect" data-path="/mcp/" data-terms="connect agent app codex claude desktop cursor mcp server plugin set up">
+          <h1>Connect an app</h1>
+          <p>Open <strong>Settings → Agents</strong>. Under <strong>Apps</strong>, choose <strong>Set Up…</strong> beside the app you use.</p>
+          <p class="notice">New libraries start with access off. Starting the server restores access to shared libraries for all connected apps. An app may send what it reads to its service. <a href="#access">Review your library settings</a> first.</p>
+          <h2>Connect Codex</h2>
+          <p>Choose <strong>Open in Codex</strong>. Review the plugin, then choose <strong>Connect</strong>. Keep Neon Ink running while you work.</p>
+          <h2>Claude Desktop</h2>
+          <p>Choose <strong>Connect</strong> or <strong>Start Server and Connect</strong>. Install the extension in Claude only if you started setup in Neon Ink. Read the <a href="https://neonink.app/agents/claude-desktop/#why-does-claude-show-a-warning">extension warning</a> before installing.</p>
+          <h2>Try the connection</h2>
+          <p>Ask, “Which libraries can you see through Neon Ink?” If you haven’t shared any, an empty list is the right answer.</p>
+          <p class="related"><a href="#access">Choose what agents can access</a><a href="https://neonink.app/agents/other-apps/">Claude Code, Cursor and other apps</a></p>
+        </article>
+
+        <article id="access" data-path="/agents/access/" data-terms="permissions private read only write share a folder mcp access pause settings agents">
+          <h1>Choose what agents can access</h1>
+          <p>Each library starts with access off. In <strong>Settings → Agents</strong>, you choose what all connected apps can do in each library.</p>
+          <h2>Share a folder</h2>
+          <p>Choose <strong>Manage…</strong> beside a library, then <strong>Preview files and comments</strong>. Use <strong>Exclusions…</strong> to leave files out. Choose a permission and review the change before you save.</p>
+          <dl class="choices">
+            <dt>Off</dt><dd>Neon Ink’s agent server hides the library.</dd>
+            <dt>Read Only</dt><dd>Agents can search and read saved notes and shared comments, including resolved threads.</dd>
+            <dt>Read &amp; Write</dt><dd>Agents can also save changes, move or rename Markdown notes, reply to comments and request a review.</dd>
+          </dl>
+          <p class="notice">These choices cover Neon Ink’s agent server. An agent with its own access to your files can still read or edit them. Autocomplete, Ask and Write by Voice can send note text to a service you choose. Manage those tools in <strong>Settings → Writing</strong>.</p>
+          <h2>Can an agent read my private notes?</h2>
+          <p>Keep your journal in its own library with access <strong>Off</strong>. In a shared file, agents can read the text you save. Private annotations you make with <strong>Note</strong> and unsaved edits stay outside the agent server.</p>
+          <h2>Pause or stop access</h2>
+          <p>Click the Neon Ink drop in the menu bar and choose <strong>Pause</strong>. Access stops until you resume or reopen Neon Ink. To keep the server off across launches, open <strong>Server Settings…</strong> and turn off <strong>Run the MCP server</strong>.</p>
+          <p>To stop sharing one library with every connected app, set it to <strong>Off</strong> in <strong>Settings → Agents</strong>.</p>
+          <p class="related"><a href="#connect">Connect an app</a><a href="#review">Review an agent’s draft</a></p>
+        </article>
+
+        <article id="request" data-path="/guides/missing-request/" data-terms="empty inbox missing request agent edits saved changes">
+          <h1>Find a missing review request</h1>
+          <p>An agent can save a change without requesting a review. Your own edits stay out of Inbox, too.</p>
+          <h2>If your Inbox is empty</h2>
+          <p>Press <kbd>⇧⌘R</kbd> to open <strong>Changes</strong> and look for the file.</p>
+          <ol>
+            <li>Check the library and filename. If you see the edit, ask your agent to request review of the saved revision through Neon Ink.</li>
+            <li>Press <kbd>⇧⌘I</kbd> to open <strong>Inbox</strong>. If you’ve already marked the request reviewed, choose <strong>Reviewed</strong>.</li>
+          </ol>
+          <p>To request review through Neon Ink, an agent needs <strong>Read &amp; Write</strong> access to the library.</p>
+          <details><summary>Get a request for every agent edit</summary><p>In the library’s agent access settings, turn on <strong>Send every agent edit to Inbox</strong>. This applies to changed saves through Neon Ink. An agent writing directly to disk still needs to request a review.</p></details>
+          <p class="related"><a href="#access">Choose what agents can access</a><a href="#review">Review an agent’s draft</a></p>
+        </article>
+
+        <article id="compare" data-path="/compare/" data-terms="switch alternatives compare mac">
+          <h1>Compare note apps on Mac</h1>
+          <p>Start with the app you use today.</p>
+          <section class="decision">
+            <h2><a href="#vs-bear">Neon Ink vs Bear Notes on Mac</a></h2>
+            <p>Importing makes a Markdown copy. A nested tag keeps its name, but two similar tags can become one.</p>
+            <a href="#bear">Import notes from Bear</a>
+          </section>
+          <section class="decision">
+            <h2><a href="#vs-obsidian">Neon Ink vs Obsidian on Mac</a></h2>
+            <p>Both apps can edit the same files. You can follow wiki links in Neon Ink and return to Obsidian to run a plugin query.</p>
+            <a href="#obsidian">Open an Obsidian vault</a>
+          </section>
+        </article>
+
+        <article id="vs-bear" data-path="/compare/bear/" data-terms="compare comparison alternative sync export tags">
+          <h1>Neon Ink vs Bear Notes on Mac</h1>
+          <p>If you start notes on your iPhone and finish them on your Mac, Bear Pro keeps them in sync. If you want Markdown files you can open in Finder, bring a copy of the project into Neon Ink. The originals stay in Bear.</p>
+          <p class="byline">Draft based on published help · <a href="https://neonink.app/releases/#10-beta-22">Neon Ink 1.0 beta 22</a> requires Apple silicon and macOS 27 or later.</p>
+          <div class="pairs">
+            <section><h2>Where do my notes live?</h2>
+              <p><strong>Bear</strong>Your notes live in the app’s database. You can export individual notes or make a backup.</p>
+              <p><strong>Neon Ink</strong>Each imported note becomes a Markdown file in a new folder. Later edits in either app stay separate.</p>
+            </section>
+            <section><h2>What if I work on two devices?</h2>
+              <p><strong>Bear</strong>Bear runs on Mac, iPhone and iPad. Bear Pro includes iCloud sync. <a href="https://bear.app/faq/bear-web-requirements-and-limitations/">Bear Web</a> is available on eligible Pro plans.</p>
+              <p><strong>Neon Ink</strong>Neon Ink runs on Mac. If you keep your Markdown files in iCloud Drive, macOS syncs the folder.</p>
+            </section>
+            <section><h2>Which notes can an agent see?</h2>
+              <p><strong>Bear</strong>On Mac, you can use tags to limit what the <a href="https://bear.app/faq/command-line-interface/">Claude Connector or MCP server</a> can see.</p>
+              <p><strong>Neon Ink</strong>Choose <a href="#access">access for each library</a>. All apps connected through Neon Ink share that choice. You can ask for a draft in Inbox and comment on a passage.</p>
+            </section>
+          </div>
+          <h2>Try one project first</h2>
+          <p>You can try an alternative editor with just a few notes. In Bear, <a href="https://bear.app/faq/export-your-notes/">export them as Markdown</a> for free. Open the export folder to edit those files directly. Choose <strong>Import from Bear…</strong> to preview tag and link changes and save a separate copy.</p>
+          <h2>Two tags can become one</h2>
+          <p>Compare the tags in this Markdown export with the ones in the new folder.</p>
+          <div class="specimen">
+            <div><strong>In the export</strong><code>#work/projects<br>#meeting notes#<br>#meeting-notes<br>#2026#</code></div>
+            <div><strong>In the copy</strong><code>#work/projects<br>#meeting-notes<br>#meeting-notes<br>#tag-2026</code></div>
+          </div>
+          <p>The nested tag stays the same. Neon Ink adds a prefix to the year and flags the two meeting tags in <strong>Warnings</strong> because they now share a name. To keep them distinct, rename one in Bear and export again.</p>
+          <p>Select the whole Markdown export folder so Neon Ink can find the attachments. It skips encrypted notes in backups.</p>
+          <p class="related"><a href="#bear">Import notes from Bear</a></p>
+          <p class="sources">Sources include <a href="https://bear.app/faq/where-are-bears-notes-located/">Bear’s storage guide</a>, <a href="https://bear.app/">Bear Pro and sync</a>, <a href="https://bear.app/faq/backup-restore/">Bear backups</a> and <a href="https://github.com/pandemicsyn/neonink/blob/ebda7149273fe69358b9d069f763a50e51b74a2c/Tests/NeonInkTests/BearImportTests.swift#L114-L125">Neon Ink’s tag conversion example</a>.</p>
+        </article>
+
+        <article id="vs-obsidian" data-path="/compare/obsidian/" data-terms="compare alternative comparison plugins dataview vault">
+          <h1>Neon Ink vs Obsidian on Mac</h1>
+          <p>You can open the same vault in both apps. Keep Obsidian for plugins you use every day. Try Neon Ink when you want to compare an agent’s revision with the draft you commented on.</p>
+          <p class="byline">Draft based on published help · <a href="https://neonink.app/releases/#10-beta-22">Neon Ink 1.0 beta 22</a> requires Apple silicon and macOS 27 or later.</p>
+          <div class="pairs">
+            <section><h2>Which files change?</h2>
+              <p><strong>Obsidian</strong>Your vault is a folder of Markdown files. Obsidian picks up changes made by other editors.</p>
+              <p><strong>Neon Ink</strong>Opening the vault leaves the files in place. Live and Source save to those same files. Use a copy for a trial edit.</p>
+            </section>
+            <section><h2>What happens to plugins?</h2>
+              <p><strong>Obsidian</strong>You can install and enable community plugins to work with your notes.</p>
+              <p><strong>Neon Ink</strong>A fenced Dataview query appears as code. You’ll need Obsidian and the plugin to run it.</p>
+            </section>
+            <section><h2>How can I work with an agent?</h2>
+              <p><strong>Obsidian</strong>Agents can use <a href="https://obsidian.md/cli">Obsidian’s command-line tool</a> to find and edit notes in your vault.</p>
+              <p><strong>Neon Ink</strong>Ask for a review in Inbox. Compare the revision with the draft you commented on. Your approval applies to that saved version.</p>
+            </section>
+          </div>
+          <h2>What a vault note looks like</h2>
+          <div class="specimen">
+            <div><strong>Source</strong><code>Meet at [[West Pier]].<br>%% Check the tide. %%</code></div>
+            <div><strong>Read in Neon Ink</strong><span>Meet at <u>West Pier</u>.</span></div>
+          </div>
+          <p>After indexing, you can follow the link to West Pier. Read hides the comment, but it stays in the file. It can appear in search and revision comparisons, and agents with access can read it.</p>
+          <h2>Try one note first</h2>
+          <p>To try an alternative editor without adding your vault, choose <strong>File → Open…</strong> in Neon Ink and select one Markdown file. When you edit the note, changes still save to that file.</p>
+          <p>If you also need to write on Windows, Linux, iOS or Android, Obsidian has apps for those devices.</p>
+          <p class="related"><a href="#obsidian">Open an Obsidian vault</a><a href="#review">Review an agent’s draft</a></p>
+          <p class="sources">Sources include Obsidian’s guides to <a href="https://obsidian.md/help/data-storage">data storage</a> and <a href="https://obsidian.md/help/community-plugins">community plugins</a>, its <a href="https://obsidian.md/download">list of supported platforms</a> and <a href="https://neonink.app/guides/obsidian-vault/">Neon Ink’s vault guide</a>.</p>
+        </article>
+      </div>
+    </div>
+  </main>
+  <footer class="wrap">
+    <nav aria-label="More from Neon Ink">
+      <a href="https://neonink.app/releases/">Release notes</a>
+      <a href="https://neonink.app/roadmap/">Roadmap</a>
+      <a href="https://neonink.app/architecture/">Developers</a>
+      <a href="https://github.com/pandemicsyn/neonink/blob/main/LICENSE">License</a>
+    </nav>
+    <p>Layout study. Search covers these sample pages. Links marked ↗ open published resources.</p>
+  </footer>
+</body>
+</html>
