@@ -15,6 +15,12 @@ public enum MCPToolCatalog {
 
     public static func tools(limits: MCPInputLimits = .default) -> [MCP.Tool] {
         [
+            MCP.Tool(
+                name: MCPToolName.getMarkdownGuide.rawValue,
+                description: "Get this app’s Markdown authoring guide before writing notes. Includes examples for links, tags, tables, Mermaid, images and inline MP4 playback in Read and Live. Returns markdown without reading any library.",
+                inputSchema: objectSchema(properties: [:], required: []),
+                annotations: readOnly
+            ),
             listLibrariesTool(),
             listDocumentsTool(limits: limits),
             listTagsTool(limits: limits),

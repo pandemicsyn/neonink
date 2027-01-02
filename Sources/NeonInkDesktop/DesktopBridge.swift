@@ -202,6 +202,7 @@ public actor DesktopBridge {
             let result: Object = [
                 "protocolVersion": Self.handshakes.contains(requested) ? requested : Self.handshakes[0],
                 "serverInfo": ["name": "Neon Ink", "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1"],
+                "instructions": MarkdownGuide.instructions,
                 "capabilities": capabilities
             ]
             return emit(["jsonrpc": "2.0", "id": raw, "result": result])

@@ -10,6 +10,7 @@ on:
       - docs/**
       - demo/media/ten-days/day-01/Write-by-Voice.mp4
       - Sources/NeonInkCore/ThemeCatalog.swift
+      - Sources/NeonInkDesktop/MarkdownGuide.md
       - .github/workflows/site.yml
   push:
     branches: [main]

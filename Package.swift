@@ -30,7 +30,7 @@ let package = Package(
     targets: [
         .target(name: "NeonInkDocuments"),
         .target(name: "NeonInkLinks", dependencies: ["NeonInkDocuments"]),
-        .target(name: "NeonInkDesktop", dependencies: ["NeonInkDocuments"]),
+        .target(name: "NeonInkDesktop", dependencies: ["NeonInkDocuments"], resources: [.embedInCode("MarkdownGuide.md")]),
         .executableTarget(name: "NeonInkCLI", dependencies: ["NeonInkLinks", "NeonInkDesktop"]),
         .target(
             name: "NeonInkCore",

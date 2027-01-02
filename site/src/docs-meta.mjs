@@ -88,13 +88,21 @@ export const PAGES = [
 		order: 8,
 	},
 	{
+		source: 'Sources/NeonInkDesktop/MarkdownGuide.md',
+		route: 'markdown',
+		section: 'product',
+		title: 'Writing Markdown for Neon Ink',
+		description: 'Find supported Markdown syntax, wiki links, tags, tables, Mermaid diagrams, images and inline MP4 examples for Read and Live.',
+		order: 9,
+	},
+	{
 		source: 'docs/architecture.md',
 		route: 'architecture',
 		section: 'under-the-hood',
 		title: 'How Neon Ink works',
 		description:
 			'How Neon Ink saves edits, indexes your files and handles access to notes through the local MCP server.',
-		order: 9,
+		order: 10,
 	},
 	{
 		source: 'docs/research.md',
@@ -102,7 +110,7 @@ export const PAGES = [
 		section: 'under-the-hood',
 		title: 'Markdown reader benchmarks',
 		description: 'How we tested Markdown rendering and scrolling in large files on the Mac.',
-		order: 10,
+		order: 11,
 	},
 ];
 

@@ -1,6 +1,7 @@
 import Foundation
 import MCP
 import NeonInkCore
+import NeonInkDesktop
 
 /// Registers Neon Ink's MCP tools and subscribable library resource on an official Swift MCP SDK `Server`,
 /// configured strictly for the latest stateless MCP protocol revision (`2026-07-28`).
@@ -135,6 +136,9 @@ enum NeonInkMCPTools {
         limits: MCPInputLimits
     ) async throws -> MCP.CallTool.Result {
         switch tool {
+        case .getMarkdownGuide:
+            return try makeToolSuccessResult(["markdown": MarkdownGuide.text])
+
         case .listLibraries:
             let response = try await handler.listLibraries(MCPListLibrariesRequest())
             return try makeToolSuccessResult(response)

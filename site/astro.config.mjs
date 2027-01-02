@@ -42,6 +42,7 @@ export default defineConfig({
 						{ label: 'Themes', slug: 'themes' },
 						{ label: 'Release notes', slug: 'releases' },
 						{ label: 'Roadmap', slug: 'roadmap' },
+						{ label: 'Writing Markdown', slug: 'markdown' },
 						{ label: 'Feature catalog', slug: 'features' },
 					],
 				},
