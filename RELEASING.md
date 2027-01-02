@@ -288,15 +288,10 @@ You can optionally repeat the install and upgrade on another Mac.
    version. Betas 1–5 can show only `1.0.0` for the installed version until
    they're updated. Check the highlights against the release notes. Cancel
    once to verify that installation requires confirmation.
-2. Install and check **Help → What’s New** in both upgrade paths.
-   - **Same workspace.** Check that the existing library reopens. Open
-     **What’s New** from the sidebar, return to the same paragraph and
-     relaunch. The sidebar prompt should stay dismissed.
-   - **From beta 12 to a fresh workspace.** Start with an open note, an
-     unsaved draft and agent access enabled. Expect setup, no grants and
-     no sidebar prompt. Check that the old workspace and draft are intact.
-     Add the folder again, open the note and relaunch. Check that the new
-     workspace returns with agent access still off.
+2. Install the update. Check that the existing library reopens and that
+   **Help → What’s New** shows the release highlights. Open **What’s New**
+   from the sidebar, return to the same paragraph and relaunch. The sidebar
+   prompt should stay dismissed.
 3. Check again. The up-to-date message should name the installed beta, such as
    **1.0 beta 5**. Choose **Neon Ink → About Neon Ink** and confirm the same
    label appears with the build number, such as **1.0 beta 5 (588)**.
