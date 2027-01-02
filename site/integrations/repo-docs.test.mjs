@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PAGES } from '../src/docs-meta.mjs';
+import { COMPARISONS, PAGES, getPage } from '../src/docs-meta.mjs';
+import { docJsonLd } from '../src/structured-data.mjs';
 import repoDocs, { parseThemeCatalog, parseRoadmap, rewriteLinks } from './repo-docs.mjs';
 
 test('keep decimal milestones in order and count only their own tasks', () => {
@@ -119,6 +120,7 @@ test('sync retires only generated guides and touches the study only when needed'
 	t.after(() => rmSync(repo, { recursive: true, force: true }));
 	const root = pathToFileURL(join(repo, 'site') + '/');
 	for (const { source } of PAGES) {
+		if (!source) continue;
 		mkdirSync(dirname(join(repo, source)), { recursive: true });
 		writeFileSync(join(repo, source), '# Test\n');
 	}
@@ -135,9 +137,9 @@ test('sync retires only generated guides and touches the study only when needed'
 	assert.match(screen, /@media not print[\s\S]*data-dark='neon'/);
 	assert.match(print, /:root \{[\s\S]*color-scheme: light;/);
 	assert.doesNotMatch(print, /color-scheme: dark/);
-	const retired = new URL('src/content/docs/retired.md', root);
-	const neighbor = new URL('src/content/docs/neighbor.md', root);
-	copyFileSync(new URL('src/content/docs/overview.md', root), retired);
+	const retired = new URL('src/content/docs/guides/retired.md', root);
+	const neighbor = new URL('src/content/docs/guides/neighbor.md', root);
+	copyFileSync(new URL('src/content/docs/docs.md', root), retired);
 	writeFileSync(neighbor, '# Original');
 	utimesSync(target, 1, 1);
 	sync();
@@ -150,4 +152,49 @@ test('sync retires only generated guides and touches the study only when needed'
 	rmSync(target);
 	sync();
 	assert.equal(readFileSync(target, 'utf8'), 'second');
+
+	const conflict = new URL('src/content/docs/guides/review.md', root);
+	writeFileSync(conflict, '# Keep this draft');
+	assert.throws(sync, /Refusing to overwrite/);
+	assert.equal(readFileSync(conflict, 'utf8'), '# Keep this draft');
+});
+
+test('every published guide has one source and the same nested route in release notes', () => {
+	const sources = PAGES.flatMap(({ source }) => source ? [source] : []);
+	assert.equal(new Set(sources).size, sources.length);
+	assert.equal(new Set(PAGES.map((page) => page.route)).size, PAGES.length);
+	for (const { source, route } of PAGES) {
+		if (!source) continue;
+		assert.match(readFileSync(new URL('../../' + source, import.meta.url), 'utf8'), /^# .+/);
+		if (route.includes('/')) assert.equal(source, 'docs/' + route + '.md');
+	}
+});
+
+test('comparisons and how-to guides link to each other and have distinct search metadata', () => {
+	for (const comparison of COMPARISONS.pages) {
+		const guide = getPage(comparison.guide);
+		assert.notEqual(comparison.description, guide.description);
+		for (const [from, to] of [[guide, comparison], [comparison, guide]]) {
+			const markdown = readFileSync(new URL('../../' + from.source, import.meta.url), 'utf8');
+			const rewritten = rewriteLinks(markdown, from.source, new Map([[to.source, to.href]]));
+			assert.ok(rewritten.includes('](' + to.href + ')'), from.route + ' should link to ' + to.route);
+		}
+	}
+});
+
+test('structured data follows the visible guide, comparison and developer hierarchy', () => {
+	for (const [route, type, trail] of [
+		['docs', 'CollectionPage', ['/']],
+		['guides/review', 'TechArticle', ['/', '/docs/', '/guides/']],
+		['compare/bear', 'Article', ['/', '/compare/']],
+		['developers/tools', 'TechArticle', ['/', '/developers/']],
+	]) {
+		const page = getPage(route);
+		const [article, breadcrumb] = docJsonLd(page)['@graph'];
+		assert.equal(article['@type'], type);
+		assert.equal(article.url, 'https://neonink.app' + page.href);
+		assert.equal(article.headline ?? article.name, page.title);
+		assert.equal(breadcrumb['@type'], 'BreadcrumbList');
+		assert.deepEqual(breadcrumb.itemListElement.map((item) => new URL(item.item).pathname), [...trail, page.href]);
+	}
 });

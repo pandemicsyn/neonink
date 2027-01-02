@@ -1,0 +1,15 @@
+---
+import ThemePicker from './ThemePicker.astro';
+const { id } = Astro.locals.starlightRoute.entry;
+const active = id === 'install' ? 'install' : id === 'compare' || id.startsWith('compare/') ? 'compare' : 'docs';
+---
+<nav class="guide-wrap guide-nav" aria-label="Main">
+	<a href="/" class="guide-brand" aria-label="Neon Ink home">
+		<img src="/favicon.svg" alt="" width="29" height="29" />
+		<span>Neon Ink</span>
+	</a>
+	<a href="/docs/" aria-current={active === 'docs' ? 'location' : undefined}>Docs</a>
+	<a href="/compare/" aria-current={active === 'compare' ? 'location' : undefined}>Compare</a>
+	<a href="/install/" aria-current={active === 'install' ? 'location' : undefined}>Install</a>
+	<ThemePicker />
+</nav>

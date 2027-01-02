@@ -1,4 +1,6 @@
 /sitemap.xml /sitemap-index.xml 301
+/features/ /guides/ 301
+/overview/ /docs/ 301
 /download https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.23/NeonInk-1.0.0-beta.23-arm64.dmg 302
 /download/checksum https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.23/NeonInk-1.0.0-beta.23-arm64.dmg.sha256 302
 /download/samples https://github.com/pandemicsyn/neonink/releases/download/v1.0.0-beta.23/NeonInk-Review.zip 302

@@ -1,0 +1,53 @@
+---
+import { Image } from 'astro:assets';
+import checklist from '../assets/home/collection.png';
+import voice from '../../../demo/media/ten-days/day-01/One-Voice-Two-Modes.mp4';
+import tags from '../../../demo/media/ten-days/day-04/Nested-Tags.mp4';
+
+const { id } = Astro.locals.starlightRoute.entry;
+const demos = {
+	'guides/tags': {
+		title: 'Add a nested tag',
+		src: tags,
+		captions: '/captions/tags.vtt',
+		text: 'The writer types #travel, presses the down arrow to select #travel/iceland and presses Return to finish the tag.',
+	},
+	'guides/dictate': {
+		title: 'Compare dictation and Write by Voice',
+		src: voice,
+		captions: '/captions/voice.vtt',
+		text: 'The speaker asks for a packing list, then changes their mind about a lens. Dictation keeps both lens sizes in the transcript. Write by Voice puts only the 20 mm lens on the checklist.',
+	},
+};
+const clip = demos[id as keyof typeof demos];
+---
+{id === 'guides/open-folder' && (
+	<figure class="guide-figure">
+		<img src="/readers/daybreak.webp" alt="Field Notes is selected in the sidebar. Aurora is open from the Iceland folder." width="1920" height="1239" loading="lazy" />
+		<figcaption>The path beneath the note’s title tells you which copy you opened.</figcaption>
+	</figure>
+)}
+{id === 'guides/collections' && (
+	<figure class="guide-figure">
+		<Image src={checklist} widths={[480, 840, 1360]} sizes="(min-width: 44rem) 41rem, 94vw" alt="Iceland to-dos shows Camera bag with one task left, Pack the tripod." />
+		<figcaption>When you check off the last task, <strong>Pack the tripod</strong>, the note leaves the list. You can still find <strong>Camera bag</strong> in Field Notes.</figcaption>
+	</figure>
+)}
+{clip && (
+	<details class="guide-clip">
+		<summary>{clip.title} <span>· 12 seconds</span></summary>
+		<p id="clip-description">{clip.text}</p>
+		<video aria-label={clip.title} aria-describedby="clip-description" controls muted playsinline preload="none" width="1440" height="1080" src={clip.src}>
+			<track kind="captions" srclang="en" label="English" src={clip.captions} default />
+			<a href={clip.src}>Open the video</a>
+		</video>
+	</details>
+)}
+<script>
+	const demo = document.querySelector<HTMLDetailsElement>('.guide-clip');
+	demo?.addEventListener('toggle', () => {
+		const video = demo.querySelector('video')!;
+		if (demo.open) video.preload = 'metadata';
+		else video.pause();
+	});
+</script>

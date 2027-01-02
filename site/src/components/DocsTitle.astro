@@ -1,0 +1,26 @@
+---
+import Search from '@astrojs/starlight/components/Search.astro';
+import { COMPARISONS, GUIDE_GROUPS, groupFor } from '../docs-meta.mjs';
+
+const { entry, headings } = Astro.locals.starlightRoute;
+const group = groupFor(entry.id);
+const sections = headings.filter((heading) => heading.depth === 2);
+// Readers also look for a comparison by searching for an app name and “alternative”.
+const topics = group === COMPARISONS
+	? 'alternative comparison'
+	: group && GUIDE_GROUPS.includes(group) ? sections.map((h) => h.text).join(' ') : '';
+const releases = entry.id === 'releases';
+const outline = releases || sections.length >= 5 && !entry.id.startsWith('compare/');
+---
+<div class="guide-title" data-pagefind-meta={topics ? 'topics:' + topics : undefined}>
+	<h1 id="_top">{entry.data.title}</h1>
+	{entry.id === 'docs' && <div class="guide-search print:hidden" data-pagefind-ignore><Search /></div>}
+</div>
+{outline && (
+	<details class="guide-outline print:hidden" data-pagefind-ignore>
+		<summary>{releases ? 'Choose a version' : 'On this page'}</summary>
+		<nav aria-label={releases ? 'Release versions' : 'On this page'}>
+			{sections.map(({ slug, text }) => <a href={'#' + slug}>{text}</a>)}
+		</nav>
+	</details>
+)}

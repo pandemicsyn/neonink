@@ -144,20 +144,28 @@ public enum WhatsNewReleaseNotes {
     public static let siteBaseURL = "https://neonink.app"
     public static let repoBlobBaseURL = "https://github.com/pandemicsyn/neonink/blob/main"
 
-    /// Mirrors `site/integrations/repo-docs.mjs` and `script/appcast.py`.
+    /// Mirrors the published paths in `site/src/docs-meta.mjs` and `script/appcast.py`.
     private static let docRoutes: [String: String] = [
-        "README.md": "/overview/",
+        "README.md": "/docs/",
         "docs/install.md": "/install/",
+        "Sources/NeonInkDesktop/MarkdownGuide.md": "/markdown/",
         "docs/accessibility.md": "/accessibility/",
         "docs/releases.md": "/releases/",
         "ROADMAP.md": "/roadmap/",
-        "docs/features.md": "/features/",
         "docs/themes.md": "/themes/",
         "docs/mcp.md": "/mcp/",
         "docs/architecture.md": "/architecture/",
         "docs/research.md": "/research/",
         "docs/reader-study.html": "/research/reader-study"
     ]
+
+    private static func siteRoute(for repoPath: String) -> String? {
+        if let route = docRoutes[repoPath] { return route }
+        guard let match = repoPath.wholeMatch(of: /docs\/((?:guides|agents|compare|developers)\/[a-z0-9-]+)\.md/) else {
+            return nil
+        }
+        return "/\(match.1)/"
+    }
 
     public static func currentAppVersion(infoDictionary: [String: Any]) -> String? {
         for key in ["NeonInkVersion", "CFBundleShortVersionString"] {
@@ -245,7 +253,7 @@ public enum WhatsNewReleaseNotes {
             let repoPath = normalizeRepoRelativePath(relativePath, fromDirectory: sourceDir)
 
             let resolvedURL: String
-            if let route = docRoutes[repoPath] {
+            if let route = siteRoute(for: repoPath) {
                 resolvedURL = "\(siteBaseURL)\(route)\(fragment)"
             } else {
                 resolvedURL = "\(repoBlobBaseURL)/\(repoPath)\(fragment)"

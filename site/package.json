@@ -5,13 +5,14 @@
   "scripts": {
     "test": "node --test integrations/*.test.mjs",
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "astro build && node integrations/check-docs.mjs",
     "preview": "astro preview",
     "astro": "astro",
-    "deploy": "astro build && node integrations/package-worker.mjs && cf deploy --prebuilt",
-    "deploy:dry-run": "astro build && node integrations/package-worker.mjs && cf deploy --prebuilt --dry-run"
+    "deploy": "pnpm run build && node integrations/package-worker.mjs && cf deploy --prebuilt",
+    "deploy:dry-run": "pnpm run build && node integrations/package-worker.mjs && cf deploy --prebuilt --dry-run"
   },
   "dependencies": {
+    "@astrojs/markdown-satteri": "^0.5.1",
     "@astrojs/starlight": "^0.43.4",
     "@fontsource-variable/inter": "^5.3.2",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
@@ -23,7 +24,8 @@
   },
   "devDependencies": {
     "@cloudflare/build-output-utils": "1.0.4",
-    "cf": "^1.4.0"
+    "cf": "^1.4.0",
+    "ultrahtml": "^1.7.0"
   },
   "private": true
 }

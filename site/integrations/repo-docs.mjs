@@ -2,7 +2,7 @@
 /**
  * Publishes the repository's product docs on the site.
  *
- * README.md, ROADMAP.md and docs/*.md stay the single source of truth. On every
+ * ROADMAP.md and the Markdown files in docs/ stay the single source of truth. On every
  * `astro dev` and `astro build`, this integration copies them into Starlight's
  * content folder with frontmatter, rewrites repo-relative links to site routes,
  * copies the interactive reader study into `public/`, writes a roadmap summary
@@ -45,48 +45,47 @@ function sync(siteRoot) {
 	const themes = parseThemeCatalog(readFileSync(join(repoRoot, THEME_CATALOG), 'utf8'));
 
 	/** @type {Map<string, string>} repo path → site URL */
-	const routes = new Map(PAGES.map((p) => [p.source, `/${p.route}/`]));
+	const routes = new Map();
+	for (const { source, href } of PAGES) {
+		if (source) routes.set(source, href);
+	}
 	// Workers static assets serve /x.html at /x, so link to the clean URL.
 	for (const [from, to] of Object.entries(ASSETS)) routes.set(from, `/${to.replace(/\.html$/, '')}`);
 
+	const current = new Set();
 	for (const page of PAGES) {
-		const sourcePath = join(repoRoot, page.source);
-		const markdown = readFileSync(sourcePath, 'utf8');
-		const body = rewriteLinks(stripTitle(markdown), page.source, routes);
-		const lastUpdated = gitDate(repoRoot, page.source);
-		const jsonLd = serializeJsonLd(
-			docJsonLd({
-				route: page.route,
-				title: page.title,
-				description: page.description,
-				lastUpdated,
-			}),
-		);
+		const { source, route, title, description } = page;
+		const markdown = source ? readFileSync(join(repoRoot, source), 'utf8') : '';
+		const body = source ? rewriteLinks(stripTitle(markdown), source, routes) : '';
+		const lastUpdated = source ? gitDate(repoRoot, source) : null;
+		const jsonLd = serializeJsonLd(docJsonLd({ route, title, description, lastUpdated }));
 		const frontmatter = [
 			'---',
-			`title: ${JSON.stringify(page.title)}`,
-			`description: ${JSON.stringify(page.description)}`,
-			lastUpdated ? `lastUpdated: ${lastUpdated}` : null,
+			`title: ${JSON.stringify(title)}`,
+			`description: ${JSON.stringify(description)}`,
+			'template: splash',
 			'head:',
+			title.includes('Neon Ink') ? '  - tag: title' : null,
+			title.includes('Neon Ink') ? `    content: ${JSON.stringify(title)}` : null,
 			'  - tag: script',
 			'    attrs:',
 			'      type: application/ld+json',
 			`    content: ${JSON.stringify(jsonLd)}`,
 			'---',
-			`<!-- Generated from ${page.source} by site/integrations/repo-docs.mjs. Edit the original. -->`,
-		]
-			.filter(Boolean)
-			.join('\n');
-		writeIfChanged(join(contentDir, `${page.route}.md`), `${frontmatter}\n\n${body}`);
+			`<!-- Generated from ${source ?? 'site/src/docs-meta.mjs'} by site/integrations/repo-docs.mjs. Edit the original. -->`,
+		].filter(Boolean).join('\n');
+		const path = join(contentDir, `${route}.md`);
+		current.add(path);
+		mkdirSync(dirname(path), { recursive: true });
+		if (existsSync(path) && !isGenerated(path)) throw new Error(`Refusing to overwrite ${path}`);
+		writeIfChanged(path, `${frontmatter}\n\n${body}`);
 	}
 
-	// Starlight loads all Markdown here, including leftovers from another branch.
-	const current = new Set(PAGES.map(({ route }) => `${route}.md`));
-	const generated = /^---\r?\n(?:(?!---\r?\n).*\r?\n)*---\r?\n<!-- Generated from [^\r\n]+ by site\/integrations\/repo-docs\.mjs\. Edit the original\. -->/;
-	for (const entry of readdirSync(contentDir, { withFileTypes: true })) {
-		if (!entry.isFile() || !entry.name.endsWith('.md') || current.has(entry.name)) continue;
-		const path = join(contentDir, entry.name);
-		if (generated.test(readFileSync(path, 'utf8'))) unlinkSync(path);
+	// Preserve hand-written neighbors when switching branches or retiring a guide.
+	for (const entry of readdirSync(contentDir, { withFileTypes: true, recursive: true })) {
+		if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+		const path = join(entry.parentPath, entry.name);
+		if (!current.has(path) && isGenerated(path)) unlinkSync(path);
 	}
 
 	for (const [from, to] of Object.entries(ASSETS)) {
@@ -113,6 +112,7 @@ function sync(siteRoot) {
  * @param {string} swift
  */
 export function parseThemeCatalog(swift) {
+	/** @param {string} why */
 	const fail = (why) => {
 		throw new Error(`Could not read themes from ${THEME_CATALOG}: ${why}`);
 	};
@@ -166,10 +166,11 @@ export function parseThemeCatalog(swift) {
  * @param {ReturnType<typeof parseThemeCatalog>} themes
  */
 function paletteCss(themes) {
+	/** @param {string} key */
 	const kebab = (key) => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 	let printRule = '';
 	const rules = themes.map((theme) => {
-		const isDefault = SITE_DEFAULTS[theme.appearance] === theme.id;
+		const isDefault = theme.id === (theme.appearance === 'light' ? SITE_DEFAULTS.light : SITE_DEFAULTS.dark);
 		const selectors = [`:root[data-theme='${theme.appearance}'][data-${theme.appearance}='${theme.id}']`];
 		if (isDefault) selectors.unshift(`:root[data-theme='${theme.appearance}']`);
 		if (isDefault && theme.appearance === 'dark') selectors.unshift(':root');
@@ -185,7 +186,10 @@ function paletteCss(themes) {
 	return `/* Generated from ${THEME_CATALOG} by site/integrations/repo-docs.mjs. Do not edit. */\n\n@media not print {\n${rules.join('\n\n')}\n}\n\n${printRule}\n`;
 }
 
-/** Removes the leading `# Title` line; Starlight renders the page title. */
+/**
+ * Removes the leading `# Title` line; Starlight renders the page title.
+ * @param {string} markdown
+ */
 function stripTitle(markdown) {
 	return markdown.replace(/^\s*#\s+.*\n+/, '');
 }
@@ -200,13 +204,15 @@ function stripTitle(markdown) {
 export function rewriteLinks(markdown, sourcePath, routes) {
 	// The parser supplies exact URL spans even for nested images, titles and
 	// balanced parentheses. Keep angle brackets and all other markup intact.
+	/** @type {Array<{node: {type: string, identifier?: string}, start: number, end: number}>} */
 	const destinations = [];
-	function record(token) {
+	/** @type {import('mdast-util-from-markdown').Handle} */
+	const record = function (token) {
 		const node = this.stack.at(-1);
-		if (!node.url || /^([a-z][a-z0-9+.-]*:|#|\/|\?)/i.test(node.url)) return;
+		if (!node || !('url' in node) || !node.url || /^([a-z][a-z0-9+.-]*:|#|\/|\?)/i.test(node.url)) return;
 		const inset = markdown[token.start.offset] === '<' ? 1 : 0;
 		destinations.push({ node, start: token.start.offset + inset, end: token.end.offset - inset });
-	}
+	};
 	const tree = fromMarkdown(markdown, {
 		mdastExtensions: [{ exit: { resourceDestination: record, definitionDestination: record } }],
 	});
@@ -258,7 +264,11 @@ export function parseRoadmap(markdown) {
 	return { milestones };
 }
 
-/** ISO date of the last commit touching `path`, or null outside a git checkout. */
+/**
+ * ISO date of the last commit touching `path`, or null outside a git checkout.
+ * @param {string} repoRoot
+ * @param {string} path
+ */
 function gitDate(repoRoot, path) {
 	try {
 		const out = execFileSync('git', ['log', '-1', '--format=%cs', '--', path], {
@@ -272,7 +282,17 @@ function gitDate(repoRoot, path) {
 	}
 }
 
-/** Avoids touching unchanged files so the dev server does not reload needlessly. */
+/** @param {string} path */
+function isGenerated(path) {
+	const marker = /^---\r?\n(?:(?!---\r?\n).*\r?\n)*---\r?\n<!-- Generated from [^\r\n]+ by site\/integrations\/repo-docs\.mjs\. Edit the original\. -->/;
+	return marker.test(readFileSync(path, 'utf8'));
+}
+
+/**
+ * Avoids touching unchanged files so the dev server does not reload needlessly.
+ * @param {string} path
+ * @param {string} contents
+ */
 function writeIfChanged(path, contents) {
 	if (existsSync(path) && readFileSync(path, 'utf8') === contents) return;
 	writeFileSync(path, contents);
@@ -292,7 +312,7 @@ export default function repoDocs() {
 				const siteRoot = server.config.root;
 				const repoRoot = resolve(siteRoot, '..');
 				const watched = [
-					...PAGES.map((p) => p.source),
+					...PAGES.flatMap(({ source }) => source ? [source] : []),
 					...Object.keys(ASSETS),
 					THEME_CATALOG,
 					'site/public/_redirects',

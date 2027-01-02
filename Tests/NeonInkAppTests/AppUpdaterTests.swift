@@ -301,6 +301,16 @@ struct WhatsNewTests {
     }
 
     @Test
+    func `Release notes link to published guides and leave internal docs on GitHub`() {
+        let reference = "[Markdown](../Sources/NeonInkDesktop/MarkdownGuide.md)"
+        #expect(WhatsNewReleaseNotes.rewriteDocLinks(in: reference) == "[Markdown](https://neonink.app/markdown/)")
+        let source = "[Tags](guides/tags.md#add-a-nested-tag) [Access](agents/access.md) [Ideas](features.md)"
+        let expected = "[Tags](https://neonink.app/guides/tags/#add-a-nested-tag) [Access](https://neonink.app/agents/access/) " +
+            "[Ideas](https://github.com/pandemicsyn/neonink/blob/main/docs/features.md)"
+        #expect(WhatsNewReleaseNotes.rewriteDocLinks(in: source) == expected)
+    }
+
+    @Test
     func `Loads repo release notes with rewritten neonink.app doc links`() throws {
         let url = try #require(WhatsNewReleaseNotes.resolveSourceURL())
         let loaded = try WhatsNewReleaseNotes.loadDocument(from: url)
@@ -311,6 +321,7 @@ struct WhatsNewTests {
         #expect(!loaded.outline.isEmpty)
         #expect(loaded.sourceText.contains("https://neonink.app/install/#privacy-and-updates"))
         #expect(loaded.sourceText.contains("https://neonink.app/mcp/#set-up-access"))
+        #expect(loaded.sourceText.contains("https://neonink.app/guides/tags/"))
         #expect(!loaded.sourceText.contains("](install.md"))
     }
 

@@ -43,6 +43,21 @@ let package = Package(name: "AppcastTests", dependencies: [
 
 
 class FeedTests(unittest.TestCase):
+    def test_published_guide_routes(self):
+        self.assertEqual(
+            appcast.rewrite_doc_links("[Markdown](../Sources/NeonInkDesktop/MarkdownGuide.md)"),
+            "[Markdown](https://neonink.app/markdown/)",
+        )
+        for path in ("guides/tags", "agents/access", "compare/bear", "developers/tools"):
+            self.assertEqual(
+                appcast.rewrite_doc_links(f"[guide]({path}.md#example)"),
+                f"[guide](https://neonink.app/{path}/#example)",
+            )
+        self.assertEqual(
+            appcast.rewrite_doc_links("[Ideas](features.md)"),
+            "[Ideas](https://github.com/pandemicsyn/neonink/blob/main/docs/features.md)",
+        )
+
     def test_minimum_macos_matches_package(self):
         manifest = package_manifest(ROOT)
         versions = [p["version"] for p in manifest["platforms"] if p["platformName"] == "macos"]

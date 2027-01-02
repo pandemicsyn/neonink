@@ -1,14 +1,18 @@
 # Neon Ink roadmap
 
-Read the [product vision](PRODUCT.md) for the review workflow and the [feature catalog](docs/features.md) for the broader backlog and ideas still awaiting a milestone.
+Read the [product vision](PRODUCT.md) for the review workflow and the [feature ideas](docs/features.md) for work awaiting a milestone.
 
-**[1.0 beta 21](docs/releases.md#10-beta-21)** fixes a crash when you press Escape while editing and adds optional email updates during setup.
+**[1.0 beta 23](docs/releases.md#10-beta-23)** includes a [Markdown guide](Sources/NeonInkDesktop/MarkdownGuide.md) that agents can read through MCP or from the command line.
 
-[1.0 beta 20](docs/releases.md#10-beta-20) added [tag browsing and suggestions](docs/features.md#tags-and-smart-collections), syntax highlighting in Live and a scrolling improvement in Read.
+[1.0 beta 22](docs/releases.md#10-beta-22) lets you [play a local MP4](docs/guides/attachments.md#play-a-local-mp4) in Read and Live and open Settings from the sidebar.
 
-[1.0 beta 19](docs/releases.md#10-beta-19) keeps [Ask](docs/features.md#ask-my-notes) beside your notes. Follow a source, dictate a follow-up or work with Codex or Claude Code across shared libraries.
+[1.0 beta 21](docs/releases.md#10-beta-21) fixed a crash when you pressed Escape while editing and added optional email updates during setup.
 
-[1.0 beta 18](docs/releases.md#10-beta-18) introduced setup suggestions. Neon Ink can suggest a model for each writing tool during [setup](docs/install.md#choose-your-models). Choose the tools you want or go straight to your notes. You can explore the Field Notes sample library at your own pace.
+[1.0 beta 20](docs/releases.md#10-beta-20) added [tag browsing and suggestions](docs/guides/tags.md), syntax highlighting in Live and a scrolling improvement in Read.
+
+[1.0 beta 19](docs/releases.md#10-beta-19) keeps [Ask](docs/guides/ask.md) beside your notes. Follow a source, dictate a follow-up or work with Codex or Claude Code across shared libraries.
+
+[1.0 beta 18](docs/releases.md#10-beta-18) introduced setup suggestions. Neon Ink can suggest a model for each writing tool during [setup](docs/guides/writing-tools.md). Choose the tools you want or go straight to your notes. You can explore the Field Notes sample library at your own pace.
 
 [1.0 beta 17](docs/releases.md#10-beta-17) added the Neon Ink drop to your menu bar when the [agent server](docs/mcp.md#set-up-access) is on. Click it to open your **Inbox** or pause agent access.
 
@@ -26,13 +30,13 @@ Read the [product vision](PRODUCT.md) for the review workflow and the [feature c
 
 **Up next** we’ll check [Claude Desktop and Cursor setup](#connect-an-agent). [Voice dictation and editing](#11-voice-dictation-and-editing) are ready for hands-on testing. We’ve also planned [PDF previews and text recognition](#10-extended-file-handling).
 
-**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/features.md#writing), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/mcp.md#tools).
+**The first six milestones shipped in 1.0 beta 1.** They cover reading, finding changes, sharing feedback, approving revisions, rich formats and release preparation. [1.0 beta 2](docs/releases.md) added side-by-side HTML comparison and improved reading, navigation and review. [1.0 beta 3](docs/releases.md) added [Live Preview](docs/guides/editor.md), guided setup, [themed landscapes](docs/themes.md#empty-reader) and in-app release notes. [1.0 beta 4](docs/releases.md) sped up revision comparisons and tightened checks on agent access. [1.0 beta 5](docs/releases.md) brings file and folder management, Obsidian and Bear imports, nested tags, wiki links, Finder and command-line opening. [1.0 beta 6](docs/releases.md) added on-demand downloads from iCloud Drive and clearer previews for moves and renames. [1.0 beta 7](docs/releases.md) brings Favorites, faster link previews and two new read-only [agent tools](docs/developers/tools.md).
 
 [1.0 beta 8](docs/releases.md) added [research and source collection](#8-research-and-save-sources). Save a web page as Markdown, search from a passage with Exa and cite a source in your note. Neon Ink also remembers your reading mode when you reopen the same note.
 
 [1.0 beta 9](docs/releases.md) added automatic saving in Live Preview and Source. Press **⌘N** to create a file in the selected folder. You can also cite a whole single-line bullet and see feedback beside the source you chose.
 
-[1.0 beta 10](docs/releases.md#10-beta-10) sped up opening large libraries. The outline follows your reading position, and Neon Ink can finish an interrupted rename. Use the [command line](docs/mcp.md#use-the-command-line) to search shared notes, read comments and preview edits from Terminal.
+[1.0 beta 10](docs/releases.md#10-beta-10) sped up opening large libraries. The outline follows your reading position, and Neon Ink can finish an interrupted rename. Use the [command line](docs/developers/command-line.md) to search shared notes, read comments and preview edits from Terminal.
 
 ## 1. Read across existing libraries
 
@@ -99,7 +103,7 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 - [x] Create a [redistributable benchmark corpus](script/README.md#reader-corpus) with prose, tables, code, diagrams and large files. Track first readable frame, scroll hitches, memory and cache behavior across releases.
 - [x] Test [VoiceOver and keyboard navigation](docs/accessibility.md), light and dark appearance, window resizing and high refresh rate displays.
-- [x] [Verify recovery](Tests/NeonInkTests/Recovery/M6RecoveryRegressionTests.swift) from cache corruption, permission changes and [interrupted saves](Tests/NeonInkAppTests/MarkdownEditorSessionTests.swift). Document [what agents can access](docs/mcp.md#what-agents-can-access).
+- [x] [Verify recovery](Tests/NeonInkTests/Recovery/M6RecoveryRegressionTests.swift) from cache corruption, permission changes and [interrupted saves](Tests/NeonInkAppTests/MarkdownEditorSessionTests.swift). Document [what agents can access](docs/agents/access.md).
 - [x] Sign and notarize the app, its embedded server and the disk image. Publish [1.0 beta 1](docs/releases.md) with [installation and removal instructions](docs/install.md) and the [MCP setup guide](docs/mcp.md#set-up-access).
 
 **Ready when** a fresh Mac can complete the read, comment, agent revision and approval workflow from the published instructions, then uninstall with the library intact.
@@ -110,25 +114,25 @@ An agent edit during an unsaved human edit leaves both versions recoverable. Ope
 
 ## 7. Navigate and organize your workspace
 
-The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/features.md#create-and-organize-files-and-folders) inside a library. [1.0 beta 5](docs/releases.md) includes the first group of changes below. [1.0 beta 6](docs/releases.md) adds [iCloud Drive support](docs/features.md#icloud-drive). [1.0 beta 7](docs/releases.md) adds [Favorites](#favorites-and-collections), faster move and rename previews and more ways for agents to find notes. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
+The folder tree on disk stays at the center of navigation. Start with [creating and organizing files and folders](docs/guides/organize.md) inside a library. [1.0 beta 5](docs/releases.md) includes the first group of changes below. [1.0 beta 6](docs/releases.md) adds [iCloud Drive support](docs/guides/icloud.md). [1.0 beta 7](docs/releases.md) adds [Favorites](#favorites-and-collections), faster move and rename previews and more ways for agents to find notes. The [interface and workflow findings](https://neonink.app/audit/) guide the changes to the existing reader. Side-by-side HTML comparison shipped in [1.0 beta 2](docs/releases.md).
 
 - [x] Create a Markdown note or a subfolder at the library root or inside any writable folder. Show empty folders and open a new note ready to type.
-- [x] [Create a Markdown file immediately](docs/features.md#create-and-organize-files-and-folders) and save as you type in Live Preview, Source and files opened from Finder. Keep recovered drafts private until you choose to save or edit them. The [new note tests](Tests/NeonInkAppTests/NewNoteTests.swift) cover naming, keyboard navigation, Undo, conflicts and saves during a rename.
+- [x] [Create a Markdown file immediately](docs/guides/create-note.md) and save as you type in Live Preview, Source and files opened from Finder. Keep recovered drafts private until you choose to save or edit them. The [new note tests](Tests/NeonInkAppTests/NewNoteTests.swift) cover naming, keyboard navigation, Undo, conflicts and saves during a rename.
 - [x] Copy, move and rename files and folders within a library. Prevent accidental overwrites. Keep drafts and review history with moved items and give copies a fresh start.
 - [x] Preview affected links before moving or renaming a file or folder. Repair selected inline Markdown paths, stop on stale previews and list any unfinished repairs for manual review.
 - [x] Delete files and folders with **Move to Trash**. Protect unsaved work, explain what a folder contains and support Undo. Keep removing a library separate from deleting its contents.
-- [x] Open an [Obsidian vault](docs/features.md#import-obsidian-vaults) in place from setup, **Add Library** or the File menu. Preview the chosen folder, flag overlapping libraries and identify files waiting for iCloud.
-- [x] Add a developer API in `NeonInkCore` to preview and convert [Bear backups and exports](docs/features.md#import-from-bear) to Markdown with local attachments, tags and links. Leave the source untouched.
+- [x] Open an [Obsidian vault](docs/guides/obsidian-vault.md) in place from setup, **Add Library** or the File menu. Preview the chosen folder, flag overlapping libraries and identify files waiting for iCloud.
+- [x] Add a developer API in `NeonInkCore` to preview and convert [Bear backups and exports](docs/guides/import-bear.md) to Markdown with local attachments, tags and links. Leave the source untouched.
 - [x] Offer **Import from Bear** during guided setup and under **Add Library**. Show the Bear destination tree and warnings before writing, open the converted folder privately and keep import records outside the library.
 - [x] Open individual Markdown files from Finder without adding their parent folders as libraries.
-- [x] Open a Markdown document at a specific heading from the [command line or a deep link](docs/features.md#link-to-a-markdown-note-or-heading). Handle ambiguous or unavailable targets without silently opening the wrong file.
+- [x] Open a Markdown document at a specific heading from the [command line or a deep link](docs/developers/command-line.md#open-a-file-or-heading). Handle ambiguous or unavailable targets without silently opening the wrong file.
 - [x] Compare two rendered versions of an HTML file side by side. Keep the source diff available and [isolate both previews](Tests/NeonInkAppTests/ReportComparisonTests.swift).
-- [x] Index inline tags and the YAML `tags` and `aliases` properties in Markdown. Combine [nested tags and text search](docs/features.md#tags-and-smart-collections) across libraries without changing file paths.
+- [x] Index inline tags and the YAML `tags` and `aliases` properties in Markdown. Combine [nested tags and text search](docs/guides/tags.md) across libraries without changing file paths.
 - [x] Browse nested tags across libraries or within one library. Count each file once per branch and open it in place.
 - [x] Follow wiki links to notes and headings from the reader and Live Preview. Use the same targets for backlinks. Offer a choice when multiple paths match.
 - [x] Use the same wiki link resolution rules in rename previews. Show changed choices and aliases, and leave wiki links for manual review.
 - [x] Show embedded local images at the requested size and offer a way to open or reveal other file attachments. Keep lookups inside the library and respect exclusions.
-- [x] Respect an [Obsidian vault’s line breaks](docs/features.md#import-obsidian-vaults) and render `<br>` as a break. Hide `%% comments %%` in Read and show edits to them in source comparisons. Preserve unfamiliar properties and plugin blocks through edits without running plugin code.
+- [x] Respect an [Obsidian vault’s line breaks](docs/guides/obsidian-vault.md) and render `<br>` as a break. Hide `%% comments %%` in Read and show edits to them in source comparisons. Preserve unfamiliar properties and plugin blocks through edits without running plugin code.
 
 The [vault reading tests](Tests/NeonInkTests/ObsidianReadingTests.swift) cover line-break settings, comments beside code, math and links, and positions around hidden text. The full build and test suite passed on a Mac mini. In the app, we read the same synthetic notes in a vault and an ordinary folder with strict line breaks off, then turned them on in the vault. Find and search landed on the right text. After a Source edit and a pasted image, only those changes appeared in the saved file. Both comment blocks and every other byte stayed the same.
 
@@ -151,12 +155,12 @@ The [folder and vault tests](Tests/NeonInkAppTests/AppStoreReaderAndReviewTests.
 - [x] Let agents browse nested tags, filter by tag and folder, and follow links to notes, headings and aliases in shared libraries.
 - [x] Return saved document metadata and iCloud availability without downloading files. Keep favorites and private notes on this Mac.
 
-The [MCP guide](docs/mcp.md) lists the current tools and arguments. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
+The [MCP reference](docs/developers/tools.md) lists the current tools and arguments. The warnings-as-errors build, Swift suites and release-script tests passed on a Mac mini. [HTTP checks](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) verify that starring a note leaves agent results unchanged. Tests also cover [tag counts and backlinks](Tests/NeonInkTests/MCP/Reads/MCPDiscoverySearchBacklinksTests.swift), [hidden files and metadata](Tests/NeonInkTests/MCP/MCPDocumentMetadataTests.swift), [permission changes](Tests/NeonInkTests/MCP/Server/MCPReadScopeTests.swift) and [iCloud recovery](Tests/NeonInkTests/ICloudLocalAccessTests.swift).
 
 ### Favorites and collections
 
 - [x] Star a Markdown note or HTML file and find it in Favorites across libraries. Keep stars in local app data, private from agents.
-- [x] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/features.md#tags-and-smart-collections). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
+- [x] Save a search that combines tags, text, library and reading filters as a [smart collection](docs/guides/collections.md). Update matches as notes change. Keep saved searches private on this Mac, outside the library folders.
 
 The [collection](Tests/NeonInkAppTests/CollectionTests.swift), [saved search](Tests/NeonInkAppTests/SavedSearchTests.swift) and [keyboard shortcut](Tests/NeonInkAppTests/CollectionShortcutTests.swift) tests cover combined filters, relaunch, reconnecting a library and removal. The full build and test suite passed on a Mac mini. In the app, we saved, edited, renamed and removed collections with synthetic notes. Every note file stayed byte-for-byte identical through the shortcut checks, and removing a collection kept its notes and favorites.
 
@@ -207,7 +211,7 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
   - Tested through launch, upgrade, pending and reviewed requests, and later edits. Inbox stays available from the menu and with ⇧⌘I.
 - [x] Keep comments, comparisons and optional approval available on demand. Only a person can approve a specific revision. A later edit clears that approval. Saving, reading and clearing a request never imply approval.
   - Tested through reads, saves, cleared requests, later edits, reverts and attempts to change approval from outside the app.
-- [x] Let agents [move and rename Markdown notes](docs/mcp.md#move-or-rename-a-note) within a shared writable library. Preview the destination and any link repairs before saving. Keep web research in the app.
+- [x] Let agents [move and rename Markdown notes](docs/developers/tools.md#move-or-rename-a-note) within a shared writable library. Preview the destination and any link repairs before saving. Keep web research in the app.
   - [Move tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests+Moves.swift) cover preserved identity and review history, drafts, exclusions, stale previews, permissions and links. [Client tests](Tests/NeonInkAppTests/MCPEmbeddedHTTPJourneyTests.swift) exercise the local command and CLI. [HTTP tests](Tests/NeonInkAppTests/MCPHTTPEndToEndTests.swift) reject research calls.
 
 ### Connect an agent
@@ -224,10 +228,10 @@ Ask Codex to tidy a folder of notes. See what changed when you’re ready. If th
 Stay in the editor while linking notes, adding files and working through long outlines.
 
 - [x] Suggest notes and headings after `[[` and tags after `#`. Show folder paths for duplicate names, support keyboard selection and leave code alone. The [editor tests](Tests/NeonInkAppTests/EditorCompletionTests.swift) cover duplicate names, keyboard and mouse selection, autosave and Undo. The [Markdown tests](Tests/NeonInkTests/MarkdownCompletionTests.swift) cover code, links and existing text.
-- [x] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/features.md#stl-models). The [attachment tests](Tests/NeonInkAppTests/EditorAttachmentTests.swift) cover drops at the pointer in Live and Source, typing during a copy and Undo. The [file tests](Tests/NeonInkTests/AttachmentWriterTests.swift) cover reuse, name collisions and failed copies.
-- [x] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched. [Live hides up to 3,000 lines](docs/features.md#writing) at once, while Read has no limit. The [Read tests](Tests/NeonInkAppTests/ReaderFoldingTests.swift) cover navigation, reading position and printing. The [Live tests](Tests/NeonInkAppTests/LiveFoldingInteractionTests.swift) cover protected edits, Undo and changes from disk. [Editor tests](Tests/NeonInkAppTests/AppEditorControllerTests.swift) check heading links into folded vault notes and tag renames while a section is folded.
+- [x] Paste images and drop images or STL files into a note. Reuse files already in the library. Copy outside files to a predictable attachment folder without overwriting existing files. Insert relative Markdown references that show images or open the [3D viewer](docs/guides/formats.md#stl-models). The [attachment tests](Tests/NeonInkAppTests/EditorAttachmentTests.swift) cover drops at the pointer in Live and Source, typing during a copy and Undo. The [file tests](Tests/NeonInkTests/AttachmentWriterTests.swift) cover reuse, name collisions and failed copies.
+- [x] Fold headings and nested lists in Read and Live. Remember folds locally and reveal hidden targets when using Find, the outline or a link. Folding leaves the Markdown untouched. [Live hides up to 3,000 lines](docs/guides/reading.md#fold-a-section) at once, while Read has no limit. The [Read tests](Tests/NeonInkAppTests/ReaderFoldingTests.swift) cover navigation, reading position and printing. The [Live tests](Tests/NeonInkAppTests/LiveFoldingInteractionTests.swift) cover protected edits, Undo and changes from disk. [Editor tests](Tests/NeonInkAppTests/AppEditorControllerTests.swift) check heading links into folded vault notes and tag renames while a section is folded.
 - [x] Preview the files affected by a tag rename or merge. Update inline tags and YAML tags safely, preserve code and keep saved searches useful. The [tag rename tests](Tests/NeonInkAppTests/TagRenameTests.swift) cover byte preservation, protected Markdown, conflicting edits, interrupted writes and collection retries.
-- [x] Combine [unfinished tasks, dates and attachments](docs/features.md#tags-and-smart-collections) with text and tags in searches and smart collections. The [search tests](Tests/NeonInkTests/Search/SearchFilterTests.swift) verified all 1,028 matches across index pages. The [collection tests](Tests/NeonInkAppTests/CollectionTests.swift) verified updates after edits, date-only changes, midnight and time zone changes.
+- [x] Combine [unfinished tasks, dates and attachments](docs/guides/search-filters.md) with text and tags in searches and smart collections. The [search tests](Tests/NeonInkTests/Search/SearchFilterTests.swift) verified all 1,028 matches across index pages. The [collection tests](Tests/NeonInkAppTests/CollectionTests.swift) verified updates after edits, date-only changes, midnight and time zone changes.
 - [ ] Suggest the next few words after a pause in typing, using OpenRouter, Claude Code or Codex. Autocomplete starts off. Setup preselects available libraries and lets you exclude any before enabling it. The [editor tests](Tests/NeonInkAppTests/EditorSuggestionTests.swift) cover accepting, Undo and layout. The [access tests](Tests/NeonInkAppTests/SuggestionAccessTests.swift) cover excluded notes and drafts. Claude Code and Codex have answered live. OpenRouter still needs a live check and a comparison of models to choose the default.
 
 **Ready when** someone can link to the right heading in one of two notes with the same name, paste a screenshot, drop a model and follow a link into a folded section. A saved search finds unfinished tasks after a tag merge and the same attachments open from the folder in Finder.
@@ -252,7 +256,7 @@ Speak a paragraph to add it where you started dictating, or tell an agent how to
 - [x] Support interchangeable transcription providers. Start with Apple Speech by default and offer Parakeet Unified English as an optional download. Show its size and progress, allow cancellation and let people remove it later. Keep models outside library folders.
 - [x] Keep audio on the Mac and discard it after transcription or cancellation. Insert the final transcript at the original cursor position without requiring an AI account.
 
-**Verified locally** with a warnings-as-errors build, the [dictation tests](Tests/NeonInkAppTests/DictationTests.swift) and synthetic speech through Apple Speech and Parakeet. The [dictation guide](docs/features.md#dictate-in-a-note) covers shortcuts and model downloads. A live microphone walkthrough on a signed build is still pending.
+**Verified locally** with a warnings-as-errors build, the [dictation tests](Tests/NeonInkAppTests/DictationTests.swift) and synthetic speech through Apple Speech and Parakeet. The [dictation guide](docs/guides/dictate.md) covers shortcuts and model downloads. A live microphone walkthrough on a signed build is still pending.
 
 ### Phase 2. Edit the open note by voice
 
@@ -260,7 +264,7 @@ Speak a paragraph to add it where you started dictating, or tell an agent how to
 - [x] Let the agent use the starting cursor position as a hint. It can format speech as Markdown or update several passages in the open note. Leave other notes untouched.
 - [x] Apply the result directly with normal autosave. If the note changed while the agent worked, preserve those edits and keep the transcript available to retry.
 
-**Verified locally** with the full test suite. The [editor tests](Tests/NeonInkAppTests/DictationTests.swift) cover automatic submission after recording, retry after a note changes, autosave and separate undo and redo for dictation and voice edits. The [voice editing guide](docs/features.md#write-by-voice) covers setup, sharing and custom instructions.
+**Verified locally** with the full test suite. The [editor tests](Tests/NeonInkAppTests/DictationTests.swift) cover automatic submission after recording, retry after a note changes, autosave and separate undo and redo for dictation and voice edits. The [voice editing guide](docs/guides/write-by-voice.md) covers setup, sharing and custom instructions.
 
 **Still to test on a signed build** with a live microphone and writing service. Dictate a paragraph offline after setup, reconnect and ask the service to move a task to another section and mark it complete. Press **⌘Z** twice to undo the voice edit and dictation in turn, then **⇧⌘Z** twice to redo them.
 
@@ -301,14 +305,14 @@ Press **⌘K** to find a note, act on a passage or change how you read. Once you
 ### Get started with your own library
 
 - [x] Pick a personal folder first. Offer optional writing tools, check Claude Code and Codex sign-in without sending notes and keep each choice independent.
-- [x] Offer [Field Notes](docs/install.md#try-quick-open-with-field-notes) as an optional sample library alongside personal notes. Let people add it during setup or from Help and hide it without deleting saved edits.
+- [x] Offer [Field Notes](docs/guides/field-notes.md) as an optional sample library alongside personal notes. Let people add it during setup or from Help and hide it without deleting saved edits.
 
 ### Ask about notes and work with selected words
 
 - [x] Offer an optional model for **Questions and rewrites** in Writing settings. Keep Autocomplete, Write by Voice and local speech recognition independent. Show the chosen service, model, eligible libraries and usage implications before sending. Never send a search query just because someone typed it.
 - [x] Ask a question with `?` or **Ask my notes**. Find passages locally, let people inspect and exclude excerpts, and show a short answer with links back to the evidence. Support follow-ups, missing evidence and copying or inserting the answer. Recheck the sources and access before each request.
 - [x] Keep Ask in the reader window, open cited passages beside the conversation, return to the original note and resume a typed or dictated follow-up. Choose passages before each send.
-- [x] Edit and restore [agent instructions](docs/features.md#customize-agent-instructions) in Writing settings. Preview the combined instructions for Ask and Write by Voice.
+- [x] Edit and restore [agent instructions](docs/guides/ask-agent.md#customize-agent-instructions) in Writing settings. Preview the combined instructions for Ask and Write by Voice.
 - [x] Offer a separate agent conversation in Quick Open and optional agent tools for Write by Voice. Verify with synthetic providers and [local transport checks](docs/design/command-palette/provider-checks.md#explicit-agent-sessions).
 - [ ] Check the signed helper and saved sign-in with live Codex and Claude Code accounts before release.
 - [x] Preview an Ask answer with optional source links and an existing local photo, append it to a Markdown note in the same library and undo the addition. Save the steps for a fresh question.

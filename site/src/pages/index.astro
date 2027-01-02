@@ -44,7 +44,8 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 				<a href="#voice">Voice</a>
 				<a href="#organize">Organize</a>
 			</div>
-			<a href="/overview/">Docs</a>
+			<a href="/docs/">Docs</a>
+			<a href="/compare/">Compare</a>
 			<ThemePicker />
 		</nav>
 	</header>
@@ -77,7 +78,7 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 									type="button"
 									data-ni-try={theme.id}
 									data-ni-appearance={row.appearance}
-									aria-pressed={String(theme.id === catalog.defaults[row.appearance])}
+									aria-pressed={theme.id === catalog.defaults[row.appearance]}
 									aria-label={theme.name}
 									title={theme.name}
 									style={`--paper:${theme.colors.readerBackground};--ink:${theme.colors.heading2};--edge:${theme.colors.border}`}
@@ -106,19 +107,19 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 					<dl>
 						<div>
 							<dt>3D models</dt>
-							<dd>Link an <a href="/features/#stl-models">STL file</a> in a note and you can turn it around without leaving the app.</dd>
+							<dd>Link an <a href="/guides/formats/#stl-models">STL file</a> in a note and you can turn it around without leaving the app.</dd>
 						</div>
 						<div>
 							<dt>Mermaid diagrams</dt>
-							<dd><a href="/features/#mermaid-diagrams">Flowcharts and sequence diagrams</a> are drawn in place, next to the text that explains them.</dd>
+							<dd><a href="/guides/formats/#mermaid-diagrams">Flowcharts and sequence diagrams</a> are drawn in place, next to the text that explains them.</dd>
 						</div>
 						<div>
-							<dt>Really fast</dt>
-							<dd>It’s a native Mac app. The first screen of a 2 MB note <a href="/research/#editor-and-reader">renders in 85 ms</a>.</dd>
+							<dt>Long notes</dt>
+							<dd>In our reader test, the first screen of a 2 MB note <a href="/research/#editor-and-reader">rendered in 85 ms</a>.</dd>
 						</div>
 						<div>
 							<dt>Plain files</dt>
-							<dd>Your notes are Markdown files in ordinary folders. <a href="/features/#import-obsidian-vaults">Obsidian vaults</a> work as they are.</dd>
+							<dd>Open an <a href="/guides/obsidian-vault/">Obsidian vault</a> in place or <a href="/guides/import-bear/">import copies of your Bear notes</a> into a new folder.</dd>
 						</div>
 					</dl>
 				</div>
@@ -129,8 +130,8 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 			<div class="wrap">
 				<div class="intro">
 					<h2 id="agents-title">Codex and Claude can use it too</h2>
-					<p>The Codex plugin and Claude extension let your agents search, write and reorganize your notes. Ask Codex to plan tomorrow’s shoot and the finished note shows up in your Inbox. You choose which libraries they can touch.</p>
-					<p class="more"><a href="/mcp/">Plugins and MCP support</a></p>
+					<p>Choose <a href="/agents/access/">which libraries to share</a>. Ask Codex to plan tomorrow’s shoot and send the draft to your Inbox. You can comment on a passage and <a href="/guides/review/">compare the revision</a> with the original.</p>
+					<p class="more"><a href="/mcp/">Connect an app</a></p>
 				</div>
 				<div class="shot inbox-shot">
 					<Image src={inbox} {...wide} alt="A shoot plan written by Codex, open from the Neon Ink Inbox. It has a camera settings table and a packing checklist." />
@@ -141,9 +142,9 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 		<section class="band" id="ai" aria-labelledby="ai-title">
 			<div class="wrap split">
 				<div class="copy">
-					<h2 id="ai-title">Autocomplete and rewrites from the AI you already use</h2>
-					<p>Suggestions appear in gray as you type. When a sentence comes out clumsy, Neon Ink can rewrite it and show you the new version before anything changes.</p>
-					<p>It runs on your Codex or Claude Code account, or on any OpenRouter model with your own key.</p>
+					<h2 id="ai-title">Autocomplete and rewrites</h2>
+					<p><a href="/guides/autocomplete/">Suggestions</a> appear in gray as you type. Select a sentence to see a proposed rewrite before deciding whether to use it.</p>
+					<p><a href="/guides/writing-tools/">Choose a service</a> for each tool and see what text it receives.</p>
 				</div>
 				<div class="stack">
 					<Image class="shot" src={autocomplete} {...half} alt="Autocomplete finishes “Above the cabin the sky turned” with “a deep, luminous blue” in gray." />
@@ -155,14 +156,14 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 		<section class="band tint" id="voice" aria-labelledby="voice-title">
 			<div class="wrap">
 				<div class="intro">
-					<h2 id="voice-title">Just say what you want in the note</h2>
-					<p>Write by Voice turns a rambling thought into clean Markdown. If you change your mind halfway through a sentence, it keeps up.</p>
+					<h2 id="voice-title">Turn a voice note into a checklist</h2>
+					<p>Change your mind about which lens to pack. <a href="/guides/write-by-voice/">Write by Voice</a> uses the correction in your checklist.</p>
 				</div>
 				<div class="split spoken">
 					<blockquote>“Okay, for tomorrow, make me a checklist. Tripod, spare batteries, the 35 millimeter lens. <em>No, actually, I’ll take the 20.</em> And the batteries are already packed, so check those off.”</blockquote>
 					<Image class="shot" src={checklist} {...half} alt="The finished note. Tomorrow’s checklist has the tripod, spare batteries checked off, and the 20 mm lens." />
 				</div>
-				<p class="aside">Regular dictation is built in too. It runs entirely on your Mac with Apple Speech or Parakeet. <a href={voiceDemo}>Watch Write by Voice (25 seconds)</a></p>
+				<p class="aside"><a href="/guides/dictate/">Dictation</a> keeps your words as spoken and runs on your Mac. <a href={voiceDemo}>Watch Write by Voice (25 seconds)</a></p>
 			</div>
 		</section>
 
@@ -170,8 +171,8 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 			<div class="wrap split reverse">
 				<div class="copy">
 					<h2 id="organize-title">Find the note you’re thinking of</h2>
-					<p>Search covers the full text of every library. Nested tags work across folders, and <a href="/features/#tags-and-smart-collections">Smart Collections</a> keep themselves up to date as your notes change.</p>
-					<p><a href="/features/#ask-my-notes">Ask My Notes</a> answers questions from your own writing and links to the notes it used.</p>
+					<p>Search across folders with <a href="/guides/tags/">nested tags</a>. Save a list of unfinished tasks as a <a href="/guides/collections/">Smart Collection</a>. The list updates as you check things off.</p>
+					<p><a href="/guides/ask/">Ask My Notes</a> answers questions from your own writing and links to the notes it used.</p>
 				</div>
 				<Image class="shot" src={collection} {...half} alt="A Smart Collection called Iceland to-dos lists four notes with unfinished tasks from two libraries." />
 			</div>
@@ -180,7 +181,7 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 		<section class="band closing">
 			<div class="wrap">
 				<h2>Get Neon Ink</h2>
-				<p>No AI account needed. The editor is great on its own.</p>
+				<p>You can read, edit and dictate without an AI account.</p>
 				<div class="actions">
 					<a class="button primary" href="/download">Download for Mac</a>
 				</div>
@@ -192,11 +193,12 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 	<footer class="site-footer">
 		<div class="wrap footer">
 			<span>Neon Ink · neonink.app</span>
-			<a href="/features/">Features</a>
+			<a href="/guides/">All guides</a>
+			<a href="/compare/">Compare</a>
 			<a href="/releases/">Release notes</a>
 			<a href="/roadmap/">Roadmap</a>
-			<a href="/architecture/">Architecture</a>
-			<a href="/overview/#license">License</a>
+			<a href="/developers/">Developers</a>
+			<a href="https://github.com/pandemicsyn/neonink/blob/main/LICENSE">License</a>
 		</div>
 	</footer>
 </Landing>
@@ -282,7 +284,7 @@ const rows = (['light', 'dark'] as const).map((appearance) => ({
 		color: var(--ni-text);
 	}
 
-	@media (max-width: 56rem) {
+	@media (max-width: 61rem) {
 		.nav { gap: 0.75rem 1rem; }
 		.nav-links {
 			order: 3;
