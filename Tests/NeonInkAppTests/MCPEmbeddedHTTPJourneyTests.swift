@@ -476,6 +476,12 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
             XCTAssertTrue((guide["skill"] as? String)?.hasPrefix("---\nname: neonink\n") == true)
             XCTAssertTrue((guide["skill"] as? String)?.contains("neonink move") == true)
             XCTAssertFalse((guide["skill"] as? String)?.contains("neonink research") == true)
+            XCTAssertTrue((guide["skill"] as? String)?.contains("neonink markdown") == true)
+            let offline = try await cli(["markdown"])
+            let live = try await cli(["call", "get_markdown_guide"])
+            let markdown = try XCTUnwrap(offline["markdown"] as? String)
+            XCTAssertEqual(markdown, live["markdown"] as? String)
+            XCTAssertTrue(markdown.contains("![[demo.mp4|480]]"))
             let doctor = try await cli(["doctor"])
             XCTAssertEqual(doctor["missing_tools"] as? [String], [])
             XCTAssertEqual(doctor["shared_libraries"] as? Int, 1)
@@ -662,6 +668,7 @@ final class MCPEmbeddedHTTPJourneyTests: XCTestCase, AppStoreFactoryTestSupport,
                 let results = try await send(requests, command: command, arguments: arguments, environment: environment)
                 guard results.count == 4 else { return XCTFail("Expected one reply for each request.") }
                 XCTAssertEqual(results[0]["protocolVersion"] as? String, "2025-06-18")
+                XCTAssertTrue((results[0]["instructions"] as? String)?.contains("get_markdown_guide") == true)
                 let names = try XCTUnwrap(results[1]["tools"] as? [[String: Any]]).compactMap { $0["name"] as? String }
                 XCTAssertEqual(names.count, LoopbackMCPClient.expectedToolNames.count)
                 XCTAssertEqual(Set(names), LoopbackMCPClient.expectedToolNames)

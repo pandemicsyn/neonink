@@ -1,6 +1,7 @@
 import Foundation
 
 public enum MCPToolName: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
+    case getMarkdownGuide = "get_markdown_guide"
     case listLibraries = "list_libraries"
     case listDocuments = "list_documents"
     case listTags = "list_tags"

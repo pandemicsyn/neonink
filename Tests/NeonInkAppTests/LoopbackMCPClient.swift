@@ -46,6 +46,7 @@ func loopbackConnectionError(port: Int) -> POSIXErrorCode? {
 final class LoopbackMCPClient: Sendable {
     static let protocolVersion = "2026-07-28"
     static let expectedToolNames: Set<String> = [
+        "get_markdown_guide",
         "list_libraries",
         "list_documents",
         "list_tags",

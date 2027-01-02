@@ -29,6 +29,8 @@ export const GET: APIRoute = () => {
 		'',
 		'In Live Preview, the paragraph you’re editing shows its Markdown while the rest of the note stays formatted. You can link to a heading, fold a section or paste an image. The reader shows text first while inline Mermaid diagrams load. It opens linked STL models in 3D and previews standalone HTML files in an isolated viewer.',
 		'',
+		'In 1.0 beta 23 or later, call get_markdown_guide with no arguments over MCP or run neonink markdown offline for the installed syntax guide. In Read and Live, put `![Demo](clips/demo.mp4)` on its own line to play a local MP4 from the same library.',
+		'',
 		'Quick Open finds notes by file or folder name. Tags group notes across folders. Smart Collections update saved searches as tags, tasks, dates and attachments change.',
 		'',
 		'Dictation runs on your Mac with Apple Speech or Parakeet for English. Write by Voice uses a model to turn speech into Markdown edits. Audio stays on the Mac. The service receives the transcript, full note, selection, cursor position and writing instructions.',

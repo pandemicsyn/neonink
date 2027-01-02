@@ -1,5 +1,11 @@
 # Release notes
 
+## 1.0 beta 23
+
+### Give your agent a Markdown guide
+
+Agents can look up the Markdown your version of Neon Ink supports, from wiki links and tasks to Mermaid diagrams and inline MP4s. Run `neonink markdown` offline or ask a connected agent to use `get_markdown_guide`.
+
 ## 1.0 beta 22
 
 ### Play MP4s inside your notes

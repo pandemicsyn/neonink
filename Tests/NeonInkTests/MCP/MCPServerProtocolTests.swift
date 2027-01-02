@@ -235,6 +235,7 @@ final class MCPServerProtocolTests: XCTestCase {
         let toolsJSON = try XCTUnwrap(listResult["tools"]?.arrayValue)
         let names = toolsJSON.compactMap { $0.objectValue?["name"]?.stringValue }
         XCTAssertEqual(names, [
+            "get_markdown_guide",
             "list_libraries",
             "list_documents",
             "list_tags",
@@ -269,6 +270,7 @@ final class MCPServerProtocolTests: XCTestCase {
         ]
 
         let expectedRequired: [String: Set<String>] = [
+            "get_markdown_guide": [],
             "list_libraries": [],
             "list_documents": ["library_id"],
             "list_tags": [],

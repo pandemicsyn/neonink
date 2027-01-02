@@ -135,6 +135,10 @@ For automation, `NEON_INK_MCP_TOKEN` takes precedence over the saved token. Keep
 
 Run `neonink skill` to print a complete Markdown skill with YAML front matter. It works offline. Save it as `SKILL.md` in your agent’s neonink skill folder, or have a short skill tell the agent to run `neonink skill` each time so the instructions stay current.
 
+### Check Markdown support
+
+In 1.0 beta 23 or later, run `neonink markdown` offline or call `get_markdown_guide` with no arguments through MCP. Both return the [Markdown authoring guide](../Sources/NeonInkDesktop/MarkdownGuide.md) built into that version. Use the MCP result if the app and helper differ. With `neonink markdown --json`, the guide is in the `markdown` field.
+
 ### Try a revision
 
 Use `neonink --help` for the command list or `neonink update --help` for one command. For example, replace the sample library and path below with a shared plan.
@@ -274,6 +278,7 @@ Unknown fields, missing or null required arguments and malformed UUIDs return `i
 
 | Tool | Required arguments | Optional arguments | Purpose |
 | --- | --- | --- | --- |
+| `get_markdown_guide` | None | None | Returns the installed Markdown reference in `markdown` without reading library files. |
 | `list_libraries` | None | None | Lists explicitly shared libraries (`library_id`, `display_name` and `access_level` set to `read_only` or `read_write`). |
 | `list_documents` | `library_id` | `path_prefix`, `format`, `limit`, `offset` | Lists Markdown and HTML documents in one shared library. Files in iCloud can appear without a revision. `incomplete: true` means some entries were unavailable. `truncated` only describes pagination. |
 | `list_tags` | None | `library_id`, `prefix`, `limit`, `offset` | Lists nested Markdown tags and document counts in one shared library or all shared libraries. |

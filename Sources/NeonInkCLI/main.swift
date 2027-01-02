@@ -31,6 +31,7 @@ Usage: neonink COMMAND [OPTIONS] [--json]
 
 open PATH [--heading TITLE]
 skill
+markdown
 auth login | auth logout
 status | doctor
 mcp [--port PORT]
@@ -57,6 +58,10 @@ description: Use the neonink CLI to search shared Neon Ink libraries, read Markd
 # Neon Ink
 
 Run `neonink skill` for the installed guide and `neonink COMMAND --help` for options.
+Before writing Markdown, run `neonink markdown` for this build’s syntax and rendering limits.
+Use `[[Plan#Route|Directions]]` for a section, a mermaid fence for a diagram and
+`![Demo](clips/demo.mp4)` on its own line for a local MP4 in Read and Live.
+Use `[Demo](clips/demo.mp4)` for a link. Reference existing files in the same library.
 Use `--json` for structured output. On failure read stderr and check the exit code.
 Run `neonink doctor` to check access. Ask the user to configure Settings → Agents if needed.
 Keep tokens private. Respect grants and exclusions. Never fall back to filesystem access to bypass them.
@@ -191,7 +196,17 @@ if words.isEmpty || showHelp {
     exit(0)
 }
 
-if words == ["skill"], !json { print(skill); exit(0) }
+if words == ["markdown"] || words == ["skill"] {
+    let value = words == ["markdown"] ? MarkdownGuide.text : skill
+    if json {
+        let data = try JSONSerialization.data(withJSONObject: [words[0]: value], options: [.withoutEscapingSlashes])
+        print(String(decoding: data, as: UTF8.self))
+    } else {
+        print(value, terminator: value.hasSuffix("\n") ? "" : "\n")
+    }
+    exit(0)
+}
+
 do {
     if words.first == "mcp", !json {
         // Some local connectors have Command and Arguments fields but no environment editor.
@@ -208,7 +223,7 @@ do {
         await DesktopBridge(client: .configured, connection: { try Credentials.connection(port: port) }).run()
         exit(0)
     }
-    let result: Object = words == ["skill"] ? ["skill": skill] : try await run(words)
+    let result: Object = try await run(words)
     if !json, let command = words.first, ["read", "section"].contains(command), let content = result["content"] as? String {
         FileHandle.standardOutput.write(Data(content.utf8))
         if result["truncated"] as? Bool == true {

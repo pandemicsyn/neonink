@@ -1,5 +1,6 @@
 import MCP
 import NeonInkCore
+import NeonInkDesktop
 
 public struct MCPServerConfiguration: Equatable, Sendable {
     /// The endpoint serves one protocol revision. Use it for both the SDK
@@ -23,6 +24,7 @@ public struct MCPServerConfiguration: Equatable, Sendable {
 
     public static let defaultInstructions = """
     Neon Ink local MCP service for Markdown and standalone HTML documents in explicitly shared libraries. \
+    \(MarkdownGuide.instructions) \
     No libraries are shared by default. Use list_tags to discover nested tags, search to filter by tag and folder, \
     and get_backlinks to find ordinary and wiki links. Use get_metadata to check the saved revision and availability without returning the document body. \
     Only local files can be read. Ask the user to open cloud-only files in Neon Ink. An incomplete result can omit matches. \

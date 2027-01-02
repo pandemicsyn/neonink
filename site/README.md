@@ -93,7 +93,7 @@ To publish locally from `site/`, sign in with `pnpm exec cf auth login` and run 
 
 ### GitHub Actions publishing
 
-The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, `Sources/NeonInkCore/ThemeCatalog.swift` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy --prebuilt`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
+The [Site workflow](../.github/workflows/site.yml) builds pull requests that change `site/`, `README.md`, `ROADMAP.md`, `docs/`, `Sources/NeonInkCore/ThemeCatalog.swift`, `Sources/NeonInkDesktop/MarkdownGuide.md` or the workflow itself. These builds use no deployment credentials. On `main`, changes to those same paths publish the build to [neonink.app](https://neonink.app/) with `pnpm exec cf deploy --prebuilt`. To republish without a commit, choose **Actions → Site → Run workflow** and select `main`. Manual runs on other refs only build.
 
 The publish job runs in the `production` GitHub environment, which only protected branches can use. In **Settings → Environments → production**, set the two required deployment secrets in addition to the signup secret above:
 

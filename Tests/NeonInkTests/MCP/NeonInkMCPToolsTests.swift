@@ -54,6 +54,11 @@ final class NeonInkMCPToolsTests: XCTestCase {
             return try await client.callTool(name: name, arguments: arguments)
         }
 
+        let guide = try await callTool(name: "get_markdown_guide")
+        let markdown = try XCTUnwrap(assertSuccessPayloadMatchesStructured(guide)["markdown"]?.stringValue)
+        XCTAssertTrue(markdown.contains("![Walkthrough](clips/demo.mp4)"))
+        XCTAssertTrue(MCPServerConfiguration.defaultInstructions.contains("get_markdown_guide"))
+
         let libsResult = try await callTool(name: "list_libraries")
         let libsPayload = try assertSuccessPayloadMatchesStructured(libsResult)
         let libs = try XCTUnwrap(libsPayload["libraries"]?.arrayValue)
@@ -538,6 +543,7 @@ final class NeonInkMCPToolsTests: XCTestCase {
                 "download": .bool(true)
             ], "invalid_arguments"),
             // Unknown argument on list_libraries
+            ("get_markdown_guide", ["path": .string("private.md")], "invalid_arguments"),
             ("list_libraries", ["unexpected": .bool(true)], "invalid_arguments"),
             // Tag filters and discovery bounds
             ("list_tags", ["prefix": .string(" ")], "invalid_arguments"),

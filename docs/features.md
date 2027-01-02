@@ -364,6 +364,8 @@ Diagrams render locally with a bundled copy of Mermaid. Turning off JavaScript i
 
 ## Rich documents and embeds
 
+See [Writing Markdown for Neon Ink](../Sources/NeonInkDesktop/MarkdownGuide.md) for examples and differences between Read and Live.
+
 | Format | What you can do |
 | --- | --- |
 | Markdown | Native reading and source editing, including tables, tasks and code |
@@ -508,6 +510,7 @@ Write and review actions require `read_write` access. You decide when to start a
 
 | Task | Tools |
 | --- | --- |
+| Check Markdown support | `get_markdown_guide` |
 | Discover | `list_libraries`, `list_documents`, `list_tags`, `search` |
 | Read | `get_metadata`, `read_document`, `get_outline`, `read_section` |
 | Explore links | `get_backlinks` |
