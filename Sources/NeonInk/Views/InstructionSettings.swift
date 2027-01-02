@@ -17,7 +17,7 @@ struct InstructionSettings: View {
 
         var detail: String {
             switch self {
-            case .general: "Shared by agent conversations and voice edits with agent tools on."
+            case .general: "Used by Claude Code and Codex in agent conversations and voice edits with tools."
             case .ask: "Guides the read-only agent in Ask My Notes. Choosing passages yourself skips these instructions."
             case .voice: "Applies to every voice edit. Neon Ink adds your saved writing style and the required edit format."
             }
@@ -38,7 +38,7 @@ struct InstructionSettings: View {
 
     private var fullText: String {
         if section == .ask { return draft.readOnlyPrompt }
-        return section == .voice ? draft.voicePrompt(style: service.voiceInstructions, tools: service.voiceUsesTools) : draft.chatPrompt
+        return section == .voice ? draft.voicePrompt(style: service.voiceInstructions, tools: service.voiceUsesTools, localTools: service.voiceUsesTools && service.voiceChoice?.kind == .openRouter) : draft.chatPrompt
     }
 
     private var previewTitle: String {

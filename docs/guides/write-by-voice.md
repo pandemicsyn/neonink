@@ -6,10 +6,10 @@ When you finish speaking, Neon Ink sends the transcript, full note, selection, c
 
 ## Make a voice edit
 
-> With agent tools on, the agent can change other notes in writable libraries without asking. Undo in this note won’t undo those changes.
+> With agent tools on, Claude Code or Codex can change other notes in writable libraries without asking. Undo in this note won’t undo those changes.
 
 1. In **Settings → Writing**, choose **Set Up…** beside **Write by Voice**. Pick a [service and model](writing-tools.md).
-2. To edit only this note, turn off **Use agent tools while writing**. In versions after beta 23, it starts on for new Codex and Claude Code setups. OpenRouter always edits just this note. To [use other notes](#use-other-notes), connect an agent and share this library first.
+2. To keep the request to this note, turn off **Use agent tools while writing**. New setups with a compatible model start with tools on. Check [which notes your service can use](#use-other-notes).
 3. Choose **Enable Write by Voice**. In Live or Source, put the cursor near the passage or select text. Press your dictation shortcut (⇧⌘M by default) and speak.
 4. Press the shortcut again or click **Apply**. If you hold the keys to talk, release them to send. Press Escape while recording to cancel.
 
@@ -17,9 +17,11 @@ Neon Ink applies the change and saves it. **⌘Z** undoes the edit in the curren
 
 ## Use other notes
 
+With OpenRouter, choose a model with tool support. To let it look up related notes, enable the open note’s library for OpenRouter in **Questions and rewrites**. Your provider receives the library name and ID, the open note’s path and any notes it retrieves. Each request can cost extra. Only the open note can change. In other libraries, voice edits use only the open note.
+
 With Codex or Claude Code, [connect an agent](ask-agent.md) and share the current library before using agent tools. Your service also receives the note’s relative path and library ID.
 
-The agent can consult shared notes and use other tools and services you’ve configured. If another tool asks for your permission during a voice edit, Neon Ink declines the request.
+Codex and Claude Code can consult shared notes and use other tools and services you’ve configured. If another tool asks for your permission during a voice edit, Neon Ink declines the request.
 
 <details>
 <summary>The note changed while I was speaking</summary>

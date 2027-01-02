@@ -18,7 +18,7 @@ Back ends the session. Stopping work won’t undo a change that has already been
 
 Open **Settings → Writing → Agent Instructions…**. You can edit the instructions before connecting a service. Keep private details and keys out of them. Your chosen service receives the relevant instructions with your request.
 
-- **General Agent** guides **Work with an Agent** and voice edits with agent tools on.
+- **General Agent** guides **Work with an Agent** and voice edits with Claude Code or Codex when agent tools are on.
 - **Ask My Notes** guides read-only agent search. **Work with an Agent** receives both sets of instructions. When you choose passages yourself, these instructions don’t apply.
 - **Write by Voice** guides every voice edit. For example, ask it to turn spoken lists into Markdown checkboxes. **Dictate on This Mac** stays local and literal.
 

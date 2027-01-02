@@ -17,6 +17,7 @@ struct WritingSetupPanel: View {
     @State private var attempt = UUID()
 
     @State private var initialized = false
+    @State private var routerTools = true
     @State private var useTools = true
     @State private var keyRevision: UUID?
     @State private var showingHelp = false
@@ -47,7 +48,8 @@ struct WritingSetupPanel: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
-            useTools = draft.voiceTools ?? service.voiceToolsPreference
+            useTools = draft.choices[.voice]?.kind == .openRouter ? service.voiceToolsPreference : draft.voiceTools ?? service.voiceToolsPreference
+            routerTools = draft.choices[.voice]?.kind == .openRouter ? draft.voiceTools ?? service.routerToolsPreference : service.routerToolsPreference
             keyRevision = draft.keyRevision ?? service.keyRevision
             if let staged = draft.choices[feature] {
                 selections[staged.kind] = staged
@@ -106,7 +108,7 @@ struct WritingSetupPanel: View {
                 VStack(alignment: .leading, spacing: 6) {
                     switch feature {
                     case .autocomplete: Text("Choose a fast model that can keep up as you type.")
-                    case .utility: Text("Ask My Notes requires Claude Code or Codex. All three services can rewrite text.")
+                    case .utility: Text("Ask My Notes needs a model with tool support. All three services can rewrite text.")
                     case .voice: Text("Choose a model that can work with your whole note.")
                     }
                     Text("Change models anytime in Settings → Writing.")
@@ -128,7 +130,7 @@ struct WritingSetupPanel: View {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             if let choice {
                 Button {
-                    draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision, voiceTools: useTools)
+                    draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision, voiceTools: choice.kind == .openRouter ? routerTools : useTools)
                     dismiss()
                 } label: { WritingSetupStyle.action("Use model") }
                     .buttonStyle(.plain).keyboardShortcut(.defaultAction)
@@ -290,13 +292,13 @@ struct WritingSetupPanel: View {
             switch feature {
             case .utility:
                 Text(choice.kind == .openRouter
-                    ? "You can send selected text to \(recipient) for rewrites. Ask My Notes requires Claude Code or Codex."
+                    ? "Ask My Notes lets a model with tool support search and read this library. Your question and retrieved notes go to \(recipient). Rewrites send selected text."
                     : "When you ask a question, \(recipient) can search and read notes in libraries you also share in Agents. Rewrites send the text you review.")
             case .autocomplete:
                 Text(choice.kind.disclosure)
             case .voice:
                 if choice.kind == .openRouter {
-                    Text("OpenRouter edits the current note only. Choose Claude Code or Codex to use agent tools.")
+                    RouterVoiceSettings(choice: choice, enabled: $routerTools)
                 } else {
                     VoiceToolSettings(useTools: $useTools)
                 }

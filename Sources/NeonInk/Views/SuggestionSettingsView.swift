@@ -24,7 +24,7 @@ enum WritingFeature: String, Identifiable {
         switch self {
         case .autocomplete: "See the next few words as you type."
         case .voice: "Talk naturally to write or edit your note."
-        case .utility: "Rewrite text in Quick Open. Ask My Notes also needs Claude Code or Codex and a library shared in Agents."
+        case .utility: "Ask questions about your notes or rewrite selected text in Quick Open."
         }
     }
 
@@ -182,6 +182,7 @@ private struct WritingSetup: View {
     @State private var attempt = UUID()
     @State private var draft: WritingChoice?
     @State private var selected: Set<UUID>
+    @State private var routerTools: Bool
     @State private var useTools: Bool
     @State private var prompt: String
     @State private var key = ""
@@ -201,6 +202,7 @@ private struct WritingSetup: View {
         self.probe = probe
         self.close = close
         _draft = State(initialValue: choice)
+        _routerTools = State(initialValue: store.suggestionService.routerToolsPreference)
         _useTools = State(initialValue: store.suggestionService.voiceToolsPreference)
         _prompt = State(initialValue: feature.isVoice ? store.suggestionService.voiceInstructions : "")
         _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.personalLibraries.map(\.id).filter {
@@ -336,8 +338,7 @@ private struct WritingSetup: View {
             if choice.kind != .openRouter {
                 VoiceToolSettings(useTools: $useTools)
             } else {
-                Text("OpenRouter edits the current note only. Choose Claude Code or Codex to use agent tools.")
-                    .foregroundStyle(.secondary).writingNotice()
+                RouterVoiceSettings(choice: choice, enabled: $routerTools)
             }
             DisclosureGroup("Writing style") {
                 TextEditor(text: $prompt).frame(height: 84).padding(6).accessibilityLabel("Writing style")
@@ -348,7 +349,7 @@ private struct WritingSetup: View {
         } else {
             if utility {
                 Text(choice.kind == .openRouter
-                    ? "Your request and reviewed text go to \(choice.recipient). Ask My Notes requires Claude Code or Codex."
+                    ? "Ask My Notes lets a model with tool support search and read notes in the libraries you enable. Your question and retrieved notes go to \(choice.recipient). Rewrites send the text you review."
                     : "When you ask a question, \(choice.recipient) can search and read notes in libraries you also share in Agents. Rewrites send the text you review.")
                     .foregroundStyle(.secondary).writingNotice()
             } else {
@@ -389,7 +390,7 @@ private struct WritingSetup: View {
                 Button(active ? "Save Changes" : "Enable \(feature.title)") {
                     do {
                         switch feature {
-                        case .voice: try service.configureVoice(choice, instructions: prompt, tools: useTools)
+                        case .voice: try service.configureVoice(choice, instructions: prompt, tools: choice.kind == .openRouter ? routerTools : useTools)
                         case .utility: try service.configureUtility(choice, libraries: selected)
                         case .autocomplete: try service.configureAutocomplete(choice, libraries: selected)
                         }
@@ -507,6 +508,9 @@ private struct SuggestionModelPicker: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.name)
+                    if !autocomplete, model.supportsTools == false {
+                        Text("No agent tools").font(.callout).foregroundStyle(.secondary)
+                    }
                     if autocomplete, let note = model.note { Text(note).font(.callout).foregroundStyle(.secondary) }
                 }
                 Spacer()
@@ -515,6 +519,23 @@ private struct SuggestionModelPicker: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct RouterVoiceSettings: View {
+    let choice: WritingChoice
+    @Binding var enabled: Bool
+
+    var body: some View {
+        if choice.model?.supportsTools == false {
+            Text("This model can edit the open note. Choose a model with tool support to look up other notes.")
+        } else {
+            Toggle("Use agent tools while writing", isOn: $enabled)
+            if enabled {
+                Text("In libraries enabled for OpenRouter in Questions and Rewrites, your provider can receive the open note’s path, library ID and related notes. Lookups may cost extra. Only the open note can change.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 

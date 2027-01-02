@@ -13,7 +13,14 @@ private actor Keys: SuggestionKeyStore {
 
 private actor Sent {
     private(set) var count = 0
-    func add() { count += 1 }
+    private(set) var bodies: [String] = []
+    private var replies: [Data] = []
+    func prepare(_ data: [Data]) { replies = data }
+    func add(_ request: URLRequest) -> Data? {
+        count += 1
+        bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+        return replies.isEmpty ? nil : replies.removeFirst()
+    }
 }
 
 /// Which notes may send text, and whether Settings explains it in the space it has.
@@ -49,7 +56,7 @@ final class SuggestionAccessTests: XCTestCase {
                               if request.httpMethod != "POST" {
                                   return (Data(#"{"data":[{"id":"anthropic/claude-haiku-5.5","name":"Anthropic: Claude Haiku 5.5","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"pricing":{"prompt":"0.0000001","completion":"0.0000005"}}]}"#.utf8), 200)
                               }
-                              await sent.add()
+                              if let reply = await sent.add(request) { return (reply, 200) }
                               return (Data(#"{"choices":[{"message":{"content":"<fill> stop</fill>"},"finish_reason":"stop"}]}"#.utf8), 200)
                           })
     }
@@ -62,6 +69,86 @@ final class SuggestionAccessTests: XCTestCase {
     }
 
     private func note(_ path: String) -> DocumentID { DocumentID(libraryID: library.id, relativePath: path) }
+
+    func testRouterSearchReadCitationFollowUpAndVoiceWithoutServer() async throws {
+        try store.persistCurrentState()
+        try await turnOn()
+        let service = store.suggestionService
+        let choice = try XCTUnwrap(service.autocomplete)
+        try service.configureUtility(choice, libraries: [library.id])
+        let text = "Ferry at noon."
+        try writeUTF8(text, to: "Ferry.md", in: library.rootURL)
+        try writeUTF8("Ferry secret", to: "Private.md", in: library.rootURL)
+        try await scan(store, library)
+        let index = try await store.searchCoordinator.openIndex().index
+        try await index.upsert(SearchRecord(libraryID: library.id, relativePath: "Ferry.md", revision: sha256(text),
+                                            title: "Ferry", headings: [], body: text, outboundLinks: []))
+        let id = library.id.uuidString
+        let search = try tool("search", ["library_id": id, "query": "Ferry noon"])
+        let read = try tool("read_document", ["library_id": id, "path": "Ferry.md"])
+        let answer = try response(["content": """
+        {"answer":"At noon [1]","sources":[{"library_id":"\(id)","path":"Ferry.md","quote":"at noon"}]}
+        """])
+        await sent.prepare([search, read, answer, answer, read, try response(["content": #"{"insert":"Noon"}"#])])
+        let session = AskSession(store: store, question: "Which ferry?")
+        XCTAssertNil(try XCTUnwrap(AskAgentScope(store)).server)
+        session.askAgent()
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.answer?.sources.first?.id, note("Ferry.md"), session.notice ?? "")
+        session.followUp()
+        session.question = "When?"
+        session.askAgent()
+        try await waitFor { !session.busy }
+        XCTAssertEqual(session.answer?.text, "At noon [1]")
+        store.currentDocumentID = note("Ferry.md")
+        try service.configureVoice(choice, instructions: "", tools: true)
+        let writer = try XCTUnwrap(store.voiceWriter(for: note("Ferry.md")))
+        let edit = try VoiceEdit(note: "", selection: NSRange(location: 0, length: 0), transcript: "Insert the time")
+        let result = try await writer.send(edit) { true }
+        XCTAssertEqual(try edit.replacement(for: result).text, "Noon")
+        let bodies = await sent.bodies
+        XCTAssertEqual(bodies.count, 6)
+        guard bodies.count == 6 else { return }
+        XCTAssertFalse(bodies[0].contains(text))
+        XCTAssertTrue(bodies[1].contains(text))
+        XCTAssertTrue(bodies[3].contains("Which ferry?"))
+        XCTAssertFalse(bodies[4].contains("Which ferry?"))
+        XCTAssertTrue(bodies[5].contains(text))
+        for body in bodies {
+            XCTAssertTrue(body.contains("get_backlinks"))
+            XCTAssertTrue(body.contains("require_parameters"))
+            XCTAssertFalse(body.contains("propose_"))
+            XCTAssertFalse(body.contains("Ferry secret"))
+        }
+        session.followUp()
+        XCTAssertTrue(bodies[4].contains("activeDocument"))
+        XCTAssertTrue(bodies[4].contains("8192"))
+        await sent.prepare([try tool("read_document", ["library_id": id, "path": "Private.md"]), answer])
+        session.question = "Private?"
+        session.askAgent()
+        try await waitFor { !session.busy }
+        XCTAssertNotNil(session.answer)
+        let last = await sent.bodies.last
+        XCTAssertTrue(last?.contains("Unavailable") == true)
+        XCTAssertFalse(last?.contains("Ferry secret") == true)
+        try service.pauseUtility()
+        session.checkScope()
+        XCTAssertNil(session.answer)
+        XCTAssertFalse(try XCTUnwrap(store.voiceWriter(for: note("Ferry.md"))).tools)
+    }
+
+    private func tool(_ name: String, _ arguments: [String: String]) throws -> Data {
+        let function = ["name": name, "arguments": String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)]
+        let call: [String: Any] = ["id": name, "type": "function", "function": function]
+        return try response(["content": NSNull(), "tool_calls": [call]])
+    }
+
+    private func response(_ fields: [String: Any]) throws -> Data {
+        var message = fields
+        message["role"] = "assistant"
+        let choice: [String: Any] = ["message": message, "finish_reason": fields["tool_calls"] == nil ? "stop" : "tool_calls"]
+        return try JSONSerialization.data(withJSONObject: ["choices": [choice]])
+    }
 
     func testOnlyIncludedNotesInAnEnabledLibraryGetSuggestions() async throws {
         XCTAssertNil(store.suggestionSource(for: note("Plan.md")))
@@ -198,6 +285,7 @@ final class SuggestionAccessTests: XCTestCase {
         try await turnOn()
         try check("ready", editing: .autocomplete)
         try store.suggestionService.setVoiceEnabled(true)
+        try store.suggestionService.configureVoice(try XCTUnwrap(store.suggestionService.autocomplete), instructions: "", tools: true)
         try check("voice-router", editing: .voice)
         try store.suggestionService.configureUtility(try XCTUnwrap(store.suggestionService.autocomplete), libraries: [library.id])
         try check("utility-router", editing: .utility)

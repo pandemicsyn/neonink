@@ -737,7 +737,7 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
         self.assertEqual(same.wait(timeout=5), 0)
         self.assertEqual(self.invs()[-1], (str(self.repo), "swift", "build -Xswiftc -warnings-as-errors"))
 
-    def test_verify_order_single_build_and_fail_fast(self):
+    def test_verify_order_and_fail_fast(self):
         # Stub script/test directly here so verify's own ordering and fail-fast contract stays isolated.
         test_link = self.repo / "script" / "test"
         test_link.unlink()
@@ -756,6 +756,7 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
                 [
                     (str(self.repo), "format.sh", "--lint"),
                     (str(self.repo), "test", ""),
+                    (str(self.repo), "swift", "test --package-path Packages/NoteAgent -Xswiftc -warnings-as-errors"),
                     (str(self.repo), "python3", "-B -m unittest discover -s script"),
                 ],
             ),
@@ -765,7 +766,7 @@ with patch.object(TEST_MOD, "ThreadPoolExecutor") as pool:
             (self.run_cmd("verify", "--serial").returncode, self.invs()[1]),
             (0, (str(self.repo), "test", "--serial")),
         )
-        for step, key, rc in ((1, "STUB_FMT_RC", 2), (2, "STUB_TEST_RC", 3), (3, "STUB_PY_RC", 4)):
+        for step, key, rc in ((1, "STUB_FMT_RC", 2), (2, "STUB_TEST_RC", 3), (3, "STUB_SERIAL_RC", 4), (4, "STUB_PY_RC", 5)):
             self.log.unlink()
             self.assertEqual((self.run_cmd("verify", **{key: rc}).returncode, len(self.invs())), (rc, step))
 

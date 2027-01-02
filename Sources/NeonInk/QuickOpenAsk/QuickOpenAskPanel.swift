@@ -169,7 +169,7 @@ struct QuickOpenAskPanel: View {
             if !emptyQuestion {
                 Text(verbatim: session.question).font(.title3).lineLimit(3).textSelection(.enabled)
             }
-            Text("Choose Claude Code or Codex for Questions and Rewrites in Writing settings. In Agents, turn on the server, share at least one of the same libraries and choose Save Sign-In under Command Line.")
+            Text("In Writing settings, choose a model and enable a library for Questions and Rewrites. OpenRouter needs a model that supports tools. For Claude Code or Codex, turn on the server in Agents, share the same library and choose Save Sign-In under Command Line.")
                 .foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
