@@ -13,7 +13,9 @@ Your provider’s usage limits or charges apply. [Agent access](../agents/access
 
 ## Choose your models
 
-1. Pick a service for each tool you want. You can use Codex, Claude Code or an OpenRouter key. Read-only agent search requires Codex or Claude Code. **Signed in** means the service is available. The sign-in check sends no notes or prompts.
+In beta 23, Codex, Claude Code and OpenRouter can all answer questions about passages you choose. Later versions require Codex or Claude Code for **Ask My Notes**, even when you choose the passages yourself.
+
+1. Pick a service for each tool you want. For OpenRouter, enter your own API key. **Signed in** means the service is available. The sign-in check sends no notes or prompts.
 2. Keep the suggested model or select a different one. Choose **Use model** for that tool.
 3. Review the libraries and save your choices. The built-in Field Notes sample stays private.
 

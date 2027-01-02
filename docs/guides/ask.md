@@ -7,9 +7,13 @@ Press **⌘K**, type `? Which ferry did we choose?` and press Return. Check what
 
 ## Set up Ask My Notes
 
-In **Settings → Writing → Questions and rewrites**, choose your service, model and libraries. In beta 23, that’s all you need for questions about selected passages.
+In **Settings → Writing → Questions and rewrites**, choose your service, model and libraries. In beta 23, you can use Codex, Claude Code or OpenRouter to ask about selected passages.
 
-For read-only agent search, use Claude Code or Codex 0.180.0 or later. Turn on the server in **Settings → Agents** and [share the same libraries](../agents/access.md). **Read Only** is enough. Under **Command Line**, choose **Save Sign-In**.
+After beta 23, Ask requires the following setup even if you plan to choose passages yourself.
+
+1. Choose Claude Code or Codex (version 0.180.0 or later) in Writing settings.
+2. Turn on the server in **Settings → Agents** and [share the same libraries](../agents/access.md). **Read Only** is enough.
+3. Under **Command Line**, choose **Save Sign-In**.
 
 ## Let the agent search
 
