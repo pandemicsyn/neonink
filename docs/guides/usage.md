@@ -1,10 +1,16 @@
 # Usage and costs
 
+Neon Ink is free during the beta. You can read, edit and [dictate](dictate.md) without an AI account.
+
+Use your existing Claude or Codex subscription for [writing tools](writing-tools.md) and your own Exa account for [web research](cite.md). Neon Ink doesn’t charge you for using these services.
+
+## Check your usage
+
 Open **Settings → Usage** and choose **7 days**, **30 days** or **This year**. Each period includes today. History starts when Neon Ink begins counting on this Mac. Opening, reading and typing counts cover the main workspace. They leave out separate windows for files opened from Finder.
 
 ## Estimated spend
 
-OpenRouter reports charges to Neon Ink. For [Exa](cite.md), Neon Ink estimates usage on this Mac. A cancelled request can still cost money. Use your provider’s bill for the final amount. Local transcription has no per-minute charge.
+If you use an OpenRouter API key, OpenRouter reports what it charged your account. Neon Ink estimates Exa usage on this Mac. Your provider may charge for a cancelled request. Check your provider’s bill for the final amount.
 
 <details>
 <summary>How are requests counted?</summary>

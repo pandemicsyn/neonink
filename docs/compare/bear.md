@@ -11,7 +11,7 @@ If you start notes on your iPhone and finish them on your Mac, [Bear Pro](https:
 | Notes | [Bear database](https://bear.app/faq/where-are-bears-notes-located/) | Markdown copies in Finder |
 | Apps | Mac, iPhone, iPad, web | Mac |
 | Sync | iCloud with Bear Pro | [iCloud Drive](../guides/icloud.md) for synced folders |
-| Cost | Free. [Pro](https://bear.app/) costs $3.99 a month for new plans. | Free beta. Optional [service fees](../guides/usage.md). |
+| Cost | Free. [Pro](https://bear.app/) costs $3.99 a month for new plans. | Free during beta. Works with your existing [Claude, Codex or Exa plan](../guides/usage.md). |
 
 After an import, editing a copy in Neon Ink won’t update the original in Bear. To edit those files on your phone, sync the folder with iCloud Drive or another service and open it in a Markdown editor.
 

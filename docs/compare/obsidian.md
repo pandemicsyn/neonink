@@ -11,7 +11,7 @@ You can open the same vault in both apps. Keep Obsidian for plugins you use ever
 | Notes | [Markdown files in a vault](https://obsidian.md/help/data-storage) | The same files in place |
 | Apps | [Mac, Windows, Linux, iOS, Android](https://obsidian.md/download) | Mac |
 | Sync | [Obsidian Sync](https://obsidian.md/sync) or a file sync service | [iCloud Drive](../guides/icloud.md) for synced folders |
-| Cost | [Free](https://obsidian.md/pricing). Sync from $4 a month, billed annually. | Free beta. Optional [service fees](../guides/usage.md). |
+| Cost | [Free](https://obsidian.md/pricing). Sync from $4 a month, billed annually. | Free during beta. Works with your existing [Claude, Codex or Exa plan](../guides/usage.md). |
 
 Obsidian picks up changes made by other editors. **Live and Source save directly to your vault.** Use a copy of the folder for a trial edit.
 
