@@ -73,6 +73,16 @@ package final class ReaderVideoView: AVPlayerView {
 
     @objc private func openAttachment() { showAttachment?() }
 
+    /// NSTextView registers an I-beam over the entire editing surface.
+    override package func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(visibleRect, cursor: .arrow)
+    }
+
+    override package func cursorUpdate(with event: NSEvent) {
+        NSCursor.arrow.set()
+    }
+
     override package func scrollWheel(with event: NSEvent) {
         if let scroll = enclosingScrollView { scroll.scrollWheel(with: event) }
         else { super.scrollWheel(with: event) }
@@ -86,6 +96,7 @@ package final class ReaderVideoView: AVPlayerView {
         super.init(frame: frame)
         setAccessibilityLabel(video.title)
         controlsStyle = .inline
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self))
         let asset = AVURLAsset(url: loader.url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
         asset.resourceLoader.setDelegate(loader, queue: loader.queue)
         let item = AVPlayerItem(asset: asset)
