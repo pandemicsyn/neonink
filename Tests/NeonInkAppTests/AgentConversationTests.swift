@@ -8,7 +8,7 @@ import XCTest
 final class AgentConversationTests: XCTestCase {
     private let document = DocumentID(libraryID: UUID(), relativePath: "Iceland/Print list.md")
 
-    private func connection(_ kind: SuggestionServiceKind, voice: Bool, instructions: WritingInstructions = WritingInstructions(), script: String) throws -> (AgentConnection, URL) {
+    private func connection(_ kind: SuggestionServiceKind, voice: Bool, askLibraries: Set<UUID>? = nil, instructions: WritingInstructions = WritingInstructions(), script: String) throws -> (AgentConnection, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
@@ -17,8 +17,73 @@ final class AgentConversationTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
         let tool = CommandLineTool(command: file.lastPathComponent, title: "Synthetic", directories: [folder])
         let agent = try AgentConnection(choice: WritingChoice(kind: kind), port: 7854, document: voice ? document : nil,
-                                        tool: tool, instructions: instructions, resolveHelper: { _ in folder.appendingPathComponent("helper") })
+                                        tool: tool, instructions: instructions, askLibraries: askLibraries, resolveHelper: { _ in folder.appendingPathComponent("helper") })
         return (agent, folder)
+    }
+
+    func testReadOnlyProviderIsolation() async throws {
+        let library = document.libraryID
+        let helper = URL(fileURLWithPath: "/tmp/synthetic-helper")
+        for kind in [SuggestionServiceKind.codex, .claude] {
+            let agent = try AgentConnection(choice: WritingChoice(kind: kind), port: 7854, askLibraries: [library])
+            agent.approve = { _, _ in XCTFail("Ask cannot grant extra permissions"); return true }
+            let reply = await agent.codexDecision("item/commandExecution/requestApproval", [:], files: nil, allowed: { true })
+            XCTAssertEqual(reply?["decision"] as? String, "decline")
+            if kind == .codex {
+                let start = agent.codexStart(helper, tools: [["name": "search"]])
+                XCTAssertEqual(start["isolatedDynamicTools"] as? Bool, true)
+                XCTAssertEqual(start["environments"] as? [String], [])
+                XCTAssertNil(start["config"])
+                XCTAssertEqual(start["dynamicTools"] as? [[String: String]], [["name": "search"]])
+                XCTAssertEqual(agent.bridgeArguments, ["mcp", "--port", "7854", "--ask-libraries", library.uuidString])
+            } else {
+                let args = try agent.claudeArguments(helper, file: helper)
+                XCTAssertTrue(args.contains("--strict-mcp-config"))
+                XCTAssertTrue(args.contains("--disable-slash-commands"))
+                XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--tools")) + 1], "")
+                let config = args[try XCTUnwrap(args.firstIndex(of: "--mcp-config")) + 1]
+                XCTAssertTrue(config.contains("--ask-libraries"))
+                XCTAssertTrue(config.contains(library.uuidString))
+            }
+        }
+    }
+
+    func testIsolatedCodexForwardsOnlyDiscoveredTools() async throws {
+        let (agent, folder) = try connection(.codex, voice: false, askLibraries: [document.libraryID], script: #"""
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+          case "$line" in
+            *'"initialize"'*) echo '{"id":'$id',"result":{"userAgent":"neon_ink/0.180.0 (test)"}}' ;;
+            *'account\/read'*) echo '{"id":'$id',"result":{"account":{"type":"chatgpt"}}}' ;;
+            *'thread\/start'*)
+              printf '%s' "$line" > "$LOG/start"
+              echo '{"id":'$id',"result":{"modelProvider":"openai","thread":{"id":"t"}}}' ;;
+            *'turn\/start'*)
+              echo '{"id":'$id',"result":{"turn":{"id":"u"}}}'
+              echo '{"method":"item/tool/call","id":99,"params":{"threadId":"t","tool":"search","arguments":{"query":"ferry"}}}' ;;
+            *'contentItems'*)
+              printf '%s' "$line" > "$LOG/result"
+              echo '{"method":"item/completed","params":{"threadId":"t","item":{"type":"agentMessage","text":"At noon"}}}'
+              echo '{"method":"turn/completed","params":{"threadId":"t","turn":{"status":"completed"}}}' ;;
+          esac
+        done
+        """#)
+        defer { agent.stop() }
+        let helper = folder.appendingPathComponent("helper")
+        try Data(#"""
+        #!/bin/sh
+        IFS= read -r list || exit 1
+        echo '{"id":1,"result":{"tools":[{"name":"search","inputSchema":{"type":"object"},"description":"Search notes"}]}}'
+        IFS= read -r call || exit 1
+        echo '{"id":2,"result":{"content":[{"type":"text","text":"Meet at noon"}]}}'
+        """#.utf8).write(to: helper)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let answer = try await agent.turn("Which ferry?") { true }
+        XCTAssertEqual(answer, "At noon")
+        let start = try String(contentsOf: folder.appendingPathComponent("start"), encoding: .utf8)
+        XCTAssertTrue(start.contains("isolatedDynamicTools"))
+        XCTAssertTrue(start.contains("Search notes"))
+        XCTAssertTrue(try String(contentsOf: folder.appendingPathComponent("result"), encoding: .utf8).contains("Meet at noon"))
     }
 
     func testCodexUsesOneThreadForTwoTurnsAndSeparatesInstructions() async throws {
@@ -58,6 +123,31 @@ final class AgentConversationTests: XCTestCase {
         }
         XCTAssertTrue(lines.contains { $0.contains("experimentalApi") })
         XCTAssertFalse(lines.contains { $0.contains("baseInstructions") || $0.contains("read-only") })
+    }
+
+    func testReadOnlyClaudeFollowUpReusesTheConnectionWithoutAnotherInit() async throws {
+        let (agent, folder) = try connection(.claude, voice: false, askLibraries: [document.libraryID], script: #"""
+        if [ "$3" = auth ]; then
+          echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}'
+          exit 0
+        fi
+        for arg in "$@"; do
+          if [ -f "$arg" ]; then cat "$arg" > "$LOG/system"; fi
+        done
+        echo '{"type":"system","subtype":"init","tools":["mcp__neonink_mac__search"],"mcp_servers":[{"name":"neonink_mac","status":"connected"}]}'
+        while IFS= read -r line; do
+          n=$((n+1))
+          echo '{"type":"result","is_error":false,"result":"Answer '$n'"}'
+        done
+        """#)
+        defer { agent.stop() }
+        for i in 1...2 {
+            let answer = try await agent.turn("Question \(i)") { true }
+            XCTAssertEqual(answer, "Answer \(i)")
+        }
+        let system = try String(contentsOf: folder.appendingPathComponent("system"), encoding: .utf8)
+        XCTAssertEqual(system, WritingInstructions().readOnlyPrompt)
+        XCTAssertFalse(system.contains("Commit with preview false"))
     }
 
     func testClaudeVoiceDeclinesPromptsAndEditsTheSnapshot() async throws {

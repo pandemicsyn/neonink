@@ -126,6 +126,7 @@ final class AskSession {
 
     func end() {
         cancel()
+        disconnect()
         expiry?.cancel()
         expiry = nil
         surface = .hidden
@@ -145,6 +146,7 @@ final class AskSession {
         pendingQuestion = nil
         surface = .sheet
         if configuration != store.utilityConfiguration { resetAccess() }
+        checkScope()
         guard !text.isEmpty else { return }
         if answer != nil { followUp() }
         if !question.isEmpty && question != text {
@@ -168,6 +170,8 @@ final class AskSession {
 
     func resetAccess() {
         cancel()
+        disconnect()
+        manual = false
         if answer != nil { question = "" }
         configuration = store.utilityConfiguration
         history = []
@@ -183,7 +187,7 @@ final class AskSession {
 
     func open(_ source: AskExcerpt) {
         guard configurationCurrent, current(source) else {
-            notice = "This source changed or is unavailable. Find the passages again."
+            notice = "This source changed or is unavailable. Ask again."
             return
         }
         cancel()
@@ -288,7 +292,99 @@ final class AskSession {
         return AskSubmission(question: requestText, sources: selected, previous: previous, includePrevious: includePrevious)
     }
 
+    var manual = false
+    private var agent: AgentConnection?
+    private var connectedScope: AskAgentScope?
+    private(set) var progress = ""
+
+    private func disconnect() {
+        agent?.stop()
+        agent = nil
+        connectedScope = nil
+    }
+
+    func checkScope() {
+        if let connectedScope, connectedScope != AskAgentScope(store) {
+            resetAccess()
+            notice = "Library access changed. Start a new conversation."
+        }
+    }
+
+    func askAgent() {
+        checkScope()
+        guard !manual, !busy, answer == nil, let configuration, configurationCurrent,
+              let scope = AskAgentScope(store), !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              requestText.utf8.count <= 12000 else { return }
+        touch()
+        cancel()
+        let run = generation
+        let request = requestText
+        let valid: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return generation == run && configurationCurrent && scope == AskAgentScope(store) && request == requestText
+        }
+        notice = nil
+        activity = .asking(usageNotice: configuration.usageNotice)
+        progress = "Connecting…"
+        task = Task { [self, store] in
+            defer { if generation == run { activity = nil; touch() } }
+            do {
+                guard valid() else { throw CancellationError() }
+                let connection = try agent ?? AgentConnection(choice: configuration.choice, port: scope.server.port,
+                                                              instructions: store.suggestionService.writingInstructions, askLibraries: scope.ids)
+                agent = connection
+                connectedScope = scope
+                connection.progress = { [weak self] name in
+                    guard let self, generation == run else { return }
+                    switch name.replacingOccurrences(of: "mcp__neonink_mac__", with: "") {
+                    case "search", "list_documents", "list_tags": progress = "Searching notes…"
+                    case "get_outline", "read_document", "read_section", "get_metadata": progress = "Reading notes…"
+                    case "get_backlinks": progress = "Checking links…"
+                    default: progress = "Working…"
+                    }
+                }
+                let input = try scope.input(request, store: store)
+                let text = try await store.usage.measure(.utility, provider: configuration.serviceName) {
+                    try await connection.turn(input, allowed: valid)
+                }
+                guard valid() else { throw CancellationError() }
+                let reply = try AskAgentReply.parse(text)
+                var sources = [AskExcerpt]()
+                for source in reply.sources {
+                    let id = DocumentID(libraryID: source.library_id, relativePath: source.path)
+                    guard scope.ids.contains(id.libraryID), id.format == .markdown, available(id),
+                          let library = store.library(for: id.libraryID) else { break }
+                    let label = store.libraryLabel(for: id.libraryID)
+                    let state = store.persistence.fileURL
+                    let excerpt = await Task.detached(priority: .userInitiated) {
+                        let read = try AskExcerpt.read(id, library: library, state: state)
+                        return AskExcerpt(id: id, libraryName: label, read: read, quote: source.quote)
+                    }.result
+                    guard valid() else { throw CancellationError() }
+                    guard let value = try? excerpt.get() else { break }
+                    sources.append(value)
+                }
+                // Never renumber citations or point a label at a different document.
+                if sources.count != reply.sources.count {
+                    notice = "Some quotes couldn’t be verified. Ask again for exact passages."
+                    sources = []
+                }
+                answer = AskAnswer(text: reply.answer, sources: sources)
+            } catch {
+                guard generation == run else { return }
+                disconnect()
+                let message = (error as? SuggestionError)?.voiceMessage ?? (error as? LocalizedError)?.errorDescription
+                notice = valid() ? (message ?? "The agent stopped. Try again.") : "Access changed. Check your settings and try again."
+                if !history.isEmpty { notice = (notice ?? "") + " Your next question starts a new conversation." }
+            }
+        }
+    }
+
     func cancel() {
+        if busy, agent != nil {
+            disconnect()
+            if !history.isEmpty { notice = "Your next question starts a new conversation." }
+        }
         generation = UUID()
         task?.cancel()
         task = nil
@@ -436,7 +532,7 @@ final class AskSession {
         return error is CancellationError ? nil : error.localizedDescription
     }
 
-    static let stale = "A note or your Writing settings changed. Find the passages again before you ask."
+    static let stale = "A note or your Writing settings changed. Check your sources and ask again."
 
     func followUp() {
         guard let answer, !busy else { return }

@@ -26,7 +26,7 @@ struct QuickOpenSheet: View {
         VStack(spacing: 0) {
             switch search.route {
             case let .agent(question):
-                AgentPanel(store: store, question: question) { store.beginAsk(""); search.route = .ask("") }
+                AgentPanel(store: store, question: question, back: back)
             case .askByVoice:
                 AskVoiceStart(store: store, back: back) { transcript in
                     freshQuestion(transcript, command: nil)
@@ -34,11 +34,8 @@ struct QuickOpenSheet: View {
             case .ask:
                 if let session = store.askSession {
                     QuickOpenAskPanel(session: session, inspector: false, back: back, dismiss: dismiss,
-                                      openWritingSettings: writingSettings, openAgent: {
-                                          session.cancel()
-                                          search.route = .agent(session.answer == nil && session.recipe == nil ? session.question : "")
-                                      })
-                                      .id(ObjectIdentifier(session))
+                                      openWritingSettings: writingSettings, openAgentSettings: { settings(.agents); dismiss() })
+                        .id(ObjectIdentifier(session))
                 } else {
                     Color.clear.frame(height: 1).onAppear { back() }
                 }
@@ -403,6 +400,7 @@ struct QuickOpenSheet: View {
         notice = nil
         switch action {
         case let .ask(question): ask(question)
+        case .workWithAgent: search.route = .agent("")
         case let .compose(action):
             guard list.sections.flatMap(\.commands).contains(where: { $0.id == .compose(action) && $0.available }) else {
                 AccessibilityNotification.Announcement("Select text in a note first.").post()

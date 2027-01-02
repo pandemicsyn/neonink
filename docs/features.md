@@ -85,22 +85,23 @@ Press `⌘K` to pick up a recent note or type part of a filename or folder. Pres
 
 ### Ask my notes
 
-In **Settings → Writing**, open **Questions and rewrites**. Choose a service, a model and the libraries to search. With this off, you can still find notes, make a checklist or dictate a note.
+Ask My Notes gives Claude Code or Codex read-only access to search your notes. Even if a library allows edits, the agent can’t change it in Ask.
 
-1. Press `⌘K` and type `?` followed by a question, such as `? Which ferry did we choose?`. Press Return to look for passages in your saved notes. This search happens on your Mac.
-2. Choose **Full Passage** to see the exact wording. Uncheck anything you want to leave out. Check the service, model and usage details, then choose **Ask** or press `⌘Return`.
-3. Open a source to check the answer beside the note. In a narrow window, choose **Show Conversation** to switch back. **Return** takes you back to where you started.
-4. For a follow-up, type or use the microphone. Check the transcript, then find new passages or choose **Use the same passages**. Include the previous answer only if you need it. You can also copy the answer or preview adding it to the note you’re editing.
+1. In **Settings → Writing → Questions and rewrites**, choose Claude Code or Codex and the libraries you want to ask about. For Codex, use version 0.180.0 or later.
+2. In **Settings → Agents**, turn on the server and [share those libraries](mcp.md#choose-what-to-share). **Read Only** is enough. Under **Command Line**, choose **Save Sign-In**.
+3. Press `⌘K`, type a question such as `? Which ferry did we choose?` and press Return. Check the model and libraries. Only libraries enabled in both places appear.
+4. Choose **Ask** or press `⌘Return`. Your provider receives the question, library names and IDs, the open note’s relative path and library ID when available in those libraries, and the results the agent retrieves. The agent can search again, follow links and read whole notes. Your plan’s limits apply.
+5. Open a cited passage to check the answer beside your note. In a narrow window, choose **Show Conversation** to switch back. Choose **Ask a Follow-up** to keep talking with the same agent.
 
-Press Escape to hide Ask and stop a pending request. Press `⌘K` and choose **Resume Ask** to pick up your draft. The conversation stays in memory. Use the close button to end it. Ask keeps up to 12 earlier answers and clears the conversation after 30 minutes without activity.
+To review the exact text first, turn on **Choose passages myself** before your first question. Choose **Choose Passages** to search locally, expand **Full Passage** and uncheck anything you want to leave out. Only your question, checked passages and any previous answer you explicitly include go to the service. Ask never switches to this mode automatically.
 
-Questions use the words you choose to send. If the answer has no sources, try a more specific question. Your search stays on this Mac until you choose **Ask**.
+Press Escape to hide Ask and stop a pending request. Press `⌘K` and choose **Resume Ask** to pick up your draft. Stopping a running agent ends its context. Use the close button to end the conversation. Ask displays up to 12 earlier answers and clears the conversation after 30 minutes without activity.
 
 ### Work with an agent
 
 To let Codex or Claude Code search and act on your behalf, open **Settings → Agents**, turn on the server and [share the libraries you choose](mcp.md#choose-what-to-share). Choose **Read & Write** for notes you want the agent to change. Under **Command Line**, choose **Save Sign-In**.
 
-Press `⌘K`, choose **Ask My Notes**, then **Use Agent…**. Check the service, model and shared libraries. Type or dictate a request, such as “Find the notes from Iceland and move the shoot plans into my existing Photography folder.” Choose **Send**. Continue in the same conversation to refer to the earlier results.
+Press `⌘K` and type `>Work with an Agent`. Check the service, model and shared libraries. Type or dictate a request, such as “Find the notes from Iceland and move the shoot plans into my existing Photography folder.” Choose **Send**. Continue in the same conversation to refer to the earlier results.
 
 This mode uses Agents sharing settings. The agent can search across shared libraries and save changes to writable notes. It can also use its configured tools and services, including file access outside Neon Ink. The agent receives the open note’s relative path and library ID when it’s available and shared. Your provider’s usage limits and charges apply.
 
@@ -110,8 +111,8 @@ Back ends the session. Stopping work won’t undo a change that has already been
 
 Open **Settings → Writing → Agent Instructions…**. You can edit the instructions before connecting a service. Keep private details and keys out of them. Your chosen service receives the relevant instructions with your request.
 
-- **General Agent** guides agent conversations and voice edits with agent tools on.
-- **Ask My Notes** guides the agent you open with **Use Agent…**. It leaves questions with manually chosen passages alone.
+- **General Agent** guides **Work with an Agent** and voice edits with agent tools on.
+- **Ask My Notes** guides the read-only conversation and also accompanies General Agent instructions in **Work with an Agent**. It leaves manually chosen passages alone.
 - **Write by Voice** guides every voice edit. For example, ask it to turn spoken lists into Markdown checkboxes. **Dictate on This Mac** stays local and literal.
 
 Expand **View Full Instructions** to check the text Neon Ink will send with your changes. General Agent shows the combined Ask instructions. Write by Voice includes your saved writing style, the current tool setting and the fixed response format the editor needs. Your provider may add instructions of its own.
@@ -120,13 +121,13 @@ Choose **Save Changes** to apply all three sections to new conversations and voi
 
 ### Add an answer to another note
 
-Ask for a short entry in plain text, such as “Write a line for my print list about the frame we picked.” You can also open the microphone menu in the editor, choose **Ask My Notes by Voice…**, check the transcript and choose **Choose Passages**. This starts a fresh conversation. Use **Previous Draft** in Ask to return to an unfinished question.
+Ask for a short entry in plain text, such as “Write a line for my print list about the frame we picked.” You can also open the microphone menu in the editor, choose **Ask My Notes by Voice…**, check the transcript and choose **Open Ask**. This starts a fresh conversation. Use **Previous Draft** in Ask to return to an unfinished question.
 
-1. Choose passages from one personal library and send your question. Under the answer, choose **Add to Note…**. If you’re editing a note, choose **Choose Note and Photo…**.
+1. Ask about notes from one personal library. Under the answer, choose **Add to Note…**. If you’re editing a note, choose **Choose Note and Photo…**.
 2. Check the destination in that library. Ask can suggest a note named in your question. Choose whether to include source links. If your sources link to local photos, pick one or choose **Continue Without Photo**. The photos stay on your Mac.
 3. Compare **Preview** and **Markdown**. Choose **Add to Note** to append the entry. Press `⌘Z` in the editor to undo it in one step. Cancel leaves the note and photos alone.
 
-Use **Save as Command…** before adding the entry to reuse the steps. Give the command a name, write instructions for future questions and decide whether to choose a photo each time. You can keep the destination or choose one each time. Each run starts with a new question and a fresh choice of passages. The command saves no transcript, answer or photo.
+Use **Save as Command…** before adding the entry to reuse the steps. Give the command a name, write instructions for future questions and decide whether to choose a photo each time. You can keep the destination or choose one each time. Each run starts with a new question and a fresh conversation. The command saves no transcript, answer or photo.
 
 ### Work with selected text or dictation
 
@@ -446,7 +447,7 @@ When you finish a voice edit, Neon Ink sends the transcript, full note, selectio
 
 Write by Voice turns speech into Markdown without a chat reply. It uses the selection, nearby text and spoken corrections to work out what belongs in the note.
 
-For Codex or Claude Code, you can turn on **Use agent tools while writing** in Write by Voice settings. [Connect your agent](#work-with-an-agent) and share the current library first. The request also includes the note’s relative path and library ID. Try “Add the camera settings from my shoot log here.” The agent can consult other shared notes, use its configured tools and change other writable notes when asked. It skips requests for interactive approval during dictation. Use **Dictate on This Mac** for literal transcription.
+For new Codex and Claude Code setups, **Use agent tools while writing** starts on. Turn it off to edit only the current note without sharing a library. OpenRouter supports current-note edits only. To use tools, [connect your agent](#work-with-an-agent) and share the current library first. The request also includes the note’s relative path and library ID. Try “Add the camera settings from my shoot log here.” The agent can consult other shared notes, use its configured tools and change other writable notes when asked. It skips requests for interactive approval during dictation. Use **Dictate on This Mac** for literal transcription.
 
 To set a writing style, choose **Edit…** next to **Write by Voice** and expand **Writing style**. Enter instructions such as “Use sentence case for headings and turn action items into Markdown checkboxes.” Choose **Save Changes**. These instructions go to your chosen service with every voice edit. Neon Ink keeps the rules for applying changes separate. To reset the prompt, choose **Restore Default** and save.
 

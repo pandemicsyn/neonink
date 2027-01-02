@@ -28,6 +28,7 @@ enum QuickOpenAction: Hashable {
     case settings(NeonInkSettingsTab?)
     case preview(QuickOpenAdjustment)
     case ask(String)
+    case workWithAgent
     case compose(QuickOpenComposition)
     case savedCommands
     case savedCommand(UUID)
@@ -74,7 +75,7 @@ struct QuickOpenQuery: Equatable {
 
     var question: QuickOpenCommand {
         QuickOpenCommand(id: .ask(mode == .ask ? text : ""), title: "Ask My Notes", symbol: "text.bubble",
-                         detail: mode == .ask ? "Choose passages before sending your question." : "",
+                         detail: mode == .ask ? "Ask a read-only agent to search your notes." : "",
                          shortcut: "?", aliases: "chat question answer research")
     }
 
@@ -88,7 +89,9 @@ struct QuickOpenQuery: Equatable {
         if mode == .files && text.isEmpty {
             return selection ? Array(edits.prefix(2)) : [question, edits[2]]
         }
-        var matches = ([question] + edits).filter { $0.matches(terms) }
+        let agent = QuickOpenCommand(id: .workWithAgent, title: "Work with an Agent", symbol: "sparkles",
+                                     detail: "Use agent tools and make changes in writable libraries.", aliases: "use agent edit organize")
+        var matches = ([question, agent] + edits).filter { $0.matches(terms) }
         let settingsTerms = ["utility model", "questions and rewrites", "rewrites"]
         if terms.count >= 2, settingsTerms.contains(where: { $0.hasPrefix(terms) }) {
             matches.append(.init(id: .settings(.suggestions), title: "Questions and Rewrites…", symbol: "gearshape",

@@ -14,7 +14,7 @@ For a command you use often, edit it and choose a shortcut from **⌃⌘1** thro
 
 ## Find documents
 
-Type `?` and a question, then press Return to review possible sources. Use Tab and Space to choose the passages to include. Use **Full Passage** to read the complete text. Choose **Ask** or press `⌘Return` to send your question. With text selected in Live or Source, type `>checklist` in Quick Open for a local preview. Check the destination before pressing Return to apply it. Press `⌘Z` in the editor to undo a replacement or addition.
+Type `?` and a question, then press Return to review the libraries your read-only agent can search. To select excerpts instead, turn on **Choose passages myself**, choose **Choose Passages** and use Tab and Space to choose the passages to include. Use **Full Passage** to read the complete text. Choose **Ask** or press `⌘Return` to send your question. With text selected in Live or Source, type `>checklist` in Quick Open for a local preview. Check the destination before pressing Return to apply it. Press `⌘Z` in the editor to undo a replacement or addition.
 
 In Quick Open, if only partial matches appear in your library, an exact filename from another connected library appears above them. Return still opens the selected local file. Press ↑ from the first local match to reach the exact match. Choose your library explicitly to keep the list local.
 

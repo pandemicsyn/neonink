@@ -68,6 +68,19 @@ struct AskExcerpt: Identifiable, Equatable, Sendable {
         return range
     }
 
+    init?(id: DocumentID, libraryName: String, read: HumanMarkdownReadResult, quote: String) {
+        guard let file = read.filesystemIdentity, read.canonicalRelativePath.utf8.elementsEqual(id.relativePath.utf8),
+              !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, quote.utf8.count <= 8000,
+              let source = String(data: read.data, encoding: .utf8), source.contains(quote) else { return nil }
+        self.id = id
+        self.libraryName = libraryName
+        self.file = file
+        root = read.rootIdentity
+        revision = read.revision
+        text = quote
+        highlight = .init(location: 0, length: quote.utf16.count)
+    }
+
     static func terms(_ query: String) -> [String] {
         let ignored: Set<String> = ["what", "which", "where", "when", "why", "who", "how", "can", "could", "would", "should", "have", "has", "did", "does", "do", "the", "was", "were", "and", "are", "is", "for", "this", "that", "our", "with", "about", "from", "you", "we", "my", "in", "of", "to", "it", "on", "a", "i"]
         var seen = Set<String>()

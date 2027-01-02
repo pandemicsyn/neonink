@@ -11,14 +11,18 @@ final class AgentConnection: VoiceEditProvider {
     let choice: WritingChoice
     let port: Int
     let document: DocumentID?
+    let askLibraries: Set<UUID>?
     private let chatPrompt: String
     private let tool: CommandLineTool
     private let resolveHelper: @MainActor (Int) async throws -> URL
     private var process: JSONLineProcess?
+    private var askBridge: AskToolBridge?
+    private var askAccount: WritingAccountProbe.CodexAccount?
     private var thread: String?
     private var nextID = 0
     private(set) var closed = false
     private var active = false
+    private var connected = false
     private var instructionsFolder: URL?
     private var workspace: URL?
     private var stoppedFor: Failure?
@@ -30,9 +34,11 @@ final class AgentConnection: VoiceEditProvider {
     var approve: Permission = { _, _ in false }
 
     init(choice: WritingChoice, port: Int, document: DocumentID? = nil, tool: CommandLineTool? = nil,
-         instructions: WritingInstructions = WritingInstructions(),
+         instructions: WritingInstructions = WritingInstructions(), askLibraries: Set<UUID>? = nil,
          resolveHelper: @escaping @MainActor (Int) async throws -> URL = AgentConnection.bundledHelper) throws {
-        chatPrompt = instructions.chatPrompt
+        if let askLibraries, askLibraries.isEmpty || document != nil { throw SuggestionError.unavailable }
+        self.askLibraries = askLibraries
+        chatPrompt = askLibraries == nil ? instructions.chatPrompt : instructions.readOnlyPrompt
         self.resolveHelper = resolveHelper
         guard let executable = tool ?? CommandLineTool.writingTool(choice.kind), let model = choice.tool,
               WritingChoice.options(choice.kind).contains(model) else { throw SuggestionError.unavailable }
@@ -44,6 +50,8 @@ final class AgentConnection: VoiceEditProvider {
 
     func stop() {
         closed = true
+        askBridge?.stop()
+        askBridge = nil
         process?.stop()
         process = nil
         clearInstructions()
@@ -109,7 +117,7 @@ final class AgentConnection: VoiceEditProvider {
         guard !closed, allowed(), !Task.isCancelled else { throw CancellationError() }
         let system = instructions
         if choice.kind == .claude {
-            switch await WritingAccountProbe.check(.claude, tool: tool, timeout: .seconds(10), agentSettings: true) {
+            switch await WritingAccountProbe.check(.claude, tool: tool, timeout: .seconds(10), agentSettings: askLibraries == nil) {
             case .ready: break
             case .missing: throw SuggestionError.notInstalled("Claude Code")
             case .signedOut: throw SuggestionError.signedOut("Claude Code")
@@ -126,7 +134,13 @@ final class AgentConnection: VoiceEditProvider {
             guard !closed, allowed(), !Task.isCancelled else { throw CancellationError() }
             if process == nil {
                 process = try launch(["app-server"])
-                _ = try await call("initialize", ["capabilities": ["experimentalApi": true], "clientInfo": ["name": "neon_ink", "version": "1"]])
+                let initialized = try await call("initialize", ["capabilities": ["experimentalApi": true], "clientInfo": ["name": "neon_ink", "version": "1"]])
+                if askLibraries != nil {
+                    guard let agent = initialized["userAgent"] as? String,
+                          let version = agent.split(separator: " ").first?.split(separator: "/").last,
+                          version.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+.*/) != nil,
+                          String(version).compare("0.180.0", options: .numeric) != .orderedAscending else { throw Failure.updateCodex }
+                }
                 try process?.send(["method": "initialized"])
             }
             let account = try await call("account/read", ["refreshToken": false])
@@ -134,8 +148,19 @@ final class AgentConnection: VoiceEditProvider {
             guard try JSONDecoder().decode(WritingAccountProbe.CodexAccount.self, from: data) == current else {
                 throw SuggestionError.chatGPTAccountChanged
             }
+            if askLibraries != nil {
+                if let askAccount, askAccount != current { throw SuggestionError.chatGPTAccountChanged }
+                askAccount = current
+            }
             if thread == nil {
-                let started = try await call("thread/start", codexStart(helper))
+                var tools: [Object] = []
+                if askLibraries != nil {
+                    let bridge = try AskToolBridge(helper: helper, arguments: bridgeArguments)
+                    askBridge = bridge
+                    tools = try await bridge.tools()
+                }
+                guard allowed(), !closed, !Task.isCancelled else { throw CancellationError() }
+                let started = try await call("thread/start", codexStart(helper, tools: tools))
                 guard started["modelProvider"] as? String == "openai",
                       let id = (started["thread"] as? Object)?["id"] as? String else { throw SuggestionError.notChatGPT }
                 thread = id
@@ -146,9 +171,10 @@ final class AgentConnection: VoiceEditProvider {
     }
 
     enum Failure: LocalizedError {
-        case signIn, disconnected, voiceTimeout, accessChanged
+        case signIn, disconnected, voiceTimeout, accessChanged, updateCodex
         var errorDescription: String? {
             switch self {
+            case .updateCodex: "Update Codex to 0.180.0 or later to ask about your notes."
             case .voiceTimeout: "The voice edit stopped after five minutes."
             case .accessChanged: "The request stopped because access or the active note changed."
             case .signIn: "Choose Save Sign-In in Settings → Agents → Command Line and check your shared libraries."
@@ -176,11 +202,22 @@ final class AgentConnection: VoiceEditProvider {
         }
     }
 
-    private func bridge(_ url: URL) -> Object {
-        ["command": url.path, "args": ["mcp", "--port", String(port)], "env": ["NEON_INK_MCP_TOKEN": ""]]
+    var bridgeArguments: [String] {
+        var args = ["mcp", "--port", String(port)]
+        if let askLibraries { args += ["--ask-libraries", askLibraries.map(\.uuidString).sorted().joined(separator: ",")] }
+        return args
     }
 
-    func codexStart(_ helper: URL) -> Object {
+    private func bridge(_ url: URL) -> Object {
+        ["command": url.path, "args": bridgeArguments, "env": ["NEON_INK_MCP_TOKEN": ""]]
+    }
+
+    func codexStart(_ helper: URL, tools: [Object] = []) -> Object {
+        if askLibraries != nil {
+            return ["model": choice.tool ?? "", "modelProvider": "openai", "ephemeral": true,
+                    "isolatedDynamicTools": true, "dynamicTools": tools, "environments": [String](),
+                    "baseInstructions": chatPrompt, "developerInstructions": "Use only the supplied read-only note tools."]
+        }
         var server = bridge(helper)
         server["required"] = true
         server["default_tools_approval_mode"] = "approve"
@@ -190,6 +227,13 @@ final class AgentConnection: VoiceEditProvider {
 
     func claudeArguments(_ helper: URL, file: URL) throws -> [String] {
         let data = try JSONSerialization.data(withJSONObject: ["mcpServers": ["neonink_mac": bridge(helper)]])
+        if askLibraries != nil {
+            return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                    "--model", choice.tool ?? "", "--no-session-persistence", "--system-prompt-file", file.path,
+                    "--mcp-config", String(decoding: data, as: UTF8.self), "--permission-prompt-tool", "stdio",
+                    "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--tools", "",
+                    "--allowedTools", "mcp__neonink_mac"]
+        }
         return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--model", choice.tool ?? "", "--no-session-persistence", "--append-system-prompt-file", file.path,
                 "--mcp-config", String(decoding: data, as: UTF8.self), "--permission-prompt-tool", "stdio",
@@ -241,7 +285,7 @@ final class AgentConnection: VoiceEditProvider {
                   allowed: @escaping @MainActor () -> Bool) async throws -> String {
         if let thread {
             nextID += 1
-            let context = AgentInstructions.context(system)
+            let context = askLibraries == nil ? AgentInstructions.context(system) : [:]
             try process.send(["id": nextID, "method": "turn/start", "params": [
                 "threadId": thread, "additionalContext": context, "input": [["type": "text", "text": input]]
             ] as Object])
@@ -252,13 +296,17 @@ final class AgentConnection: VoiceEditProvider {
         RequestMeter.current?.sent()
         var last = ""
         var changes: [String: [Object]] = [:]
-        var connected = false
         for await line in process.lines {
             guard !Task.isCancelled, !closed, allowed() else { throw CancellationError() }
             guard let event = try JSONSerialization.jsonObject(with: line) as? Object else { continue }
             if let thread {
                 if let id = event["id"], let method = event["method"] as? String {
                     let params = event["params"] as? Object ?? [:]
+                    if method == "item/tool/call", let askBridge, params["threadId"] as? String == thread {
+                        let result = try await askBridge.call(params, allowed: allowed, progress: progress)
+                        try process.send(["id": id, "result": result])
+                        continue
+                    }
                     let files = changes.removeValue(forKey: params["itemId"] as? String ?? "")
                     let reply = await codexDecision(method, params, files: files, allowed: allowed)
                     try process.send(reply.map { ["id": id, "result": $0] } ?? ["id": id, "error": ["code": -32601, "message": "Unsupported request"]])
@@ -291,6 +339,10 @@ final class AgentConnection: VoiceEditProvider {
                 case "system":
                     guard event["subtype"] as? String == "init" else { continue }
                     clearInstructions()
+                    if askLibraries != nil {
+                        guard let tools = event["tools"] as? [String], !tools.isEmpty,
+                              tools.allSatisfy({ $0.hasPrefix("mcp__neonink_mac__") }) else { throw Failure.disconnected }
+                    }
                     connected = (event["mcp_servers"] as? [Object])?.contains {
                         $0["name"] as? String == "neonink_mac" && $0["status"] as? String == "connected"
                     } == true

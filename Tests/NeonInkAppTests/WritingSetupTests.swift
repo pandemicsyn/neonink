@@ -445,6 +445,21 @@ final class WritingSetupTests: XCTestCase {
         XCTAssertNil(service.utilityChoice)
     }
 
+    func testVoiceSetupDefaultsToToolsAndSavesAnExplicitOptOut() async throws {
+        let service = service()
+        var draft = WritingSetupDraft()
+        draft.accounts[.codex] = .ready(models: WritingChoice.options(.codex))
+        draft.stage(codex, for: .voice)
+        try await draft.save(to: service, library: library)
+        XCTAssertTrue(self.service().voiceUsesTools)
+        try service.setVoiceEnabled(false)
+        draft.stage(codex, for: .voice, voiceTools: false)
+        try await draft.save(to: service, library: library)
+        XCTAssertFalse(self.service().voiceUsesTools)
+        draft.stage(nil, for: .voice)
+        XCTAssertNil(draft.voiceTools)
+    }
+
     func testSetupCanChooseADifferentModelAfterTurningVoiceOff() async throws {
         let service = service()
         let personal = library

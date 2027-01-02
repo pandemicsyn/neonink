@@ -44,6 +44,14 @@ public actor DesktopBridge {
     }
 
     private typealias Object = [String: Any]
+    // In Ask sessions every call must name a library, even search and list_tags.
+    // The app supplies the scoped library list directly, never via list_libraries.
+    private let askLibraries: Set<UUID>?
+    private static let askTools: Set<String> = [
+        "list_documents", "list_tags", "search", "get_metadata", "get_outline",
+        "read_document", "read_section", "get_backlinks"
+    ]
+
     private let client: Client
     private var reportedName: String?
     private let connection: @Sendable () throws -> (Int, String)
@@ -68,11 +76,12 @@ public actor DesktopBridge {
     /// with JSON escaping in each. Bound the decoded bytes even without a length.
     static let responseLimit = 32 * 1024 * 1024
 
-    public init(client: Client = .claudeDesktop,
+    public init(client: Client = .claudeDesktop, askLibraries: Set<UUID>? = nil,
                 connection: @escaping @Sendable () throws -> (Int, String) = { try DesktopEndpoint.connection() },
                 output: @escaping @Sendable (Data) throws -> Void = { try FileHandle.standardOutput.write(contentsOf: $0) },
                 send: @escaping @Sendable (URLRequest) async throws -> (Data, Int) = DesktopBridge.post) {
         self.client = client
+        self.askLibraries = askLibraries
         self.connection = connection
         self.output = output
         self.send = send
@@ -210,6 +219,13 @@ public actor DesktopBridge {
         case "tools/list", "tools/call", "server/discover": break
         default: return fail(raw, -32601, "Method not found.")
         }
+        if let askLibraries, method != "tools/list" {
+            guard method == "tools/call", let name = params["name"] as? String, Self.askTools.contains(name),
+                  let arguments = params["arguments"] as? Object, let key = arguments["library_id"] as? String,
+                  let library = UUID(uuidString: key), askLibraries.contains(library) else {
+                return fail(raw, -32602, "Use a read-only tool with a library_id from this conversation.")
+            }
+        }
         guard pending.count < 16 else { return fail(raw, -32000, "Wait for other requests to finish.") }
         let clientName: String = switch client {
         case .claudeDesktop: "Claude Desktop"
@@ -280,6 +296,19 @@ public actor DesktopBridge {
             response["id"] = raw
             if var result = response["result"] as? Object {
                 if method == "server/discover" { result["capabilities"] = ["tools": Object()] }
+                if askLibraries != nil, method == "tools/list" {
+                    let tools = result["tools"] as? [Object] ?? []
+                    result["tools"] = tools.compactMap { tool -> Object? in
+                        guard let name = tool["name"] as? String, Self.askTools.contains(name),
+                              var schema = tool["inputSchema"] as? Object else { return nil }
+                        var required = schema["required"] as? [String] ?? []
+                        if !required.contains("library_id") { required.append("library_id") }
+                        schema["required"] = required
+                        var scoped = tool
+                        scoped["inputSchema"] = schema
+                        return scoped
+                    }
+                }
                 if legacy {
                     result.removeValue(forKey: "resultType")
                     result.removeValue(forKey: "ttlMs")

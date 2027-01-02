@@ -18,7 +18,7 @@ struct InstructionSettings: View {
         var detail: String {
             switch self {
             case .general: "Shared by agent conversations and voice edits with agent tools on."
-            case .ask: "Applies when you choose Use Agent in Ask My Notes. Choosing passages stays separate."
+            case .ask: "Guides the read-only agent in Ask My Notes. Choosing passages yourself skips these instructions."
             case .voice: "Applies to every voice edit. Neon Ink adds your saved writing style and the required edit format."
             }
         }
@@ -37,11 +37,13 @@ struct InstructionSettings: View {
     }
 
     private var fullText: String {
-        section == .voice ? draft.voicePrompt(style: service.voiceInstructions, tools: service.voiceUsesTools) : draft.chatPrompt
+        if section == .ask { return draft.readOnlyPrompt }
+        return section == .voice ? draft.voicePrompt(style: service.voiceInstructions, tools: service.voiceUsesTools) : draft.chatPrompt
     }
 
     private var previewTitle: String {
-        if section != .voice { return "Ask My Notes with General Agent" }
+        if section == .ask { return "Ask My Notes" }
+        if section == .general { return "Work with an Agent" }
         return service.voiceUsesTools ? "Write by Voice with agent tools" : "Write by Voice without agent tools"
     }
 

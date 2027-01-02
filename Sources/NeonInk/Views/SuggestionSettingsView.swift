@@ -24,7 +24,7 @@ enum WritingFeature: String, Identifiable {
         switch self {
         case .autocomplete: "See the next few words as you type."
         case .voice: "Talk naturally to write or edit your note."
-        case .utility: "Ask about your notes or rewrite text from Quick Open. Searches stay on this Mac."
+        case .utility: "Rewrite text in Quick Open. Ask My Notes also needs Claude Code or Codex and a library shared in Agents."
         }
     }
 
@@ -201,7 +201,7 @@ private struct WritingSetup: View {
         self.probe = probe
         self.close = close
         _draft = State(initialValue: choice)
-        _useTools = State(initialValue: store.suggestionService.voiceUsesTools)
+        _useTools = State(initialValue: store.suggestionService.voiceToolsPreference)
         _prompt = State(initialValue: feature.isVoice ? store.suggestionService.voiceInstructions : "")
         _selected = State(initialValue: feature == .utility ? store.suggestionService.utilityLibraries : Set(store.personalLibraries.map(\.id).filter {
             store.suggestionService.preselectLibraries ? !store.offlineLibraryIDs.contains($0) : store.suggestionService.isOn(for: $0)
@@ -334,8 +334,9 @@ private struct WritingSetup: View {
     @ViewBuilder private func controls(_ choice: WritingChoice) -> some View {
         if voice {
             if choice.kind != .openRouter {
-                Toggle("Use agent tools while writing", isOn: $useTools)
-                Text("Requires Agents and a saved Command Line sign-in. The request includes the note’s relative path and library ID. Your agent can search shared libraries, save changes to other writable notes and use its other configured tools. These may share data with other services. ⌘Z only undoes the active note edit.")
+                VoiceToolSettings(useTools: $useTools)
+            } else {
+                Text("OpenRouter edits the current note only. Choose Claude Code or Codex to use agent tools.")
                     .foregroundStyle(.secondary).writingNotice()
             }
             DisclosureGroup("Writing style") {
@@ -346,7 +347,10 @@ private struct WritingSetup: View {
             Text("When you finish recording, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(choice.recipient). Audio stays on your Mac. Undo changes with ⌘Z.").foregroundStyle(.secondary).writingNotice()
         } else {
             if utility {
-                Text("When you send from Quick Open, your request and the text you reviewed go to \(choice.recipient). Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
+                Text(choice.kind == .openRouter
+                    ? "Your request and reviewed text go to \(choice.recipient). Ask My Notes requires Claude Code or Codex."
+                    : "When you ask a question, \(choice.recipient) can search and read notes in libraries you also share in Agents. Rewrites send the text you review.")
+                    .foregroundStyle(.secondary).writingNotice()
             } else {
                 Text(choice.kind.disclosure + " Excluded notes stay private.").foregroundStyle(.secondary).writingNotice()
             }
@@ -511,5 +515,19 @@ private struct SuggestionModelPicker: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct VoiceToolSettings: View {
+    @Binding var useTools: Bool
+
+    var body: some View {
+        Toggle("Use agent tools while writing", isOn: $useTools)
+        if useTools {
+            Text("Share this library in Settings → Agents and choose Save Sign-In under Command Line. Your agent receives the note’s relative path and library ID. It can search shared libraries, change other writable notes and use external tools and services. ⌘Z only undoes the active note edit.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Voice edits use only the current note.").foregroundStyle(.secondary)
+        }
     }
 }

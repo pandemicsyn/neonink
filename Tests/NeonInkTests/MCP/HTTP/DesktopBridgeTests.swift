@@ -8,6 +8,47 @@ import XCTest
 
 @MainActor
 final class DesktopBridgeTests: XCTestCase {
+    func testAskBridgeRestrictsDiscoveryAndChecksCallsBeforeForwarding() async throws {
+        let library = UUID()
+        let replies = Mutex<[Data]>([])
+        let forwarded = Mutex<[String]>([])
+        let done = expectation(description: "Every request gets a reply")
+        done.expectedFulfillmentCount = 8
+        let bridge = DesktopBridge(client: .configured, askLibraries: [library],
+                                   connection: { (4567, String(repeating: "A", count: 43)) },
+                                   output: { data in
+                                       replies.withLock { $0.append(data) }
+                                       done.fulfill()
+                                   }, send: { request in
+                                       let rpc = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]
+                                       let method = request.value(forHTTPHeaderField: "Mcp-Name") ?? "list"
+                                       forwarded.withLock { $0.append(method) }
+                                       let tools: [[String: Any]] = ["search", "move_document", "unknown"].map { ["name": $0, "inputSchema": [String: String]()] }
+                                       return try (JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": rpc?["id"] as? String ?? "", "result": ["tools": tools]]), 200)
+                                   })
+        await bridge.receive(Data("""
+        {"jsonrpc":"2.0","method":"tools/list","id":1}
+        {"jsonrpc":"2.0","method":"tools/call","id":2,"params":{"name":"search","arguments":{"library_id":"\(library)"}}}
+        {"jsonrpc":"2.0","method":"tools/call","id":3,"params":{"name":"search","arguments":{}}}
+        {"jsonrpc":"2.0","method":"tools/call","id":4,"params":{"name":"read_document","arguments":{"library_id":"\(UUID())"}}}
+        {"jsonrpc":"2.0","method":"tools/call","id":5,"params":{"name":"move_document","arguments":{"library_id":"\(library)"}}}
+        {"jsonrpc":"2.0","method":"tools/call","id":6,"params":{"name":"unknown","arguments":{"library_id":"\(library)"}}}
+        {"jsonrpc":"2.0","method":"tools/call","id":7,"params":{"name":"list_libraries","arguments":{}}}
+        {"jsonrpc":"2.0","method":"server/discover","id":8}
+
+        """.utf8))
+        await fulfillment(of: [done], timeout: 5)
+        await bridge.finish()
+        XCTAssertEqual(forwarded.withLock { $0.sorted() }, ["list", "search"])
+        let messages = try replies.withLock { $0 }.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        XCTAssertEqual(messages.filter { $0["error"] != nil }.count, 6)
+        let result = try XCTUnwrap(messages.first { $0["id"] as? Int == 1 }?["result"] as? [String: Any])
+        let tools = try XCTUnwrap(result["tools"] as? [[String: Any]])
+        XCTAssertEqual(tools.compactMap { $0["name"] as? String }, ["search"])
+        let schema = try XCTUnwrap(tools.first?["inputSchema"] as? [String: Any])
+        XCTAssertEqual(schema["required"] as? [String], ["library_id"])
+    }
+
     func testDesktopWorkspaceRoundTripKeepsExistingInstallsAndSeparatesDemos() throws {
         let standard = DesktopWorkspace(state: DesktopEndpoint.defaultState)
         XCTAssertEqual(standard.environment, [:])

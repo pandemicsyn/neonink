@@ -4,8 +4,7 @@ import NeonInkKit
 import NeonInkRendering
 import SwiftUI
 
-/// The local search and the request have separate actions. Even a held
-/// Return key can only look for passages. Sending requires ⌘↩ or Ask.
+/// Sending requires ⌘↩ or Ask. Opening a draft never starts an agent.
 struct QuickOpenAskPanel: View {
     let session: AskSession
     let inspector: Bool
@@ -21,14 +20,15 @@ struct QuickOpenAskPanel: View {
     let back: () -> Void
     let dismiss: () -> Void
     let openWritingSettings: () -> Void
-    var openAgent: (() -> Void)?
+    var openAgentSettings: (() -> Void)?
 
     private enum Edit: Hashable { case preview, append }
 
     private var store: AppStore { session.store }
     private var muted: Color { store.activeColors.mutedText.swiftUIColor }
     private var emptyQuestion: Bool { session.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    private var noModel: Bool { session.configuration == nil && session.answer == nil && store.utilityConfiguration == nil }
+    private var scope: AskAgentScope? { AskAgentScope(store) }
+    private var noModel: Bool { session.answer == nil && !session.manual && scope == nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,9 +39,6 @@ struct QuickOpenAskPanel: View {
                 Text(insertion == nil ? "Ask My Notes" : "Add answer to note")
                     .font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if let openAgent, !recording, !session.busy, insertion == nil {
-                    Button("Use Agent…", action: openAgent).help("Start a separate conversation with tools and shared libraries")
-                }
                 if session.parkedDraft != nil, session.pendingQuestion == nil, !recording, insertion == nil {
                     Button("Previous Draft", systemImage: "arrow.counterclockwise") {
                         if session.hasAnswers { restoring = true } else { session.restoreDraft() }
@@ -92,7 +89,7 @@ struct QuickOpenAskPanel: View {
         .simultaneousGesture(TapGesture().onEnded { session.touch() })
         .interactiveDismissDisabled(operation != nil)
         .task {
-            if !inspector, !emptyQuestion, session.pendingQuestion == nil, session.answer == nil, session.needsRefresh, !noModel { session.refresh() }
+            session.checkScope()
             await Task.yield()
             if !inspector, !session.busy { focused = true }
         }
@@ -105,6 +102,7 @@ struct QuickOpenAskPanel: View {
             }
         }
         .onExitCommand { if !recording, !reviewing, !restoring, operation == nil { goBack() } }
+        .onChange(of: scope) { session.checkScope() }
         .onChange(of: session.configuration) {
             insertion = nil
             operation = nil
@@ -171,10 +169,11 @@ struct QuickOpenAskPanel: View {
             if !emptyQuestion {
                 Text(verbatim: session.question).font(.title3).lineLimit(3).textSelection(.enabled)
             }
-            Text("Set up questions in Writing settings. Choose a service and the libraries it can use. You’ll check the passages before anything is sent.")
+            Text("Choose Claude Code or Codex for Questions and Rewrites in Writing settings. In Agents, turn on the server, share at least one of the same libraries and choose Save Sign-In under Command Line.")
                 .foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
+                if let openAgentSettings { Button("Agent Settings", action: openAgentSettings) }
                 Button("Open Writing Settings", action: openWritingSettings).buttonStyle(.borderedProminent)
             }
         }.padding(18)
@@ -187,7 +186,7 @@ struct QuickOpenAskPanel: View {
                 TextField(session.previous == nil ? "What would you like to know?" : "Ask a follow-up…",
                           text: $model.question, axis: .vertical)
                     .textFieldStyle(.plain).font(.title3).lineLimit(1...3).focused($focused)
-                    .onSubmit { if !session.reuseSources, !session.busy { session.refresh() } }
+                    .onSubmit { if session.manual, !session.reuseSources, !session.busy { session.refresh() } }
                 Button("Dictate Question", systemImage: "mic") { recording = true }
                     .labelStyle(.iconOnly).help("Dictate on this Mac").buttonStyle(.plain).disabled(session.busy)
             }.padding(16).disabled(session.sending)
@@ -201,7 +200,21 @@ struct QuickOpenAskPanel: View {
                         Divider()
                     }
                     earlierAnswers
-                    if let config = session.configuration {
+                    if !session.hasAnswers, !session.busy {
+                        Toggle("Choose passages myself", isOn: $model.manual)
+                    }
+                    if !session.manual, let scope {
+                        Label("Read only", systemImage: "lock").font(.headline)
+                        Text("Your agent can search and read these libraries. Your provider receives your question and the notes the agent retrieves.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(scope.libraries.keys.sorted(), id: \.self) { id in
+                            Label(scope.libraries[id] ?? "", systemImage: "folder").lineLimit(1).truncationMode(.middle)
+                        }
+                        if let current = scope.context(store) {
+                            Text("Your agent also receives the open note’s path (\(current.relativePath)) and library ID.")
+                                .font(.callout).foregroundStyle(muted)
+                        }
+                    } else if session.manual, let config = session.configuration {
                         let names = store.libraries.filter { config.libraryIDs.contains($0.id) }.map { store.libraryLabel(for: $0.id) }
                         HStack {
                             if session.canReuseSources {
@@ -260,7 +273,7 @@ struct QuickOpenAskPanel: View {
                     ProgressView().controlSize(.small)
                     switch activity {
                     case .searching: Text("Looking through your notes on this Mac…")
-                    case .asking: Text("Waiting for an answer…")
+                    case .asking: Text(session.manual ? "Waiting for an answer…" : session.progress)
                     }
                     Spacer()
                     Button("Stop") { session.cancel() }
@@ -269,6 +282,19 @@ struct QuickOpenAskPanel: View {
                     Text(verbatim: usageNotice).font(.callout).foregroundStyle(muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }.padding(16)
+        } else if !session.manual, let config = session.configuration {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(verbatim: "\(config.serviceName) · \(config.modelName)").font(.headline).lineLimit(2)
+                    Spacer()
+                    Button("Ask") { if !QuickOpenSheet.repeatingKey { session.askAgent() } }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(inspector && !focused ? nil : KeyboardShortcut(.return, modifiers: .command))
+                        .disabled(emptyQuestion || scope == nil || session.requestText.utf8.count > 12000)
+                }
+                if session.requestText.utf8.count > 12000 { Text("Shorten your question or the saved instructions.") }
+                Text(verbatim: config.usageNotice).font(.callout).foregroundStyle(muted)
             }.padding(16)
         } else if session.needsRefresh || session.excerpts.isEmpty {
             HStack {

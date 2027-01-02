@@ -281,13 +281,16 @@ final class SuggestionServiceTests: XCTestCase {
         }
     }
 
-    func testVoiceAgentNeedsSeparateOptIn() async throws {
+    func testVoiceAgentDefaultsOnAndRemembersOptOut() async throws {
         let initial = try await ready()
         XCTAssertFalse(initial.voiceUsesTools)
         let choice = WritingChoice(kind: .claude, tool: "sonnet")
         initial.alternateTools = ["sonnet": WritingToolSpy()]
-        try initial.configureVoice(choice, instructions: "", tools: true)
+        XCTAssertTrue(initial.voiceToolsPreference)
+        try initial.configureVoice(choice, instructions: "")
         XCTAssertTrue(service().voiceUsesTools)
+        try initial.configureVoice(choice, instructions: "", tools: false)
+        XCTAssertFalse(service().voiceToolsPreference)
         try initial.configureVoice(choice, instructions: "")
         XCTAssertFalse(initial.voiceUsesTools)
         try initial.configureVoice(WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.model)), instructions: "", tools: true)
@@ -301,7 +304,7 @@ final class SuggestionServiceTests: XCTestCase {
         service.alternateTools = ["sonnet": claude, "gpt-6-sol": codex]
         let sonnet = WritingChoice(kind: .claude, tool: "sonnet")
         try service.configureAutocomplete(sonnet, libraries: [library])
-        try service.configureVoice(WritingChoice(kind: .codex, tool: "gpt-6-sol"), instructions: "")
+        try service.configureVoice(WritingChoice(kind: .codex, tool: "gpt-6-sol"), instructions: "", tools: false)
         let reply = await service.suggest(request, for: library)
         XCTAssertEqual(reply, " stop here")
         let edit = try VoiceEdit(note: "One", selection: NSRange(location: 0, length: 0), transcript: "Add title")

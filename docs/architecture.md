@@ -173,7 +173,9 @@ Each service implements `SuggestionProvider` and returns the model’s raw reply
 
 The utility model starts off. Its service, model and library grants are independent of Autocomplete and Write by Voice. Changing the recipient requires its own grants. A command captures the recipient and checks it again before sending. Utility calls use separate request limits and deadlines of 150 seconds for questions and 300 seconds for formatting.
 
-`AskSession` finds candidates locally. It reads bounded passages from saved files in allowed libraries, skips cloud placeholders and checks file identity and content again before use. Only the reviewed excerpts, question and any explicit follow-up context go to the service. Citation numbers refer to that request’s ordered sources.
+`AskSession` starts a read-only Claude Code or Codex conversation on explicit send. It intersects active MCP grants with Writing grants and passes the resulting library names and IDs to the agent. The stdio bridge limits tool discovery and requires an allowed tool and an explicit in-scope library ID on every call. The agent returns numbered citations with paths and quotes. Neon Ink checks the quotes against saved Markdown before creating source links. Follow-ups reuse the provider process until cancellation, expiry or an access change.
+
+In the explicit manual mode, `AskSession` finds candidates locally. It reads bounded passages from saved files in allowed libraries, skips cloud placeholders and checks file identity and content again before use. Only the reviewed excerpts, question and any explicit follow-up context go to the service. Citation numbers refer to that request’s ordered sources.
 
 `QuickOpenMaterial` captures one invocation. A rewrite sends the chosen words and instructions. A voice memo sends only its transcript and instructions. Neither path sends the destination note. A checklist needs no service. The user checks the result and destination before anything changes. Editor changes use the existing undo manager and autosave, and new notes use exclusive creation.
 

@@ -17,6 +17,7 @@ struct WritingSetupPanel: View {
     @State private var attempt = UUID()
 
     @State private var initialized = false
+    @State private var useTools = true
     @State private var keyRevision: UUID?
     @State private var showingHelp = false
     @State private var showingModels = false
@@ -46,6 +47,7 @@ struct WritingSetupPanel: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
+            useTools = draft.voiceTools ?? service.voiceToolsPreference
             keyRevision = draft.keyRevision ?? service.keyRevision
             if let staged = draft.choices[feature] {
                 selections[staged.kind] = staged
@@ -104,7 +106,7 @@ struct WritingSetupPanel: View {
                 VStack(alignment: .leading, spacing: 6) {
                     switch feature {
                     case .autocomplete: Text("Choose a fast model that can keep up as you type.")
-                    case .utility: Text("A smaller model can answer a short question or rewrite a sentence.")
+                    case .utility: Text("Ask My Notes requires Claude Code or Codex. All three services can rewrite text.")
                     case .voice: Text("Choose a model that can work with your whole note.")
                     }
                     Text("Change models anytime in Settings → Writing.")
@@ -126,7 +128,7 @@ struct WritingSetupPanel: View {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             if let choice {
                 Button {
-                    draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision)
+                    draft.stage(choice, for: feature, key: savedKey ? "" : key, keyRevision: keyRevision, voiceTools: useTools)
                     dismiss()
                 } label: { WritingSetupStyle.action("Use model") }
                     .buttonStyle(.plain).keyboardShortcut(.defaultAction)
@@ -287,10 +289,17 @@ struct WritingSetupPanel: View {
         return VStack(alignment: .leading, spacing: 9) {
             switch feature {
             case .utility:
-                Text("You’ll review your request and selected text before sending them to \(recipient).")
+                Text(choice.kind == .openRouter
+                    ? "You can send selected text to \(recipient) for rewrites. Ask My Notes requires Claude Code or Codex."
+                    : "When you ask a question, \(recipient) can search and read notes in libraries you also share in Agents. Rewrites send the text you review.")
             case .autocomplete:
                 Text(choice.kind.disclosure)
             case .voice:
+                if choice.kind == .openRouter {
+                    Text("OpenRouter edits the current note only. Choose Claude Code or Codex to use agent tools.")
+                } else {
+                    VoiceToolSettings(useTools: $useTools)
+                }
                 Text("When you finish speaking, Neon Ink sends your transcript, full note, selection, cursor position and instructions to \(recipient). Audio stays on this Mac. Write by Voice becomes your default voice shortcut.")
             }
             switch choice.kind {

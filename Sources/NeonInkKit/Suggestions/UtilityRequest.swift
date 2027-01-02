@@ -7,7 +7,7 @@ package protocol UtilityProvider: Sendable {
 /// A preview pins both the recipient and the grants. Re-enabling the same model invalidates old previews.
 package struct UtilityConfiguration: Equatable, Sendable {
     let revision: UUID
-    let choice: WritingChoice
+    package let choice: WritingChoice
     package let libraryIDs: Set<UUID>
 
     /// The revision tracks grants and routing, independent of display names and prices.
