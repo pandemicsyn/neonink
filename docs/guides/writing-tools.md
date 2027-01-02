@@ -9,7 +9,7 @@ You can read, edit and [dictate](dictate.md) without a model. To turn on a writi
 - **[Autocomplete](autocomplete.md)** sends nearby text when you pause in a library you’ve enabled.
 - **[Write by Voice](write-by-voice.md)** sends the transcript, full note, selection, cursor position and instructions when you finish speaking. Audio stays on your Mac.
 
-Your provider’s usage limits or charges apply. [Agent access](../agents/access.md) starts off and has separate settings.
+You can use your existing Claude or Codex subscription. Your plan’s limits apply. If you use an OpenRouter API key, OpenRouter may charge for each request. [Agent access](../agents/access.md) starts off and has separate settings.
 
 ## Choose your models
 
