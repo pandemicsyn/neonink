@@ -7,7 +7,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --serial) TEST_ARGS+=("--serial") ;;
         -h|--help)
-            printf 'Usage: script/verify [--serial]\n\nRuns in order (fail fast, single build):\n  1. script/format.sh --lint\n  2. script/test (or script/test --serial)\n  3. python3 -B -m unittest discover -s script\n'
+            printf 'Usage: script/verify [--serial]\n\nRuns in order (fail fast, app and package):\n  1. script/format.sh --lint\n  2. script/test (or script/test --serial)\n  3. swift test --package-path Packages/NoteAgent\n  4. python3 -B -m unittest discover -s script\n'
             exit 0
             ;;
         *)
@@ -22,14 +22,16 @@ D="${BASH_SOURCE[0]}"; [[ "$D" == */* ]] && D="${D%/*}" || D="."
 ROOT="$(cd "$D/.." && pwd)"
 cd "$ROOT"
 
-echo "==> [1/3] script/format.sh --lint"
+echo "==> [1/4] script/format.sh --lint"
 "$ROOT/script/format.sh" --lint
 if [[ ${#TEST_ARGS[@]} -gt 0 ]]; then
-    echo "==> [2/3] script/test ${TEST_ARGS[*]}"
+    echo "==> [2/4] script/test ${TEST_ARGS[*]}"
     "$ROOT/script/test" "${TEST_ARGS[@]}"
 else
-    echo "==> [2/3] script/test"
+    echo "==> [2/4] script/test"
     "$ROOT/script/test"
 fi
-echo "==> [3/3] python3 -B -m unittest discover -s script"
+echo "==> [3/4] NoteAgent package tests"
+swift test --package-path Packages/NoteAgent -Xswiftc -warnings-as-errors
+echo "==> [4/4] python3 -B -m unittest discover -s script"
 python3 -B -m unittest discover -s script
