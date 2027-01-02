@@ -2,7 +2,13 @@
 
 These are local transport probes, not live account tests. Manual Ask continues to use the existing single-request providers. It searches saved notes locally and sends only the question, checked passages and an optional previous answer.
 
-## Test setup
+## Read-only Ask
+
+The installed Codex 0.180.0 app server still exposed built-in tools in a regular read-only thread during a loopback test with GPT-6 Astra. An ephemeral thread with `isolatedDynamicTools`, empty environments and one synthetic search function exposed just that function. Ask uses this mode and forwards calls to the scoped stdio bridge. Older Codex versions are refused. The app tests exercise discovery, forwarding, permission denial and follow-ups with synthetic processes.
+
+With a temporary home, a loopback model endpoint and the compiled helper pointed at a synthetic MCP endpoint offering search and create, Claude Code reported only the scoped search tool at initialization. Model requests included search and sometimes a deferred tool placeholder. These tests don't verify live answers, billing, or the packaged sign-in.
+
+## Earlier test setup
 
 On December 30, 2026, we ran the installed CLIs with temporary home and configuration directories, an empty working directory and a loopback HTTP endpoint in place of the model. A synthetic stdio MCP server advertised only two tools, `search` and `read`. The endpoint inspected the outgoing requests. It returned errors during tool discovery and scripted responses for a separate Codex lifecycle check. No account, personal server, real notes or paid inference were needed.
 

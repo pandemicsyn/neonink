@@ -198,11 +198,16 @@ public final class SuggestionService {
 
     package var voiceUsesTools: Bool { state.voiceUsesTools == true && state.voiceChoice?.kind != .openRouter }
 
-    package func configureVoice(_ choice: WritingChoice, instructions: String, tools: Bool = false) throws {
+    /// Default new setups to tools without expanding access for legacy voice configurations.
+    package var voiceToolsPreference: Bool {
+        state.voiceUsesTools ?? (voiceChoice == nil || voiceChoice?.kind == .openRouter)
+    }
+
+    package func configureVoice(_ choice: WritingChoice, instructions: String, tools: Bool? = nil) throws {
         guard ready(choice) else { throw SuggestionError.unavailable }
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         try update {
-            $0.voiceUsesTools = tools && choice.kind != .openRouter
+            if choice.kind != .openRouter { $0.voiceUsesTools = tools ?? voiceToolsPreference }
             $0.voiceChoice = choice
             $0.voiceEnabled = true
             $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text
@@ -710,7 +715,7 @@ package extension SuggestionService {
 
     /// Add only the requested grants. All choices share one atomic preferences write.
     func saveSetup(for library: LibraryRecord, utility: WritingChoice?, completion: WritingChoice?,
-                   voice: WritingChoice?, newKey: String?, expectedKeyRevision: UUID? = nil) async throws {
+                   voice: WritingChoice?, newKey: String?, voiceTools: Bool? = nil, expectedKeyRevision: UUID? = nil) async throws {
         let choices = [utility, completion, voice].compactMap { $0 }
         guard !choices.isEmpty else { return }
         let router = choices.contains { $0.kind == .openRouter }
@@ -752,7 +757,7 @@ package extension SuggestionService {
             // Keep an active choice even if its key is temporarily unavailable.
             // A model someone turned off is just a remembered preference.
             guard state.voiceEnabled != true || voiceChoice == nil || voiceChoice == voice else { throw SetupError.sharedSettings }
-            next.voiceUsesTools = false
+            if voice.kind != .openRouter { next.voiceUsesTools = voiceTools ?? voiceToolsPreference }
             next.voiceChoice = voice
             next.voiceEnabled = true
         }

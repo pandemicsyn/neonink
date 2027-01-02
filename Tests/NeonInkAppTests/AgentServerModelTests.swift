@@ -409,6 +409,41 @@ final class AgentServerModelTests: XCTestCase {
         XCTAssertFalse(model.hasPendingWork)
     }
 
+    func testAskRequiresBothGrantsAndDoesNotFallBackToSearch() async throws {
+        let (store, defaults, tokens) = try fixture()
+        let model = AgentServerModel(store: store, defaults: defaults, tokens: tokens) { _, token, _, observer in
+            Endpoint(token: token, observer: observer, fail: false)
+        }
+        store.agentServer = model
+        var ids = [UUID]()
+        for name in ["Both", "Writing only", "Agent only"] {
+            let directory = store.persistence.fileURL.deletingLastPathComponent().appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let library = try XCTUnwrap(store.addLibrary(url: directory))
+            ids.append(library.id)
+            if name != "Writing only" { XCTAssertTrue(store.setMCPAccessLevel(.readWrite, for: library.id)) }
+        }
+        await store.lastMonitoringTask?.value
+        try store.suggestionService.configureUtility(WritingChoice(kind: .codex), libraries: Set(ids.prefix(2)))
+        store.beginAsk("Which ferry?")
+        let session = try XCTUnwrap(store.askSession)
+        XCTAssertFalse(session.manual)
+        XCTAssertNil(AskAgentScope(store))
+        session.askAgent()
+        XCTAssertFalse(session.busy)
+        XCTAssertTrue(session.excerpts.isEmpty)
+        await model.setEnabled(true)
+        let scope = try XCTUnwrap(AskAgentScope(store))
+        XCTAssertEqual(scope.ids, [ids[0]])
+        let input = try scope.input(session.question, store: store)
+        XCTAssertTrue(input.contains("Which ferry?"))
+        XCTAssertFalse(input.contains("only"))
+        XCTAssertFalse(input.contains("excerpts"))
+        await model.setPaused(true)
+        XCTAssertNil(AskAgentScope(store))
+        store.endAsk()
+    }
+
     func testManualSetupOnlyConfirmsFreshSuccessAndPreservesSharingAndResearch() async throws {
         let (store, defaults, tokens) = try fixture()
         store.researchService = ExaResearchService(

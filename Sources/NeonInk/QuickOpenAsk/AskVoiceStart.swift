@@ -29,7 +29,7 @@ struct AskVoiceStart: View {
                     } else { back() }
                 }
             } message: { _ in
-                Text("Copy the transcript or choose passages to keep working on your question.")
+                Text("Copy the transcript or open Ask to keep working on your question.")
             }
     }
 
@@ -45,7 +45,7 @@ struct AskVoiceStart: View {
                 Text("Check your question").font(.headline)
                 TextField("Your transcript", text: $transcript, axis: .vertical)
                     .lineLimit(2...7).textFieldStyle(.roundedBorder)
-                Text("Start a new conversation. You’ll choose the passages before sending anything. Your open note won’t be sent automatically.")
+                Text("Start a new conversation. Check which libraries your agent can read before sending your question.")
                     .fixedSize(horizontal: false, vertical: true)
                 if store.askSession != nil { Text("Your previous draft stays available in Ask. Earlier answers will be cleared.").font(.callout) }
                 HStack {
@@ -55,7 +55,7 @@ struct AskVoiceStart: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(transcript, forType: .string)
                     }
-                    Button("Choose Passages") { if !QuickOpenSheet.repeatingKey { choose(transcript) } }
+                    Button("Open Ask") { if !QuickOpenSheet.repeatingKey { choose(transcript) } }
                         .buttonStyle(.borderedProminent)
                         .disabled(transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

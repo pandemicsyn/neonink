@@ -28,7 +28,7 @@ struct AgentPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Button("Back", systemImage: "chevron.left", action: leave)
-                    .labelStyle(.iconOnly).help("End agent conversation and return to Ask")
+                    .labelStyle(.iconOnly).help("End agent conversation and return to Quick Open")
                 Text("Work with an Agent").font(.headline)
                 Spacer()
                 Menu {

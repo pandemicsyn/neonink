@@ -90,6 +90,18 @@ final class QuickOpenAskTests: XCTestCase, AppStoreFactoryTestSupport {
         XCTAssertFalse(try XCTUnwrap(session.submission).sources.contains { $0.text == opening })
     }
 
+    func testAgentCitationChecksTheQuotedMarkdown() throws {
+        let reply = try AskAgentReply.parse("""
+        {"answer":"At noon [1]","sources":[{"library_id":"\(library)","path":"A.md","quote":"Meet at noon."}]}
+        """)
+        let source = try XCTUnwrap(reply.sources.first)
+        let id = DocumentID(libraryID: source.library_id, relativePath: source.path)
+        let excerpt = try XCTUnwrap(AskExcerpt(id: id, libraryName: "Trips", read: read("# Ferry\nMeet at noon."), quote: source.quote))
+        XCTAssertEqual(AskAnswer(text: reply.answer, sources: [excerpt]).citations, [1])
+        XCTAssertNil(AskExcerpt(id: id, libraryName: "Trips", read: read("Meet at sunset."), quote: source.quote))
+        XCTAssertThrowsError(try AskAgentReply.parse("No source metadata"))
+    }
+
     func testCitationRequiresUniqueRenderedLine() throws {
         let text = "# Shoot plan\n\nWe picked **frame 17** for the print.\nNext line."
         let excerpt = try XCTUnwrap(AskExcerpt(id: DocumentID(libraryID: library, relativePath: "A.md"),

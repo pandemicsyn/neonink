@@ -47,6 +47,7 @@ struct WritingSetupService {
 
 struct WritingSetupDraft {
     var includeSample = false
+    private(set) var voiceTools: Bool?
     private(set) var choices: [WritingFeature: WritingChoice] = [:]
     private(set) var key = ""
     private(set) var keyRevision: UUID?
@@ -131,8 +132,9 @@ struct WritingSetupDraft {
         return choice
     }
 
-    mutating func stage(_ choice: WritingChoice?, for feature: WritingFeature, key: String = "", keyRevision: UUID? = nil) {
+    mutating func stage(_ choice: WritingChoice?, for feature: WritingFeature, key: String = "", keyRevision: UUID? = nil, voiceTools: Bool? = nil) {
         choices[feature] = choice
+        if feature == .voice { self.voiceTools = choice == nil ? nil : voiceTools }
         if choice?.kind == .openRouter {
             self.key = key
             if self.keyRevision == nil { self.keyRevision = keyRevision }
@@ -165,6 +167,6 @@ struct WritingSetupDraft {
             }
         }
         try await service.saveSetup(for: library, utility: choices[.utility], completion: choices[.autocomplete],
-                                    voice: choices[.voice], newKey: key.isEmpty ? nil : key, expectedKeyRevision: keyRevision)
+                                    voice: choices[.voice], newKey: key.isEmpty ? nil : key, voiceTools: voiceTools, expectedKeyRevision: keyRevision)
     }
 }

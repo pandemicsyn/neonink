@@ -2,7 +2,7 @@ import Foundation
 
 extension AgentConnection {
     private func decision(_ name: String, _ input: Object, allowed: @MainActor () -> Bool) async -> Bool {
-        guard document == nil, allowed(), !Task.isCancelled,
+        guard askLibraries == nil, document == nil, allowed(), !Task.isCancelled,
               let data = try? JSONSerialization.data(withJSONObject: input, options: [.prettyPrinted, .sortedKeys]) else { return false }
         guard data.count <= 32000 else {
             notice("Declined a request that was too large to display safely.")

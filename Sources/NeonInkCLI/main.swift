@@ -211,16 +211,23 @@ do {
     if words.first == "mcp", !json {
         // Some local connectors have Command and Arguments fields but no environment editor.
         let port: Int?
+        var askLibraries: Set<UUID>?
+        if words.count == 5, words[3] == "--ask-libraries" {
+            let ids = words[4].components(separatedBy: ",")
+            let parsed = ids.compactMap(UUID.init(uuidString:))
+            guard !parsed.isEmpty, parsed.count == ids.count else { throw Failure("Invalid library selection.") }
+            askLibraries = Set(parsed)
+        }
         if words.count == 1 {
             port = nil
         } else {
-            guard words.count == 3, words[1] == "--port", let value = Int(words[2]), (1024...65535).contains(value) else {
+            guard words.count == 3 || askLibraries != nil, words[1] == "--port", let value = Int(words[2]), (1024...65535).contains(value) else {
                 throw Failure("Use neonink mcp or neonink mcp --port PORT with a port from 1024 to 65535.")
             }
             port = value
         }
         signal(SIGPIPE, SIG_IGN)
-        await DesktopBridge(client: .configured, connection: { try Credentials.connection(port: port) }).run()
+        await DesktopBridge(client: .configured, askLibraries: askLibraries, connection: { try Credentials.connection(port: port) }).run()
         exit(0)
     }
     let result: Object = try await run(words)
