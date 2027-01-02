@@ -9,7 +9,11 @@ Press **⌘K**, type `? Which ferry did we choose?` and press Return. Check what
 
 In **Settings → Writing → Questions and rewrites**, choose your service, model and libraries. In beta 23, you can use Codex, Claude Code or OpenRouter to ask about selected passages.
 
-After beta 23, Ask requires the following setup even if you plan to choose passages yourself.
+If you see **Read only**, choose a service that can search notes.
+
+**OpenRouter** needs an API key and a model that supports tools. Enable the libraries you want it to search in **Questions and rewrites**. You can leave the server in Agents off. A question can take several requests, each with its own cost.
+
+**Claude Code and Codex** need a local connection.
 
 1. Choose Claude Code or Codex (version 0.180.0 or later) in Writing settings.
 2. Turn on the server in **Settings → Agents** and [share the same libraries](../agents/access.md). **Read Only** is enough.
@@ -17,11 +21,11 @@ After beta 23, Ask requires the following setup even if you plan to choose passa
 
 ## Let the agent search
 
-Only libraries enabled in both Writing and Agents appear under **Read only**.
+Check the library list under **Read only**. OpenRouter uses the libraries you enabled in Writing. Claude Code and Codex use libraries enabled in both Writing and Agents.
 
 When you choose **Ask** (⌘Return), your provider receives your question, the library names and IDs, and the notes the agent retrieves. If the open note is in one of those libraries, your provider also receives its relative path and library ID. Your plan’s limits apply.
 
-Choose **Ask a Follow-up** to continue with the same agent.
+Choose **Ask a Follow-up** to continue with the same agent. OpenRouter receives the earlier conversation, including retrieved text, with each follow-up. Choose **End Conversation** to start fresh.
 
 ## Choose passages yourself
 

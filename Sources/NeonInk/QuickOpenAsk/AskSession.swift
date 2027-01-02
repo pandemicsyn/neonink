@@ -293,12 +293,14 @@ final class AskSession {
     }
 
     var manual = false
+    private var router: RouterNoteAgent?
     private var agent: AgentConnection?
     private var connectedScope: AskAgentScope?
     private(set) var progress = ""
 
     private func disconnect() {
         agent?.stop()
+        router = nil
         agent = nil
         connectedScope = nil
     }
@@ -330,11 +332,8 @@ final class AskSession {
             defer { if generation == run { activity = nil; touch() } }
             do {
                 guard valid() else { throw CancellationError() }
-                let connection = try agent ?? AgentConnection(choice: configuration.choice, port: scope.server.port,
-                                                              instructions: store.suggestionService.writingInstructions, askLibraries: scope.ids)
-                agent = connection
                 connectedScope = scope
-                connection.progress = { [weak self] name in
+                let report: @MainActor (String) -> Void = { [weak self] name in
                     guard let self, generation == run else { return }
                     switch name.replacingOccurrences(of: "mcp__neonink_mac__", with: "") {
                     case "search", "list_documents", "list_tags": progress = "Searching notes…"
@@ -344,8 +343,22 @@ final class AskSession {
                     }
                 }
                 let input = try scope.input(request, store: store)
-                let text = try await store.usage.measure(.utility, provider: configuration.serviceName) {
-                    try await connection.turn(input, allowed: valid)
+                let text: String
+                if let server = scope.server {
+                    let connection = try agent ?? AgentConnection(choice: configuration.choice, port: server.port,
+                                                                  instructions: store.suggestionService.writingInstructions, askLibraries: scope.ids)
+                    agent = connection
+                    connection.progress = report
+                    text = try await store.usage.measure(.utility, provider: configuration.serviceName) {
+                        try await connection.turn(input, allowed: valid)
+                    }
+                } else {
+                    let connection = try router ?? RouterNoteAgent(store: store, choice: configuration.choice, libraries: scope.ids)
+                    router = connection
+                    text = try await store.suggestionService.measured(.utility, configuration.choice) {
+                        try await connection.turn(input, system: store.suggestionService.writingInstructions.readOnlyPrompt,
+                                                  allowed: valid, progress: report)
+                    }
                 }
                 guard valid() else { throw CancellationError() }
                 let reply = try AskAgentReply.parse(text)
@@ -374,14 +387,14 @@ final class AskSession {
                 guard generation == run else { return }
                 disconnect()
                 let message = (error as? SuggestionError)?.voiceMessage ?? (error as? LocalizedError)?.errorDescription
-                notice = valid() ? (message ?? "The agent stopped. Try again.") : "Access changed. Check your settings and try again."
+                notice = valid() || (error as? SuggestionError) == .key ? (message ?? "The agent stopped. Try again.") : "Access changed. Check your settings and try again."
                 if !history.isEmpty { notice = (notice ?? "") + " Your next question starts a new conversation." }
             }
         }
     }
 
     func cancel() {
-        if busy, agent != nil {
+        if busy, agent != nil || router != nil {
             disconnect()
             if !history.isEmpty { notice = "Your next question starts a new conversation." }
         }

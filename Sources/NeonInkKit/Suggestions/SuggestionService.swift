@@ -80,6 +80,7 @@ public final class SuggestionService {
         var generalBehavior: String?
         var askBehavior: String?
         var voiceBehavior: String?
+        var routerVoiceTools: Bool?
         var voiceUsesTools: Bool?
         var voiceInstructions: String?
         var utility: UtilitySettings?
@@ -106,6 +107,7 @@ public final class SuggestionService {
             generalBehavior = try values.decodeIfPresent(String.self, forKey: .generalBehavior)
             askBehavior = try values.decodeIfPresent(String.self, forKey: .askBehavior)
             voiceBehavior = try values.decodeIfPresent(String.self, forKey: .voiceBehavior)
+            routerVoiceTools = try values.decodeIfPresent(Bool.self, forKey: .routerVoiceTools)
             voiceUsesTools = try values.decodeIfPresent(Bool.self, forKey: .voiceUsesTools)
             voiceInstructions = try values.decodeIfPresent(String.self, forKey: .voiceInstructions)
             voiceEnabled = try values.decodeIfPresent(Bool.self, forKey: .voiceEnabled)
@@ -196,7 +198,11 @@ public final class SuggestionService {
         return choice.kind == .openRouter ? state.hasKey && !keyRejected && choice.model != nil && !changingKey : provider(choice) != nil
     }
 
-    package var voiceUsesTools: Bool { state.voiceUsesTools == true && state.voiceChoice?.kind != .openRouter }
+    package var voiceUsesTools: Bool {
+        voiceChoice?.kind == .openRouter ? state.routerVoiceTools == true && voiceChoice?.model?.supportsTools != false : state.voiceUsesTools == true
+    }
+
+    package var routerToolsPreference: Bool { state.routerVoiceTools ?? (voiceChoice?.kind != .openRouter) }
 
     /// Default new setups to tools without expanding access for legacy voice configurations.
     package var voiceToolsPreference: Bool {
@@ -207,7 +213,8 @@ public final class SuggestionService {
         guard ready(choice) else { throw SuggestionError.unavailable }
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         try update {
-            if choice.kind != .openRouter { $0.voiceUsesTools = tools ?? voiceToolsPreference }
+            if choice.kind == .openRouter { $0.routerVoiceTools = choice.model?.supportsTools != false && (tools ?? routerToolsPreference) }
+            else { $0.voiceUsesTools = tools ?? voiceToolsPreference }
             $0.voiceChoice = choice
             $0.voiceEnabled = true
             $0.voiceInstructions = text.isEmpty || text == VoiceEdit.defaultInstructions ? nil : text
@@ -501,7 +508,7 @@ public final class SuggestionService {
         }
     }
 
-    private func measured<T>(_ metric: UsageMetric, _ choice: WritingChoice, _ work: @MainActor () async throws -> T) async rethrows -> T {
+    package func measured<T>(_ metric: UsageMetric, _ choice: WritingChoice, _ work: @MainActor () async throws -> T) async rethrows -> T {
         guard let usage else { return try await work() }
         let name = switch choice.kind {
         case .openRouter: "OpenRouter · " + (choice.model?.id ?? "Default")
@@ -511,13 +518,46 @@ public final class SuggestionService {
         return try await usage.measure(metric, provider: name, work)
     }
 
+    package func agentExchange(_ body: Data, choice: WritingChoice, revision: UUID, voice: Bool,
+                               allowed: @escaping @MainActor () -> Bool) async throws -> Data {
+        func check() throws {
+            try Task.checkCancellation()
+            guard allowed(), choice.kind == .openRouter, ready(choice), keyRevision == revision else { throw CancellationError() }
+        }
+        try check()
+        let key: String?
+        do { key = try await keys.load() }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw SuggestionError.keychain }
+        try check()
+        guard let key, Self.isValid(key) else {
+            try? update { $0.hasKey = false }
+            throw SuggestionError.key
+        }
+        guard let model = choice.model, var input = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              input["model"] as? String == model.id else { throw SuggestionError.model }
+        if voice { input["max_tokens"] = 8192 }
+        let request = try OpenRouterClient.request(body: input, model: model, key: key, timeout: 60)
+        do {
+            let data = try await client.checkedResponse(request)
+            try check()
+            guard !data.isEmpty else { throw SuggestionError.noAnswer }
+            return data
+        } catch SuggestionError.key {
+            try check()
+            try? update { $0.rejectedKey = true }
+            throw SuggestionError.key
+        }
+    }
+
     private func requestVoiceEdit(_ edit: VoiceEdit, agent: (any VoiceEditProvider)?, allowed: @escaping @MainActor () -> Bool) async throws -> String {
         guard allowed(), let choice = voiceChoice else { throw CancellationError() }
-        guard voiceUsesTools == (agent != nil) else { throw SuggestionError.unavailable }
-        let system = writingInstructions.voicePrompt(style: voiceInstructions, tools: voiceUsesTools)
+        let tools = voiceUsesTools && (choice.kind != .openRouter || agent != nil)
+        guard tools == (agent != nil) else { throw SuggestionError.unavailable }
+        let system = writingInstructions.voicePrompt(style: voiceInstructions, tools: tools, localTools: choice.kind == .openRouter && tools)
         let reply: String
         switch choice.kind {
-        case .openRouter:
+        case .openRouter where agent == nil:
             let key: String?
             do { key = try await keys.load() }
             catch is CancellationError { throw CancellationError() }
@@ -529,7 +569,7 @@ public final class SuggestionService {
             }
             reply = try await measured(.voice, choice) { try await client.complete(OpenRouterClient.request(system: system, user: edit.prompt,
                                                                                                             model: model, routing: choice.routing, key: key, tokens: 8192, timeout: 60)) }
-        case .codex, .claude:
+        case .codex, .claude, .openRouter:
             guard let provider = agent ?? (provider(choice) as? any VoiceEditProvider) else { throw SuggestionError.unavailable }
             reply = try await measured(.voice, choice) { try await provider.edit(edit.prompt, system: system, allowed: allowed) }
         }
@@ -757,7 +797,8 @@ package extension SuggestionService {
             // Keep an active choice even if its key is temporarily unavailable.
             // A model someone turned off is just a remembered preference.
             guard state.voiceEnabled != true || voiceChoice == nil || voiceChoice == voice else { throw SetupError.sharedSettings }
-            if voice.kind != .openRouter { next.voiceUsesTools = voiceTools ?? voiceToolsPreference }
+            if voice.kind == .openRouter { next.routerVoiceTools = voice.model?.supportsTools != false && (voiceTools ?? routerToolsPreference) }
+            else { next.voiceUsesTools = voiceTools ?? voiceToolsPreference }
             next.voiceChoice = voice
             next.voiceEnabled = true
         }

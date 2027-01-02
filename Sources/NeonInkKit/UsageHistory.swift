@@ -17,10 +17,10 @@ package final class RequestMeter: Sendable {
     let reading = OSAllocatedUnfairLock(initialState: Reading())
     package func sent() { reading.withLock { $0.sent = true } }
 
-    package func report(tokens: Int?, dollars: Double? = nil) {
+    package func report(tokens: Int?, dollars: Double? = nil, accumulate: Bool = false) {
         reading.withLock {
-            if let tokens, (0...1_000_000_000).contains(tokens) { $0.tokens = tokens }
-            if let dollars, dollars.isFinite, (0...10000).contains(dollars) { $0.dollars = dollars }
+            if let tokens, (0...1_000_000_000).contains(tokens) { $0.tokens = tokens + (accumulate ? $0.tokens ?? 0 : 0) }
+            if let dollars, dollars.isFinite, (0...10000).contains(dollars) { $0.dollars = dollars + (accumulate ? $0.dollars ?? 0 : 0) }
         }
     }
 }

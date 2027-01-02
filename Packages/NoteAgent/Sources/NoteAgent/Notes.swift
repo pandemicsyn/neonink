@@ -64,7 +64,7 @@ public struct Answer: Sendable {
 }
 
 public enum AgentError: Error, Equatable {
-    case invalidCall, denied, invalidResponse, budgetExceeded, busy, staleRevision
+    case unavailable, invalidCall, denied, invalidResponse, budgetExceeded, busy, staleRevision
 }
 
 public enum Mode: Sendable {

@@ -465,7 +465,7 @@ final class EditorDictation {
             } catch {
                 guard run == id else { return }
                 failure = !current() ? VoiceEdit.Failure.changed.localizedDescription :
-                    (error as? AgentConnection.Failure)?.localizedDescription ?? (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Writing and try again."
+                    (error as? RouterNoteAgent.Failure)?.localizedDescription ?? (error as? AgentConnection.Failure)?.localizedDescription ?? (error as? VoiceEdit.Failure)?.localizedDescription ?? (error as? SuggestionError)?.voiceMessage ?? "Couldn’t edit this note. Check Settings → Writing and try again."
                 phase = .retry
             }
         }

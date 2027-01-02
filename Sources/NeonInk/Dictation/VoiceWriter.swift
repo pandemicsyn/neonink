@@ -28,9 +28,13 @@ extension AppStore {
             showBanner("Choose Dictate on This Mac in Field Notes. Write by Voice works in your own libraries.", kind: .warning)
             return nil
         }
-        let tools = service.voiceUsesTools
-        let scope = tools ? AgentScope(self) : nil
-        if tools, scope?.context(self) != document {
+        let grant = utilityConfiguration
+        let preference = service.voiceUsesTools
+        let native = preference && choice.kind == .openRouter && grant?.choice.kind == .openRouter && allowsUtility(for: document)
+        let tools = choice.kind == .openRouter ? native : preference
+        let root = native ? RouterLibrary(self, document.libraryID) : nil
+        let scope = tools && !native ? AgentScope(self) : nil
+        if tools, !native, scope?.context(self) != document {
             showBanner("Share this note’s library in Settings → Agents or turn off agent tools in Write by Voice.", kind: .warning)
             return nil
         }
@@ -38,8 +42,9 @@ extension AppStore {
         let permitted: @MainActor () -> Bool = { [weak self] in
             guard let self, let library = library(for: document.libraryID), !library.isSample, !offlineLibraryIDs.contains(document.libraryID),
                   !SearchExclusions.isExcluded(relativePath: document.relativePath, in: library) else { return false }
-            return service.voiceChoice == choice && service.voiceEnabled && service.voiceUsesTools == tools &&
-                (!tools || (AgentScope(self) == scope && scope?.context(self) == document))
+            if native, grant != utilityConfiguration || !allowsUtility(for: document) || root == nil || root != RouterLibrary(self, document.libraryID) || currentDocumentID != document { return false }
+            return service.voiceChoice == choice && service.voiceEnabled && service.voiceUsesTools == preference &&
+                (!tools || native || (AgentScope(self) == scope && scope?.context(self) == document))
         }
         guard permitted() else {
             showBanner("Voice editing is unavailable for excluded or offline notes.", kind: .warning)
@@ -48,6 +53,10 @@ extension AppStore {
         let serviceID = choice.model?.id ?? choice.tool
         var submitted = false
         return VoiceWriter(serviceID: serviceID, tools: tools, agentSubmitted: { submitted }, recipient: recipient) { request, current in
+            if native {
+                let agent = try RouterNoteAgent(store: self, choice: choice, libraries: [document.libraryID], document: document)
+                return try await service.voiceEdit(request, for: document.libraryID, agent: agent) { current() && permitted() }
+            }
             let connection = try scope.map { try AgentConnection(choice: choice, port: $0.port, document: document) }
             connection?.submitted = { submitted = true }
             defer {

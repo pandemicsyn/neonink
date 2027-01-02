@@ -31,7 +31,7 @@ export const GET: APIRoute = () => {
 		'',
 		'Dictation runs on your Mac with Apple Speech or Parakeet for English. Write by Voice uses a model to turn speech into Markdown edits. Audio stays on the Mac. The service receives the transcript, full note, selection, cursor position and writing instructions.',
 		'',
-		'Writing tools are optional. Use your Codex or Claude Code account, or supply an OpenRouter API key. Autocomplete sends nearby text when you pause in a library where it’s enabled. Rewrite Selection sends your selection and instructions for a preview. Ask My Notes uses Claude Code or Codex to search and read libraries enabled in both Writing and Agents. You can also choose passages yourself before sending.',
+		'Writing tools are optional. Use your Codex or Claude Code account, or supply an OpenRouter API key. Autocomplete sends nearby text when you pause in a library where it’s enabled. Rewrite Selection sends your selection and instructions for a preview. Ask My Notes can use an OpenRouter model with tool support to search and read libraries enabled in Writing. Claude Code and Codex also require access in Agents. You can also choose passages yourself before sending.',
 		'',
 		'Collect saves bookmarks, excerpts and articles as Markdown directly on the Mac without an API key. With their own Exa key, readers can search from a passage or a single plain-text bullet, compare sources and insert citations. Exa starts enabled for all libraries when a key is added. Library opt-outs persist across key changes. Web research stays in the app and is unavailable through MCP.',
 		'',

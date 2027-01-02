@@ -7,6 +7,8 @@ private let path = "Iceland/Plan.md"
 
 private actor Library: NoteLibrary {
     var valid = true
+    var markdown = "Meet at noon."
+    func useLongNote() { markdown = String(repeating: "long ", count: 30000) }
     var reads = 0
     var revokeOnRead = false
 
@@ -24,7 +26,7 @@ private actor Library: NoteLibrary {
     func read(_ note: Note) -> Snapshot {
         reads += 1
         if revokeOnRead { valid = false }
-        return Snapshot(revision: "revision-7", markdown: "Meet at noon.")
+        return Snapshot(revision: "revision-7", markdown: markdown)
     }
 }
 
@@ -85,7 +87,6 @@ private let done = Data(#"{"choices":[{"finish_reason":"stop","message":{"role":
     let host = Library()
     for reply in try [
         calls([("read_document", ["path": path])], libraryID: UUID()),
-        calls([("read_document", ["path": path, "extra": "arg"])]),
         calls([("propose_replacement", ["path": path, "markdown": "New"])]),
         calls([("exec", ["command": "no"])])
     ] {
@@ -94,6 +95,15 @@ private let done = Data(#"{"choices":[{"finish_reason":"stop","message":{"role":
     }
     #expect(await host.reads == 0)
     #expect(throws: AgentError.invalidCall) { try Note(library: library, path: "../private.md") }
+}
+
+@Test func `bad arguments allow a corrected call`() async throws {
+    let host = Library()
+    let script = try Script([calls([("read_document", ["path": path, "extra": "arg"])]),
+                             calls([("read_document", ["path": path])]), done])
+    let answer = try await script.session(host).send("Read")
+    #expect(answer.sources.count == 1)
+    #expect(await host.reads == 1)
 }
 
 @Test func `revocation stops replay`() async throws {
@@ -145,4 +155,23 @@ private let done = Data(#"{"choices":[{"finish_reason":"stop","message":{"role":
     let truncated = Data(#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"Partial"}}]}"#.utf8)
     let session = try Script([truncated]).session(Library())
     await #expect(throws: AgentError.invalidResponse) { try await session.send("When?") }
+}
+
+@Test func `long notes are marked partial and cannot authorize edits`() async throws {
+    let host = Library()
+    await host.useLongNote()
+    let script = try Script([calls([("read_document", ["path": path])]), done])
+    let answer = try await script.session(host).send("Read")
+    #expect(answer.sources.isEmpty)
+    let last = try #require(await script.requests.last)
+    #expect(String(decoding: last, as: UTF8.self).contains("Truncated"))
+}
+
+@Test func `reserves the last request for an answer`() async throws {
+    let batch = Array(repeating: ("search", ["query": "ferry"]), count: 16)
+    let script = try Script([calls(batch), done])
+    _ = try await script.session(Library()).send("Which ferry?")
+    let last = try #require(await script.requests.last)
+    let body = try #require(JSONSerialization.jsonObject(with: last) as? [String: Any])
+    #expect(body["tool_choice"] as? String == "none")
 }

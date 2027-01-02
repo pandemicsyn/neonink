@@ -1,12 +1,14 @@
 # NoteAgent
 
-A standalone Swift package for conversations about Markdown libraries on macOS and iOS. It has no third-party dependencies. The Mac app does not yet use this package.
+A standalone Swift package for conversations about Markdown libraries on macOS and iOS. It has no third-party dependencies. The Mac app uses it for OpenRouter in Ask My Notes and Write by Voice.
 
 ## Host responsibilities
 
 Create a conversation for one account, model and immutable set of library grants. The library names and IDs go to the model with each question. Supply a tool-capable OpenRouter model and an exchange closure that sends the JSON body to chat completions and returns a successful response body. Keep credentials, HTTP deadlines, cancellation, spending limits and usage accounting in the host. The exchange must check authorization before sending, including after any credential lookup.
 
-Implement `NoteLibrary` using the app’s index and document reader. Search and backlink results must stay within the specified library. Enforce exclusions, saved file identity and safe path resolution in each operation. Bound search results and file reads before returning them. The package checks relative path syntax but cannot verify a filesystem or interpret symlinks.
+Use `send(_:structured:)` with a JSON object for editor context. The conversation adds the authorized library names. Use the default text mode for a plain question.
+
+Implement `NoteLibrary` using the app’s index and document reader. Search and backlink results must stay within the specified library. Enforce exclusions, saved file identity and safe path resolution in each operation. Bound search results and file reads before returning them. Throw `AgentError.unavailable` for a missing or excluded note and `AgentError.denied` for revoked access. A truncated read cannot authorize proposals. The package checks relative path syntax but cannot verify a filesystem or interpret symlinks.
 
 Call `end()` and cancel the task on permission, account or model changes. The host’s `checkAccess()` must also reject a revoked session permanently. Earlier requests may already have reached the provider. Only completed turns enter the in-memory conversation. Start a fresh conversation if history exceeds the request limit.
 

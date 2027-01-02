@@ -281,6 +281,43 @@ final class SuggestionServiceTests: XCTestCase {
         }
     }
 
+    func testRouterToolsRequireConsentForAnUnsupportedOrLegacyVoiceChoice() async throws {
+        let initial = try await ready()
+        var model = try XCTUnwrap(initial.model)
+        model.supportsTools = false
+        try initial.configureVoice(WritingChoice(kind: .openRouter, model: model), instructions: "", tools: true)
+        XCTAssertFalse(initial.routerToolsPreference)
+        try await initial.loadModels()
+        XCTAssertFalse(initial.voiceUsesTools)
+        try editSavedSettings { $0.removeValue(forKey: "routerVoiceTools"); $0["voiceUsesTools"] = true }
+        XCTAssertFalse(service().routerToolsPreference)
+        XCTAssertFalse(service().voiceUsesTools)
+    }
+
+    func testRouterAgentRechecksAccessAfterKeychainAndAggregatesUsage() async throws {
+        let service = try await utilityService()
+        let choice = try XCTUnwrap(service.utilityConfiguration?.choice)
+        let body = try JSONEncoder().encode(["model": try XCTUnwrap(choice.model?.id)])
+        var current = true
+        await keys.intercept { @MainActor in current = false }
+        do {
+            _ = try await service.agentExchange(body, choice: choice, revision: service.keyRevision, voice: false) { current }
+            XCTFail("Sent after revocation")
+        } catch is CancellationError {}
+        let count = await sentCount()
+        XCTAssertEqual(count, 0)
+        let meter = RequestMeter()
+        await router.set(status: 200, reply: #"{"choices":[{"finish_reason":"stop"}],"usage":{"total_tokens":5,"cost":0.25}}"#)
+        try await RequestMeter.$current.withValue(meter) {
+            for _ in 0..<2 {
+                _ = try await service.agentExchange(body, choice: choice, revision: service.keyRevision, voice: true) { true }
+            }
+        }
+        let reading = meter.reading.withLock { $0 }
+        XCTAssertEqual(reading.tokens, 10)
+        XCTAssertEqual(reading.dollars, 0.5)
+    }
+
     func testVoiceAgentDefaultsOnAndRemembersOptOut() async throws {
         let initial = try await ready()
         XCTAssertFalse(initial.voiceUsesTools)
@@ -294,7 +331,8 @@ final class SuggestionServiceTests: XCTestCase {
         try initial.configureVoice(choice, instructions: "")
         XCTAssertFalse(initial.voiceUsesTools)
         try initial.configureVoice(WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.model)), instructions: "", tools: true)
-        XCTAssertFalse(initial.voiceUsesTools)
+        XCTAssertTrue(initial.voiceUsesTools)
+        XCTAssertTrue(service().voiceUsesTools)
     }
 
     func testAlternateToolsStopOnlyAfterTheirLastFeatureIsDisabled() async throws {
@@ -329,7 +367,7 @@ final class SuggestionServiceTests: XCTestCase {
         let initial = try await ready()
         let voice = WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.model), routing: .balanced)
         let completion = WritingChoice(kind: .openRouter, model: try XCTUnwrap(initial.models.first { $0.id == "a/thinker" }))
-        try initial.configureVoice(voice, instructions: "Keep headings.")
+        try initial.configureVoice(voice, instructions: "Keep headings.", tools: false)
         try initial.configureAutocomplete(completion, libraries: [library])
         let restored = service()
         XCTAssertEqual(restored.autocomplete, completion)

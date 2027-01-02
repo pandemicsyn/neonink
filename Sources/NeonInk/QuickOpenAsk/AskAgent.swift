@@ -2,28 +2,34 @@ import Foundation
 import NeonInkCore
 import NeonInkKit
 
-/// Neither a Writing grant nor an MCP grant alone authorizes autonomous reading.
+/// External agents also need an MCP grant. The built-in host reads through Writing grants.
 struct AskAgentScope: Equatable {
-    let server: AgentScope
+    let revision: UUID?
+    let roots: [UUID: RouterLibrary]
+    let server: AgentScope?
     let libraries: [String: String]
 
     @MainActor init?(_ store: AppStore) {
-        guard let config = store.utilityConfiguration, config.choice.kind != .openRouter,
-              let server = AgentScope(store) else { return nil }
+        guard let config = store.utilityConfiguration else { return nil }
+        let router = config.choice.kind == .openRouter
+        let server = router ? nil : AgentScope(store)
+        guard router ? config.choice.model?.supportsTools != false : server != nil else { return nil }
         self.server = server
-        libraries = Dictionary(uniqueKeysWithValues: server.libraries.keys.compactMap { id -> (String, String)? in
-            guard config.libraryIDs.contains(id), store.suggestionService.allowsUtility(in: id),
-                  !store.offlineLibraryIDs.contains(id), let library = store.library(for: id),
-                  library.pendingReviewReset == nil, library.pendingCollectionIndex == nil else { return nil }
-            return (id.uuidString, store.libraryLabel(for: id))
+        revision = router ? store.suggestionService.keyRevision : nil
+        let candidates = server.map { Set($0.libraries.keys) } ?? config.libraryIDs
+        roots = Dictionary(uniqueKeysWithValues: candidates.compactMap { id in
+            guard config.libraryIDs.contains(id), store.suggestionService.allowsUtility(in: id), let root = RouterLibrary(store, id) else { return nil }
+            return (id, root)
         })
+        libraries = Dictionary(uniqueKeysWithValues: roots.keys.map { ($0.uuidString, store.libraryLabel(for: $0)) })
         guard !libraries.isEmpty else { return nil }
     }
 
     var ids: Set<UUID> { Set(libraries.keys.compactMap(UUID.init(uuidString:))) }
 
     @MainActor func context(_ store: AppStore) -> DocumentID? {
-        guard let id = server.context(store), ids.contains(id.libraryID) else { return nil }
+        guard let id = store.currentDocumentID, ids.contains(id.libraryID), store.allowsUtility(for: id),
+              let item = store.latestSnapshotsByLibrary[id.libraryID]?.documents[id], !item.item.isCloudOnly else { return nil }
         return id
     }
 

@@ -44,6 +44,7 @@ public struct SuggestionModel: Codable, Sendable, Equatable, Identifiable {
     let reasoning: Reasoning?
     let promptPrice: Double?
     let completionPrice: Double?
+    public var supportsTools: Bool? = nil
 
     enum Reasoning: Codable, Sendable, Equatable {
         case off
@@ -93,7 +94,7 @@ struct OpenRouterClient: Sendable {
         // A suggestion is a few words, so the first one matters more than how fast the rest follow.
         // Leaving this out gives OpenRouter’s own balance of price, speed and reliability.
         if routing == .speed { provider["sort"] = "latency" }
-        var body: [String: Any] = [
+        let body: [String: Any] = [
             "model": model.id,
             "messages": [
                 ["role": "system", "content": system],
@@ -103,11 +104,17 @@ struct OpenRouterClient: Sendable {
             "max_tokens": tokens,
             "provider": provider
         ]
+        return try request(body: body, model: model, key: key, timeout: timeout)
+    }
+
+    static func request(body input: [String: Any], model: SuggestionModel, key: String, timeout: TimeInterval) throws -> URLRequest {
+        var body = input
         switch model.reasoning {
         case .off: body["reasoning"] = ["enabled": false]
         case .effort(let effort): body["reasoning"] = ["effort": effort, "exclude": true] as [String: Any]
         case nil: break
         }
+
         var result = URLRequest(url: base.appendingPathComponent("chat/completions"))
         result.timeoutInterval = timeout
         result.httpMethod = "POST"
@@ -137,6 +144,14 @@ struct OpenRouterClient: Sendable {
     }
 
     func complete(_ request: URLRequest, requireComplete: Bool = false) async throws -> String {
+        let data = try await checkedResponse(request)
+        if data.isEmpty { return "" }
+        let choice = try JSONDecoder().decode(Completion.self, from: data).choices?.first
+        if requireComplete, choice?.finish_reason != "stop" { throw UtilityRequest.Failure.response }
+        return choice?.message?.content ?? ""
+    }
+
+    func checkedResponse(_ request: URLRequest) async throws -> Data {
         let (data, status) = try await perform(request, meter: RequestMeter.current)
         if let meter = RequestMeter.current {
             struct Receipt: Decodable {
@@ -144,14 +159,14 @@ struct OpenRouterClient: Sendable {
                 let usage: Usage
             }
             let usage = try? JSONDecoder().decode(Receipt.self, from: data).usage
-            meter.report(tokens: usage?.total_tokens, dollars: usage?.cost)
+            meter.report(tokens: usage?.total_tokens, dollars: usage?.cost, accumulate: true)
         }
         let response = try? JSONDecoder().decode(Completion.self, from: data)
         let choice = response?.choices?.first
         // OpenRouter can report a provider’s failure inside a successful response, beside partial text.
         let failure = response?.error ?? choice?.error
         // A refusal is about one passage. The next pause can still work.
-        if ["refusal", "content_policy_violation"].contains(failure?.metadata?.error_type) { return "" }
+        if ["refusal", "content_policy_violation"].contains(failure?.metadata?.error_type) { return Data() }
         let message = failure?.message ?? ""
         switch failure == nil ? status : failure?.code ?? 502 {
         case 200: break
@@ -166,8 +181,7 @@ struct OpenRouterClient: Sendable {
         default: throw SuggestionError.unavailable
         }
         guard let choice, choice.finish_reason != "error" else { throw SuggestionError.unavailable }
-        if requireComplete, choice.finish_reason != "stop" { throw UtilityRequest.Failure.response }
-        return choice.message?.content ?? ""
+        return data
     }
 
     /// The public catalog. It needs no key, so none is sent.
@@ -220,6 +234,7 @@ private struct Catalog: Decodable {
         let architecture: Architecture
         let pricing: Pricing?
         let reasoning: Reasoning?
+        let supported_parameters: [String]?
         let expiration_date: String?
 
         func model(today: String) -> SuggestionModel? {
@@ -230,7 +245,8 @@ private struct Catalog: Decodable {
             return SuggestionModel(id: id, name: name, reasoning: reasoning.map { reasoning in
                 guard reasoning.mandatory == true else { return .off }
                 return .effort(efforts.first { reasoning.supported_efforts?.contains($0) == true } ?? "low")
-            }, promptPrice: pricing?.prompt.flatMap(Double.init), completionPrice: pricing?.completion.flatMap(Double.init))
+            }, promptPrice: pricing?.prompt.flatMap(Double.init), completionPrice: pricing?.completion.flatMap(Double.init),
+            supportsTools: supported_parameters?.contains("tools"))
         }
     }
 }

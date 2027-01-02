@@ -7,13 +7,13 @@ You can read, edit and [dictate](dictate.md) without a model. To turn on a writi
 - [Ask My Notes](ask.md) can send your question and the notes a read-only agent retrieves from shared libraries. You can also choose the passages yourself.
 - [Rewrite Selection](commands.md) sends your selection and instructions for a preview.
 - **[Autocomplete](autocomplete.md)** sends nearby text when you pause in a library you’ve enabled.
-- **[Write by Voice](write-by-voice.md)** sends the transcript, full note, selection, cursor position and instructions when you finish speaking. Audio stays on your Mac.
+- **[Write by Voice](write-by-voice.md)** sends the transcript, full note, selection, cursor position and instructions when you finish speaking. With agent tools on, it can also send context from other notes. Audio stays on your Mac.
 
 Your provider’s usage limits or charges apply. [Agent access](../agents/access.md) starts off and has separate settings.
 
 ## Choose your models
 
-In beta 23, Codex, Claude Code and OpenRouter can all answer questions about passages you choose. Later versions require Codex or Claude Code for **Ask My Notes**, even when you choose the passages yourself.
+In beta 23, Codex, Claude Code and OpenRouter can all answer questions about passages you choose. If **Ask My Notes** shows a library list, choose Codex, Claude Code or an OpenRouter model with tool support.
 
 1. Pick a service for each tool you want. For OpenRouter, enter your own API key. **Signed in** means the service is available. The sign-in check sends no notes or prompts.
 2. Keep the suggested model or select a different one. Choose **Use model** for that tool.

@@ -14,6 +14,7 @@ let package = Package(
         .executable(name: "NeonInk", targets: ["NeonInk"])
     ],
     dependencies: [
+        .package(path: "Packages/NoteAgent"),
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.8", traits: []),
         .package(url: "https://github.com/jpsim/Yams.git", exact: "6.4.1"),
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
@@ -79,6 +80,7 @@ let package = Package(
         .executableTarget(
             name: "NeonInk",
             dependencies: [
+                .product(name: "NoteAgent", package: "NoteAgent"),
                 "FieldNotesResources",
                 "NeonInkDesktop",
                 "NeonInkLinks",

@@ -5,14 +5,16 @@ import Foundation
 public struct OpenRouter: Sendable {
     public typealias Exchange = @Sendable (Data) async throws -> Data
     let model: String
+    let preferSpeed: Bool
     let exchange: Exchange
 
-    public init(model: String, exchange: @escaping Exchange) {
+    public init(model: String, preferSpeed: Bool = false, exchange: @escaping Exchange) {
+        self.preferSpeed = preferSpeed
         self.model = model
         self.exchange = exchange
     }
 
-    func request(history: [Data], operations: [Operation]) throws -> Data {
+    func request(history: [Data], operations: [Operation], final: Bool) throws -> Data {
         let tools: [[String: Any]] = operations.map { op in
             let fields = Dictionary(uniqueKeysWithValues: op.fields.map { ($0, ["type": "string"]) })
             let schema: [String: Any] = ["type": "object", "properties": fields, "additionalProperties": false, "required": op.fields]
@@ -20,10 +22,11 @@ public struct OpenRouter: Sendable {
             return ["type": "function", "function": function]
         }
         let messages = try history.map { try JSONSerialization.jsonObject(with: $0) }
-        let provider: [String: Any] = ["data_collection": "deny", "require_parameters": true]
-        return try JSONSerialization.data(withJSONObject: [
-            "model": model, "messages": messages, "tools": tools, "provider": provider, "max_tokens": 4096
-        ])
+        var provider: [String: Any] = ["data_collection": "deny", "require_parameters": true]
+        if preferSpeed { provider["sort"] = "latency" }
+        var body: [String: Any] = ["model": model, "messages": messages, "tools": tools, "provider": provider, "max_tokens": 4096]
+        if final { body["tool_choice"] = "none" }
+        return try JSONSerialization.data(withJSONObject: body)
     }
 
     struct Reply {
